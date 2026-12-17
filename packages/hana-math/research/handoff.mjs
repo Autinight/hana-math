@@ -35,6 +35,9 @@ export async function recordHandoff({ r, entry, args, store, persist, live }) {
   if (args.status === 'completed') check(factIds.length > 0, 'HANDOFF_UNVERIFIED_FACTS');
 
   const { meta } = r;
+  if (meta.privateAssignment) {
+    check(!meta.stopRequested && entry.assignmentVersion === meta.assignmentVersion, 'POOL_ASSIGNMENT_STALE');
+  }
   const same = h => h.status === args.status && h.summary === args.summary && JSON.stringify(h.factIds) === JSON.stringify(factIds);
   if (r.handoffPending) {
     check(same(r.handoffPending.handoff), 'HANDOFF_CONFLICT');
@@ -45,7 +48,7 @@ export async function recordHandoff({ r, entry, args, store, persist, live }) {
     return receipt(meta, meta.handoff);
   }
   check(!entry.submitted && !r.roundSubmission && !meta.candidateSettlement, 'HANDOFF_SUBMISSION_PENDING');
-  const handoff = { status: args.status, summary: args.summary, factIds, subgoalId: meta.subgoalId ?? null, round: meta.round, at: Date.now() };
+  const handoff = { status: args.status, summary: args.summary, factIds, ...(meta.privateAssignment && { assignmentVersion: entry.assignmentVersion }), subgoalId: meta.subgoalId ?? null, round: meta.round, at: Date.now() };
   // Claim the same turn as fact_submit before validation yields. Publish the stop
   // flag only after a durable record. All retries share this commit.
   const promise = Promise.resolve().then(async () => {

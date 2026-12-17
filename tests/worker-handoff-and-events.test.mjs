@@ -429,7 +429,7 @@ test('math_worker_handoff enforces verified fact_ids, rejects pending submission
     capabilities: { async get() { return { ok: true, capabilities: [] }; } },
     tools: {
       async list() {
-        return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report']
+        return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report']
           .map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },

@@ -47,7 +47,8 @@ test('worker_models main reads paginated whitelisted metadata without tasks, per
   assert.deepEqual(await files(f.dataDir), before);
   assert.deepEqual([f.calls.tasks.length, f.calls.schedules.length, f.calls.starts.length, f.calls.core.length], counts);
   assert.deepEqual(reads, { models: 3, profiles: 3, capabilities: 3 });
-  assert.match(f.calls.sends[0].text, /worker_models/);
+  assert.ok(p.status.main.toolSelection.requested.includes('math_project_main'));
+  assert.ok(!f.calls.sends[0].text.includes('PRIVATE'));
 });
 test('worker_models validates pagination before reads and reports unavailable permissions as unknown', async t => {
   const f = await fixture(t), p = await f.create(), reads = directory(f);

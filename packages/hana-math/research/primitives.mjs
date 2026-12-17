@@ -43,7 +43,6 @@ export const WORKER_OBSERVATIONS = new Set([
   'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map',
   'graph_neighbors', 'fact_closure', 'fact_diff', 'subgoal_list', 'subgoal_get', 'local_memory_read', 'local_memory_search',
 ]);
-export const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
 const SEARCH_KINDS = [
   'conclusion', 'example', 'counterexample', 'proof_attempt',
   'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration',
@@ -298,6 +297,7 @@ function initializeRuntimeCleanup(meta) {
 }
 
 export function taskFailure(meta, fallback) {
+  if (meta.privateAssignment) return fallback === 'STOPPED' ? 'Research assignment stopped.' : 'Research assignment ended without a confirmed result.';
   const entries = Array.isArray(meta.sessions) ? meta.sessions : [];
   const child = entries.findLast((entry) => ROLES.includes(entry.role) && researchSessionDiagnostics(entry).error);
   // No inferred role/child cause when the run failed before a child or the old
@@ -316,7 +316,7 @@ export async function bounded(promise, ms = CONTROL_MS) {
 
 export function ok(value) { check(value && value.ok !== false && !value.error, 'HOST_OPERATION_FAILED'); return value; }
 export const coreBinding = (b) => ({
-  projectId: b.projectId, runId: b.runId, role: b.role, author: b.author,
+  projectId: b.projectId, runId: b.runId, role: b.role, author: b.romanName ?? b.author,
   ...(b.role === 'worker' && b.workerId !== undefined ? { workerId: b.workerId } : {}),
 });
 

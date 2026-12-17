@@ -1,3 +1,6 @@
+import { createDirections } from './directions.mjs';
+import { exactAssignment, confirmAssignment, assignmentText } from './assignment.mjs';
+import { isResearcherId } from '../project-workers.mjs';
 import { readPages } from '../read-pages.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { recordHandoff, boundedSummary } from './handoff.mjs';
@@ -149,11 +152,18 @@ export function createResearchRunExecution({
 
   // Runs in the existing pipeline, never in r.operations: verifier round waits
   // for authorized tool operations and must not wait for its own controller.
-  async function controlledWorkerRound(r, worker, prompt) {
+  const directions = createDirections({ projectWorker, persist, ensure });
+  async function controlledWorkerRound(r, worker, prompt, change) {
     const scopeOwner = candidateOwner(r, null);
-    const { handle, entry } = await openRound(r, 'worker', worker, prompt, undefined, true);
+    let modelTurn = 0, advice;
+    const onTurnStarted = async turn => {
+      if (turn !== modelTurn + 1) return;
+      if (change) await change.confirm('delivered');
+      if (advice) await advice.confirm('delivered');
+    };
+    const { handle, entry } = await openRound(r, 'worker', worker, prompt, undefined, true, null, onTurnStarted);
     assertRound(scopeOwner);
-    let modelTurn = 0;
+    if (r.meta.privateAssignment) r.acceptingDirections = true;
     try {
       while (true) {
         ensure(r);
@@ -176,6 +186,39 @@ export function createResearchRunExecution({
         check(result.sessionId === entry.sessionId && result.state === 'running' && result.turnEnded === true && result.modelTurn === modelTurn + 1
           && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.setupPending && !result.updateFailed, 'SESSION_NOT_COMPLETED');
         modelTurn = result.modelTurn;
+        if (change) { await change.confirm('delivered'); change = null; }
+        if (advice) { await advice.confirm('delivered'); advice = null; }
+        if (r.meta.privateAssignment) {
+          let review = null;
+          if (r.roundSubmission) {
+            review = await verifySubmission(r, r.roundSubmission);
+            assertRound(scopeOwner); candidateFencesClear(r);
+            check(!candidatePending(r.meta) && !r.unsettledMutation && !r.meta.pendingMutations.length && entry.active,
+              'WORKER_RESUME_UNCONFIRMED');
+            r.roundFeedback = review; r.roundSubmission = null; entry.submitted = false;
+            await persist(r);
+          }
+          const direction = await directions.take(r);
+          if (direction?.input.reassign || !review && !direction || r.meta.stopRequested || r.handoffRequested) {
+            const completed = await step(r, () => handle.complete());
+            check(completed.sessionId === entry.sessionId && completed.modelTurn === modelTurn && completed.state === 'completed'
+              && completed.roundEnded !== false && !completed.finalizing && !completed.cleanupPending && !completed.sendPending
+              && !completed.setupPending && !completed.updateFailed, 'SESSION_NOT_COMPLETED');
+            if (direction?.input.reassign && !r.meta.stopRequested && !r.handoffRequested) {
+              return { replace: direction, previous: review };
+            }
+            if (direction) await direction.confirm('undelivered');
+            return r.roundFeedback;
+          }
+          await phase(r, 'working'); assertRound(scopeOwner);
+          r.current = entry;
+          r.acceptingDirections = true;
+          advice = direction;
+          const resumed = await step(r, () => handle.resume([review && JSON.stringify(review), advice?.text].filter(Boolean).join('\n\n')));
+          check(resumed?.accepted === true && resumed.sessionId === entry.sessionId && resumed.modelTurn === modelTurn + 1,
+            'SESSION_RESUME_INVALID');
+          continue;
+        }
         if (!r.roundSubmission) {
           const completed = await step(r, () => handle.complete());
           check(completed.sessionId === entry.sessionId && completed.modelTurn === modelTurn && completed.state === 'completed' && completed.roundEnded !== false && !completed.finalizing
@@ -318,6 +361,10 @@ export function createResearchRunExecution({
   }
 
   async function workerAssignment(r, worker) {
+    if (r.meta.privateAssignment) {
+      const value = await step(r, () => exactAssignment(store, r.meta, worker.cwd, () => ensure(r)));
+      return value.task;
+    }
     if (r.meta.refinementScope) return r.refinementTask;
     const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
     check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
@@ -339,6 +386,21 @@ export function createResearchRunExecution({
           else if (feedback.verification_verdict === 'wrong') operationalExplanation = '\nNo canonical fact was registered. The prior verification did not pass; operational non-registration does not overturn that wrong verdict. Revise using available feedback or propose a new candidate; do not resubmit it unchanged. Any revised candidate still requires explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
         }
         // The role supplies its standing instructions. Send the round kickoff without a mapping preamble.
+        if (r.meta.privateAssignment && !r.meta.refinementScope) {
+          const refs = await referenceReader.getMounted(r.meta.projectId);
+          let prompt = [assignmentText(r.meta, brief, refs), feedback && JSON.stringify(feedback)].filter(Boolean).join('\n\n');
+          let change;
+          while (true) {
+            const result = await controlledWorkerRound(r, worker, prompt, change);
+            if (!result?.replace) return result;
+            change = result.replace;
+            const owner = candidateOwner(r, null);
+            const next = await directions.replace(r, change, await referenceReader.getMounted(r.meta.projectId), () => assertRound(owner));
+            feedback = null;
+            await phase(r, 'working');
+            prompt = [next, result.previous && JSON.stringify(result.previous)].filter(Boolean).join('\n\n');
+          }
+        }
         const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
         const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
         const sgTag = typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? ` | subgoal: ${r.meta.subgoalId}` : '';
@@ -410,7 +472,7 @@ export function createResearchRunExecution({
       for (const role of roles) {
         const selected = r.meta.mode === 'project-worker' && role === 'worker' && r.meta.selections?.worker
           ? copy(r.meta.selections.worker) : await step(r, () => profiles.getRoleModel(role));
-        check(selected?.role === role && selected.source === 'saved-role' && typeof selected.agentId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(selected.agentId) && object(selected.model) && typeof selected.model.id === 'string' && typeof selected.model.provider === 'string', 'SAVED_ROLE_INVALID');
+        check(selected?.role === role && selected.source === (r.meta.privateAssignment && role === 'worker' ? 'private-pool' : 'saved-role') && typeof selected.agentId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(selected.agentId) && object(selected.model) && typeof selected.model.id === 'string' && typeof selected.model.provider === 'string', 'SAVED_ROLE_INVALID');
         selections[role] = selected;
       }
       const catalog = await step(r, () => sdk.models.listAvailable());
@@ -507,7 +569,7 @@ export function createResearchRunExecution({
   async function validateWorkerDispatch(input) { return (await workerDispatchSelection(input)).dispatch; }
 
   async function startWorkerRun(input, context, options = {}) {
-    fields(options, ['assertAdmission', 'assertDispatch', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope', 'refinementTask'], []);
+    fields(options, ['assertAdmission', 'assertDispatch', 'displayTitle', 'subgoalId', 'taskPreview', 'workerLabel', 'refinementScope', 'refinementTask', 'privateAssignment'], []);
     check(options.assertAdmission === undefined || typeof options.assertAdmission === 'function', 'INVALID_ADMISSION_GUARD');
     check(options.assertDispatch === undefined || typeof options.assertDispatch === 'function', 'INVALID_ADMISSION_GUARD');
     const hasDisplayTitle = Object.hasOwn(options, 'displayTitle');
@@ -545,8 +607,22 @@ export function createResearchRunExecution({
     await assertProjectNotSupersededOnDisk(input.projectId);
     check(typeof contexts.prepareProjectWorkspace === 'function', 'DEPENDENCY_MISSING');
     const explicit = Object.hasOwn(input, 'model') || Object.hasOwn(input, 'thinkingLevel');
-    let selected;
-    if (explicit) {
+    let selected, privateAssignment;
+    if (options.privateAssignment || isResearcherId(input.workerId)) {
+      const a = options.privateAssignment;
+      check(a && isResearcherId(input.workerId) && !explicit && a.selection?.source === 'private-pool'
+        && a.selection.role === 'worker' && a.selection.romanName === a.romanName && /^run-[a-f0-9-]{36}$/.test(a.attempt)
+        && a.kind === (refinementScope ? 'refinement' : 'goal') && a.subgoalId === (subgoalId ?? null), 'POOL_ASSIGNMENT_INVALID');
+      const { selection, ...rest } = copy(a);
+      privateAssignment = rest;
+      try {
+        const expected = { ...input, runId: a.attempt, privateAssignment, assignmentVersion: a.version };
+        await confirmAssignment(sdk, expected, { startup: true });
+        await exactAssignment(store, expected, store.absolute(`context/projects/${input.projectId}/workers/${input.workerId}`),
+          () => assertWorkerAdmission(options.assertAdmission));
+        selected = { selection };
+      } catch (error) { workerAdmissionRejections.add(error); throw error; }
+    } else if (explicit) {
       try { selected = await workerDispatchSelection(Object.fromEntries(['model', 'thinkingLevel'].filter((key) => Object.hasOwn(input, key)).map((key) => [key, input[key]]))); }
       catch (error) { if (error && typeof error === 'object') workerAdmissionRejections.add(error); throw error; }
     }
@@ -555,7 +631,7 @@ export function createResearchRunExecution({
     assertWorkerAdmission(options.assertDispatch);
     const runInput = copy(input);
     if (refinementScope) runInput.workerTask = text(options.refinementTask);
-    return admit(runInput, context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope);
+    return admit(runInput, context, true, options.assertAdmission, selected?.selection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope, privateAssignment);
   }
 
   async function checkWorkerRunRef(base, projectId, workerId) {
@@ -574,7 +650,7 @@ export function createResearchRunExecution({
     check(cleanWorkerTerminal(meta) && !workerBusy(previous) && !workerSettlementPending(previous), 'WORKER_BUSY');
   }
 
-  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope) {
+  async function admit(input, context, projectWorker = false, assertAdmission, workerSelection, displayTitle, subgoalId, taskPreview, workerLabel, refinementScope, privateAssignment) {
     const configured = projectWorker && Object.hasOwn(input, 'workerPolicy');
     const timeout = configured && !Object.hasOwn(input, 'timeoutSeconds') ? null : configured ? input.timeoutSeconds : input.timeoutSeconds ?? 900;
     const maxTimeout = projectWorker ? MAX_TIMER_SECONDS : 900;
@@ -598,10 +674,12 @@ export function createResearchRunExecution({
       check(![...runs.values()].some((r) => r.meta.mode === 'project-worker' && r.meta.projectId === input.projectId
         && r.meta.workerId === input.workerId && (workerBusy(r) || workerSettlementPending(r))), 'WORKER_BUSY');
     } else check(!getActive() && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
-    const runId = `run-${randomUUID()}`;
+    const runId = privateAssignment?.attempt ?? `run-${randomUUID()}`;
+    check(!runs.has(runId), 'RUN_BUSY');
     const resolvedTaskPreview = taskPreview || (!projectWorker ? (extractSnippet(input.workerTask || input.problem, 36) || undefined) : undefined);
     const r = runtime({
       schemaVersion: 1, runId,
+      ...(privateAssignment && { privateAssignment, assignmentVersion: privateAssignment.version }),
       ...(projectWorker ? { mode: 'project-worker', workerId: input.workerId, ...(workerLabel ? { workerLabel } : {}), workerFeedbackMode: 'same-session', ...(subgoalId ? { subgoalId } : {}), ...(refinementScope ? { refinementScope: copy(refinementScope) } : {}) } : {}),
       ...(displayTitle ? { displayTitle } : {}),
       ...(resolvedTaskPreview ? { taskPreview: resolvedTaskPreview } : {}),
@@ -635,10 +713,10 @@ export function createResearchRunExecution({
       const taskPromise = tracked(r, Promise.resolve().then(() => {
         try { assertWorkerAdmission(r.assertAdmission); }
         catch (error) { r.meta.taskCreatePending = false; throw error; } // No SDK request was issued.
-        const label = projectWorker ? `${input.workerId} · ${displayTitle ?? DEFAULT_WORKER_DISPLAY_TITLE}` : 'Math bounded research';
+        const label = projectWorker ? `${privateAssignment?.romanName ?? input.workerId} · ${displayTitle ?? DEFAULT_WORKER_DISPLAY_TITLE}` : 'Math bounded research';
         return sdk.tasks.create({ scope: 'session', callToken: context.callToken, handlerKey: HANDLER, label, delivery: 'next-step', metadata: { researchRunId: runId } });
       }).then(async (task) => {
-        check(task?.pluginId === 'hana-math' && task.scope === 'session' && task.delivery === 'next-step' && typeof task.taskId === 'string' && typeof task.parentSessionId === 'string' && task.parentSessionId && task.parentSessionPath === context.sessionPath, 'OWNER_UNCONFIRMED');
+        check(task?.pluginId === 'hana-math' && task.scope === 'session' && task.delivery === 'next-step' && typeof task.taskId === 'string' && typeof task.parentSessionId === 'string' && task.parentSessionId && task.parentSessionPath === context.sessionPath && (!privateAssignment || task.parentSessionId === privateAssignment.actor), 'OWNER_UNCONFIRMED');
         r.meta.taskId = task.taskId; r.meta.owner = { sessionId: task.parentSessionId, sessionPath: task.parentSessionPath }; r.meta.taskCreatePending = false; await persist(r);
         if (!ACTIVE.has(r.meta.state)) { taskReceipt(await bounded(sdk.tasks.fail(task.taskId, taskFailure(r.meta, 'LATE_TASK_CREATE'))), task.taskId, 'failed'); await persist(r); }
         return task;
@@ -747,7 +825,7 @@ export function createResearchRunExecution({
   async function stop(runId, context) {
     // Close admission for a live run without yielding to a tool continuation.
     let r = runs.get(runId);
-    if (r) assertResearchOwner(r.meta, context);
+    if (r) { assertResearchOwner(r.meta, context); check(!r.meta.privateAssignment, 'OWNER_DENIED'); }
     else r = await owned(runId, context);
     check(!r.deferredHistory, 'PROJECT_HISTORY_UNCONFIRMED');
     return r.meta.executionPolicy ? stopProjectWorker(r.meta.projectId, runId) : stopRun(r);
@@ -861,6 +939,10 @@ export function createResearchRunExecution({
     const { r, binding, entry } = await authorizedInvocation(name, hostContext);
     const invocationLive = () => assertInvocation(r, binding, entry);
     invocationLive();
+    if (binding.role === 'worker' && r.meta.privateAssignment) {
+      await step(r, () => confirmAssignment(sdk, r.meta));
+      invocationLive();
+    }
     if (SHARED_MUTATIONS.has(name) && name !== 'fact_revoke') {
       await assertProjectNotSupersededOnDisk(r.meta.projectId);
       invocationLive();
@@ -919,7 +1001,8 @@ export function createResearchRunExecution({
         const { cursor, ...selection } = args;
         let retire, value;
         if (args.section === 'assignment') {
-          value = r.meta.refinementScope
+          value = r.meta.privateAssignment ? await step(r, () => exactAssignment(store, r.meta, binding.cwd, live))
+            : r.meta.refinementScope
             ? { section: 'assignment', task: r.refinementTask }
             : await step(r, () => readWorkerAssignment(store, binding, live));
         } else {
@@ -1144,7 +1227,8 @@ export function createResearchRunExecution({
       let callArgs = args;
       if (name === 'gm_add' && binding.role === 'worker') {
         let currentSubgoalId = null;
-        if (Object.hasOwn(binding, 'workerId')) {
+        if (r.meta.privateAssignment) currentSubgoalId = binding.subgoalId ?? null;
+        else if (Object.hasOwn(binding, 'workerId')) {
           try {
             const receipt = await store.readJson(`context/projects/${binding.projectId}/workers/${binding.workerId}/project-workspace.json`);
             if (object(receipt) && receipt.schemaVersion === 1 && receipt.scope === 'logical-worker'
@@ -1180,6 +1264,7 @@ export function createResearchRunExecution({
 
   return Object.freeze({
     launch,
+    steerProjectWorker: directions.steerProjectWorker,
     run,
     isWorkerAdmissionRejection,
     validateWorkerDispatch,

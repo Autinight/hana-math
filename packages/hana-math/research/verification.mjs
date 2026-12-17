@@ -174,7 +174,8 @@ export function createResearchVerification({
 
   async function verifySubmission(r, submissionId) {
     const sub = r.meta.submissions.find((s) => s.submissionId === submissionId);
-    check(sub?.state === 'pending', 'SUBMISSION_NOT_ACTIVE');
+    check(sub?.state === 'pending' && (!r.meta.privateAssignment || sub.assignmentVersion === r.meta.assignmentVersion),
+      'SUBMISSION_NOT_ACTIVE');
     const owner = candidateOwner(r, sub);
     await phase(r, 'verifying');
     const payload = await store.readJson(sub.candidateFile);
@@ -266,7 +267,8 @@ export function createResearchVerification({
         ...(r.meta.workerLabel ? { workerLabel: r.meta.workerLabel } : {}),
         ...(r.meta.refinementScope ? { refinementBranchId: r.meta.refinementScope.branchId, refinementTaskId: r.meta.refinementScope.taskId ?? null } : {}),
         runId: r.meta.runId,
-        subgoalId: r.meta.subgoalId ?? null,
+        subgoalId: sub.subgoalId ?? r.meta.subgoalId ?? null,
+        ...(sub.assignmentVersion && { assignmentVersion: sub.assignmentVersion }),
         factId: sub.factId,
         at: Date.now(),
       });
@@ -432,7 +434,8 @@ export function createResearchVerification({
     }
     const candidateFile = pathOf(r, `submissions/${submissionId}/candidate.json`);
     await store.write(candidateFile, encoded({ binding: coreBinding(binding), arguments: args, prepared })); runStore.ensure(r);
-    const submission = { submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId };
+    const submission = { submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId,
+      ...(r.meta.privateAssignment && { assignmentVersion: binding.assignmentVersion, subgoalId: binding.subgoalId ?? null }) };
     r.meta.submissions.push(submission); r.roundSubmission = submissionId;
     attempt.outcome = 'registered'; attempt.code = 'SUBMISSION_REGISTERED'; attempt.submissionId = submissionId;
     await persist(r); runStore.ensure(r);

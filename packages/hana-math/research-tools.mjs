@@ -1,3 +1,4 @@
+import { teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
 import { readPages, readCursorSchema } from './read-pages.mjs';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -106,7 +107,7 @@ function neutralActionField(key, value, schema) {
     || schema.anyOf?.some(option => option.type === type || (Array.isArray(option.type) && option.type.includes(type)));
   if (value === '') return hasType('string');
   // An empty dispatch roster explicitly pauses all slots; never ignore it on another action.
-  if (Array.isArray(value)) return key !== 'enabledWorkerIds' && value.length === 0 && hasType('array');
+  if (Array.isArray(value)) return !['enabledWorkerIds', 'researchers', 'suspended'].includes(key) && value.length === 0 && hasType('array');
   // Empty authorization/policy objects are still explicit configuration attempts.
   return key !== 'restartAuthorization' && key !== 'workerPolicy' && plain(value)
     && Object.keys(value).length === 0 && hasType('object');
@@ -432,6 +433,8 @@ function validate(name, input, projects = false) {
       check(Object.keys(input.answers).length > 0);
     } else if (input.action === 'create') {
       string(input.problem, 128 * 1024, true); optional(input, 'title', (v) => string(v, 160, true)); optional(input, 'operatorProfile', (v) => string(v, 128 * 1024, true));
+      optional(input, 'researchers', v => check(Array.isArray(v) && v.every(n => typeof n === 'string' && n.trim()) && new Set(v).size === v.length));
+      optional(input, 'capacity', v => check(Number.isSafeInteger(v) && v > 0, 'POOL_INVALID_CAPACITY'));
       optional(input, 'workerPolicy', normalizeResearchWorkerPolicy); optional(input, 'workers', v => check(isProjectWorkerCount(v)));
       if (input.workerLabels === null) delete input.workerLabels;
       if (Object.hasOwn(input, 'workerLabels')) {
@@ -1008,6 +1011,7 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     operatorProfile: operatorProfileSchema,
     workerPolicy: workerPolicySchema,
     maxRounds: int(0, Number.MAX_SAFE_INTEGER),
+    researchers: privateNames, capacity,
     workers: workersSchema,
     workerLabels: workerLabelsSchema,
     enabledWorkerIds: { type: ['array', 'null'], maxItems: MAX_PROJECT_WORKERS, items: workerIdSchema,
@@ -1047,7 +1051,7 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
     configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels', 'enabledWorkerIds'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2, enabledWorkerIds: ['worker-1'] } },
     attach_reference: { required: ['projectId', 'referenceProjects'], sideEffects: true, example: { action: 'attach_reference', projectId: 'project-1', referenceProjects: [{ projectId: 'project-ref' }] } },
     detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
-    create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
+    create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'researchers', 'capacity', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
     resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
     list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
     status: { optional: ['projectId'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
@@ -1584,13 +1588,32 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       facts: snapshot.facts.length, edges: snapshot.facts.reduce((n, f) => n + f.predecessors.length, 0),
       fileId: resource.fileId, resource: { kind: 'session-file', fileId: resource.fileId, sessionId: resource.sessionId }, sha256, bytes: bytes.length };
   }
+  const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL]) : {};
   async function execute(name, raw) {
+    const original = name;
+    const privateTool = Object.hasOwn(team, name);
     let validatedAction = null;
     let safeValidatedArgs = null;
     try {
       check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
       const { input: rawInput, context } = invocation(raw);
-      const input = normalizeToolInput(name, rawInput, { allowNativeProjectFields: projects !== undefined });
+      const normalized = normalizeToolInput(name, rawInput, { allowNativeProjectFields: projects !== undefined });
+      const input = privateTool ? teamInput(normalized, team[name]) : normalized;
+      if (privateTool) {
+        if (name === 'math_staffing') {
+          const { action, ...args } = input;
+          check(typeof projects.staffing === 'function', 'POOL_ACCESS_DENIED');
+          return reply(await projects.staffing(action, args, context));
+        }
+        check(typeof projects.checkMainMode === 'function', 'PROJECT_MAIN_DENIED');
+        await projects.checkMainMode(context, true, input.projectId);
+        if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
+          validatedAction = input.action;
+          const response = teamReceipt(await projects.teamCommand(input, context));
+          return reply(response, ['refused', 'not-started', 'undelivered'].includes(response.state));
+        }
+        name = teamBase[name];
+      }
       if (typeof input.action === 'string') validatedAction = input.action;
       // For a bound Main session, auto-fill its own Host-authenticated projectId when omitted on scoped actions.
       if (projects && typeof projects.boundProjectId === 'function'
@@ -1603,7 +1626,15 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       }
       try {
-        validate(name, input, projects !== undefined);
+        if (privateTool && name === 'math_subgoal' && input.action === 'delegate') {
+          const { researchers, ...other } = input;
+          validate(name, other, true);
+          check(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
+          for (const key of Object.keys(input)) delete input[key];
+          Object.assign(input, other, { researchers });
+        } else validate(name, input, projects !== undefined);
+        if (!privateTool && (name === 'math_project_main' || name === 'math_goal_main')
+          && typeof projects?.checkMainMode === 'function') await projects.checkMainMode(context, false, input.projectId);
         safeValidatedArgs = input;
       }
       catch (cause) {
@@ -1793,7 +1824,10 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         await retireDeliveredRead(deliverySource, context, input.action, value, deliveryLive);
       return response;
     } catch (cause) {
-      const err = toolError(cause, name, validatedAction, safeValidatedArgs);
+      const err = toolError(cause, original, validatedAction, safeValidatedArgs);
+      const override = teamError(err.code, validatedAction);
+      if (override) return reply({ error: { code: err.code, message: override, retryable: false,
+        category: err.code === 'POOL_ACCESS_DENIED' ? 'permission' : 'input' } }, true);
       if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
         const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
         const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;
@@ -1825,6 +1859,12 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       description: 'Optional active subgoalId (sg-*) to bind this worker to, or null to unbind. Multiple workers may bind to the same subgoalId. When bound, worker gm_add automatically stamps links.subgoal unless explicitly overridden.' };
     const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: nil(workerIdSchema), model: nil(dispatchProperties.model), thinkingLevel: nil(dispatchProperties.thinkingLevel),
       displayTitle: { ...nil({ type: 'string' }), description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema, idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }) }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, math_proof_refinement: proofRefinementSchema } : schemas;
+    for (const [name, declaration] of Object.entries(team)) {
+      const registration = await sdk.tools.register({ name, ...structuredClone(declaration),
+        ...(name === 'math_team_goal' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) } : {}),
+        async execute(args) { return execute(name, args); } });
+      check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
+    }
     for (const [name, parameters] of Object.entries(registeredSchemas)) {
       const description = projects && name === 'math_assign'
         ? descriptions.math_assign + ' ' + WORKER_DISPLAY_TITLE_GUIDANCE

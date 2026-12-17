@@ -863,7 +863,7 @@ test('proof export works with Node filesystem grants limited to the module files
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
   const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`, `--allow-fs-read=${fileURLToPath(errorCatalogUrl)}`, `--allow-fs-read=${fileURLToPath(actionRegistryUrl)}`,
-    ...['read-pages.mjs', 'worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'verification-report.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
+    ...['team-tools.mjs', 'lines.generated.mjs', 'messages.generated.mjs', 'messages.mjs', 'read-pages.mjs', 'worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'verification-report.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
       'data-compat.mjs', 'refiner-session.mjs', 'research-session-info.mjs', 'prepared-tool-selection.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
@@ -1110,7 +1110,7 @@ test('project worker selectors advertise exact IDs and reject malformed ones bef
 
 test('optional projects register English strict tools without changing the legacy schema', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
-  assert.deepEqual([...f.tools.keys()], [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
+  assert.deepEqual([...f.tools.keys()], ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
   assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'set_research_mode', 'configure_workers', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'start', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'worker_models', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
@@ -1126,7 +1126,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual(legacy.tools.get('math_assign').parameters.required, ['task']);
   assert.equal(Object.hasOwn(legacy.tools.get('math_assign').parameters.properties, 'workerId'), false);
   assert.equal((await legacy.execute('math_assign', { task: 'fixture', workerId: 'worker-fixture' })).isError, true);
-  await f.registration.dispose(); assert.deepEqual(f.removed, [...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
+  await f.registration.dispose(); assert.deepEqual(f.removed, ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement']);
 });
 
 test('Main declares the Horizons key limit and review list paging', async t => {

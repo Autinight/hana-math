@@ -1,3 +1,5 @@
+import { verifyWorkerSend } from './assignment.mjs';
+import { researcherStatus } from '../researcher-host.mjs';
 import { randomUUID } from 'node:crypto';
 import { formatWorkerSessionTitle, formatVerifierSessionTitle } from '../session-naming.mjs';
 import { workerExchangeOptions, scopedCallOptions, takeSettledCoreExchange } from '../runtime/research-runtime.mjs';
@@ -12,7 +14,6 @@ import {
   ACTIVE,
   SHARED_MUTATIONS,
   MUTATIONS,
-  WORKER_SKILL_READ_GUIDANCE,
   FID,
   SUBGOAL_ID,
   copy,
@@ -182,7 +183,9 @@ export function createResearchRuntime({
                 : 'failed';
             r.meta.taskTerminalExpected = expected; await persist(r);
             const receipt = rootTaskReceipt(await bounded(expected === 'completed'
-              ? sdk.tasks.complete(r.meta.taskId, view(r))
+              ? sdk.tasks.complete(r.meta.taskId, r.meta.privateAssignment
+                ? { state: 'finished', assignmentVersion: r.meta.assignmentVersion, handoffRecorded: !!r.meta.handoff,
+                  settlement: 'pending' } : view(r))
               : expected === 'canceled'
                 ? sdk.tasks.cancel(r.meta.taskId, taskFailure(r.meta, 'STOPPED'))
                 : sdk.tasks.fail(r.meta.taskId, taskFailure(r.meta, state.toUpperCase()))), r.meta);
@@ -391,15 +394,17 @@ export function createResearchRuntime({
     }
   }
 
-  async function openRound(r, role, workspaceObj, prompt, submissionId, controlled = false, sessionTitle = null) {
+  async function openRound(r, role, workspaceObj, prompt, submissionId, controlled = false, sessionTitle = null, onTurnStarted = undefined) {
     ensure(r);
     const selection = r.meta.selections[role];
+    const privateWorker = role === 'worker' && r.meta.privateAssignment;
     const entry = {
       role, agentId: selection.agentId, model: copy(selection.model),
       ...(Object.hasOwn(selection, 'thinkingLevel') ? { thinkingLevel: selection.thinkingLevel } : {}),
       cwd: workspaceObj.cwd, kind: `math-research:${r.meta.runId}:${r.meta.sessions.length}`,
       state: 'creating', sendState: 'not-sent', sendPending: false, sessionId: null, sessionPath: null, active: true,
       ...(submissionId ? { submissionId } : {}),
+      ...(privateWorker && { assignmentVersion: r.meta.assignmentVersion }),
     };
     entryScopes.set(entry, candidateOwner(r, null));
     r.meta.sessions.push(entry); r.current = entry; await persist(r); ensure(r);
@@ -417,7 +422,8 @@ export function createResearchRuntime({
       // Initialization is now issued work; later rounds are not ticket-controlled.
       r.assertAdmission = undefined;
     }
-    const resolvedTitle = sessionTitle || (role === 'verifier'
+    const resolvedTitle = sessionTitle || (privateWorker ? [privateWorker.romanName, r.meta.displayTitle].filter(Boolean).join(' · ')
+      : role === 'verifier'
       ? formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, submissionId })
       : formatWorkerSessionTitle({
         projectId: r.meta.projectId, workerId: r.meta.workerId, workerLabel: r.meta.workerLabel, subgoalId: r.meta.subgoalId,
@@ -431,7 +437,16 @@ export function createResearchRuntime({
         refinement: Boolean(r.meta.refinementScope),
         timed: r.meta.mode !== 'project-worker',
       }),
-      prompt: role === 'worker' ? `${prompt}\n${WORKER_SKILL_READ_GUIDANCE}` : prompt,
+      prompt,
+      ...(privateWorker && { onTurnStarted, beforeSend: async tools => {
+        const guard = () => {
+          ensure(r);
+          check(entry.active && r.current === entry && r.meta.assignmentVersion === entry.assignmentVersion
+            && !r.meta.stopRequested, 'POOL_ASSIGNMENT_STALE');
+        };
+        guard();
+        await verifyWorkerSend(sdk, store, r.meta, entry, tools, guard);
+      } }),
       deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}), ...(controlled ? { turnMode: 'controlled' } : {}),
       onBound: async (actual) => {
         check(actual.role === role && actual.agentId === selection.agentId && actual.cwd === workspaceObj.cwd && typeof actual.sessionId === 'string' && typeof actual.sessionPath === 'string', 'SESSION_BINDING_MISMATCH');
@@ -449,6 +464,7 @@ export function createResearchRuntime({
           ...(r.meta.refinementScope && role === 'worker' ? { refinement: true } : {}),
           agentId: selection.agentId,
           author: isProjectWorker ? r.meta.workerId : selection.agentId,
+          ...(privateWorker && { romanName: privateWorker.romanName, assignmentVersion: r.meta.assignmentVersion }),
           sessionId: actual.sessionId, sessionPath: actual.sessionPath, cwd: workspaceObj.cwd,
           ...(submissionId ? { submissionId } : {}),
         });
@@ -524,7 +540,9 @@ export function createResearchRuntime({
     const expected = r.meta.selections?.[role]?.agentId;
     check(typeof expected === 'string' && expected, 'ROLE_SELECTION_MISSING');
     check(typeof profiles.getRoleToolStatus === 'function', 'ROLE_TOOL_STATUS_UNAVAILABLE');
-    const status = await profiles.getRoleToolStatus(role);
+    const status = role === 'worker' && r.meta.privateAssignment
+      ? await researcherStatus(sdk, r.meta.selections.worker, { refinement: !!r.meta.refinementScope })
+      : await profiles.getRoleToolStatus(role);
     check(status?.role === role && status.agentId === expected, 'ROLE_SELECTION_CONFLICT');
     return status;
   }
@@ -540,6 +558,8 @@ export function createResearchRuntime({
     check(r.current === entry, 'CALLER_UNBOUND');
     const expectedAuthor = r.meta.mode === 'project-worker' && binding.role === 'worker' ? r.meta.workerId : binding.agentId;
     check(binding.projectId === r.meta.projectId && binding.agentId === r.meta.selections?.[binding.role]?.agentId && (binding.author === expectedAuthor || binding.author === binding.agentId) && r.current?.active && r.current.sessionId === binding.sessionId && r.current.role === binding.role && r.current.cwd === binding.cwd, 'CALLER_UNBOUND');
+    if (r.meta.privateAssignment && binding.role === 'worker') check(entry.assignmentVersion === r.meta.assignmentVersion
+      && binding.assignmentVersion === entry.assignmentVersion && binding.romanName === r.meta.privateAssignment.romanName, 'POOL_ASSIGNMENT_STALE');
     if (r.meta.mode === 'project-worker') check(binding.role === 'worker'
       ? binding.workerId === r.meta.workerId && binding.cwd === store.absolute(`context/projects/${r.meta.projectId}/workers/${r.meta.workerId}`)
       : binding.role === 'verifier' && !Object.hasOwn(binding, 'workerId'), 'CALLER_UNBOUND');

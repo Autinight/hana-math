@@ -863,7 +863,11 @@ export function createResearchRunStore({
 
   async function owned(runId, context) {
     check(typeof context?.callToken === 'string' && context.callToken && typeof context.sessionPath === 'string' && context.sessionPath, 'CALLER_UNBOUND');
-    const r = await readPriorRun(runId, (m) => assertResearchOwner(m, context));
+    const r = await readPriorRun(runId, (m) => {
+      assertResearchOwner(m, context);
+      check(!m.privateAssignment, 'OWNER_DENIED');
+    });
+    check(!r.meta.privateAssignment, 'OWNER_DENIED');
     const installed = runs.get(runId);
     if (installed) { assertResearchOwner(installed.meta, context); return installed; }
     if (r.deferredHistory) runs.set(runId, r);
@@ -967,6 +971,9 @@ export function createResearchRunStore({
     if (r.terminalTimedOut && deferredAdmissionUnreconciled(r)) warnings.push({ runId, error: { code: 'CONTROL_TIMEOUT' } });
     return {
       projectId, runId, workerId: m.workerId, mode: m.mode, state: m.state,
+      ...(m.privateAssignment && { assignmentVersion: m.assignmentVersion,
+        firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
+        verifying: m.phase === 'verifying' || candidatePending(m) }),
       error: m.error ? { code: safeReason(m.error) } : null,
       cleanupPending: m.cleanupPending === true || m.runtimeCleanupPending === true ? true
         : m.cleanupPending === false && m.runtimeCleanupPending === false ? false : 'unknown',

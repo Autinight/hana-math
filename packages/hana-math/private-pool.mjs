@@ -75,7 +75,8 @@ function validateIndex(index) {
     }
     valid(g.root === [...visited].at(-1) && g.capacity === index.grants[g.root].capacity);
     for (const m of g.members) {
-      valid(isResearcherId(m.id) && index.people[m.id]?.revision === m.revision && typeof m.accepting === 'boolean');
+      valid(isResearcherId(m.id) && index.people[m.id]?.revision === m.revision && typeof m.accepting === 'boolean'
+        && typeof m.membership === 'string' && /^[a-f0-9-]{36}$/.test(m.membership));
       if (g.parent) valid(index.grants[g.parent].members.some(s => s.id === m.id));
     }
   }
@@ -241,7 +242,8 @@ export function createPrivatePool(sdk) {
         requirePool(matches.length === 1, 'POOL_NAME_UNAVAILABLE');
         const [id, profile] = matches[0];
         if (parent) requirePool(index.grants[parent].members.some(p => p.id === id), 'POOL_NAME_UNAVAILABLE');
-        return { id, revision: profile.revision, accepting: !suspended.includes(name) };
+        return { id, revision: profile.revision, accepting: !suspended.includes(name),
+          membership: prior?.members.find(m => m.id === id)?.membership ?? randomUUID() };
       });
       requirePool(unique(members.map(m => m.id)), 'POOL_NAME_UNAVAILABLE');
       const authorizedBy = { role: authority.actor, ...(authority.actor === 'director'

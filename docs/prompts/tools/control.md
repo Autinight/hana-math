@@ -13,7 +13,7 @@
 
 ## T02 math_project_main
 
-**可选装配互斥。** 目标模式保留 `status`、`stop`、`doctor`、`result` 与四个 `horizons_*`，加入 `spawn`、`steer`。移除 `start`、`worker_models`、旧 `workerId`、`model`、`thinkingLevel` 和 T05。新动作落在 T02 是文案定位建议，＋字段为示意槽，不冻结 API。启动策略和派工票据从可信记录取得。旧项目不选＋行，旧 `stop` 改用替换稿。新模式按 [M2](../main.md#m2-团队和额度) 裁剪名单与状态。共享点数不扩大派工、指导或停止范围；其他项目或分支占用时只给必要的可用状态和总余额，不显示对方的人员、任务或运行。
+**可选装配互斥。** 目标模式保留 `status`、`stop`、`doctor`、`result` 与四个 `horizons_*`，加入 `spawn`、`steer`。移除 `start`、`worker_models`、旧 `workerId`、`model`、`thinkingLevel` 和 T05。新模式通过 `math_team_main` 提供 T02、`math_team_goal` 提供 T04，避免旧模式的全局 Schema 混入新会话。`status` 返回每位研究员当前可用的决策版本。停止版本独立，普通建议不使其失效。启动策略和派工票据从可信记录取得。旧项目不选＋行，旧 `stop` 改用替换稿。新模式按 [M2](../main.md#m2-团队和额度) 裁剪名单与状态。共享点数不扩大派工、指导或停止范围；其他项目或分支占用时只给必要的可用状态和总余额，不显示对方的人员、任务或运行。
 
 有绑定时项目从绑定取。现注册层可从唯一 Main 会话填入本项目，内部校验仍有动作要求解析后的 `projectId`。不能把校验后的字段当作每次都要模型回填。核对 [D11–D44](../../checklist.md#d-派工改题额度和停止)。新模式将 `timeoutSeconds` 保留到 `spawn` 的前提是该入口继续接受总时限。`limit` 与 `offset` 去掉旧模型目录分支。`idempotencyKey` 仍用于提名，不能要求 Main 手抄后台凭据。
 
@@ -72,6 +72,7 @@
 | `math_project_main` | `limit` | 整数 | 否·可空 | Maximum entries from 1 to 64. Defaults to 64 for previews, 32 for model choices and 20 for reviews. |
 | `math_project_main` | `offset` | 整数 | 否·可空 | Number of model choices or reviews to skip. Defaults to zero. |
 | `math_project_main` | `idempotencyKey` | 字符串 | 否·可空 | Required for a nomination. Reuse the key only for the same request with unchanged content. |
+| `math_project_main` | ＋`decision` | 字符串 | 派工、指导、停止 | Return the revision from the current status. Use the researcher's decision for spawn or steer, stopDecision for one stop, or stopAllDecision for all. A new command needs a fresh revision. |
 | `math_project_main` | ＋`researcher` | 字符串 | 单人操作 | The authorized Roman name exactly as shown on the current roster. |
 | `math_project_main` | ＋`task` | 字符串 | 新派或改派 | Give the complete objective, assumptions, necessary context and expected result. For reassignment this replaces the previous task in full. |
 | `math_project_main` | ＋`subgoalId` | 字符串或空 | 否 | An active subgoal to associate with the new assignment. Leave unused for an independent task. |
@@ -123,6 +124,8 @@
 | `math_project_main` | 改派不完整 | Provide the complete replacement task and explicitly request reassignment. No change was made. |
 | `math_project_main` | 原任务已结束或替换 | The intended assignment is no longer current. Nothing was forwarded to its replacement. |
 | `math_project_main` | 指导投递不明 | Delivery to the intended run is unconfirmed. Check the original request before sending the message again. |
+| `math_project_main` | 需先核对当前决定 | Check status and use the revision for the intended action and assignment. |
+| `math_project_main` | 同次决定内容冲突 | That revision already identifies another request. Check its outcome before deciding what to do next. |
 | `math_project_main` | 迟到停止 | The intended assignment ended or changed. No replacement assignment was stopped. |
 | `math_project_main` | 停止已送达未结清 | Stop delivered to {{romanName}}. Cleanup is pending. Capacity remains reserved. |
 | `math_project_main` | 停止后首次确认结清 | {{romanName}} stopped and settled. Available capacity {{remaining}} / {{capacity}}. |

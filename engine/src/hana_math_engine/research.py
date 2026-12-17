@@ -29,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 import stat
 import sys
 import tempfile
@@ -73,6 +74,7 @@ CONTROL_SNAPSHOT_RESERVE_BYTES = (MAX_TREE_BYTES + 8 * MAX_JSON
                                   + MAX_TREE_FILES * (6 * MAX_SMALL_TEXT + 1024))
 CONTROL_SNAPSHOT_RESERVE_ENTRIES = MAX_TREE_ENTRIES + 32
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+PRIVATE_RESEARCHER = re.compile(r'person-[0-9a-f]{32}')
 AUTHOR = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 FID = re.compile(r'[0-9a-f]{16}')
 SHA = re.compile(r'[0-9a-f]{64}')
@@ -1816,7 +1818,11 @@ def dispatch(data_dir, request):
         refinement_scope = validate_refinement_scope(request.get('refinementScope'))
         ctx = request['context']
         fields(ctx, {'projectId', 'runId', 'role', 'author', 'workerId'}, {'projectId', 'runId', 'role', 'author'})
-        require(matches(ID, ctx['projectId']) and matches(ID, ctx['runId']) and matches(AUTHOR, ctx['author']))
+        roman_author = (ctx['role'] == 'worker' and matches(PRIVATE_RESEARCHER, ctx.get('workerId'))
+                        and isinstance(ctx['author'], str) and 0 < len(ctx['author']) <= 32
+                        and any(c.isalpha() for c in ctx['author'])
+                        and all(c in " '’-" or 'LATIN' in unicodedata.name(c, '') and c.isalpha() for c in ctx['author']))
+        require(matches(ID, ctx['projectId']) and matches(ID, ctx['runId']) and (matches(AUTHOR, ctx['author']) or roman_author))
         require(ctx['role'] in ('main', 'worker', 'verifier'), 'forbidden', 'invalid role')
         if 'workerId' in ctx:
             require(ctx['role'] == 'worker', 'forbidden', 'workerId is worker-only')

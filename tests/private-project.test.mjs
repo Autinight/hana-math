@@ -64,7 +64,9 @@ test('C06 C07 C08 verified Director authorizes by Roman name before the first se
   assert.equal(f.calls.sends.length, 1, JSON.stringify((await disk(f, projectId)).error));
   assert.equal(f.calls.starts.length, 0);
   assert.deepEqual(grant.authorizedBy, { role: 'director', agentId: 'director-a', revision: 3 });
-  assert.deepEqual(grant.members, [{ id: iris.profileId, revision: 1, accepting: true }]);
+  assert.equal(grant.members.length, 1);
+  assert.match(grant.members[0].membership, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(grant.members[0], { id: iris.profileId, revision: 1, accepting: true, membership: grant.members[0].membership });
   assert.equal(grant.root, projectId);
   const text = f.calls.sends[0].text;
   assert.ok(text.includes(problem));

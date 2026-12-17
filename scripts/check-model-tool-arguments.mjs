@@ -64,6 +64,10 @@ try {
     const empty = Object.fromEntries(refinement.required.map(key => [key, null]));
     const nomination = { body: 'A question', idempotencyKey: 'n'.repeat(128) };
     Object.assign(samples, {
+      math_team_main: { action: 'spawn', researcher: 'Iris', task: 'Test equality.', decision: 'd' + '1'.repeat(20) },
+      math_team_goal: { action: 'status' }, math_team_subgoal: { action: 'delegate', subgoalId: 'sg-child', researchers: [] },
+      math_team_explore: { action: 'spawn', task: 'Check a route.' },
+      math_staffing: { action: 'authorize', projectId, researchers: [], expectedRevision: 0, capacity: 1 },
       math_project_main: { action: 'horizons_nominate', ...nomination },
       math_proof_refinement: { ...empty, action: 'branch_list', projectId },
       math_subgoal_read: { action: 'list' }, math_worker_handoff: { status: 'blocked', summary: 'fixture' },
@@ -108,17 +112,29 @@ try {
   assert.deepEqual([...tools.keys()].sort(), Object.keys(samples).sort());
   for (const [name, args] of Object.entries(samples)) assert.deepEqual(validateToolArguments(tools.get(name), { name, arguments: args }), args, name);
   console.log(`${tools.size} research tool registrations passed the Host canonical-argument check`);
+  // In the new contract only empty nullable transport fields are inert.
+  // Supplied values from another local-memory action or context section
+  // must be rejected before service dispatch, even if the old tool ignored them.
+  if (!expected) cases.push(
+    ['math_worker_context', { section: 'assignment', symbol: null }, { section: 'assignment' }],
+    ['math_local_memory', { action: 'read', limit: 100, query: null }, { action: 'read', limit: 100 }],
+    ['math_local_memory', { action: 'append', text: 'note', offset: null }, { action: 'append', text: 'note' }],
+  );
   for (const [name, original, canonical, old] of cases) {
+    const rejectsSurplus = name === 'math_worker_context' && original.symbol != null
+      || name === 'math_local_memory' && Object.keys(original).some(k => !Object.hasOwn(canonical, k) && original[k] != null);
+    const target = expected ? old : name === 'math_local_memory' && original.limit === 0
+      ? 'Host' : rejectsSurplus ? 'App' : 'pass';
     const tool = tools.get(name); assert(tool);
     const before = calls.length;
     let layer = 'Host', parsed;
-    try { parsed = validateToolArguments(tool, { name, arguments: original }); } catch (error) { if (!expected || old !== 'Host') throw error; }
+    try { parsed = validateToolArguments(tool, { name, arguments: original }); } catch (error) { if (target !== 'Host') throw error; }
     if (parsed) {
       const reply = await tool.execute({ ...parsed, context });
       layer = reply.isError ? 'App' : 'pass';
       if (reply.isError) assert.equal(reply.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
     }
-    assert.equal(layer, expected ? old : 'pass', `${name} ${original.section ?? original.action}`);
+    assert.equal(layer, target, `${name} ${original.section ?? original.action}`);
     assert.equal(calls.length - before, layer === 'pass' ? 1 : 0);
     if (layer === 'pass') assert.deepEqual(calls.at(-1), { tool: name, action: original.section ?? original.action, args: canonical });
     console.log(`${name} ${original.section ?? original.action ?? original.verdict ?? original.cursor ?? 'default'}: ${layer}`);

@@ -2671,8 +2671,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       assert.ok(!input.prompt.includes('Continue your current assignment using prior progress in this run cwd'));
       assert.doesNotMatch(input.prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|\bHana Math bounded-run adapter\b|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
       assert.ok(input.prompt.includes(`turn ${workerIndex} of 3`));
-      assert.equal(input.prompt.split(SKILL_GUIDANCE).length, 2);
-      assert.equal(input.prompt.split('\n').at(-1), SKILL_GUIDANCE);
+      assert.ok(!input.prompt.includes(SKILL_GUIDANCE));
       assert.ok(input.toolNames.includes('read'));
       assert.doesNotMatch(input.prompt, /predecessor paths/);
       assert.ok(input.toolNames.includes('fact_submit'));
@@ -3199,12 +3198,12 @@ test('configured research rounds send concise native kickoff with registered wor
     const lines = prompt.split('\n');
     assert.equal(lines[0], `Project kickoff-fidelity | worker-1 | round ${index + 1}/2 (timeout 60s). Mathematics is text-only.`);
     assert.equal(lines[1], 'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.');
-    if (index === 0) assert.deepEqual(lines.slice(2), [closing, SKILL_GUIDANCE]);
+    if (index === 0) assert.deepEqual(lines.slice(2), [closing]);
     else {
       const [header, feedback, ...rest] = lines.slice(2);
       assert.equal(header, 'Latest feedback:');
       assert.partialDeepStrictEqual(JSON.parse(feedback), { accepted: true, verdict: 'correct' });
-      assert.deepEqual(rest, [closing, SKILL_GUIDANCE]);
+      assert.deepEqual(rest, [closing]);
     }
   }
   assert.equal(f.calls.resumes.length, 2);
@@ -3233,7 +3232,7 @@ for (const verdict of [GOOD, BAD]) test(`normal configured ${verdict.verdict} fe
   assert.deepEqual(Object.keys(feedback).sort(), ['accepted', 'fact_id', 'repair_hints', 'submissionId', 'verdict']);
   assert.ok(!prompt.includes('/submissions/'), 'operational result paths must stay in the internal audit, not in worker feedback');
   assert.doesNotMatch(prompt, /No canonical fact was registered|independent verifier passed this candidate|prior verification did not pass|does not provide or recover candidate text/);
-  assert.equal(prompt.slice(prompt.indexOf('\nOn fact_submit pending')), `\nOn fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.\n${SKILL_GUIDANCE}`);
+  assert.equal(prompt.slice(prompt.indexOf('\nOn fact_submit pending')), `\nOn fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.`);
 });
 
 test('unresolved reports retain each reason without overflowing worker prompts or changing the audit', async t => {

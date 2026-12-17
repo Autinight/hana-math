@@ -138,6 +138,8 @@ function validate(input) {
   check(typeof input.cwd === 'string' && path.isAbsolute(input.cwd) && path.normalize(input.cwd) === input.cwd && !/[\x00-\x1f]/.test(input.cwd), 'INVALID_CWD');
   check(typeof input.prompt === 'string' && input.prompt.trim() && !input.prompt.includes('\0') && Buffer.byteLength(input.prompt) <= 512 * 1024, 'INVALID_PROMPT');
   check(Number.isSafeInteger(input.deadlineAt) && input.deadlineAt > 0, 'INVALID_DEADLINE');
+  check(input.onTurnStarted === undefined || typeof input.onTurnStarted === 'function', 'INVALID_CALLBACK');
+  check(input.beforeSend === undefined || typeof input.beforeSend === 'function', 'INVALID_CALLBACK');
   check(typeof input.onBound === 'function' && (input.onUpdate === undefined || typeof input.onUpdate === 'function'), 'INVALID_CALLBACK');
   check(input.kind === undefined || (text(input.kind, 128) && /^[A-Za-z0-9_.:-]+$/.test(input.kind)), 'INVALID_KIND');
   check(input.title === undefined || (text(input.title, 128) && input.title.trim().length > 0), 'INVALID_TITLE');
@@ -154,7 +156,7 @@ function validate(input) {
   }
   return { role: input.role, selection: { agentId: selection.agentId, model: { provider: selection.model.provider, id: selection.model.id },
     ...(Object.hasOwn(selection, 'thinkingLevel') ? { thinkingLevel: selection.thinkingLevel } : {}) }, cwd: input.cwd,
-    toolNames: [...names], prompt: input.prompt, deadlineAt: input.deadlineAt, onBound: input.onBound, onUpdate: input.onUpdate, kind: input.kind ?? null, title: input.title ? input.title.trim() : null, controlled: input.turnMode === 'controlled', toolless: input.toolless === true };
+    toolNames: [...names], prompt: input.prompt, beforeSend: input.beforeSend, onTurnStarted: input.onTurnStarted, deadlineAt: input.deadlineAt, onBound: input.onBound, onUpdate: input.onUpdate, kind: input.kind ?? null, title: input.title ? input.title.trim() : null, controlled: input.turnMode === 'controlled', toolless: input.toolless === true };
 }
 function assistant(message) {
   if (message?.role !== 'assistant') return null;
@@ -332,7 +334,16 @@ export function createResearchSessions(sdk) {
     check(run.record.state === 'running' && run.turn.ready && !run.record.setupPending
       && !run.record.sendPending && run.record.sendState === 'accepted', 'MODEL_TURN_NOT_PAUSED');
   }
+  function recordTurnStart(run, turn) {
+    if (!run.input.onTurnStarted || !turn?.started || turn.registered || run.record.sendState !== 'accepted') return;
+    turn.registered = true;
+    const job = Promise.resolve().then(() => run.input.onTurnStarted(turn.id));
+    run.events = Promise.all([run.events, job]).catch(async cause => {
+      if (ACTIVE.has(run.record.state)) await finish(run, 'failed', cause);
+    });
+  }
   async function send(run, prompt) {
+    if (run.input.beforeSend) await step(run, () => run.input.beforeSend(copy(run.record.toolSelection)));
     await step(run, () => {
       return Promise.resolve().then(() => {
         ensure(run); run.sendInvoked = true;
@@ -346,7 +357,9 @@ export function createResearchSessions(sdk) {
           && (!receipt.sessionId || receipt.sessionId === run.record.sessionId);
         run.record.sendState = accepted ? 'accepted' : rejected ? 'rejected' : 'unconfirmed';
         if (!ACTIVE.has(run.record.state) || disposed) { run.record.lateSendReceipt = true; await abort(run, true); }
-        check(accepted, 'SEND_NOT_ACCEPTED'); return receipt;
+        check(accepted, 'SEND_NOT_ACCEPTED');
+        if (ACTIVE.has(run.record.state) && !disposed) recordTurnStart(run, run.turn);
+        return receipt;
       }, async (cause) => {
         run.record.sendPending = false; run.record.sendState = run.sendInvoked ? 'unconfirmed' : 'not-sent'; error(run, 'send-receipt', cause);
         if (run.sendInvoked && (!ACTIVE.has(run.record.state) || disposed)) { run.record.lateSendReceipt = true; await abort(run, true); }
@@ -466,7 +479,10 @@ export function createResearchSessions(sdk) {
           if (!ACTIVE.has(run.record.state) || !data || sourcePath !== run.record.sessionPath
             || Object.hasOwn(data, 'sessionId') && data.sessionId !== run.record.sessionId) return;
           if (data.type === 'agent_start') {
-            if (run.sendInvoked && !generation.ending) generation.started = true;
+            if (run.sendInvoked && !generation.ending) {
+              generation.started = true;
+              recordTurnStart(run, generation);
+            }
             return;
           }
           if (data.type !== 'error' && !(data.type === 'turn_end' && data.aborted === true)) {

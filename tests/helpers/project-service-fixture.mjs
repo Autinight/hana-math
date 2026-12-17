@@ -154,22 +154,32 @@ export async function fixture(t, behavior = {}) {
   }
   const statusOf = (projectId, runId) => { const value = jobs.get(runId); assert.equal(value.projectId, projectId); return structuredClone(value); };
   const research = {
+    async prepareResearcher({ profile, projectId, assertAdmission }) {
+      assertAdmission();
+      if (behavior.prepareResearcher) await behavior.prepareResearcher({ profile, projectId });
+      return { model: profile.model, agentId: 'fixture-researcher' };
+    },
+    async steerProjectWorker(input, options) {
+      options.assertCurrent(); calls.guidance ??= []; calls.guidance.push(input);
+      return { state: input.reassign ? 'pending' : 'accepted' };
+    },
     async startWorkerRun(input, ctx, options) {
       calls.starts.push({ input: structuredClone(input), context: ctx });
       assert.equal(typeof options.assertAdmission, 'function');
       const file = path.join(dataDir, 'research/projects', input.projectId, 'project.json');
       const meta = JSON.parse(await fs.readFile(file));
-      const worker = multiWorker ? [meta.worker, ...(meta.extraWorkers ?? [])].find(value => value.workerId === input.workerId) : meta.worker;
+      const worker = meta.schemaVersion === 2 ? meta.researchers.find(w => w.workerId === input.workerId) : multiWorker ? [meta.worker, ...(meta.extraWorkers ?? [])].find(value => value.workerId === input.workerId) : meta.worker;
       assert.equal(worker.start.state, 'pending');
       behavior.onAdmission?.();
       if (behavior.admissionGate) await behavior.admissionGate.promise;
       options.assertDispatch?.();
       if (behavior.checkLateAdmission) options.assertAdmission();
       if (behavior.admissionError) throw Object.assign(new Error('opaque pre-admission refusal'), { code: behavior.admissionError });
-      const runId = `run-${calls.starts.length}`, row = { ...input, runId, mode: 'project-worker', state: 'running', coordinatorActive: true,
+      const runId = options.privateAssignment?.attempt ?? `run-${calls.starts.length}`, row = { ...input, runId, mode: 'project-worker', state: 'running', coordinatorActive: true,
         cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, finalizing: false, coreTaskCreatePending: false, coreTaskSettlementPending: false,
         resourceBlocked: false, taskCreatePending: false, taskSettlementPending: false, schedulePending: false, recoveryUnsettled: false, theoremEstablished: false };
       jobs.set(runId, row);
+      behavior.onStart?.(runId);
       if (behavior.startGate) await behavior.startGate.promise;
       if (behavior.startError) throw Object.assign(new Error('opaque start uncertainty'), { code: behavior.startErrorCode ?? 'START_UNKNOWN', ...(behavior.knownRun ? { runId } : {}) });
       return structuredClone(row);

@@ -1,3 +1,6 @@
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
+import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
+import { padStrictNullableFields, strictifyJsonSchema } from '../packages/hana-math/action-registry.mjs';
 // Joint SOFTWARE acceptance only. Real services/helpers/Core, opaque Host/model
 // events and identities. No real App, model, research data or mathematics.
 import test from 'node:test';
@@ -97,7 +100,8 @@ async function fixture(t, behavior = {}) {
   await fs.writeFile(path.join(packageRoot, 'dependencies/runtime.json'), JSON.stringify({ schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable: 'dependencies/python/bin/python3' }));
   const roles = ['main', 'worker', 'verifier'];
   const agents = roles.map(role => ({ id: `saved-${role}`, state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private', plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: role } }));
-  const model = agentId => ({ provider: 'opaque-provider', id: `${agentId}-model` });
+  const privateAgent = id => id.startsWith('hmr-');
+  const model = agentId => ({ provider: 'opaque-provider', id: `${privateAgent(agentId) ? 'saved-worker' : agentId}-model` });
   function hostContext(session) {
     const context = Object.freeze({ callToken: `opaque-host-token-${session.sessionId}`, sessionPath: session.path });
     contextsByToken.set(context.callToken, context); return context;
@@ -127,7 +131,7 @@ async function fixture(t, behavior = {}) {
   async function scriptedTurn(session) {
     await emit(session, { type: 'agent_start' });
     let text = 'opaque completed model turn';
-    if (session.agentId === 'saved-worker') {
+    if (session.agentId === 'saved-worker' || privateAgent(session.agentId)) {
       event('worker-send').resolve(session);
       if (behavior.holdWorker) await behavior.holdWorker.promise;
       if (session.aborted) return;
@@ -164,7 +168,7 @@ async function fixture(t, behavior = {}) {
       async config({ agentId }) { assert.ok(agents.some(agent => agent.id === agentId)); return { config: { tool_call_mode: 'full', agent: { name: agentId }, models: { chat: model(agentId) } } }; },
       async createFromRole() { assert.fail('no role cloning'); }, async updateConfig() { assert.fail('no role edits'); },
     },
-    models: { async listAvailable() { return { models: agents.map(agent => model(agent.id)) }; } },
+    models: { async listAvailable() { return { models: agents.filter(a => !privateAgent(a.id)).map(agent => model(agent.id)) }; } },
     storage: { global: { async get(key, fallback) { const role = roles.find(role => key === `profile.role.${role}`); return role ? { agentId: `saved-${role}` } : fallback; }, async set() { assert.fail('no saved-role writes'); } } },
     sessions: {
       async create(input) {
@@ -178,9 +182,9 @@ async function fixture(t, behavior = {}) {
         const sessionId = `joint-session-${hosts.size}`;
         const session = { sessionId, path: `/opaque-host/${sessionId}.jsonl`, agentId: input.agentId, cwd: input.cwd, kind: input.kind,
           ownerPluginId: APP, visibility: isMain ? 'public' : 'plugin_private', namespace: input.namespace, lifecycle: 'active', streaming: false, turn: 0 };
-        if (input.agentId === 'saved-worker') session.workerIndex = ++workerIndex;
+        if (input.agentId === 'saved-worker' || privateAgent(input.agentId)) session.workerIndex = ++workerIndex;
         session.context = hostContext(session); hosts.set(sessionId, session); calls.create.push(clone(input));
-        if (input.agentId === 'saved-worker') { event('worker-create').resolve(session); if (behavior.holdWorkerCreate) await behavior.holdWorkerCreate.promise; }
+        if (input.agentId === 'saved-worker' || privateAgent(input.agentId)) { event('worker-create').resolve(session); if (behavior.holdWorkerCreate) await behavior.holdWorkerCreate.promise; }
         return { ok: true, ...sessionRow(session), sessionPath: session.path, sessionRef: { sessionId, sessionPath: session.path }, modelId: input.model.id, modelProvider: input.model.provider };
       },
       async get({ sessionId, sessionPath }) {
@@ -260,13 +264,17 @@ async function fixture(t, behavior = {}) {
     },
     resources: { async stage() { assert.fail('small opaque facts should not require staging'); } },
   };
+  const privateSdk = behavior.privatePool ? installResearcherFixture(sdk, agents) : null;
   const contexts = createContextService(sdk, { packageRoot }), profiles = createProfileService(sdk);
   const createCore = (options = {}) => createResearchRuntime(sdk, { packageRoot, platform: 'darwin', arch: 'arm64', timeoutMs: 20000, ...(options.taskId ? { taskId: options.taskId } : {}) });
   const literature = { async search() { assert.fail('no literature/network'); } };
   async function boot() {
     const deferHistoricalWork = behavior.deferHistoricalWork === true;
     research = await createResearchService(sdk, { contexts, profiles, createCore, sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
-    project = await createProjectService(sdk, { pool: null, contexts, profiles, research, createCore, literature, deferHistoricalWork });
+    project = await createProjectService(sdk, { pool: behavior.privatePool ? undefined : null,
+      directorAccess: { withStaffingDirector: async (ctx, fn) => {
+        assert.equal(ctx, origin); return fn({ agentId: 'director', revision: 1 }, async () => true);
+      } }, contexts, profiles, research, createCore, literature, deferHistoricalWork });
     const horizons = behavior.horizons && createHorizonDialogue({ sdk, projects: project, archive: createHorizonArchive({ dataDir }) });
     registration = await registerMathResearch(sdk, research, project, { horizons });
   }
@@ -289,7 +297,7 @@ async function fixture(t, behavior = {}) {
     const started = current.managed ? current : good(await tool('math_goal', { action: 'start', projectId: p.projectId, authorized: true }));
     return { projectId: p.projectId, goalId: started.goalId, generation: started.generation, started };
   }
-  return { dataDir, sdk, get research() { return research; }, get project() { return project; }, calls, hosts, origin, tool, create, goal, dispatch, wait, event, gate, close, behavior,
+  return { dataDir, sdk, privateSdk, tools, agents, get research() { return research; }, get project() { return project; }, calls, hosts, origin, tool, create, goal, dispatch, wait, event, gate, close, behavior,
     async restart() { await close(); await boot(); } };
 }
 
@@ -943,4 +951,294 @@ test('math_goal resume succeeds and syncs Main binding after user switches Main 
   // Original creation snapshot remains preserved as historical audit record.
   assert.equal(projectRecord.main.creation.modelProvider, originalModel.provider);
   assert.equal(projectRecord.main.creation.modelId, originalModel.id);
+});
+
+async function privateIntegration(t, behavior = {}, workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 }) {
+  const f = await fixture(t, { ...behavior, privatePool: true });
+  f.sdk.capabilities = { get: async () => ({ capabilities: [{ capability: 'app/tools.expose-to-model', enforcement: 'hard', status: 'session' }] }) };
+  const pool = createPrivatePool(f.sdk);
+  const operator = { actor: 'operator', guard() {} };
+  const profiles = {};
+  for (const romanName of ['Iris', 'Sage']) profiles[romanName] = await pool.saveProfile({
+    expectedRevision: 0, changes: { romanName, displayName: '机密', cost: 1,
+      model: { provider: 'opaque-provider', id: 'saved-worker-model' }, instructions: 'Check every equality case in detail.' },
+  }, operator);
+  const queued = good(await f.tool('math_project', { action: 'create', problem: 'Research the equality case.',
+    workerPolicy, researchers: ['Iris'], capacity: 2 }));
+  const pid = queued.projectId;
+  await f.dispatch(row => row.payload?.projectId === pid);
+  const receipt = await f.wait('task:' + queued.taskId);
+  assert.equal(receipt.status, 'completed', JSON.stringify(receipt));
+  const main = [...f.hosts.values()].find(s => s.agentId === 'saved-main');
+  const raw = (args, name = 'math_team_main') => f.tool(name, args, main.context);
+  const strict = (args, name = 'math_team_main') => raw(padStrictNullableFields(args, strictifyJsonSchema(f.tools.get(name).parameters)), name);
+  const status = async () => good(await strict({ action: 'status' }));
+  const command = async (action, data) => {
+    const member = (await status()).researchers[0];
+    return good(await strict({ action, researcher: 'Iris', decision: action === 'stop' ? member.stopDecision : member.decision, ...data }));
+  };
+  const dispatch = async () => {
+    const root = f.calls.tasks.findLast(a => a.scope === 'session' && a.metadata?.researchRunId);
+    assert.ok(root, JSON.stringify(await status()));
+    await f.dispatch(row => row.payload?.runId === root.metadata.researchRunId);
+    return f.wait('task:' + root.taskId);
+  };
+  return { ...f, pool, profiles, main, pid, raw, strict, status, command, dispatch, operator };
+}
+
+test('D11 D41 C08 real registration separates team controls, strict null stop never falls through to all', options, async t => {
+  const h = await privateIntegration(t);
+  const { tools, main, strict, status, raw, pid } = h;
+  assert.deepEqual(tools.get('math_team_main').parameters.properties.action.enum,
+    ['status','spawn','steer','stop','doctor','result','horizons_search','horizons_nominate','horizons_reviews','horizons_reply']);
+  assert.deepEqual(tools.get('math_team_goal').parameters.properties.action.enum, ['status','resume','acknowledge','pause','stop','complete']);
+  for (const name of ['math_team_main','math_team_goal','math_team_subgoal','math_team_explore']) {
+    assert.ok(main.toolNames.includes(name));
+    assert.doesNotMatch(JSON.stringify(tools.get(name).parameters), /"workerId"|"workers"|"model"|"thinkingLevel"|worker_models|continue_work/);
+  }
+  const state = await status();
+  assert.doesNotMatch(JSON.stringify(state), /机密|Sage|saved-worker|person-|provider|worker-[1-7]/i);
+  const decision = state.researchers[0].decision;
+  for (const extra of [{}, { researcher: 'Sage' }, { researcher: '', all: null }, { researcher: 'Iris', all: true }, { force: true }]) {
+    const result = await strict({ action: 'stop', decision, ...extra });
+    assert.equal(result.isError, true, JSON.stringify(result.details));
+  }
+  for (const [name, args] of [
+    ['math_project_main', { action: 'worker_models' }], ['math_team_main', { action: 'start' }], ['math_team_goal', { action: 'wait' }],
+    ['math_team_explore', { action: 'spawn', task: 'try', model: { id: 'other', provider: 'other' } }],
+    ['math_team_main', { action: 'spawn', task: 'try', researcher: 'Sage', decision }],
+    ['math_team_main', { action: 'spawn', task: 'try', researcher: 'Iris', decision, thinkingLevel: 'low' }],
+    ['math_staffing', { action: 'authorize', projectId: pid, researchers: ['Iris', 'Sage'], capacity: 4, expectedRevision: 1 }],
+  ]) assert.equal((await raw(args, name)).isError, true, name);
+  assert.equal(h.calls.abort.length, 0);
+  assert.equal(h.privateSdk.created.length, 0);
+  assert.deepEqual((await status()).researchers, state.researchers);
+});
+
+test('D14 E01 E02 first Worker send binds 557 characters to an exact instance, assignment and session task', options, async t => {
+  const head = 'Given $x$ and {{projectId}} where $x\\ne 0$, prove equality.\n\n';
+  const task = head.padEnd(557 - '末句 Ω'.length, 'x') + '末句 Ω';
+  const summary = 'Gap at Step 3.\n  Only for $y>0$.';
+  let material;
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    material = good(await tool('math_worker_context', { section: 'assignment' }, session.context));
+    good(await tool('math_worker_handoff', { status: 'blocked', summary }, session.context));
+  } });
+  const result = await h.command('spawn', { task });
+  assert.equal(result.state, 'accepted', JSON.stringify(result));
+  const terminal = await h.dispatch();
+  assert.equal(terminal.status, 'completed', JSON.stringify(terminal));
+  const worker = [...h.hosts.values()].find(s => s.agentId.startsWith('hmr-'));
+  assert.ok(worker);
+  const sent = h.calls.send.filter(s => s.sessionId === worker.sessionId);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /^Iris · round 1 of 1 · \d+ s per round · text-only mathematics\nAssignment 1\n/);
+  assert.equal(sent[0].text.split(task).length, 2);
+  assert.doesNotMatch(sent[0].text, /opaque-provider|worker-1|person-|project-[a-f0-9-]{36}|orient via|fact_graph_map|bound subgoal|<location>/);
+  assert.match(sent[0].text, /Read PROBLEM.md and OPERATOR.md/);
+  assert.equal(material.task, task);
+  assert.equal(terminal.parentSessionId, h.main.sessionId);
+  assert.equal(h.calls.tasks.filter(a => a.metadata?.researchRunId && a.scope === 'session').length, 1);
+  assert.equal(h.privateSdk.created.length, 1);
+  assert.equal(h.privateSdk.profiles.get(worker.agentId).memoryPolicy.enabled, false);
+  assert.match(h.privateSdk.resources.get(worker.agentId + '/AGENTS.md').content, /Check every equality case/);
+  assert.equal(h.privateSdk.configs.get(worker.agentId).agent.latinName, 'Iris');
+  assert.doesNotMatch(JSON.stringify(terminal), /机密|opaque-provider|person-|saved-worker|hmr-|worker-1/);
+  await t.waitFor(async () => (await h.status()).remaining === 2, { timeout: 5000 });
+});
+
+for (const change of ['same-length', 'identity', 'receipt', 'tool-selection', 'ambiguous', 'revoked']) {
+  test('D14 E02 no first request after ' + change + ' change at the session boundary', options, async t => {
+    const h = await privateIntegration(t);
+    const onSet = h.sdk.sessions.setActiveTools;
+    let injected = false;
+    h.sdk.sessions.setActiveTools = async input => {
+      const selected = await onSet(input);
+      const row = h.hosts.get(input.sessionId);
+      if (!row.agentId.startsWith('hmr-') || injected) return selected;
+      injected = true;
+      const file = path.join(row.cwd, 'TASK.md'), receipt = path.join(row.cwd, 'project-workspace.json');
+      if (change === 'same-length') await fs.writeFile(file, 'Change this condition.\n');
+      if (change === 'identity' || change === 'receipt') {
+        const target = change === 'receipt' ? receipt : file;
+        await fs.copyFile(target, target + '.other');
+        await fs.rename(target + '.other', target);
+      }
+      if (change === 'tool-selection') row.toolNames[row.toolNames.length - 1] = 'exec';
+      if (change === 'ambiguous') h.agents.push({ ...h.agents.find(a => a.id === row.agentId) });
+      if (change === 'revoked') {
+        const regrant = async (revision, researchers) => h.project.privateProjectSettings('authorize', {
+          projectId: h.pid, researchers, capacity: 2, expectedRevision: revision }, () => {});
+        await regrant(1, []);
+        await regrant(2, ['Iris']);
+      }
+      return selected;
+    };
+    const grant = await h.command('spawn', { task: 'Retain this condition.' });
+    assert.equal(grant.state, 'accepted');
+    const root = await h.dispatch();
+    assert.ok(injected);
+    assert.equal(root.status, 'failed');
+    assert.equal(h.calls.send.filter(s => s.sessionId !== h.main.sessionId).length, 0);
+    assert.equal(h.calls.core.length, 0);
+  });
+}
+
+test('C03 C04 D14 a Roman name equal to a Host id cannot redirect the Worker or impersonate another saved role', options, async t => {
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    good(await tool('gm_add', { kind: 'example', evidence: 'Substitution gives equality.', claim: 'Boundary case for $x=0$' }, session.context));
+    good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Need a bound on $x$.' }, session.context));
+  } });
+  h.agents.push({ id: 'Iris', name: 'Other', state: 'active', ownerPluginId: null, visibility: 'public' });
+  const result = await h.command('spawn', { task: 'Describe the equality case.' });
+  assert.equal(result.state, 'accepted', JSON.stringify(result));
+  const root = await h.dispatch();
+  assert.equal(root.status, 'completed', JSON.stringify(root));
+  const agent = h.privateSdk.created[0];
+  assert.equal(agent.name, 'Iris');
+  assert.notEqual(agent.id, 'Iris');
+  assert.equal(h.calls.create.filter(c => c.agentId === agent.id).length, 1);
+  const add = h.calls.core.find(c => c.request.operation === 'gm_add');
+  assert.ok(add, JSON.stringify({ tools: h.calls.tools.map(r => [r.name, r.result.isError, r.result.details.error]), calls: h.calls.core.map(r => Object.keys(r.request)), root }));
+  assert.equal(add.request.context.author, 'Iris');
+  assert.equal(add.request.context.workerId, h.profiles.Iris.profileId);
+  const memories = good(await h.raw({ limit: 1 }, 'gm_recent'));
+  assert.equal(memories.entries[0].author, 'Iris');
+  assert.doesNotMatch(JSON.stringify(memories), /person-|hmr-/);
+  assert.equal((await h.raw({ action: 'stop', runId: root.metadata.researchRunId }, 'math_research')).isError, true);
+  await t.waitFor(async () => (await h.status()).remaining === 2);
+});
+
+test('D31–33 D42–43 A → B → A uses one run and three bound assignments. Delayed handoff and stops cannot land on a replacement', options, async t => {
+  const arrivals = [deferred(), deferred(), deferred()], gates = arrivals.map(() => deferred());
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    const i = session.workerIndex - 1;
+    const current = good(await tool('math_worker_context', { section: 'assignment' }, session.context));
+    arrivals[i].resolve({ session, current });
+    await gates[i].promise;
+    if (i === 2) good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Third assignment, final obstruction.' }, session.context));
+  } });
+  const A = 'First question $A$.', B = 'Second question $B$.';
+  await h.command('spawn', { task: A });
+  const job = h.dispatch();
+  const sessions = [], oldStops = [];
+  try {
+    for (const [i, expected] of [A, B, A].entries()) {
+      const { session, current } = await deadline(Promise.race([arrivals[i].promise, job.then(r => { throw Error(JSON.stringify(r)); })]), 'assignment ' + i);
+      sessions.push(session);
+      assert.equal(current.task, expected);
+      await t.waitFor(async () => (await h.status()).researchers[0].version === i + 1, { timeout: 2000 });
+      const { researchers, remaining } = await h.status();
+      assert.equal(remaining, 1);
+      const row = researchers[0];
+      assert.equal(row.version, i + 1);
+      assert.equal(await fs.readFile(path.join(session.cwd, 'TASK.md'), 'utf8'), expected + '\n');
+      for (const prior of oldStops) assert.equal((await h.strict(prior)).isError, true);
+      if (i > 0) {
+        const previous = sessions[i - 1];
+        assert.notEqual(session.sessionId, previous.sessionId);
+        assert.equal((await h.tool('math_worker_handoff', { status: 'blocked', summary: 'Old reply' }, previous.context)).isError, true);
+      }
+      if (i < 2) {
+        oldStops.push({ action: 'stop', researcher: 'Iris', decision: row.stopDecision });
+        const next = await h.command('steer', { reassign: true, task: i ? A : B });
+        assert.equal(next.state, 'pending', JSON.stringify(next));
+        assert.equal((await h.status()).researchers[0].version, i + 1);
+        assert.equal(await fs.readFile(path.join(session.cwd, 'TASK.md'), 'utf8'), expected + '\n');
+      }
+      gates[i].resolve();
+    }
+    const root = await job;
+    assert.equal(root.status, 'completed');
+    const log = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', root.metadata.researchRunId, 'run.json')));
+    assert.equal(log.round, 1);
+    assert.deepEqual(log.sessions.filter(s => s.role === 'worker').map(s => s.assignmentVersion), [1, 2, 3]);
+    assert.equal(log.handoff.assignmentVersion, 3);
+    assert.equal(h.calls.tasks.filter(t => t.scope === 'session' && t.metadata?.researchRunId).length, 1);
+    assert.equal(h.calls.abort.length, 0);
+    await t.waitFor(async () => (await h.status()).remaining === 2);
+  } finally { gates.forEach(g => g.resolve()); }
+});
+
+test('D31 ordinary guidance resumes the same Worker without touching the assignment or spending a second point', options, async t => {
+  const first = deferred(), unblock = deferred();
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    if (session.turn === 1) { first.resolve(session); await unblock.promise; }
+    else good(await tool('math_worker_handoff', { status: 'needs_split', summary: 'Split the two cases.' }, session.context));
+  } });
+  await h.command('spawn', { task: 'Handle $x=1$.' });
+  const job = h.dispatch();
+  try {
+    const worker = await deadline(first.promise, 'initial assignment');
+    const file = path.join(worker.cwd, 'TASK.md');
+    const stamp = await fs.stat(file);
+    const before = await h.status();
+    const guidance = 'Consider the case $x=1$.\n  Keep equality.';
+    assert.equal((await h.command('steer', { guidance })).state, 'accepted');
+    const after = await h.status();
+    assert.equal(after.researchers[0].version, 1);
+    assert.equal(after.remaining, 1);
+    assert.equal(after.researchers[0].stopDecision, before.researchers[0].stopDecision);
+    unblock.resolve();
+    const root = await job;
+    assert.equal(root.status, 'completed');
+    const messages = h.calls.send.filter(s => s.sessionId === worker.sessionId);
+    assert.equal(messages[1].text, 'Suggestion for assignment 1. The objective is unchanged.\n' + guidance);
+    assert.equal(messages.length, 2);
+    assert.equal((await fs.stat(file)).ino, stamp.ino);
+    assert.equal((await fs.stat(file)).mtimeMs, stamp.mtimeMs);
+  } finally { unblock.resolve(); }
+});
+
+test('D32 D33 candidate review and notes retain the answering version across reassignment', options, async t => {
+  const verifier = deferred(), second = deferred();
+  const h = await privateIntegration(t, {
+    holdVerifier: verifier,
+    workerTurn: async (session, tool) => {
+      if (session.workerIndex === 1) {
+        good(await tool('gm_add', { kind: 'direction', claim: 'Before' }, session.context));
+        const receipt = good(await tool('fact_submit', { statement: 'For every $x$, $x=x$.',
+          proof: 'This follows by reflexivity of equality.', predecessors: [], glossary_introduces: {} }, session.context));
+        assert.equal(receipt.pending, true);
+      } else {
+        second.resolve(session);
+        good(await tool('gm_add', { kind: 'direction', claim: 'After' }, session.context));
+        good(await tool('gm_add', { kind: 'direction', claim: 'Cross', links: { subgoal: 'sg-a' } }, session.context));
+        good(await tool('gm_add', { kind: 'direction', claim: 'Separate', links: { subgoal: null } }, session.context));
+        good(await tool('math_worker_handoff', { status: 'needs_split', summary: 'The second objective has two cases.' }, session.context));
+      }
+    },
+  });
+  for (const subgoalId of ['sg-a', 'sg-b']) good(await h.raw({ action: 'create', subgoalId, title: 'Prove ' + subgoalId }, 'math_team_subgoal'));
+  const first = await h.command('spawn', { task: 'Objective $A$.', subgoalId: 'sg-a' });
+  assert.equal(first.state, 'accepted');
+  const job = h.dispatch();
+  try {
+    const reviewSession = await Promise.race([h.wait('verifier-send'), job.then(r => { throw Error(JSON.stringify(r)); })]);
+    assert.equal(reviewSession.agentId, 'saved-verifier');
+    assert.equal((await h.status()).researchers[0].status, 'verifying');
+    const response = await h.command('steer', { reassign: true, task: 'Objective $B$.', subgoalId: 'sg-b' });
+    assert.equal(response.state, 'pending');
+    assert.equal((await h.status()).researchers[0].version, 1);
+    const worker = await h.wait('worker-send');
+    assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'Objective $A$.\n');
+    assert.equal(h.calls.create.filter(c => c.agentId.startsWith('hmr-')).length, 1);
+  } finally { verifier.resolve(); }
+  const result = await job;
+  const log = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', result.metadata.researchRunId, 'run.json')));
+  assert.equal(result.status, 'completed', JSON.stringify(log.error));
+  assert.equal(log.submissions.length, 1);
+  assert.equal(log.submissions[0].state, 'accepted');
+  assert.equal(log.submissions[0].assignmentVersion, 1);
+  assert.equal(log.submissions[0].subgoalId, 'sg-a');
+  assert.equal(log.assignmentVersion, 2);
+  assert.equal(log.handoff.assignmentVersion, 2);
+  assert.equal(log.handoff.subgoalId, 'sg-b');
+  assert.deepEqual(h.calls.core.filter(row => row.request.operation === 'gm_add').map(row => row.request.arguments.links.subgoal),
+    ['sg-a', 'sg-b', 'sg-a', null]);
+  const later = await deadline(second.promise, 'B session');
+  const prompt = h.calls.send.find(s => s.sessionId === later.sessionId).text;
+  assert.match(prompt, /Assignment 2 replaces 1.\nBound subgoal sg-b\nObjective \$B\$/);
+  assert.ok(prompt.includes(log.submissions[0].factId));
+  assert.equal((await h.status()).remaining, 2);
 });

@@ -325,7 +325,7 @@ async function integration(t, scenario) {
     const ctx = hostContext(session);
     if (skillFixture) {
       const freshWorker = skillListings.has(session.sessionId) && calls.send.filter(call => call.sessionId === session.sessionId).length === 1;
-      assert.equal(prompt.split('<location>').length, freshWorker ? 2 : 1);
+      assert.doesNotMatch(prompt, /<location>/);
       assert.doesNotMatch(prompt, /<available_skills>|opaque-skill|extension_manager/);
       if (freshWorker) {
         assert.ok(session.toolNames.includes('read'));

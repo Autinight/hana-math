@@ -1,6 +1,7 @@
 // Bounded, host-authorized orchestration. Mathematics is text-only; no execution fallback.
 export { submissionProjection } from './submission-diagnostics.mjs';
 import { createContextStore } from './context-service.mjs';
+import { prepareResearcher } from './researcher-host.mjs';
 import { createResearchBindings } from './research-bindings.mjs';
 import { createProjectReferenceReader } from './project-references.mjs';
 import { createSessionCleanup } from './session-cleanup.mjs';
@@ -164,6 +165,8 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     validateWorkerDispatch: execution.validateWorkerDispatch,
     isWorkerAdmissionRejection: execution.isWorkerAdmissionRejection,
     startWorkerRun: execution.startWorkerRun,
+    steerProjectWorker: execution.steerProjectWorker,
+    prepareResearcher: options => prepareResearcher(sdk, options),
     syncRefinementScope: runStore.syncRefinementScope,
     projectWorkerStatus: runStore.projectWorkerStatus,
     projectWorkerDiagnostic: runStore.projectWorkerDiagnostic,

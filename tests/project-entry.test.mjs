@@ -72,7 +72,8 @@ test('production index and project dependencies import and register through the 
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
-  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search',
+  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_team_explore', 'math_staffing',
+    'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search',
     'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
     'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report', 'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
     'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',

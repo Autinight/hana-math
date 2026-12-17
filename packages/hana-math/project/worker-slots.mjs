@@ -6,7 +6,7 @@ import { resetManagedDashboardSlot, runtimeFailureInfo } from '../runtime/resear
 import { workerDisplayTitle } from '../worker-selection.mjs';
 import { projectWorkerModels, workerModelPage } from '../worker-model-options.mjs';
 import { runSettlementState } from '../worker-stop-reconciliation.mjs';
-import { MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, workerRoster, normalizeWorkerLabelsInput } from '../project-workers.mjs';
+import { MAX_PROJECT_WORKERS, PROJECT_WORKER_IDS, isResearcherId, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, workerRoster, normalizeWorkerLabelsInput } from '../project-workers.mjs';
 import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import { readLocalSubgoalsSync, formatAssignSubgoalAdvisory } from '../subgoal-telemetry.mjs';
@@ -686,14 +686,20 @@ export function createProjectWorkerSlots({
     return view(p);
   }
 
+  function validWorkers(meta, workers) {
+    if (meta.schemaVersion === 2) return Array.isArray(meta.researchers)
+      && new Set(workers.map(w => w.workerId)).size === workers.length
+      && workers.every(w => isResearcherId(w.workerId) && workerRecordValid(w, w.workerId));
+    return isProjectWorkerCount(workers.length) && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i]));
+  }
+
   // Same all-worker set used by stop/complete; no Host reads or record writes.
   function captureWorkerStopScope({ projectId }) {
     const p = get(projectId), meta = p.meta, workers = workersOf(meta);
     const stamp = () => json({ meta: p.meta, control: p.control, jobs: p.jobs.size, failed: p.persistenceFailed });
     const before = stamp();
-    check(!isClosing() && p.meta.projectId === projectId && isProjectWorkerCount(workers.length)
-      && (!Object.hasOwn(p.meta, 'extraWorkers') || Array.isArray(p.meta.extraWorkers))
-      && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i])), 'PROJECT_STOP_SCOPE_INVALID');
+    check(!isClosing() && p.meta.projectId === projectId && validWorkers(meta, workers)
+      && (!Object.hasOwn(p.meta, 'extraWorkers') || Array.isArray(p.meta.extraWorkers)), 'PROJECT_STOP_SCOPE_INVALID');
     const runId = value => typeof value === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
     const allRuns = workers.flatMap(worker => worker.runs);
     const refsKnown = allRuns.every(runId) && new Set(allRuns).size === allRuns.length;
@@ -729,9 +735,9 @@ export function createProjectWorkerSlots({
     guard();
     const workers = workersOf(meta), runId = value => typeof value === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
     const allRuns = workers.flatMap(worker => Array.isArray(worker?.runs) ? worker.runs : []);
-    const refsValid = new Set(allRuns).size === allRuns.length && isProjectWorkerCount(workers.length) && meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed === true
+    const refsValid = new Set(allRuns).size === allRuns.length && validWorkers(meta, workers) && meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed === true
       && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers))
-      && workers.every((worker, i) => workerRecordValid(worker, PROJECT_WORKER_IDS[i]) && worker.runs.every(runId)
+      && workers.every(worker => worker.runs.every(runId)
         && new Set(worker.runs).size === worker.runs.length && (worker.lastRun === null || runId(worker.lastRun) && worker.runs.includes(worker.lastRun))
         && ['idle', 'pending', 'unknown', 'started', 'settled'].includes(worker.start.state)
         && (worker.start.runId === null || worker.start.state === 'idle' && !Object.hasOwn(worker.start, 'runId')
@@ -862,7 +868,7 @@ export function createProjectWorkerSlots({
     workerStopVersion,
     waitingForPublication,
     monitorWorkerStarts,
-    control,
+    control, withCoreControlGate, priorPublication, requestWorkerStops,
     jobStatus,
     refreshWorker,
     historicalRunRefs,

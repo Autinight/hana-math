@@ -38,7 +38,7 @@ function binding(value) {
     && (value.kind === null || text(value.kind)), 'MAIN_CONTROL_BINDING_INVALID');
   const exploration = Object.hasOwn(value, 'exploration') ? value.exploration : nativeExplorationState(value.toolSelection);
   check(['available', 'unavailable', 'unknown'].includes(exploration), 'MAIN_CONTROL_BINDING_INVALID');
-  return { sessionId: value.sessionId, sessionPath: value.sessionPath, agentId: value.agentId, cwd: value.cwd, kind: value.kind, identityConfirmed: true, exploration, explorer: explorerProjection(value.explorer, value.agentId) };
+  return { ...(value.privatePool && { privatePool: true }), sessionId: value.sessionId, sessionPath: value.sessionPath, agentId: value.agentId, cwd: value.cwd, kind: value.kind, identityConfirmed: true, exploration, explorer: explorerProjection(value.explorer, value.agentId) };
 }
 function validRestartAuthorization(value) {
   return object(value) && Reflect.ownKeys(value).length === 1
@@ -190,7 +190,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       : unknown('WORKER_STOP_UNBOUND_SCOPE');
     const original = p.meta.workerStopScope, epoch = p.meta.generation, main = p.meta.main, projectId = p.meta.projectId, goalId = p.meta.goalId;
     let scope;
-    try { scope = stopScope(original, receipt.generation); } catch { /* malformed loaded evidence stays unknown */ }
+    try { scope = stopScope(original, receipt.generation, p.meta.main.privatePool === true); } catch { /* malformed loaded evidence stays unknown */ }
     if (!scope) return unknown('WORKER_STOP_UNBOUND_SCOPE');
     let stamp;
     try { stamp = JSON.stringify({ scope: original, main, receipt }); } catch { return unknown('WORKER_STOP_UNBOUND_SCOPE'); }
@@ -212,7 +212,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       const targets = stopObservation(observation, p.meta.projectId, scope);
       if (!current()) return unknown('WORKER_STOP_OBSERVATION_CHANGED');
       if (!targets) return unknown('WORKER_STOP_OBSERVATION_INVALID');
-      return { state: combineSettlement(targets.map(target => target.state)), source: 'loaded-memory', generation: scope.generation,
+      return { state: p.meta.main.privatePool && !targets.length ? 'settled' : combineSettlement(targets.map(target => target.state)), source: 'loaded-memory', generation: scope.generation,
         currentGeneration: epoch, targets, reasons: [...new Set(targets.flatMap(target => target.reasons))] };
     } catch { return unknown(current() ? 'WORKER_STOP_OBSERVATION_FAILED' : 'WORKER_STOP_OBSERVATION_CHANGED'); }
   }
@@ -251,7 +251,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function retirementGuard(p, transfer) {
     const { projectId, generation, workerStop, workerStopScope } = p.meta;
     const { state, sessionId } = transfer, stamp = JSON.stringify(p.meta);
-    const scope = stopScope(workerStopScope, generation);
+    const scope = stopScope(workerStopScope, generation, p.meta.main.privatePool === true);
     check(workerStop.state === 'requested' && workerStop.generation === generation && scope?.targets.every(target => target.complete),
       'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
     return (observe = true) => {
@@ -942,7 +942,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       // A pending stop can only be resolved against its original targets. The
       // corresponding run records are not loaded until recoveryReadiness.
       const stop = p.meta.workerStop;
-      check(workerStopSettled(p) || stop.state === 'requested' && stopScope(p.meta.workerStopScope, stop.generation),
+      check(workerStopSettled(p) || stop.state === 'requested' && stopScope(p.meta.workerStopScope, stop.generation, p.meta.main.privatePool === true),
         'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       if (p.alarm?.meta.cleanup.removed) {
         const { id, creation, cleanup } = p.alarm.meta;
@@ -977,7 +977,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         guard();
         check(readiness?.ready === true, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       } else if (p.meta.workerStopScope && typeof observeWorkerStopScope === 'function') {
-        const scope = stopScope(p.meta.workerStopScope, p.meta.workerStop.generation);
+        const scope = stopScope(p.meta.workerStopScope, p.meta.workerStop.generation, p.meta.main.privatePool === true);
         check(Boolean(scope), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
         const targets = stopObservation(observeWorkerStopScope({ projectId: args.projectId, goalId: p.meta.goalId, main: copy(main), scope }), args.projectId, scope);
         check(Boolean(targets) && combineSettlement(targets.map(target => target.state)) === 'settled', 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
@@ -1152,7 +1152,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         else if (!disposed && p.meta.generation === generation && p.meta.workerStop === receipt
           && object(captured) && Reflect.ownKeys(captured).length === 1 && Object.hasOwn(captured, 'targets')) {
           const targets = Object.getOwnPropertyDescriptor(captured, 'targets');
-          if (targets?.enumerable === true && Object.hasOwn(targets, 'value')) p.meta.workerStopScope = stopScope({ generation, targets: targets.value }, generation);
+          if (targets?.enumerable === true && Object.hasOwn(targets, 'value')) p.meta.workerStopScope = stopScope({ generation, targets: targets.value }, generation, p.meta.main.privatePool === true);
         }
       } catch { /* Failed capture never changes the original stop semantics. */ }
     }

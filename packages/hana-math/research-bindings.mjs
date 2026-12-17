@@ -113,6 +113,8 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     const value = { runId: binding.runId, projectId: binding.projectId, role: binding.role,
       agentId: binding.agentId, author: binding.author, sessionId: binding.sessionId,
       sessionPath: binding.sessionPath, cwd: binding.cwd, active: binding.active !== false,
+      ...(binding.role === 'worker' && /^person-[0-9a-f]{32}$/.test(binding.workerId) && binding.romanName &&
+        { romanName: binding.romanName, assignmentVersion: binding.assignmentVersion }),
       ...(binding.submissionId === undefined ? {} : { submissionId: binding.submissionId }),
       ...(Object.hasOwn(binding, 'workerId') ? { workerId: binding.workerId } : {}),
       ...(Object.hasOwn(binding, 'subgoalId') ? { subgoalId: binding.subgoalId } : {}),

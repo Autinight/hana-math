@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
+import { fixture, defer, origin } from './helpers/project-service-fixture.mjs';
+
+const directorAccess = { withStaffingDirector(ctx, run) {
+  assert.equal(ctx.sessionPath, origin.sessionPath);
+  return run({ agentId: 'director', revision: 1 }, async () => true);
+} };
+const operator = { actor: 'operator', guard() {} };
+const task = 'Check $P(x)$ for all $x$ such that $x\\ne 0$.\n  末句　\n';
+const model = { provider: 'fixture-provider', id: 'fixture-model' };
+async function setup(t, behavior = {}, capacity = 4) {
+  const f = await fixture(t, { privatePool: true, recoveryIdle: true, directorAccess, ...behavior });
+  const pool = createPrivatePool(f.sdk);
+  const profiles = {};
+  for (const [romanName, cost] of Object.entries({ Talent: 3, Iris: 1, Rowan: 1, Sage: 1 })) {
+    profiles[romanName] = await pool.saveProfile({ expectedRevision: 0,
+      changes: { romanName, displayName: '不公开', model, cost } }, operator);
+  }
+  const { projectId, context } = await f.create({ problem: 'Research $P$.', researchers: Object.keys(profiles), capacity });
+  const command = args => f.service.teamCommand(args, context);
+  const status = () => f.service.status(projectId, context);
+  const member = async name => (await status()).researchers.find(r => r.romanName === name);
+  const spawn = async (name, extra = {}) => ({ action: 'spawn', researcher: name, decision: (await member(name)).decision, task, ...extra });
+  const stop = async name => ({ action: 'stop', ...(name ? { researcher: name, decision: (await member(name)).stopDecision }
+    : { all: true, decision: (await status()).stopAllDecision }) });
+  const read = async name => JSON.parse(await fs.readFile(path.join(f.dataDir, name)));
+  const meta = () => read('research/projects/' + projectId + '/project.json');
+  const ledger = () => read(POOL_ROOT + '/index.json');
+  const file = name => path.join(f.dataDir, 'context/projects', projectId, 'workers', profiles[name].profileId, 'TASK.md');
+  return { f, pool, profiles, projectId, context, command, status, member, spawn, stop, meta, ledger, file };
+}
+
+test('D11–14 one decision starts once, preserves the exact task and rejects conflicting content and legacy authority', async t => {
+  const h = await setup(t);
+  const { f, projectId, context, profiles, spawn, status, command, stop } = h;
+  const input = await spawn('Iris');
+  assert.ok(input.decision);
+  await assert.rejects(f.service.teamCommand(input, origin), { code: 'PROJECT_MAIN_DENIED' });
+  for (const extra of [{ model }, { thinkingLevel: 'low' }, { workerId: 'worker-1' }]) {
+    await assert.rejects(command({ ...input, ...extra }), { code: 'PROJECT_INVALID_INPUT' });
+  }
+  const results = await Promise.all([command(input), command(input)]);
+  assert.equal(f.calls.starts.length, 1, JSON.stringify(results));
+  assert.equal(results.filter(x => x.replayed === true).length, 1);
+  assert.equal(results.find(x => !x.replayed).state, 'started');
+  assert.equal((await status()).remaining, 3);
+  assert.equal(await fs.readFile(h.file('Iris'), 'utf8'), task);
+  await assert.rejects(command({ ...input, task: 'Other' }), { code: 'POOL_DECISION_CONFLICT' });
+  await assert.rejects(f.service.start({ projectId }, context), { code: 'POOL_LEGACY_DENIED' });
+  await assert.rejects(f.service.assign({ task }, context), { code: 'POOL_LEGACY_DENIED' });
+  await assert.rejects(f.service.stop({ projectId }, context), { code: 'POOL_LEGACY_DENIED' });
+  for (const action of ['wait', 'continue_work']) await assert.rejects(f.service.mainGoal(action, { projectId }, context), { code: 'PROJECT_TOOL_DENIED' });
+  const ledger = await h.ledger(), meta = await h.meta(), lease = ledger.reservations[input.decision];
+  assert.equal(lease.person, profiles.Iris.profileId);
+  assert.equal(lease.attempt, meta.researchers[0].lastRun);
+  assert.equal(lease.sha256, meta.researchers[0].assignment.sha256);
+  assert.doesNotMatch(JSON.stringify([await status(), results, await f.service.list(origin)]), /不公开|person-|worker-1|fixture-provider|fixture-model|thinkingLevel|enabledWorkerIds|saved-main/);
+  assert.doesNotMatch(JSON.stringify([ledger, meta]), /opaque-main-token/);
+  assert.equal((await command(await stop('Iris'))).remaining, 4);
+  assert.equal((await command(input)).state, 'settled');
+  assert.equal((await command(await spawn('Iris'))).version, 2);
+  assert.equal(f.calls.starts.length, 2);
+});
+
+test('D21–24 J01 reservations charge once, delivery, pending verifier and cleanup never mint capacity', async t => {
+  const h = await setup(t);
+  const { f, spawn, command, status, stop, member } = h;
+  assert.equal((await command(await spawn('Iris'))).remaining, 3);
+  const oldStop = await stop('Iris');
+  assert.equal((await command(await spawn('Rowan'))).remaining, 2);
+  const rejected = await spawn('Talent');
+  const refusal = await command(rejected);
+  assert.deepEqual(refusal, { researcher: 'Talent', state: 'refused', code: 'POOL_INSUFFICIENT_CAPACITY', remaining: 2, cost: 3, capacity: 4 });
+  await assert.rejects(fs.stat(h.file('Talent')), { code: 'ENOENT' });
+  assert.equal(f.calls.starts.length, 2);
+  const advice = { action: 'steer', researcher: 'Iris', decision: (await member('Iris')).decision, guidance: 'Test $x=0$.' };
+  assert.equal((await command(advice)).state, 'accepted');
+  assert.equal((await command(advice)).replayed, true);
+  assert.equal(f.calls.guidance.length, 1);
+  assert.equal((await member('Iris')).version, 1);
+  assert.equal(await fs.readFile(h.file('Iris'), 'utf8'), task);
+  const iris = [...f.jobs.values()][0];
+  iris.verifiedFactIds = ['0123456789abcdef'];
+  iris.candidateSettlement = { state: 'pending' };
+  iris.cleanupPending = true;
+  assert.equal((await status()).remaining, 2);
+  assert.equal((await command(oldStop)).state, 'stop-requested');
+  assert.equal(f.calls.stops.length, 1);
+  assert.equal((await status()).remaining, 2);
+  iris.candidateSettlement = null;
+  assert.equal((await status()).remaining, 2);
+  iris.cleanupPending = false;
+  assert.equal((await status()).remaining, 3);
+  assert.deepEqual(await command(rejected), { ...refusal, replayed: true });
+  assert.equal((await command(await spawn('Talent'))).remaining, 0);
+  assert.equal((await command(await stop('Rowan'))).remaining, 1);
+  assert.equal((await command(await stop())).remaining, 4);
+  assert.equal((await f.service.mainGoal('status', {}, h.context)).state, 'active');
+});
+
+test('D12 D24 concurrent claims for the last point have one winner even before TASK write', async t => {
+  const gate = defer(), entering = defer();
+  const h = await setup(t, { prepareResearcher: async () => { entering.resolve(); await gate.promise; } }, 1);
+  const [a, b] = await Promise.all([h.spawn('Iris'), h.spawn('Sage')]);
+  const intent = h.command(a);
+  try {
+    await entering.promise;
+    assert.equal((await h.command(b)).code, 'POOL_INSUFFICIENT_CAPACITY');
+    assert.equal((await h.command(a)).replayed, true);
+    assert.equal(h.f.calls.starts.length, 0);
+    await assert.rejects(fs.stat(h.file('Sage')), { code: 'ENOENT' });
+    await assert.rejects(h.command({ ...a, task: 'Substitute' }), { code: 'POOL_DECISION_CONFLICT' });
+  } finally { gate.resolve(); }
+  assert.equal((await intent).state, 'started');
+  assert.equal((await h.status()).remaining, 0);
+  assert.equal(await fs.readFile(h.file('Iris'), 'utf8'), task);
+});
+
+test('D41–43 invalid scopes never stop work, one delayed command cannot affect a later run', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  await h.command(await h.spawn('Rowan'));
+  const stop = await h.stop('Rowan'), all = await h.stop();
+  for (const extra of [{ researcher: null }, { researcher: '' }, { researcher: 'Ghost' }, { all: true }, { all: false },
+    { researcher: undefined, force: true }, { researcher: null, all: null }, { researcher: 'Iris' }]) {
+    await assert.rejects(h.command({ ...stop, ...extra }));
+  }
+  assert.equal(h.f.calls.stops.length, 0);
+  const prior = [...h.f.jobs.values()][1];
+  Object.assign(prior, { state: 'finished', coordinatorActive: false });
+  assert.equal((await h.command(await h.spawn('Rowan'))).version, 2);
+  for (const late of [stop, all]) await assert.rejects(h.command(late), { code: 'POOL_DECISION_STALE' });
+  assert.equal(h.f.calls.stops.length, 0);
+  const next = await h.stop('Iris');
+  await h.command(next); await h.command(next);
+  assert.equal(h.f.calls.stops.length, 1);
+  assert.equal((await h.member('Rowan')).status, 'started');
+});
+
+test('D14 D43 late run receipt inherits exactly the requested stop after acceptance timeout', async t => {
+  const gate = defer(), started = defer();
+  const h = await setup(t, { timeouts: { controlMs: 500 }, onStart: id => started.resolve(id), startGate: gate });
+  const input = await h.spawn('Iris'), intent = h.command(input);
+  const id = await started.promise;
+  try {
+    assert.equal((await intent).state, 'started');
+    assert.equal((await h.command(input)).replayed, true);
+    assert.equal((await h.command(await h.stop('Iris'))).state, 'stop-requested');
+    assert.equal((await h.status()).remaining, 3);
+    assert.equal(h.f.calls.stops.length, 0);
+  } finally { gate.resolve(); }
+  await t.waitFor(async () => (await h.status()).remaining === 4, { timeout: 3000 });
+  assert.deepEqual(h.f.calls.stops.map(x => x.runId), [id]);
+  assert.equal(h.f.calls.starts.length, 1);
+});
+
+test('D12–24 pre-admission rejection releases, unknown startup keeps its reservation across replay', async t => {
+  const h = await setup(t, { admissionError: 'WORKER_BUSY' });
+  const a = await h.spawn('Iris');
+  assert.equal((await h.command(a)).state, 'not-started');
+  assert.equal((await h.status()).remaining, 4);
+  h.f.behavior.admissionError = null;
+  h.f.behavior.startError = true;
+  const b = await h.spawn('Iris');
+  assert.notEqual(b.decision, a.decision);
+  await h.command(b);
+  assert.equal((await h.status()).remaining, 3);
+  assert.equal((await h.command(b)).replayed, true);
+  assert.equal(h.f.calls.starts.length, 2);
+});
