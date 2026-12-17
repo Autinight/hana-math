@@ -6,7 +6,8 @@ import path from 'node:path';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createProjectReadQuery, NON_CANONICAL_MEMORY_AUTHORITY } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
-import { createPaperBindings, createPaperToolHandlers } from '../packages/hana-math/paper-studio/paper-tools.mjs';
+import { paperRoleToolNames } from '../packages/hana-math/paper-studio/paper-roles.mjs';
+import { createPaperBindings, createPaperToolHandlers, registerPaperStudioTools } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 import { evaluateReadinessGate, scanManuscriptTex, validateReviewSubmission } from '../packages/hana-math/paper-studio/paper-review-schema.mjs';
 
 const F1 = '1111111111111111';
@@ -101,10 +102,38 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
       }
     }
 
-    // 3. paper_file enforces role sandboxing & blind isolation
-    await assert.rejects(() => handlers.paper_file({ action: 'read', path: 'NARRATIVE.md' }, ctxReferee), { code: 'PAPER_FILE_FORBIDDEN' });
-    await assert.rejects(() => handlers.paper_file({ action: 'write', path: 'BRIEF.md', content: 'hack' }, ctxWriter), { code: 'PAPER_FILE_FORBIDDEN' });
-    const listRef = await handlers.paper_file({ action: 'list' }, ctxReferee);
+    const tools = new Map();
+    const dispose = await registerPaperStudioTools({
+      tools: { async register(tool) { tools.set(tool.name, tool); return () => {}; } },
+    }, { handlers });
+    for (const [context, name, edits] of [
+      [ctxEditor, 'paper_file', ['write', 'patch']],
+      [ctxWriter, 'paper_writer_file', ['write', 'patch']],
+      [ctxReferee, 'paper_review_file', []],
+      [ctxCitation, 'paper_citation_file', []],
+      [ctxReader, 'paper_reader_file', ['write']],
+    ]) {
+      const { roleId } = await bindings.resolve(context);
+      assert.deepEqual(paperRoleToolNames(roleId).filter(n => n.endsWith('_file')), [name]);
+      const tool = tools.get(name);
+      const { properties } = tool.parameters;
+      assert.deepEqual(properties.action.enum, ['list', 'read', ...edits]);
+      assert.equal('content' in properties, edits.includes('write'));
+      assert.equal('oldText' in properties, edits.includes('patch'));
+      assert.equal('newText' in properties, edits.includes('patch'));
+      const result = await tool.execute({ context, action: 'read', path: 'versions/v1/manuscript/main.tex',
+        start_line: 2, end_line: 2, line_numbers: true });
+      assert.equal(result.details.content, '2: \\begin{document}', name);
+    }
+    const denied = await tools.get('paper_writer_file').execute({ context: ctxReferee, action: 'write',
+      path: 'versions/v1/manuscript/main.tex', content: 'forged' });
+    assert.equal(denied.details.error.code, 'PAPER_TOOL_FORBIDDEN');
+    assert.match(await paperStore.readText('paper-1e', 'versions/v1/manuscript/main.tex'), /Theorem 1 holds/);
+    await dispose();
+
+    await assert.rejects(() => handlers.paper_review_file({ action: 'read', path: 'NARRATIVE.md' }, ctxReferee), { code: 'PAPER_FILE_FORBIDDEN' });
+    await assert.rejects(() => handlers.paper_writer_file({ action: 'write', path: 'BRIEF.md', content: 'hack' }, ctxWriter), { code: 'PAPER_FILE_FORBIDDEN' });
+    const listRef = await handlers.paper_review_file({ action: 'list' }, ctxReferee);
     assert.ok(!listRef.files.includes('NARRATIVE.md'));
     assert.ok(!listRef.files.includes('OUTLINE.md'));
     assert.ok(listRef.files.includes('versions/v1/manuscript/main.tex'));
@@ -112,16 +141,17 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     assert.ok(listRef.files.every(file => file.startsWith('versions/v1/manuscript/')));
     for (const [ctx, path] of [[ctxReferee, 'BRIEF.md'], [ctxReferee, 'versions/v2/manuscript/main.tex'],
       [ctxReader, 'versions/v1/reviews/diagnosis-unrelated.json'], [ctxReader, 'BRIEF.md']]) {
-      await assert.rejects(handlers.paper_file({ action: 'read', path }, ctx), { code: 'PAPER_FILE_FORBIDDEN' });
+      const read = ctx === ctxReferee ? handlers.paper_review_file : handlers.paper_reader_file;
+      await assert.rejects(read({ action: 'read', path }, ctx), { code: 'PAPER_FILE_FORBIDDEN' });
     }
-    await assert.rejects(handlers.paper_file({ action: 'write', path: 'versions/v1/reviews/diagnosis-other.json',
+    await assert.rejects(handlers.paper_reader_file({ action: 'write', path: 'versions/v1/reviews/diagnosis-other.json',
       content: '{}' }, ctxReader), { code: 'PAPER_FILE_FORBIDDEN' });
-    await handlers.paper_file({
+    await handlers.paper_reader_file({
       action: 'write',
       path: 'versions/v1/reviews/diagnosis-v1.json',
       content: JSON.stringify({ mode: 'skeleton-check', frictionPoints: [] }),
     }, ctxReader);
-    await assert.rejects(() => handlers.paper_file({
+    await assert.rejects(() => handlers.paper_reader_file({
       action: 'write',
       path: 'versions/v1/manuscript/main.tex',
       content: 'no',
@@ -146,9 +176,9 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     const oldReview = { round: 1, verdict: 'accept', summary: 'Previous text', issues: [] };
     const main = 'versions/v1/manuscript/main.tex';
     const original = await paperStore.readText('paper-1e', main);
-    await handlers.paper_file({ action: 'write', path: main, content: original + 'New theorem.' }, ctxWriter);
+    await handlers.paper_writer_file({ action: 'write', path: main, content: original + 'New theorem.' }, ctxWriter);
     await assert.rejects(handlers.paper_review_submit(oldReview, ctxReferee), { code: 'PAPER_DIGEST_MISMATCH' });
-    await handlers.paper_file({ action: 'write', path: main, content: original }, ctxWriter);
+    await handlers.paper_writer_file({ action: 'write', path: main, content: original }, ctxWriter);
     const ref1 = await handlers.paper_review_submit({
       round: 1,
       verdict: 'major-revision',
@@ -213,11 +243,11 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     assert.equal(receipt.ledger.runId, 'cite-1');
     assert.ok(!(await paperStore.listFiles('paper-1e')).some(path => path.includes('citation-round')));
     bindings.register({ ...ctxWriter, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1',
-      parallelFiles: new Set(['versions/v1/manuscript/section.tex']), receipt });
-    await assert.rejects(handlers.paper_file({ action: 'write', path: main, content: 'oops' }, ctxWriter), { code: 'PAPER_FILE_FORBIDDEN' });
+      parallel: true, assignedFiles: new Set(['versions/v1/manuscript/section.tex']), receipt });
+    await assert.rejects(handlers.paper_writer_file({ action: 'write', path: main, content: 'oops' }, ctxWriter), { code: 'PAPER_FILE_FORBIDDEN' });
     await assert.rejects(handlers.paper_compile({}, ctxWriter), { code: 'PAPER_TOOL_FORBIDDEN' });
     const section = 'versions/v1/manuscript/section.tex';
-    await handlers.paper_file({ action: 'write', path: section, content: 'Section' }, ctxWriter);
+    await handlers.paper_writer_file({ action: 'write', path: section, content: 'Section' }, ctxWriter);
     assert.ok(receipt.files.has(section));
     assert.equal(ledRes.missingFromLedgerKeys, undefined);
     const { citationDigest } = await paperStore.computeManuscriptDigest('paper-1e', 'v1', { includeCitationSources: true });
@@ -233,7 +263,7 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     const { digest } = await paperStore.computeManuscriptDigest('paper-1e', 'v1');
     await paperStore.promoteVersion('paper-1e', 'v1', { manuscriptDigest: digest });
     bindReader('versions/v1/reviews/diagnosis-v1-post-delivery.json', 'delivery-checkup');
-    const postFreezeDiag = await handlers.paper_file({
+    const postFreezeDiag = await handlers.paper_reader_file({
       action: 'write',
       path: 'versions/v1/reviews/diagnosis-v1-post-delivery.json',
       content: JSON.stringify({ mode: 'delivery-checkup', summary: 'Clean overall.', issues: [], untouchedSections: ['sections/intro.tex'] }),

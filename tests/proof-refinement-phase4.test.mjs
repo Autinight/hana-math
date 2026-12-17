@@ -1152,7 +1152,7 @@ test('Proposal launch: an accepted receipt for another session cannot confirm ki
   assert.equal((await x.saved()).refinementLink.launchStatus, 'kickoff_unconfirmed');
 });
 
-test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separates imported vs newly created, 9/9 Paper Strict Schemas & strict runtime validation', async () => {
+test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separates imported vs newly created, Paper Strict Schemas & strict runtime validation', async () => {
   const env = await createPhase4Env('project-p4-m2345');
   try {
     const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement, paperService } = env;
@@ -1260,7 +1260,7 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
       },
     };
     const disposeTools = await paperService.registerTools(mockSdk);
-    assert.equal(tools.size, 9, 'Expected math_paper + 8 internal paper_* tools');
+    assert.equal(tools.size, 13, 'Expected math_paper and all role-specific paper tools');
 
     function assertStrictSchemaRecursive(node, pathLabel) {
       if (!node || typeof node !== 'object') return;

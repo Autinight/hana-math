@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **82 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **91 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -53,7 +53,7 @@
 | A06 纠偏 | `fb2dabc` → `b84ec31`，`fb9af2d` → `main-delivery.mjs` | 派工只核目标，改派只认目标内容，显示名与授权分开。派工、停止与改派定向回归 445 项和 Core 联调 69 项通过。拒收审查后仍可送达独立 Fact，调度 187 项通过 | 继续审查子项目、精炼、读取及恢复的依赖 |
 | X02、D12、D21–D23、T11 | `project/subprojects.mjs`、`project-main-session.mjs`、`private-pool.mjs` | `main-goal-worker-integration` X02 D21 先复现显式子集拒绝，父子并发争最后一点仅一方获准。零余额显式空名单可启动，重读仍为零。撤权再增员不自动恢复子权限，跨题任务不可见。旧槽位、领取、重复提交和调度等合计 653/653 通过 | 精炼和运行中断的完整对账另验。合成 SDK，未在实际宿主发送 |
 | C03、D44、J07 看板 | `workspace-dashboard.mjs`、`workspace-snapshot-archive.mjs`、`ui/dashboard`、`ui/assets/researchers.mjs` | 旧授权表单不能把权限交给复用名字的新人，离线编辑不依赖模型目录，父级停接与本地停接分开。看板读取预占成本、核验、请求、送达和结清。`dashboard-*`、`ui`、`workspace-*` 和 `private-*` 回归 258/258，Electron 隔离夹具核对宽窄布局与明暗主题 | 未安装。官方校验、独立 Host 和在途核验交错另验 |
-| B31–32、T34–T42 | `paper-studio/`、`f13d8d8` | 盲读、并行作者、受审正文变化、补录与终审分离、复查冻结稿及已用轮次，角色派工和两条管线按 P1–P9 联调。`paper-studio-*`、`phase5-wave5c-stability`、`proof-refinement-phase4`、`agent-ergonomics-wave1`、`complete-read-pages` 117/117 | 继续裁剪注册声明。边界仅覆盖已知结构、路径及标识，不能辨认自然语言暗示。模型、真实引文和 TeX 未验 |
+| B31–32、T34–T42 | `1151f37`、`paper-studio/`、`profile-service.mjs` | `paper-*`、`phase3-ownership*`、`project-entry`、`profile*`、`agent-ergonomics-wave1/2`、`complete-read-pages`、`skill-contract`、精炼和权限组合 632/632。五种文件声明与执行权限一致，盲读、单独指定文件、并行写入、诊断专写、版本冻结、独立审查、引文账本、编译及交付均核对。旧文件禁用配置仍生效，按实际派工检查必需工具 | 本机 pdflatex 使用合成稿件。盲读边界覆盖可识别结构、文件与标识，无法识别所有自然语言暗示。未调用真实模型或进行外部引文核验 |
 | D21、X02 精炼 | `99158bf` → `3ba85b2`，`refiner-orchestration` | 独立并发和点数各自不足、共同不足、释放和拒绝重放均验证，私有与旧精炼回归 124/124。另测明确拒绝退还全部 3 点，任务不残留运行。父子项目在 `10f4183`、`730fb10` 验证，定向 Core 7 项及跨层 8 项通过 | T33 的角色声明和 Q1–Q4 继续验收 |
 | G34、T58 材料 | `material-read.mjs`、`research-bindings.mjs`、`research/verification.mjs`、`verification-read-evidence.mjs` | 移除研究和论文原生 read。绑定允许的材料、随包方法、直接前件、覆盖三证据分开，核验读回比对原文摘要。`test_memory_phase1` 11/11。联合 Node 回归 1735 项，首轮仅两条旧清单失败，按新注册和 Reader 指定诊断路径校正后两文件 16/16 | 不接收任意用户 Skill 路径。H 仍缺真实会话验证，G33 继续验证撤权与混用游标 |
 | F08、F10、F13 | `main-delivery.mjs`、`main-events.mjs`、`project/private-results.mjs`、`project/roster.mjs` | 换任时交接未结清委托，旧回执损坏保留证据且不重发，撤权扣留不阻断到期审查。结项只确认已引用的 Fact。`main-control-service`、`main-goal-worker-integration` 和精炼等组合回归 839/839 | 压缩、宿主受理及乱序使用合成事件，未安装验证 |
@@ -264,15 +264,15 @@
 
 来源：[论文工具](../packages/hana-math/paper-studio/paper-tools.mjs)、[角色权限](../packages/hana-math/paper-studio/paper-roles.mjs)。除 B1 的正文读取和 [B31、B32](#b3-论文权限与交付标记) 外，仅重写工具契约并回归现有边界，不重做论文工作流。
 
-- [ ] **T34** `math_paper`：list_sources、inspect_source、role_status、create、resume、polish、list、status、deliver、archive、list_proposals、authorize_proposal、reject_proposal；区分提案、作者授权、启动精炼和发布结果。
-- [ ] **T35** `paper_source_graph`：skeleton、map、get、batch_get、search、neighbors；项目/固定证明边界，长命题、缺失项和封装来源。
-- [ ] **T36** `paper_source_memory`：gm_recent、gm_search、gm_get、glossary、subgoals、project_docs；记忆非正式依据、来源限定和长文读回。
-- [ ] **T37** `paper_file`：list、read、write、patch；角色、目录、当前版本、冻结稿和书目写权限。
-- [ ] **T38** `paper_compile`：受管 TeX 隔离，区分编译回执、产物、摘要与数学审稿证据。
-- [ ] **T39** `paper_review_submit`：限定独立 Referee 与受审稿件，不能借工具查看源图或复用错版回执。
-- [ ] **T40** `paper_ledger_update`：引文员专用，区分初始文献记录与正文语境审计，不让已弃用记录误拦交付。
-- [ ] **T41** `paper_dispatch`：dispatch、status、result、stop、start_polish、propose_refinement、list_proposals；角色分发、并行与异步结果归属、提案不等于授权。
-- [ ] **T42** `paper_deliver`：核对默认 `math`、显式 `citation_only` / `prose_only`、基稿、编译、来源、引文、盲审和交付状态；不误报 `READY`。
+- [x] **T34** `math_paper`：list_sources、inspect_source、role_status、create、resume、polish、list、status、deliver、archive、list_proposals、authorize_proposal、reject_proposal；区分提案、作者授权、启动精炼和发布结果。
+- [x] **T35** `paper_source_graph`：skeleton、map、get、batch_get、search、neighbors；项目/固定证明边界，长命题、缺失项和封装来源。
+- [x] **T36** `paper_source_memory`：gm_recent、gm_search、gm_get、glossary、subgoals、project_docs；记忆非正式依据、来源限定和长文读回。
+- [x] **T37** `paper_file`：list、read、write、patch；角色、目录、当前版本、冻结稿和书目写权限。
+- [x] **T38** `paper_compile`：受管 TeX 隔离，区分编译回执、产物、摘要与数学审稿证据。
+- [x] **T39** `paper_review_submit`：限定独立 Referee 与受审稿件，不能借工具查看源图或复用错版回执。
+- [x] **T40** `paper_ledger_update`：引文员专用，区分初始文献记录与正文语境审计，不让已弃用记录误拦交付。
+- [x] **T41** `paper_dispatch`：dispatch、status、result、stop、start_polish、propose_refinement、list_proposals；角色分发、并行与异步结果归属、提案不等于授权。
+- [x] **T42** `paper_deliver`：核对默认 `math`、显式 `citation_only` / `prose_only`、基稿、编译、来源、引文、盲审和交付状态；不误报 `READY`。
 
 ### 工作流 6 项
 

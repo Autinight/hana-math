@@ -1,6 +1,3 @@
-// Canonical registry of the 5 Paper Studio roles and their fixed, zero-branch tool boundaries.
-// Single source of truth shared by profile-service, paper-tools, paper-editor-session, and paper-dispatch.
-
 export const PAPER_ROLE_IDS = Object.freeze([
   'paper-editor',
   'paper-writer',
@@ -37,56 +34,46 @@ export const PAPER_ROLE_APP_TOOLS = Object.freeze({
   'paper-writer': Object.freeze([
     'paper_source_graph',
     'paper_source_memory',
-    'paper_file',
+    'paper_writer_file',
     'paper_compile',
   ]),
   'paper-referee': Object.freeze([
-    'paper_file',
+    'paper_review_file',
     'paper_review_submit',
   ]),
   'paper-citation': Object.freeze([
     'search_arxiv_theorems',
     'paper_source_graph',
     'paper_source_memory',
-    'paper_file',
+    'paper_citation_file',
     'paper_ledger_update',
   ]),
   'paper-reader': Object.freeze([
-    'paper_file',
+    'paper_reader_file',
   ]),
 });
 
 export const ALL_PAPER_INTERNAL_TOOLS = Object.freeze([
-  'paper_source_graph',
-  'paper_source_memory',
-  'paper_file',
-  'paper_dispatch',
-  'paper_compile',
-  'paper_review_submit',
-  'paper_ledger_update',
-  'paper_deliver',
+  ...new Set(Object.values(PAPER_ROLE_APP_TOOLS).flat().filter(name => name.startsWith('paper_'))),
 ]);
 
 export function isPaperRole(roleId) {
   return typeof roleId === 'string' && PAPER_ROLE_IDS.includes(roleId);
 }
 
-export function paperRoleAppToolNames(roleId) {
+export function paperRoleAppToolNames(roleId, { parallel = false } = {}) {
   if (!isPaperRole(roleId)) {
     const err = new Error(`Unknown paper role: ${roleId}`);
     err.code = 'PAPER_ROLE_INVALID';
     throw err;
   }
-  return [...PAPER_ROLE_APP_TOOLS[roleId]];
+  const tools = PAPER_ROLE_APP_TOOLS[roleId];
+  return parallel ? tools.filter(name => name !== 'paper_compile') : [...tools];
 }
 
-export function paperRoleToolNames(roleId) {
-  if (!isPaperRole(roleId)) {
-    const err = new Error(`Unknown paper role: ${roleId}`);
-    err.code = 'PAPER_ROLE_INVALID';
-    throw err;
-  }
-  return [...PAPER_ROLE_BUILTIN_TOOLS[roleId], ...PAPER_ROLE_APP_TOOLS[roleId]];
+export function paperRoleToolNames(roleId, assignment) {
+  const appTools = paperRoleAppToolNames(roleId, assignment);
+  return [...PAPER_ROLE_BUILTIN_TOOLS[roleId], ...appTools];
 }
 
 /**
@@ -107,6 +94,12 @@ export function checkPaperFileAccess(roleId, action, relPath, activeVersion, ass
 
   if (roleId === 'paper-writer') {
     if (isRead) return { ok: true };
+    if (assignment.assignedFiles?.size && !assignment.assignedFiles.has(relPath)) {
+      return { ok: false, reason: 'Edit only your assigned files.' };
+    }
+    if (assignment.parallel && !assignment.assignedFiles?.size && !relPath.startsWith(`versions/${activeVersion}/manuscript/sections/`)) {
+      return { ok: false, reason: 'Edit only your assigned sections.' };
+    }
     if (relPath === 'NOTATION.md') return { ok: true };
     if (activeVersion && relPath.startsWith(`versions/${activeVersion}/manuscript/`)) {
       if (relPath === `versions/${activeVersion}/manuscript/refs.bib` || /\.bib$/i.test(relPath)) {

@@ -255,18 +255,18 @@ export function createPaperDispatch({
     }
   }
 
-  async function resolveSelection(roleId) {
+  async function resolveSelection(roleId, toolNames) {
     if (typeof resolveRoleSelection === 'function') {
       const sel = await resolveRoleSelection(roleId);
       if (profiles && sel?.agentId) {
-        await ensurePaperRoleFullToolMode(profiles, roleId, sel.agentId);
+        await ensurePaperRoleFullToolMode(profiles, roleId, sel.agentId, toolNames);
       }
       return sel;
     }
     check(profiles && typeof profiles.getRoleModel === 'function', 'PAPER_ROLE_NOT_CONFIGURED',
       `Role ${roleId} cannot be resolved without profile service`);
     const info = await profiles.getRoleModel(roleId);
-    await ensurePaperRoleFullToolMode(profiles, roleId, info.agentId);
+    await ensurePaperRoleFullToolMode(profiles, roleId, info.agentId, toolNames);
     await profiles.syncRolePrompts?.({ roles: [roleId] }).catch(() => null);
     let thinkingLevel = typeof info.thinkingLevel === 'string' && info.thinkingLevel ? info.thinkingLevel : undefined;
     if (!thinkingLevel) {
@@ -410,7 +410,7 @@ export function createPaperDispatch({
         .includes(`versions/${version}/manuscript/main.tex`);
       const assignmentType = parallel && pipeline === 'draft' ? 'paperProofs' : writingTask(spec, pipeline, files, started);
       const body = writerPrompt({ version, section, files, assignment: assignmentType, parallel });
-      assignment = { body, parallelFiles: parallel ? new Set(files) : null };
+      assignment = { body, assignedFiles: new Set(files), parallel };
     } else if (role === 'citation') {
       let current, recheck;
       if (stage === 'audit') {
@@ -485,7 +485,7 @@ export function createPaperDispatch({
     } else {
       const files = [...receipt.files];
       let buildState = 'pending combined build';
-      if (!assignment.parallelFiles) {
+      if (!assignment.parallel) {
         const build = await paperStore.readJson(paperId, `versions/${version}/builds/latest/summary.json`).catch(() => null);
         const current = build && await paperStore.computeManuscriptDigest(paperId, version);
         buildState = build && build.manuscriptDigest === current.digest ? (build.ok ? 'passed' : 'failed') : 'unconfirmed';
@@ -518,9 +518,9 @@ export function createPaperDispatch({
     const pipeline = versionStatus.pipeline || 'draft';
 
     const assignment = await prepare(meta, versionStatus, spec, parallel);
-    const { prompt, stage: citationStage, round: effectiveRound, mode, parallelFiles } = assignment;
-    const selection = await resolveSelection(roleId);
-    const toolNames = paperRoleToolNames(roleId);
+    const { prompt, stage: citationStage, round: effectiveRound, mode } = assignment;
+    const toolNames = paperRoleToolNames(roleId, assignment);
+    const selection = await resolveSelection(roleId, toolNames);
     const receipt = { files: new Set() };
     const pending = outstanding(paperId, version).filter(r => r.shortRole === shortRole);
     if (effectiveRound) check(!pending.some(r => r.round === effectiveRound),
@@ -566,7 +566,8 @@ export function createPaperDispatch({
           mode,
           diagnosisPath: assignment.diagnosisPath,
           priorDiagnosisPath: assignment.priorDiagnosisPath,
-          parallelFiles,
+          assignedFiles: assignment.assignedFiles,
+          parallel,
           receipt,
         });
         return { ok: true };

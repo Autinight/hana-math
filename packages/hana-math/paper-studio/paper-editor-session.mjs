@@ -37,7 +37,7 @@ function parseUnavailableToolsError(error) {
  * so Hana Host exposes App business tools (`paper_*`, `search_arxiv_theorems`) directly in
  * `sdk.sessions.setActiveTools`. Newly created private role instances default to `'standard'`.
  */
-export async function ensurePaperRoleFullToolMode(profiles, roleId, agentId = null) {
+export async function ensurePaperRoleFullToolMode(profiles, roleId, agentId = null, toolNames = paperRoleAppToolNames(roleId)) {
   if (!profiles || typeof profiles.getRoleToolStatus !== 'function') {
     return { checked: false, mode: null, switched: false };
   }
@@ -46,9 +46,10 @@ export async function ensurePaperRoleFullToolMode(profiles, roleId, agentId = nu
     `Unable to inspect tool mode for ${roleId}`);
   check(status.appEnabled !== false, 'PAPER_ROLE_APP_DISABLED',
     `Hana Math tools are disabled for role ${roleId}; enable Hana Math in agent settings.`);
-  if (Array.isArray(status.disabledTools) && status.disabledTools.length > 0) {
+  const disabled = (status.disabledTools ?? []).filter(name => toolNames.includes(name));
+  if (disabled.length) {
     throw fail('PAPER_ROLE_TOOLS_DISABLED',
-      `Required tools disabled for ${roleId}: ${status.disabledTools.join(', ')}`);
+      `Required tools disabled for ${roleId}: ${disabled.join(', ')}`);
   }
   if (status.resolvedMode === 'full') {
     return { checked: true, mode: 'full', switched: false };

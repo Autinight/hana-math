@@ -768,12 +768,11 @@ test('Wave 1E: ActionRegistry single-source schemas satisfy recursive Strict Sch
   t.after(() => reg.dispose());
 
   const paperDefs = buildPaperToolDefinitions({
-    handlers: Object.fromEntries(['paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver'].map((n) => [n, noop])),
+    handlers: {},
     paperService: { invoke: noop },
   });
   for (const def of paperDefs) tools.set(def.name, def);
 
-  // Recursively verify OpenAI Strict Schema compliance on all 9 Paper tools + math_proof_refinement
   function assertStrictObjectRecursive(schema, loc) {
     if (!schema || typeof schema !== 'object') return;
     if (Array.isArray(schema.anyOf)) {

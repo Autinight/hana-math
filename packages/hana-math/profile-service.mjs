@@ -22,6 +22,12 @@ const ROLE_STATUS_APP_TOOLS = new Set([
   'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
+const previousToolName = {
+  paper_writer_file: 'paper_file', paper_review_file: 'paper_file', paper_citation_file: 'paper_file', paper_reader_file: 'paper_file',
+  math_refiner: 'math_proof_refinement', math_team_refinement: 'math_proof_refinement',
+  math_child_subgoal: 'math_subgoal', math_team_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
+  math_team_main: 'math_project_main', math_team_goal: 'math_goal_main',
+};
 const APP_ID = 'hana-math';
 const TEXT_LIMIT = 128 * 1024;
 const AVATAR_LIMIT = 512 * 1024;
@@ -513,7 +519,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         explicitMode: explicit ? explicitMode : null, legacyLightweightTools,
         appEnabled: typeof app?.enabled === 'boolean' ? app.enabled : true,
         ...(role === 'explorer' ? { businessTools: [], readOnlyTools: [...EXPLORE_APP_READ_TOOLS] } : {}),
-        disabledTools: toolNames.filter((name) => app?.tools?.[name] === false) };
+        disabledTools: toolNames.filter(name => (app?.tools?.[name] ?? app?.tools?.[previousToolName[name]]) === false) };
     } catch (error) { throw hostError(error); }
   }
   async function setRoleToolMode(role, expectedAgentId, toolMode) {

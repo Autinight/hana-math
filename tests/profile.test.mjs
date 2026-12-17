@@ -335,6 +335,18 @@ test('saved Worker fact_get uses Host default for an absent switch but preserves
   assert.deepEqual(config, before); assert.deepEqual(writes(f), []);
 });
 
+test('a renamed paper file tool inherits an explicit denial until the role has its own setting', async () => {
+  const f = fixture(), id = 'hana-math-paper-referee';
+  f.add(ownAgent(id, 'paper-referee'));
+  const tools = { paper_file: false };
+  f.configs.get(id).extensions = { app: { 'hana-math': { tools } } };
+  const disabled = async () => (await f.service.getRoleToolStatus('paper-referee')).disabledTools;
+  assert.deepEqual(await disabled(), ['paper_review_file']);
+  tools.paper_review_file = true;
+  assert.deepEqual(await disabled(), []);
+  assert.deepEqual(writes(f), []);
+});
+
 test('trusted extra App tools extend only the read projection; omitted options preserve every legacy role', async () => {
   for (const role of ['main', 'worker', 'verifier']) {
     const f = fixture(), id = `hana-math-${role}`; f.add(ownAgent(id, role));

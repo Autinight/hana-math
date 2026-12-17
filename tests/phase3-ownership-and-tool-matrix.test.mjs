@@ -602,8 +602,8 @@ test('Phase 3.3 role capability matrix: research roles, refinement worker, explo
   assert.deepEqual([...PAPER_ROLE_IDS].sort(), ['paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer']);
   assert.ok(!paperRoleAppToolNames('paper-editor').includes('paper_ledger_update'), 'documented baseline: paper-editor lacks paper_ledger_update');
   assert.ok(!paperRoleAppToolNames('paper-editor').includes('paper_review_submit'));
-  assert.deepEqual(paperRoleAppToolNames('paper-referee'), ['paper_file', 'paper_review_submit']);
-  assert.deepEqual(paperRoleAppToolNames('paper-reader'), ['paper_file']);
+  assert.deepEqual(paperRoleAppToolNames('paper-referee'), ['paper_review_file', 'paper_review_submit']);
+  assert.deepEqual(paperRoleAppToolNames('paper-reader'), ['paper_reader_file']);
   assert.ok(paperRoleAppToolNames('paper-citation').includes('paper_ledger_update'));
   assert.ok(!paperRoleAppToolNames('paper-citation').includes('paper_compile'));
   assert.ok(!paperRoleAppToolNames('paper-writer').includes('paper_deliver'));

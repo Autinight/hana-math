@@ -62,23 +62,19 @@ function parseUnavailableToolsError(error) {
   return null;
 }
 
-/**
- * Ensure the App-owned `refiner` role instance is configured with `tool_call_mode: 'full'`
- * so Hana Host exposes `math_proof_refinement`, `submit_refinement_review`, and read-only
- * project tools directly in `sdk.sessions.setActiveTools`.
- */
-export async function ensureRefinerFullToolMode(profiles, agentId = null) {
+export async function ensureRefinerFullToolMode(profiles, agentId = null, appTools = REFINER_APP_TOOLS) {
   if (!profiles || typeof profiles.getRoleToolStatus !== 'function') {
     return { checked: false, mode: null, switched: false };
   }
-  const status = await profiles.getRoleToolStatus(REFINER_ROLE);
+  const status = await profiles.getRoleToolStatus(REFINER_ROLE, { additionalAppTools: appTools });
   check(status && typeof status === 'object', 'REFINER_TOOL_STATUS_UNAVAILABLE',
     'Unable to inspect tool mode for refiner');
   check(status.appEnabled !== false, 'REFINER_APP_DISABLED',
     'Hana Math tools are disabled for role refiner; enable Hana Math in agent settings.');
-  if (Array.isArray(status.disabledTools) && status.disabledTools.length > 0) {
+  const disabled = (status.disabledTools ?? []).filter(name => appTools.includes(name));
+  if (disabled.length) {
     throw fail('REFINER_TOOLS_DISABLED',
-      `Required tools disabled for refiner: ${status.disabledTools.join(', ')}`);
+      `Required tools disabled for refiner: ${disabled.join(', ')}`);
   }
   if (status.resolvedMode === 'full') {
     return { checked: true, mode: 'full', switched: false };
@@ -95,8 +91,7 @@ export async function ensureRefinerFullToolMode(profiles, agentId = null) {
   return { checked: true, mode: 'full', switched: true };
 }
 
-async function applyRefinerToolSelection(sdk, sessionId, privatePool) {
-  const appTools = REFINER_APP_TOOLS.map(name => privatePool && name === 'math_refiner' ? 'math_team_refinement' : name);
+async function applyRefinerToolSelection(sdk, sessionId, appTools) {
   const candidates = [
     [...MODERN_REFINER_BUILTINS, ...appTools],
     [...LEGACY_REFINER_BUILTINS, ...appTools],
@@ -198,7 +193,8 @@ export async function createRefinerSession(sdk, {
     && cleanText(roleSelection.model.id, 256), 'REFINER_MODEL_REQUIRED',
     'refiner role must have a saved model in Math Settings (or main role must be configured)');
 
-  await ensureRefinerFullToolMode(profiles, roleSelection.agentId);
+  const appTools = REFINER_APP_TOOLS.map(name => privatePool && name === 'math_refiner' ? 'math_team_refinement' : name);
+  await ensureRefinerFullToolMode(profiles, roleSelection.agentId, appTools);
   await profiles?.syncRolePrompts?.({ roles: [REFINER_ROLE] }).catch(() => null);
 
   const kind = `math-refiner:${projectId}:${branchId}:lead`;
@@ -243,7 +239,7 @@ export async function createRefinerSession(sdk, {
   }
   check(cleanText(confirmedPath, 4096), 'REFINER_CREATE_FAILED', 'Host did not confirm sessionPath');
 
-  const toolSelection = await applyRefinerToolSelection(sdk, sessionId, privatePool);
+  const toolSelection = await applyRefinerToolSelection(sdk, sessionId, appTools);
 
   return {
     projectId,

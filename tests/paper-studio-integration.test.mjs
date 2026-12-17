@@ -295,15 +295,18 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
 
         if (input.role === 'paper-writer') {
           if (input.prompt.includes('Draft Intro')) {
-            await h.paper_file({ action: 'write', path: 'versions/v1/manuscript/main.tex', content: '\\documentclass{amsart}\n\\input{macros}\n\\begin{document}\n\\input{sections/01-intro}\n\\input{sections/02-main}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n' }, ctx);
-            await h.paper_file({ action: 'write', path: 'versions/v1/manuscript/sections/01-intro.tex', content: 'Intro citing \\cite{FS2016}.\n' }, ctx);
+            await h.paper_writer_file({ action: 'write', path: 'versions/v1/manuscript/main.tex', content: '\\documentclass{amsart}\n\\input{macros}\n\\begin{document}\n\\input{sections/01-intro}\n\\input{sections/02-main}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n' }, ctx);
+            await h.paper_writer_file({ action: 'write', path: 'versions/v1/manuscript/sections/01-intro.tex', content: 'Intro citing \\cite{FS2016}.\n' }, ctx);
           } else if (input.prompt.includes('Draft Main')) {
-            await h.paper_file({ action: 'write', path: 'versions/v1/manuscript/sections/02-main.tex', content: 'Theorem: X holds (hypothesis omitted).\n' }, ctx);
+            await h.paper_writer_file({ action: 'write', path: 'versions/v1/manuscript/sections/02-main.tex', content: 'Theorem: X holds (hypothesis omitted).\n' }, ctx);
           } else if (input.prompt.includes('Fix AUD-1')) {
-            await h.paper_file({ action: 'patch', path: 'versions/v1/manuscript/sections/02-main.tex', oldText: '(hypothesis omitted)', newText: 'under smoothness hypothesis' }, ctx);
+            assert.ok(input.toolNames.includes('paper_compile'));
+            await assert.rejects(h.paper_writer_file({ action: 'write', path: 'versions/v1/manuscript/main.tex',
+              content: 'unassigned' }, ctx), { code: 'PAPER_FILE_FORBIDDEN' });
+            await h.paper_writer_file({ action: 'patch', path: 'versions/v1/manuscript/sections/02-main.tex', oldText: '(hypothesis omitted)', newText: 'under smoothness hypothesis' }, ctx);
             await h.paper_compile({}, ctx);
           } else if (input.prompt.includes('Polish refactor')) {
-            await h.paper_file({ action: 'patch', path: 'versions/v2/manuscript/sections/01-intro.tex', oldText: 'Intro citing', newText: 'Clear roadmap and intro citing' }, ctx);
+            await h.paper_writer_file({ action: 'patch', path: 'versions/v2/manuscript/sections/01-intro.tex', oldText: 'Intro citing', newText: 'Clear roadmap and intro citing' }, ctx);
             await h.paper_compile({}, ctx);
           }
         } else if (input.role === 'paper-citation') {
@@ -382,7 +385,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
           assert.ok(input.prompt.includes(diagPath));
           assert.ok(input.prompt.includes(`mode "${mode}"`));
           if (mode === 'post-revision-checkup') assert.match(input.prompt, /Comparison base v1 · prior diagnosis versions\/v1\/reviews\/diagnosis-delivery-v1\.json/);
-          await h.paper_file({
+          await h.paper_reader_file({
             action: 'write',
             path: diagPath,
             content: JSON.stringify({
@@ -401,7 +404,11 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     dispose: async () => {},
   };
 
+  const disabledWriterTools = ['paper_compile'];
   paperService = createPaperService(sdk, {
+    profiles: { async getRoleToolStatus(role) {
+      return { resolvedMode: 'full', disabledTools: role === 'paper-writer' ? disabledWriterTools : [] };
+    } },
     sessions: mockSessions,
     texCompiler: makeMockCompiler(dataDir),
     readCore: async (_pid, op, args) => {
@@ -466,6 +473,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     assert.equal(writeBatch.results.length, 2);
     assert.match(writeBatch.results[0].finalText, /Changed files versions\/v1\/manuscript\/main.tex/);
     const writers = dispatchedInputs.filter(i => i.role === 'paper-writer');
+    assert.ok(writers.every(i => !i.toolNames.includes('paper_compile')));
     assert.ok(writers.every(i => i.prompt.includes('combined build') && !i.prompt.includes('Compile the edited manuscript')));
     const collision = await h.paper_dispatch({ items: [
       { role: 'writer', task: 'Check entry file', files: ['./main.tex'] },
@@ -473,6 +481,9 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     ] }, editorCtx);
     assert.equal(collision.results[0].ok, true);
     assert.equal(collision.results[1].error.code, 'PAPER_DISPATCH_FILE_CONFLICT');
+    await assert.rejects(h.paper_dispatch({ role: 'writer', task: 'Compile the draft' }, editorCtx),
+      { code: 'PAPER_ROLE_TOOLS_DISABLED' });
+    disabledWriterTools.length = 0;
     await assert.rejects(h.paper_dispatch({
       role: 'reader', mode: 'skeleton-check', task: 'Follow OUTLINE.md and project-geo',
     }, editorCtx), { code: 'PAPER_FILE_FORBIDDEN' });
@@ -516,7 +527,9 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     const audited = await paperService.store.computeManuscriptDigest(created.paperId, 'v1');
     // The theorem's hypothesis changes in a second input file. A file break alone
     // cannot establish that the source cited in the intro still supports the claim.
-    await h.paper_dispatch({ role: 'writer', section: '02-main', task: 'Fix AUD-1' }, editorCtx);
+    const amendment = await h.paper_dispatch({ role: 'writer', section: '02-main', task: 'Fix AUD-1',
+      files: ['sections/02-main.tex'] }, editorCtx);
+    assert.equal(amendment.ok, true);
     const ref2 = await h.paper_dispatch({
       role: 'referee',
       round: 2,
@@ -688,7 +701,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
         const h = paperService.toolHandlers;
         if (input.role === 'paper-writer') {
           if (input.prompt.includes('Edit theorem hypothesis')) {
-            await h.paper_file({
+            await h.paper_writer_file({
               action: 'patch',
               path: 'versions/v2/manuscript/sections/02-main.tex',
               oldText: 'under smoothness hypothesis',
@@ -696,7 +709,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
             }, ctx);
             await h.paper_compile({}, ctx);
           } else if (input.prompt.includes('Pure prose polish')) {
-            await h.paper_file({
+            await h.paper_writer_file({
               action: 'patch',
               path: 'versions/v3/manuscript/sections/02-main.tex',
               oldText: 'Remark: direct.',
@@ -1752,14 +1765,14 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
     );
     const writerCtx = { sessionPath: '/sub/writer-v2.jsonl' };
     paperService.bindings.register({ sessionPath: writerCtx.sessionPath, paperId: 'paper-async-1', roleId: 'paper-writer', activeVersion: 'v2' });
-    const v2Write = await paperService.toolHandlers.paper_file({
+    const v2Write = await paperService.toolHandlers.paper_writer_file({
       action: 'write',
       path: 'versions/v2/manuscript/main.tex',
       content: '\\documentclass{amsart}\n\\begin{document}\nV2 polished text.\n\\end{document}\n',
     }, writerCtx);
     assert.equal(v2Write.ok, true);
     await assert.rejects(
-      () => paperService.toolHandlers.paper_file({
+      () => paperService.toolHandlers.paper_writer_file({
         action: 'write',
         path: 'versions/v1/manuscript/main.tex',
         content: 'tamper',

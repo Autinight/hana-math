@@ -371,6 +371,10 @@ async function setupRealContractEnv(t) {
   });
 
   const projectAdapter = {
+    async authorizeProofSource(id, context) {
+      assert.equal(id, projectId);
+      assert.equal(context.agentId, 'operator');
+    },
     proofArtifacts,
     proofRefinement,
     create: async () => ({ ok: true }),

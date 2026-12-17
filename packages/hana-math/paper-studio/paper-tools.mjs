@@ -1,8 +1,3 @@
-// Paper Studio internal tools (paper_source_graph, paper_source_memory, paper_file,
-// paper_dispatch, paper_compile, paper_review_submit, paper_ledger_update, paper_deliver)
-// and external entry tool (math_paper).
-// Authority comes strictly from Host-injected ctx.sessionPath matched against backend
-// paper bindings; model arguments never select role, paperId (for internal tools), or paths outside sandbox.
 import { toolDeclaration } from '../tool-text.mjs';
 import path from 'node:path';
 import { assertBlindText } from './paper-messages.mjs';
@@ -10,7 +5,7 @@ import { readCursorSchema, readPages } from '../read-pages.mjs';
 import { isCitationSource } from './paper-citation-context.mjs';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
-  PAPER_ROLE_APP_TOOLS,
+  paperRoleAppToolNames,
   isPaperRole,
   checkPaperFileAccess,
 } from './paper-roles.mjs';
@@ -184,13 +179,52 @@ function unpackInvocation(rawArgs, explicitCtx) {
 
 export const strictifyPaperSchema = strictifyJsonSchema;
 
-// Single-source ActionRegistry definitions for all 5 multi-action Paper Studio tools.
-// Derives rawSchema, recursive strictSchema, per-action allowed/required keys, and examples
-// from one authoritative declaration so schema and runtime whitelist can never drift.
+function fileTool(name, { write, patch } = {}) {
+  const properties = {
+    cursor: readCursorSchema,
+    dir: { type: 'string' },
+    path: { type: 'string' },
+    startLine: { type: 'integer', minimum: 1 },
+    endLine: { type: 'integer', minimum: 1 },
+    lineNumbers: { type: 'boolean' },
+  };
+  const actions = {
+    list: { optional: ['cursor', 'dir'], sideEffects: false, example: { action: 'list' } },
+    read: { required: ['path'], optional: ['cursor', 'startLine', 'endLine', 'lineNumbers'],
+      sideEffects: false, example: { action: 'read', path: 'versions/v1/manuscript/main.tex' } },
+  };
+  if (write) {
+    properties.content = { type: 'string' };
+    actions.write = { required: ['path', 'content'], example: { action: 'write', ...write } };
+  }
+  if (patch) {
+    properties.oldText = { type: 'string', minLength: 1 };
+    properties.newText = { type: 'string' };
+    actions.patch = { required: ['path', 'oldText', 'newText'], example: { action: 'patch', ...patch } };
+  }
+  return defineActionTool({ name, properties, actions });
+}
+
+const fileTools = [
+  fileTool('paper_file', {
+    write: { path: 'OUTLINE.md', content: '# Argument\n\nStart with the sign lemma.' },
+    patch: { path: 'OUTLINE.md', oldText: 'the sign lemma', newText: 'the boundary lemma' },
+  }),
+  fileTool('paper_writer_file', {
+    write: { path: 'versions/v1/manuscript/sections/intro.tex', content: 'Introduction.' },
+    patch: { path: 'versions/v1/manuscript/sections/boundary.tex', oldText: 'the conormal', newText: 'the outward conormal' },
+  }),
+  fileTool('paper_review_file'),
+  fileTool('paper_citation_file'),
+  fileTool('paper_reader_file', {
+    write: { path: 'versions/v1/reviews/diagnosis-delivery-v1.json',
+      content: '{"mode":"delivery-checkup","summary":"The sign convention is stated where needed.","issues":[],"untouchedSections":["Boundary estimate"]}' },
+  }),
+];
+
 export const PAPER_ACTION_REGISTRIES = Object.freeze({
   paper_source_graph: defineActionTool({
     name: 'paper_source_graph',
-    description: 'Read-only access to mounted source Fact Graphs (paper-editor, paper-writer, paper-citation only). Actions: skeleton, map, get, batch_get, search, neighbors.',
     properties: {
       cursor: readCursorSchema,
       projectId: { type: 'string' },
@@ -216,7 +250,6 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
   }),
   paper_source_memory: defineActionTool({
     name: 'paper_source_memory',
-    description: 'Read-only non-canonical source memory, glossary, subgoals, and docs (for motivation/notation only, never as proved theorems; denied to referee/reader).',
     properties: {
       cursor: readCursorSchema,
       projectId: { type: 'string' },
@@ -242,30 +275,9 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       project_docs: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'project_docs', projectId: 'project-1' } },
     },
   }),
-  paper_file: defineActionTool({
-    name: 'paper_file',
-    description: 'Sandboxed Paper Studio workspace files (papers/<paperId>/): list, read, write, patch. Enforces role and frozen READY version boundaries.',
-    properties: {
-      cursor: readCursorSchema,
-      dir: { type: 'string' },
-      path: { type: 'string' },
-      content: { type: 'string' },
-      oldText: { type: 'string' },
-      newText: { type: 'string' },
-      startLine: { type: 'integer', minimum: 1 },
-      endLine: { type: 'integer', minimum: 1 },
-      lineNumbers: { type: 'boolean' },
-    },
-    actions: {
-      list: { optional: ['cursor', 'dir'], sideEffects: false, example: { action: 'list' } },
-      read: { optional: ['cursor', 'path', 'startLine', 'endLine', 'lineNumbers'], sideEffects: false, example: { action: 'read', path: 'versions/v1/manuscript/main.tex' } },
-      write: { optional: ['path', 'content'], sideEffects: true, example: { action: 'write', path: 'versions/v1/manuscript/sections/intro.tex', content: '% section' } },
-      patch: { optional: ['path', 'oldText', 'newText'], sideEffects: true, example: { action: 'patch', path: 'versions/v1/manuscript/main.tex', oldText: 'old', newText: 'new' } },
-    },
-  }),
+  ...Object.fromEntries(fileTools.map(tool => [tool.name, tool])),
   paper_dispatch: defineActionTool({
     name: 'paper_dispatch',
-    description: 'Paper Editor only: non-blocking subagent dispatcher (writer, referee, citation, reader), start_polish (v2+), and propose_refinement/list_proposals for substantive proof refinements. Results deliver asynchronously; do not poll.',
     defaultAction: 'dispatch',
     properties: {
       runId: { type: 'string' },
@@ -305,7 +317,6 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       },
       items: {
         type: 'array',
-        description: 'Optional batch of parallel subagent dispatches in the same turn.',
         items: {
           type: 'object',
           additionalProperties: false,
@@ -336,7 +347,6 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
   }),
   math_paper: defineActionTool({
     name: 'math_paper',
-    description: 'Paper Studio external entry (read-only on sources): role_status, list_sources/inspect_source, create({sources:[{projectId, artifactId?, label?, headlineFactIds?}], title?, brief?}), list/status/resume/polish/deliver/archive, and list_proposals/authorize_proposal/reject_proposal.',
     properties: {
       projectId: { type: 'string' },
       includeSubprojects: { type: 'boolean' },
@@ -363,7 +373,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
         },
       },
       proposalId: { type: 'string' },
-      authorized: { type: 'boolean', description: 'True only for the initial user or Director decision. If launch fails, check list_proposals → refinementLink.launchStatus. Retry authorize_proposal with the same IDs and no new decision to resume; never resend an unconfirmed kickoff.' },
+      authorized: { type: 'boolean' },
       baseArtifactId: { type: 'string' },
       branchName: { type: 'string' },
       reason: { type: 'string' },
@@ -412,7 +422,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
 function validateAndStripPaperArgs(toolName, rawInput, rawSchema) {
   const registry = PAPER_ACTION_REGISTRIES[toolName];
   if (registry) {
-    return registry.validateAndStrip(rawInput, { errorCode: 'PAPER_INVALID_INPUT' });
+    return registry.validateAndStrip(rawInput, { errorCode: 'PAPER_INVALID_INPUT', checkActionRequired: true });
   }
   return validateAgainstRawSchema(rawInput, rawSchema, { fieldPath: toolName, errorCode: 'PAPER_INVALID_INPUT' });
 }
@@ -427,7 +437,7 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
   const bySessionId = new Map();
 
   function register({ sessionPath, sessionId = null, paperId, roleId, activeVersion = null, runId = null, round = null, pipeline = 'draft',
-    stage, mode, diagnosisPath, priorDiagnosisPath, reviewDigest, recheckDigest, parallelFiles, receipt }) {
+    stage, mode, diagnosisPath, priorDiagnosisPath, reviewDigest, recheckDigest, assignedFiles, parallel, receipt }) {
     check(typeof sessionPath === 'string' && sessionPath.length > 0, 'PAPER_BINDING_INVALID', 'sessionPath required');
     check(isPaperRole(roleId), 'PAPER_BINDING_INVALID', `invalid paper role: ${roleId}`);
     const pid = validatePaperId(paperId);
@@ -441,7 +451,7 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
       runId,
       round,
       pipeline,
-      stage, mode, diagnosisPath, priorDiagnosisPath, reviewDigest, recheckDigest, parallelFiles, receipt,
+      stage, mode, diagnosisPath, priorDiagnosisPath, reviewDigest, recheckDigest, assignedFiles, parallel, receipt,
       active: true,
     };
     bySessionPath.set(sessionPath, record);
@@ -481,7 +491,7 @@ export function createPaperBindings({ lookupEditorSession = null } = {}) {
 
   async function authorize(toolName, ctx) {
     const binding = await resolve(ctx);
-    const allowed = PAPER_ROLE_APP_TOOLS[binding.roleId] || [];
+    const allowed = paperRoleAppToolNames(binding.roleId, binding);
     check(allowed.includes(toolName), 'PAPER_TOOL_FORBIDDEN',
       `Role ${binding.roleId} is not permitted to call ${toolName}`);
     return binding;
@@ -756,16 +766,21 @@ export function createPaperToolHandlers({
     finally { writing.delete(key); }
   }
 
-  async function handlePaperFile(args, ctx) {
-    const binding = await bindings.authorize('paper_file', ctx);
+  function fileError(error) {
+    if (error?.code === 'ENOENT') throw fail('PAPER_FILE_NOT_FOUND', 'Check the visible file list for the exact path and version.');
+    throw error;
+  }
+
+  async function handlePaperFile(name, args, ctx) {
+    const binding = await bindings.authorize(name, ctx);
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_TOOL_INVALID_INPUT', 'action is required');
     const activeVersion = await resolveActiveVersion(binding);
     const { paperId, roleId } = binding;
     const blind = roleId === 'paper-referee' || roleId === 'paper-reader';
     const access = (action, file) => checkPaperFileAccess(roleId, action, file, activeVersion, binding);
-    const readFile = (result, revision) => readPages(['paper_file', paperId, roleId, activeVersion, revision,
+    const readFile = (result, revision) => readPages([name, paperId, activeVersion, revision,
       binding.runId, binding.sessionId ?? ctx.sessionPath], args, () => result, async () => {
-      const current = await bindings.authorize('paper_file', ctx);
+      const current = await bindings.authorize(name, ctx);
       check(current.paperId === paperId && current.roleId === roleId && current.sessionId === binding.sessionId
         && current.runId === binding.runId && await resolveActiveVersion(current) === activeVersion, 'PAPER_TOOL_FORBIDDEN', 'The active paper binding changed.');
     });
@@ -786,15 +801,7 @@ export function createPaperToolHandlers({
     check(perm.ok, 'PAPER_FILE_FORBIDDEN', perm.reason);
 
     if (args.action === 'read') {
-      let text;
-      try {
-        text = await paperStore.readText(paperId, relPath);
-      } catch (err) {
-        if (err?.code === 'ENOENT') {
-          throw fail('PAPER_FILE_NOT_FOUND', `File not found in paper workspace: ${relPath}. Call paper_file({action:"list"}) to see available files.`);
-        }
-        throw err;
-      }
+      const text = await paperStore.readText(paperId, relPath).catch(fileError);
       if (blind) assertBlindText(await paperStore.readPaperMeta(paperId), relPath + '\n' + text);
       const sliced = sliceLines(text, args.startLine, args.endLine, Boolean(args.lineNumbers));
       return readFile({ ok: true, path: relPath, ...sliced }, hashRequestPayload(text));
@@ -804,13 +811,10 @@ export function createPaperToolHandlers({
 
   async function editFile(binding, relPath, args) {
     const { roleId, paperId, activeVersion } = binding;
-    if (binding.parallelFiles) {
-      const { parallelFiles } = binding;
-      const section = relPath.startsWith(`versions/${activeVersion}/manuscript/sections/`);
-      check(parallelFiles.has(relPath) || (!parallelFiles.size && section), 'PAPER_FILE_FORBIDDEN', 'Edit only your assigned files.');
+    if (binding.parallel) {
       check(!bindings.snapshot().some(other => other.paperId === paperId && other.activeVersion === activeVersion
-        && other.sessionPath !== binding.sessionPath && other.parallelFiles
-        && (other.parallelFiles.has(relPath) || other.receipt.files.has(relPath))),
+        && other.sessionPath !== binding.sessionPath && other.parallel
+        && (other.assignedFiles.has(relPath) || other.receipt.files.has(relPath))),
       'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
     }
     if (args.action === 'write') {
@@ -820,24 +824,15 @@ export function createPaperToolHandlers({
       return { ok: true, ...written };
     }
     if (args.action === 'patch') {
-      let patched;
-      try {
-        patched = await paperStore.patchText(paperId, relPath, args.oldText, args.newText);
-      } catch (err) {
-        if (err?.code === 'ENOENT') {
-          throw fail('PAPER_FILE_NOT_FOUND', `File not found in paper workspace: ${relPath}. Call paper_file({action:"list"}) to see available files.`);
-        }
-        throw err;
-      }
+      const patched = await paperStore.patchText(paperId, relPath, args.oldText, args.newText).catch(fileError);
       binding.receipt?.files.add(relPath);
       return { ok: true, ...patched };
     }
-    throw fail('PAPER_TOOL_INVALID_INPUT', `Unsupported paper_file action: ${args.action}`);
+    throw fail('PAPER_TOOL_INVALID_INPUT', `Unsupported file action: ${args.action}`);
   }
 
   async function handlePaperCompile(args, ctx) {
     const binding = await bindings.authorize('paper_compile', ctx);
-    check(!binding.parallelFiles, 'PAPER_TOOL_FORBIDDEN', 'The Editor handles the combined build.');
     const activeVersion = args?.version ? validateVersion(args.version) : await resolveActiveVersion(binding);
     check(binding.roleId === 'paper-editor' || activeVersion === binding.activeVersion,
       'PAPER_TOOL_FORBIDDEN', 'Compile only the assigned version.');
@@ -1075,7 +1070,7 @@ export function createPaperToolHandlers({
   return Object.freeze({
     paper_source_graph: handleSourceGraph,
     paper_source_memory: handleSourceMemory,
-    paper_file: handlePaperFile,
+    ...Object.fromEntries(fileTools.map(({ name }) => [name, (args, ctx) => handlePaperFile(name, args, ctx)])),
     paper_compile: handlePaperCompile,
     paper_review_submit: handleReviewSubmit,
     paper_ledger_update: handleLedgerUpdate,
@@ -1084,42 +1079,12 @@ export function createPaperToolHandlers({
   });
 }
 
-/** Build JSON schemas for all 8 internal Paper Studio tools + external math_paper tool. */
 export function buildPaperToolDefinitions({ handlers, paperService }) {
   const internalDefs = [
-    {
-      name: PAPER_ACTION_REGISTRIES.paper_source_graph.name,
-      description: PAPER_ACTION_REGISTRIES.paper_source_graph.description,
-      parameters: PAPER_ACTION_REGISTRIES.paper_source_graph.rawSchema,
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_source_graph(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
-    },
-    {
-      name: PAPER_ACTION_REGISTRIES.paper_source_memory.name,
-      description: PAPER_ACTION_REGISTRIES.paper_source_memory.description,
-      parameters: PAPER_ACTION_REGISTRIES.paper_source_memory.rawSchema,
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_source_memory(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
-    },
-    {
-      name: PAPER_ACTION_REGISTRIES.paper_file.name,
-      description: PAPER_ACTION_REGISTRIES.paper_file.description,
-      parameters: PAPER_ACTION_REGISTRIES.paper_file.rawSchema,
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_file(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
-    },
+    ...[PAPER_ACTION_REGISTRIES.paper_source_graph, PAPER_ACTION_REGISTRIES.paper_source_memory, ...fileTools]
+      .map(({ name, rawSchema }) => ({ name, parameters: rawSchema })),
     {
       name: 'paper_compile',
-      description: 'Compile active LaTeX manuscript (pdflatex -> bibtex -> pdflatex x2) in isolated sandbox; returns errors, warnings, page count, buildDigest.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1127,15 +1092,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           version: { type: 'string', pattern: '^v[1-9][0-9]*$' },
         },
       },
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_compile(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
     },
     {
       name: 'paper_review_submit',
-      description: 'Paper Referee only: submit schema-validated blind review (REF-* IDs). Round >= 2 must account for every prior open issue in resolutions.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1187,15 +1146,9 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           },
         },
       },
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_review_submit(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
     },
     {
       name: 'paper_ledger_update',
-      description: 'Update REFERENCE_LEDGER.json (stage:"pre_draft"|"audit"|"revision"), auto-sync verified BibTeX to refs.bib, and record citation-round-N.json audit proof.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1250,25 +1203,13 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           },
         },
       },
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_ledger_update(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
     },
     {
       name: PAPER_ACTION_REGISTRIES.paper_dispatch.name,
-      description: PAPER_ACTION_REGISTRIES.paper_dispatch.description,
       parameters: PAPER_ACTION_REGISTRIES.paper_dispatch.rawSchema,
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_dispatch(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
     },
     {
       name: 'paper_deliver',
-      description: 'Paper Editor only: evaluate release gates (compile, headline facts, citation audit, blind referee / revisionScope; omitting revisionScope defaults to math), stamp READY or DRAFT-vN, and stage main.pdf + arxiv-source.zip + DELIVERY_MANIFEST.md.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -1291,73 +1232,43 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           staleDiffSummary: { type: 'string' },
         },
       },
-      execute: async (rawArgs, explicitCtx) => {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        try { return reply(await handlers.paper_deliver(input, ctx)); }
-        catch (err) { return errorReply(err, 'PAPER_TOOL_FAILED', input); }
-      },
     },
   ];
 
   const externalDef = {
     name: PAPER_ACTION_REGISTRIES.math_paper.name,
-    description: PAPER_ACTION_REGISTRIES.math_paper.description,
     parameters: PAPER_ACTION_REGISTRIES.math_paper.rawSchema,
-    execute: async (rawArgs, explicitCtx) => {
-      const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-      try {
-        check(paperService && typeof paperService.invoke === 'function', 'PAPER_SERVICE_UNAVAILABLE', 'Paper Studio service is not available');
-        return reply(await paperService.invoke(input, ctx));
-      } catch (err) {
-        return errorReply(err, 'PAPER_TOOL_FAILED', input);
-      }
-    },
   };
 
   return [externalDef, ...internalDefs].map(def => {
     const rawSchema = def.parameters;
     const strictParameters = strictifyPaperSchema(rawSchema);
-    const baseExecute = def.execute;
+    const inputName = fileTools.some(tool => tool.name === def.name) ? 'paper_file' : def.name;
     return {
-      ...def,
       ...toolDeclaration(def.name, strictParameters),
       async execute(rawArgs, explicitCtx) {
-        const { input, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        let validated;
+        const { input: args, ctx } = unpackInvocation(rawArgs, explicitCtx);
+        const input = normalizeToolInput(inputName, args, { coerceTypes: false });
         try {
-          validated = validateAndStripPaperArgs(def.name, input, rawSchema);
+          const validated = validateAndStripPaperArgs(def.name, input, rawSchema);
+          if (def.name === 'math_paper') {
+            check(typeof paperService?.invoke === 'function', 'PAPER_SERVICE_UNAVAILABLE', 'Paper Studio service is not available');
+            return reply(await paperService.invoke(validated, ctx));
+          }
+          return reply(await handlers[def.name](validated, ctx));
         } catch (err) {
           return errorReply(err, 'PAPER_TOOL_FAILED', input);
         }
-        return baseExecute(validated, ctx);
       },
     };
   });
 }
 
-/** Register math_paper and all 8 internal paper_* tools on sdk.tools, returning an async disposer. */
 export async function registerPaperStudioTools(sdk, { handlers, paperService }) {
   const defs = buildPaperToolDefinitions({ handlers, paperService });
   const receipts = [];
   try {
-    for (const def of defs) {
-      const originalExecute = def.execute;
-      const wrapped = {
-        ...def,
-        async execute(raw, explicitCtx) {
-          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-            const { context, ...rest } = raw;
-            const normalized = normalizeToolInput(def.name, rest, { coerceTypes: false });
-            return originalExecute(
-              Object.hasOwn(raw, 'context') ? { ...normalized, context } : normalized,
-              explicitCtx,
-            );
-          }
-          return originalExecute(raw, explicitCtx);
-        },
-      };
-      receipts.push(await sdk.tools.register(wrapped));
-    }
+    for (const def of defs) receipts.push(await sdk.tools.register(def));
   } catch (error) {
     for (const r of receipts.reverse()) {
       await Promise.resolve().then(() => (typeof r?.disposeAsync === 'function' ? r.disposeAsync() : r?.())).catch(() => {});
