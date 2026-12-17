@@ -309,7 +309,6 @@ test('evaluateReadinessGate supports Stage 5 diff-driven revisionScope (prose_on
   assert.equal(v1Blocked.revisionScope, 'math');
 
   const base = { citationDigest: 'd'.repeat(64), bodyDigest: 'body', texDigest: 'text' };
-  // Only revisions with matching evidence from the frozen base can inherit a review.
   const v2Prose = evaluateReadinessGate({
     manuscriptDigest: digest,
     citationDigest: 'd'.repeat(64),
@@ -540,7 +539,6 @@ test('evaluateReadinessGate separates Stage 0 ledger existence from Stage 4 cita
   assert.equal(gWaived.ready, true);
   assert.equal(gWaived.waivedApplied.length, 1);
 
-  // A stale review needs matching body evidence and confirmation. Citation freshness is independent.
   const newDigest = 'b'.repeat(64);
   const newTexDigest = 'u'.repeat(64);
   const newCitDigest = 'v'.repeat(64);

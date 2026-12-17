@@ -154,10 +154,9 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
     if (lease.change) {
       const request = change ?? await readRequest(lease.projectId, lease.change);
       check(request?.op === 'reassign' && request.person === lease.person && request.target?.id === lease.id, 'POOL_LEDGER_INVALID');
-      // A saved receipt wins even if clearing the lease was interrupted. After
-      // restart, installing the task alone cannot prove the Worker received it.
       if (request.confirmedAt || current?.coordinatorActive === false) {
-        await recordDirection(tx, request, lease.taskKey === request.key ? 'unconfirmed' : 'undelivered');
+        const fallbackState = lease.taskKey === request.key ? 'unconfirmed' : 'undelivered';
+        await recordDirection(tx, request, fallbackState);
       }
     }
     if (runSettlementState(current) === 'settled') return finish(tx, lease, 'settled', current);
