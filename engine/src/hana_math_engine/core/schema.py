@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, List
 
@@ -47,6 +48,19 @@ STATUSES = (
 # --------------------------------------------------------------------------- #
 # fact node (the only structured schema we keep)                              #
 # --------------------------------------------------------------------------- #
+
+AUTHOR_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
+
+
+def is_fact_author(value: object, *, allow_roman: bool = True) -> bool:
+    """Facts retain the author's ID or the Roman name of a private worker."""
+    if not isinstance(value, str):
+        return False
+    if AUTHOR_ID.fullmatch(value):
+        return True
+    return (allow_roman and 0 < len(value) <= 32 and any(c.isalpha() for c in value)
+            and all(c in " '’-" or 'LATIN' in unicodedata.name(c, '') and c.isalpha() for c in value))
+
 
 # Canonical key order for a structured external reference (a published result the
 # proof cites). Extra keys are preserved but sorted after these. Kept loose on

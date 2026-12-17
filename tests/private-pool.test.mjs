@@ -97,6 +97,9 @@ test('A06 settings can retain a model offline and cannot transfer a selection to
   const saved = (await f.pool.roster('one', { operator: true })).researchers[0];
   assert.equal(saved.profileId, first.profileId);
   assert.equal((await f.pool.roster('one')).researchers[0].profileId, undefined);
+  await assert.rejects(f.edit(first, { model: { ...model, extra: { nested: true } } }), { code: 'INVALID_MODEL' });
+  assert.deepEqual((await f.pool.settings()).people, [first]);
+  assert.equal((await f.pool.roster('one', { validate: true })).researchers[0].romanName, 'Iris');
   await f.edit(first, { romanName: 'Lina' });
   await f.add('Iris');
   f.sdk.models.listAvailable = async () => { throw new Error('offline'); };
@@ -133,6 +136,30 @@ test('X02 selection never expands from a parent change, omissions, suspended anc
   await f.grant('a', ['Iris', 'Rowan'], 5, 3);
   for (const pid of ['b', 'c', 'd']) assert.deepEqual((await f.pool.roster(pid)).researchers, []);
   await assert.rejects(f.grant('b', [], 5, (await f.pool.roster('b')).revision, child), { code: 'POOL_ACCESS_DENIED' });
+});
+
+test('inherited suspensions reach descendants once and respect their own suspensions', async t => {
+  const f = await fixture(t);
+  await f.add('Iris');
+  await f.grant('parent', ['Iris']);
+  const child = { ...operator, actor: 'delegate', parentProjectId: 'parent' };
+  await f.grant('child', ['Iris'], 4, 0, child);
+  await f.grant('grandchild', ['Iris'], 4, 0, { ...child, parentProjectId: 'child' });
+  await f.grant('solo', [], 4, 0, child);
+  const changed = [];
+  t.after(f.pool.subscribe(({ projectId }) => changed.push(projectId)));
+  await f.pool.authorize({ projectId: 'parent', researchers: ['Iris'], suspended: ['Iris'], expectedRevision: 1, capacity: 4 }, operator);
+  assert.deepEqual(changed.splice(0), ['parent', 'child', 'grandchild']);
+  assert.equal((await f.pool.roster('grandchild')).revision, 2);
+  await f.pool.authorize({ projectId: 'grandchild', researchers: ['Iris'], suspended: ['Iris'], expectedRevision: 2 },
+    { ...operator, parentProjectId: 'child' });
+  await f.grant('parent', ['Iris'], 4, 2);
+  assert.deepEqual(changed, ['parent', 'child']);
+  assert.equal((await f.pool.roster('child')).revision, 3);
+  assert.equal((await f.pool.roster('solo')).revision, 1);
+  const grandchild = await f.pool.roster('grandchild');
+  assert.equal(grandchild.revision, 3);
+  assert.equal(grandchild.researchers[0].status, 'suspended');
 });
 
 test('J06 fail closed on malformed, unknown or tampered configuration', async t => {

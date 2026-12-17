@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterable, KeysView, List, Optional, Set,
 
 from hana_math_engine.core._util import utc_now
 from hana_math_engine.core.factgraph import FactGraph, fact_sections, parse_frontmatter, serialize_fact
-from hana_math_engine.core.schema import Fact, clean_external_refs, compute_fact_id
+from hana_math_engine.core.schema import AUTHOR_ID, Fact, clean_external_refs, compute_fact_id, is_fact_author
 
 from . import memory as _memory
 from . import subgoal as _subgoal
@@ -49,7 +49,6 @@ _FID_RE = re.compile(r'[0-9a-f]{16}')
 _SHA_RE = re.compile(r'[0-9a-f]{64}')
 _PROJECT_ID_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 _ARTIFACT_ID_RE = re.compile(r'pa-[a-z0-9][a-z0-9-]{0,63}')
-_AUTHOR_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 _MERGE_MODES = frozenset(('encapsulated', 'closure'))
 
 
@@ -108,7 +107,7 @@ def subproject_author(child_project_id: str) -> str:
     if not short:
         short = child_project_id[:8].rstrip('-')
     author = f'sub-{short}'
-    _require(_AUTHOR_RE.fullmatch(author) is not None, 'invalid_request', 'invalid derived subproject author')
+    _require(AUTHOR_ID.fullmatch(author) is not None, 'invalid_request', 'invalid derived subproject author')
     return author
 
 
@@ -135,8 +134,7 @@ def parse_fact_markdown(raw: str) -> Dict[str, Any]:
              'invalid_fact', 'invalid frontmatter fact_id')
     _require(isinstance(problem_id, str) and _PROJECT_ID_RE.fullmatch(problem_id) is not None,
              'invalid_fact', 'invalid frontmatter problem_id')
-    _require(isinstance(author, str) and _AUTHOR_RE.fullmatch(author) is not None,
-             'invalid_fact', 'invalid frontmatter author')
+    _require(is_fact_author(author), 'invalid_fact', 'invalid frontmatter author')
 
     fm = parse_frontmatter(raw)
     preds = fm['predecessors']
@@ -305,8 +303,7 @@ def _validate_seeds_store(data: Any) -> Dict[str, Any]:
         _require(entry['factId'] == fid, 'invalid_seeds', 'mismatched seed factId')
         _require(isinstance(entry['parentProjectId'], str) and entry['parentProjectId'] == parent_id,
                  'invalid_seeds', 'mismatched seed parentProjectId')
-        _require(isinstance(entry['parentAuthor'], str) and _AUTHOR_RE.fullmatch(entry['parentAuthor']) is not None,
-                 'invalid_seeds', 'invalid seed parentAuthor')
+        _require(is_fact_author(entry['parentAuthor']), 'invalid_seeds', 'invalid seed parentAuthor')
         _require(isinstance(entry['parentSha256'], str) and _SHA_RE.fullmatch(entry['parentSha256']) is not None,
                  'invalid_seeds', 'invalid seed parentSha256')
         _require(isinstance(entry['mountedSha256'], str) and _SHA_RE.fullmatch(entry['mountedSha256']) is not None,

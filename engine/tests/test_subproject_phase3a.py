@@ -193,6 +193,41 @@ class SubprojectPhase3ATests(unittest.TestCase):
         self.assertEqual(prov['result']['parentProjectId'], self.parent_id)
         self.assertIn(seed_fid, prov['result']['seeds'])
 
+    def test_private_worker_authors_survive_delegation_and_merge(self):
+        for index, name in enumerate(('Iris', 'Carl Gauss', 'René', "O'Brien")):
+            with self.subTest(author=name):
+                parent, child = f'{self.parent_id}-{index}', f'{self.child_id}-{index}'
+                worker = {'worker_id': f'person-{index:032x}', 'author': name}
+                seed = self.submit_fact(parent, 'seed', **worker)
+                goal = self.call(parent, 'subgoal_create', {'title': 'Lemma', 'dependsOnFactIds': [seed]})
+                goal_id = goal['result']['subgoal']['subgoalId']
+                self.assertTrue(self.call(parent, 'subgoal_delegate', {
+                    'subgoalId': goal_id, 'delegatedProjectId': child,
+                })['ok'])
+                prep = self.call(parent, 'subproject_prepare_seeds', {'factIds': [seed]})
+                self.assertTrue(prep['ok'], prep)
+                mounted = self.call(child, 'subproject_mount_seeds', prep['result'])
+                self.assertTrue(mounted['ok'], mounted)
+                prov = self.call(child, 'subproject_provenance', {})['result']
+                self.assertEqual(prov['seeds'][seed]['parentAuthor'], name)
+                self.assertIn('author: parent-seed', self.call(child, 'fact_get', {'fact_id': seed})['result']['markdown'])
+
+                target = self.submit_fact(child, 'step', predecessors=[seed], **worker)
+                bundle = self.call(child, 'subproject_export_bundle', {'factIds': [target]})['result']
+                self.assertEqual(bundle.pop('parentProjectId'), parent)
+                merged = self.call(parent, 'subproject_import_bundle', {'subgoalId': goal_id, **bundle})
+                self.assertTrue(merged['ok'], merged)
+                imported = merged['result']['factIdMap'][target]
+                self.assertIn('author: sub-f9e8d7c6', self.call(parent, 'fact_get', {'fact_id': imported})['result']['markdown'])
+                provenance = self.call(parent, 'subproject_provenance', {})['result']
+                self.assertEqual(provenance['imports'][0]['closure'][0]['author'], name)
+
+    def test_private_names_do_not_replace_internal_ids(self):
+        for params in ({'author': 'Carl Gauss'}, {'role': 'worker', 'worker_id': 'worker-1', 'author': 'René'},
+                       {'role': 'worker', 'worker_id': "O'Brien"}, {'run_id': 'Carl Gauss'}):
+            with self.subTest(params=params):
+                self.assertEqual(self.call(self.parent_id, 'fact_list', {}, **params)['error']['code'], 'invalid_request')
+
     # 3. Encapsulated merge, pure proof, provenance ledger, subgoal folding & cascade revoke reopen
     def test_encapsulated_merge_and_cascade_revoke_reopen(self):
         seed_fid = self.submit_fact(

@@ -29,7 +29,6 @@ import json
 import os
 from pathlib import Path
 import re
-import unicodedata
 import stat
 import sys
 import tempfile
@@ -45,7 +44,7 @@ from .project_lock import ProjectLockBusy, lock_project
 from hana_math_engine.core.factgraph import FactGraph, parse_frontmatter, statement_of
 from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine.core.local_memory import LocalMemory
-from hana_math_engine.core.schema import compute_fact_id
+from hana_math_engine.core.schema import AUTHOR_ID as AUTHOR, compute_fact_id, is_fact_author
 from .service import CoreService
 from . import read_pages as _pages
 from .vendor.verify_prechecks import run_prechecks
@@ -75,7 +74,6 @@ CONTROL_SNAPSHOT_RESERVE_BYTES = (MAX_TREE_BYTES + 8 * MAX_JSON
 CONTROL_SNAPSHOT_RESERVE_ENTRIES = MAX_TREE_ENTRIES + 32
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 PRIVATE_RESEARCHER = re.compile(r'person-[0-9a-f]{32}')
-AUTHOR = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 FID = re.compile(r'[0-9a-f]{16}')
 SHA = re.compile(r'[0-9a-f]{64}')
 SUBGOAL_MUTATIONS = frozenset((
@@ -1835,11 +1833,9 @@ def dispatch(data_dir, request):
         refinement_scope = validate_refinement_scope(request.get('refinementScope'))
         ctx = request['context']
         fields(ctx, {'projectId', 'runId', 'role', 'author', 'workerId'}, {'projectId', 'runId', 'role', 'author'})
-        roman_author = (ctx['role'] == 'worker' and matches(PRIVATE_RESEARCHER, ctx.get('workerId'))
-                        and isinstance(ctx['author'], str) and 0 < len(ctx['author']) <= 32
-                        and any(c.isalpha() for c in ctx['author'])
-                        and all(c in " '’-" or 'LATIN' in unicodedata.name(c, '') and c.isalpha() for c in ctx['author']))
-        require(matches(ID, ctx['projectId']) and matches(ID, ctx['runId']) and (matches(AUTHOR, ctx['author']) or roman_author))
+        private_worker = ctx['role'] == 'worker' and matches(PRIVATE_RESEARCHER, ctx.get('workerId'))
+        require(matches(ID, ctx['projectId']) and matches(ID, ctx['runId'])
+                and is_fact_author(ctx['author'], allow_roman=private_worker))
         require(ctx['role'] in ('main', 'worker', 'verifier'), 'forbidden', 'invalid role')
         if 'workerId' in ctx:
             require(ctx['role'] == 'worker', 'forbidden', 'workerId is worker-only')

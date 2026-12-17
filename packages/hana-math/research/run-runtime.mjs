@@ -238,9 +238,12 @@ export function createResearchRuntime({
     let writes, marker, value, caught, bridge, attempt, settledMutation = false;
     // gm_add publishes the canonical entry before journaling success. All
     // other covered calls need the caller's independent delivery/settlement.
-    const enroll = r.meta.mode === 'project-worker' && binding.role === 'worker' && !r.recoveryReadOnly
-      && binding.runId === r.meta.runId && binding.projectId === r.meta.projectId && binding.workerId === r.meta.workerId
-      && (binding.author === r.meta.workerId || binding.author === r.meta.selections?.worker?.agentId) && (operation === 'gm_add' || offerRetirement);
+    const context = coreBinding(binding);
+    const enroll = r.meta.mode === 'project-worker' && context.role === 'worker' && !r.recoveryReadOnly
+      && context.runId === r.meta.runId && context.projectId === r.meta.projectId && context.workerId === r.meta.workerId
+      && (r.meta.privateAssignment ? context.author === r.meta.privateAssignment.romanName
+        : context.author === r.meta.workerId || context.author === r.meta.selections?.worker?.agentId)
+      && (operation === 'gm_add' || offerRetirement);
     if (r.meta.mode === 'project-worker' && SHARED_MUTATIONS.has(operation)) {
       // Fence before the first await, including the durable intent write.
       const projectId = r.meta.projectId;
@@ -259,7 +262,7 @@ export function createResearchRuntime({
         r.meta.mutationReceipts = pathOf(r, 'mutations');
         // Durable intent precedes every possible Core write, including trace-only rejection.
         await persist(r); guard();
-        await store.write(marker.requestFile, encoded({ binding: coreBinding(binding), operation, arguments: args, ...(verification === undefined ? {} : { verification }) }));
+        await store.write(marker.requestFile, encoded({ binding: context, operation, arguments: args, ...(verification === undefined ? {} : { verification }) }));
         ensure(r); guard();
       }
       const readOnlyCall = !marker && binding.role === 'worker' && WORKER_READ_ONLY_OPS.has(operation);
@@ -288,7 +291,7 @@ export function createResearchRuntime({
         const callOpts = enroll
           ? workerExchangeOptions(callSignal, activeRefScope)
           : (activeRefScope ? scopedCallOptions(callSignal, activeRefScope) : { signal: callSignal });
-        attempt = bridge.call(coreBinding(binding), operation, args, verification, callOpts);
+        attempt = bridge.call(context, operation, args, verification, callOpts);
         value = await attempt;
         if (marker && value?.write_error) throw Object.assign(failure('FACT_WRITE_FAILED'), { indeterminate: true, coreResult: value });
       } catch (e) { caught = e; latchCapacity(r, e); }
