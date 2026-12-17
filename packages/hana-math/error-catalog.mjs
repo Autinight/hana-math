@@ -285,7 +285,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           requiresUserApproval: false,
         },
       };
-    case 'PROJECT_SUCCESSION_BUSY':
+    case 'PROJECT_SUCCESSION_SOURCE_BUSY':
+    case 'PROJECT_SUCCESSION_REFINEMENT_ACTIVE':
     case 'PROJECT_ROLLBACK_BUSY':
       return {
         category: 'recoverable_state',
@@ -494,17 +495,20 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         },
         ...(details ? { details } : {}),
       };
-    case 'REFINEMENT_SCOPE_OUTSIDE_CLOSURE':
+    case 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE':
+      if (toolName === 'submit_refinement_review') return { category: 'recoverable_state', retryable: false,
+        message: 'Check the branch closure and import any missing verified Facts before submitting the review again.' };
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'Referenced fact is outside the refinement branch closure scope. Explicitly import the fact (with its transitive predecessors) via import_facts first.',
-        recovery: {
-          tool: 'math_proof_refinement',
-          action: 'import_facts',
-          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}) },
+        message: refiner
+          ? 'Check the branch closure. Use import_facts for any verified Facts the task still needs.'
+          : 'A selected Fact is outside the closure. Select Facts in the baseline or have the bound Refiner import them into the branch.',
+        ...(projectId || refiner ? { recovery: {
+          tool: refinementTool, action: branchId ? 'branch_get' : 'branch_list',
+          arguments: { ...(projectId && { projectId }), ...(branchId && { branchId }) },
           requiresUserApproval: false,
-        },
+        } } : {}),
       };
     case 'PROJECT_CONTROL_BUSY':
     case 'SUBMISSION_CORE_BUSY':
@@ -647,16 +651,19 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         },
       };
     case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
+      if (toolName === 'submit_refinement_review') return { category: 'recoverable_state', retryable: false,
+        message: 'Choose the conclusion that covers the entire target from candidateRootFactIds and resubmit with its concludingFactId.' };
       return {
         category: branchId && taskId ? 'recoverable_state' : 'user_decision_required',
         retryable: false,
-        message: 'Multiple candidate root facts exist without a unique strict match to targetStatement (or concludingFactId is missing). Pass concludingFactId explicitly from the candidate roots.',
-        recovery: {
-          tool: 'math_proof_refinement',
-          action: 'prepare_review',
-          arguments: { ...(projectId ? { projectId } : {}), ...(branchId ? { branchId } : {}), ...(taskId ? { taskId } : {}) },
+        message: taskId && !refiner
+          ? 'Check the task and ask the Refiner to resubmit the candidate with a concludingFactId that establishes the whole target.'
+          : 'Select a verified conclusion that covers the entire target and pass its root ID as concludingFactId.',
+        ...(taskId && (projectId || refiner) ? { recovery: {
+          tool: refinementTool, action: 'task_get',
+          arguments: { ...(projectId && { projectId }), taskId },
           requiresUserApproval: false,
-        },
+        } } : {}),
         ...(details ? { details } : {}),
       };
     case 'PROOF_TARGET_COVERAGE_UNVERIFIED':

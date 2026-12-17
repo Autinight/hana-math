@@ -1664,6 +1664,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       && (!privatePool || p.meta.main?.privatePool === true), 'PROJECT_MAIN_DENIED');
     if (tool === 'math_child_subgoal') check(!!p.meta.parentProjectId, 'PROJECT_MAIN_DENIED');
     else check(privatePool === team && !(tool === 'math_team_subgoal' && p.meta.parentProjectId), 'PROJECT_MAIN_DENIED');
+    return privatePool;
   }
   async function mainGoal(action, args, ctx) {
     check(['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');

@@ -107,11 +107,11 @@ function extractSafeCoreRejection(error) {
   return { coreOperation, coreCode, safeReason: safeReason || null };
 }
 
-function workflowErrorReply(error, rawArgs = null) {
+function workflowErrorReply(error, rawArgs = null, toolName = null) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code)
     ? error.code
     : 'WORKFLOW_FAILED';
-  const classified = classifyToolError(code, { cause: error, args: rawArgs });
+  const classified = classifyToolError(code, { cause: error, args: rawArgs, toolName });
   const direct = code === 'RESEARCH_RUNTIME_REJECTED';
   const mount = code.startsWith('FORK_SEED_MOUNT_');
   const coreRejection = direct ? extractSafeCoreRejection(error) : mount ? extractSafeCoreRejection(error.cause) : null;
@@ -135,6 +135,8 @@ function workflowErrorReply(error, rawArgs = null) {
     message = coreRejection.safeReason
       ? `${opLabel} rejected${codeLabel}: ${coreRejection.safeReason}`
       : `${opLabel} rejected${codeLabel}.`;
+  } else if (code === 'PROOF_TARGET_COVERAGE_INCOMPLETE' || code === 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE') {
+    message = classified.message;
   } else if (isHostOrFsError) {
     message = host?.hostOperation
       ? `The workflow request failed during Host operation ${host.hostOperation}; no raw Host error details were forwarded.`
@@ -490,7 +492,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
           };
           return reply(writeReceipt('submit_refinement_review', fullResult, cleaned.detail));
         } catch (err) {
-          return workflowErrorReply(err, resolvedArgs || cleaned || input);
+          return workflowErrorReply(err, resolvedArgs || cleaned || input, 'submit_refinement_review');
         }
       },
     },

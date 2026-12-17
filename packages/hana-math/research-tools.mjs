@@ -1630,6 +1630,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
   const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL], dispatchProperties) : {};
   async function execute(name, raw) {
     const original = name;
+    let recoveryTool = name;
     const scoped = Object.hasOwn(scopedSchemas, name);
     if (scoped) name = researchOperations[name];
     const privateTool = Object.hasOwn(team, name);
@@ -1663,7 +1664,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           return reply({ ...receipt, complete: false, nextRead: { action: 'read', projectId: args.projectId } });
         }
         check(typeof projects.checkMainMode === 'function', 'PROJECT_MAIN_DENIED');
-        await projects.checkMainMode(context, true, input.projectId, name);
+        const privatePool = await projects.checkMainMode(context, true, input.projectId, name);
+        if (name === 'math_child_subgoal') recoveryTool = privatePool ? 'math_team_subgoal' : 'math_subgoal';
         if (name === 'math_team_main' && input.action === 'status') fields(input, ['action', 'projectId', 'cursor'], ['action']);
         if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
           validatedAction = input.action;
@@ -1887,7 +1889,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         await retireDeliveredRead(deliverySource, context, input.action, value, deliveryLive);
       return response;
     } catch (cause) {
-      const err = toolError(cause, original, validatedAction, safeValidatedArgs);
+      const err = toolError(cause, recoveryTool, validatedAction, safeValidatedArgs);
       if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
         const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
         const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;
