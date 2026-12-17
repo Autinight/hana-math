@@ -120,6 +120,7 @@ test('C06 C07 C08 verified Director authorizes by Roman name before the first se
   const final = await f.service.status(projectId, context);
   assert.equal(final.state, 'ready');
   assert.deepEqual(final.researchers, (await pool.roster(projectId)).researchers);
+  assert.deepEqual(await f.service.status(undefined, context), final);
 });
 
 test('C07 blocks revoked model, stale selection and missing name before startup without opening other profiles', async t => {

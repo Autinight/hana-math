@@ -1707,9 +1707,28 @@ for (const first of ['operator', 'Main', 'settled', 'apply']) {
     if (first === 'operator') assert.equal(good(await h.tool('math_project', { projectId, action: 'status' })).remaining, 2);
     if (first === 'apply') {
       const reconcile = mode => h.tool('math_project', { action: 'reconcile_runs', mode, projectId, runIds: [attempt] }).then(good);
+      assert.equal((await h.status()).remaining, 1);
       assert.equal((await reconcile('inspect')).allSettled, false);
       assert.equal(await remaining(), 1);
-      assert.equal((await reconcile('apply')).allSettled, true);
+      const saved = fs.rename, stat = fs.lstat, release = h.gate();
+      const journal = path.join(dataDir, 'research/runs', attempt, 'run.json');
+      let settled = false, held = false;
+      const commit = t.mock.method(fs, 'rename', async (from, to) => {
+        await saved(from, to);
+        if (to === request) settled = true;
+      });
+      const pending = t.mock.method(fs, 'lstat', async (...args) => {
+        if (settled && !held && args[0] === journal) { held = true; await release.promise; }
+        return stat(...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.equal((await reconcile('apply')).allSettled, true);
+        await t.waitFor(() => assert.ok(held));
+        assert.equal((await h.status()).outstanding?.length, 1);
+      } finally {
+        release.resolve(); commit.mock.restore(); pending.mock.restore(); syncBuiltinESMExports();
+      }
       assert.equal(await remaining(), 2);
       const receipt = await fs.readFile(request);
       assert.equal((await reconcile('apply')).allSettled, true);
