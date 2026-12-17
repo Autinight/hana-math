@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **91 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **92 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -63,12 +63,13 @@
 | T55–T57 | `math-context-tool`、`settings-tools`、`dashboard-view`、`paper-compile-service` | `context-probe`、`context-service`、`math-context-tool`、`tool-metrics`、`panel`、`settings-tools`、`dashboard-live-view`、`project-entry`、`paper-compile-service` 共 174/174。按来源区分诊断，未授权不建探针，角色局部故障不阻塞其他设置。预览能力四种组合、跨页解绑拒绝、设置读取失败与指定路径独立。本机 pdflatex 成功及错误稿均核验 | 授权询问和预览协议使用合成 SDK。未调用真实模型，未安装到宿主 |
 | G11、T58 文案装配 | `scripts/sync-prompt-library.mjs`、`tool-text.mjs`、`scripts/check-model-tool-arguments.mjs` | 按实际路径和本入口枚举投递 A、B。研究、管理、精炼、项目与视野组合 545/545，`contract-budget-and-hygiene` 6/6。同版 Host 校验器 42 个研究入口、8 个越界样本拒绝。共享的旧/新 Fact ID 逐路径取稿。注册副本的修改不影响内部校验 | 这是本阶段的数量。完整动作和新增入口见最终目录。未安装到宿主 |
 | T43–T48、G13 | `workflow-tools.mjs`、`project/succession.mjs`、`project-service.mjs` | `agent-ergonomics-wave2`、`project-succession-phase2–4`、`proof-artifact*`、`proof-refinement-*`、`refiner-orchestration`、`revocation-precedence-phase0`、`horizons-project-bridge` 等 378/378。跨项目按完整项目号，未授权不能预读证明，绑定的 Refiner 可传空项目号。规范版、固定版、审核与批准独立；换代接续原题，派生另立题目与授权；已退代回执不指示启动 | T46 不接收名单，私有项目须先建项再独立授权启动。覆盖核验用合成回执，非真实数学复审 |
+| A03、J04 运行夹具 | `c4bc7a0`、`tests/helpers/research-runtime-package-fixture.mjs`、`runtime-python-rejection` | 复现缺失旧 Python 模块和隔离包缺失 read-pages 后，修正导入与包内依赖。`core-runtime`、`runtime-python-rejection`、`managed-read-owner`、`research-runtime-permission`、`research-runtime-default-root` 79/79，真实 CPython 及受限 Node 均通过 | 没有增加文件系统授权。Windows 的测试替身不能代替真机 |
 
 ## A 开工基线
 
 - [x] **A01** 读 [AGENTS.md](../AGENTS.md)、[开发说明](development.md)和 [hana-app-dev](../.agents/skills/hana-app-dev/SKILL.md)。记录分支、提交、未提交和未跟踪文件、App / Host / SDK / Node / Python 版本。调查提交 `f94e20c`、工作树标记 `1.0.50`、本机安装版是不同口径；以接手时实际检出为准。保留并行改动和用户定制，不清工作树。
 - [x] **A02** 对照同版官方 SDK、`APPS.md` 或 `APPS_EN.md` 与 manifest。用隔离目录、合成项目、受控时钟、模拟回执开发。禁止直接读取真实研究目录、凭据或原始会话；不伪造宿主身份，不持久化或重放 `callToken`，不放开 `UNSAFE_TOOLS`。
-- [ ] **A03** 修改前记录[回归基线](#验证命令)，包括失败名称、首因、取消和跳过项。按实际注册清点工具、动作、角色、读写权限和模型收到的 Schema，区分新旧入口、限时与精炼。对本次改动涉及的旧断言，先辨明它保护的行为及适用范围，见[取舍实例](design/worker-validation.md#旧测试的取舍实例)。修缺陷时先在旧实现上复现，再用同一输入验证修复。
+- [x] **A03** 修改前记录[回归基线](#验证命令)，包括失败名称、首因、取消和跳过项。按实际注册清点工具、动作、角色、读写权限和模型收到的 Schema，区分新旧入口、限时与精炼。对本次改动涉及的旧断言，先辨明它保护的行为及适用范围，见[取舍实例](design/worker-validation.md#旧测试的取舍实例)。修缺陷时先在旧实现上复现，再用同一输入验证修复。
 - [x] **A04** 校准当前实现的两处旧夹具。[Main 动作测试](../tests/worker-handoff-and-events.test.mjs)显式核对原六项和四项 `horizons_*`，保留创建者专用动作拒绝断言；[面板测试](../tests/paper-studio-roles.test.mjs)补入 Refiner，分别核对五个研究角色和五个论文角色的 ID。本机工作树中用 Node 26.13.1 验证，两个文件 7/7 通过。此结果仅限当时的夹具；若检出仍是旧断言，在 A03 记录差异并重新校准。新模式的动作集合仍由 T02 单独验收。
 - [x] **A05** 修复 `tests/project-concurrent-delivery.test.mjs` 的 Main 工具可见性、模拟调度回执和准备失败后挂起。重现 `TOOL_NOT_AVAILABLE`、`MAIN_CONTROL_SCHEDULE_UNCONFIRMED`，核对 `enabled: true`、`intervalMs: null` 等实际字段。原来只在内存补过的 2/2 不计入。
 - [ ] **A06** 对每项独立约束验证合法操作完整可用、真正越界时无错误副作用。为特殊输入保留专门分支前，先检查通用规则能否处理，或能否[明确失败并只暂停受影响的操作](development.md#限制的设计与验收)。按[限制审查](design/research-tools.md#如何审查一项限制)核对风险依据和同类入口。

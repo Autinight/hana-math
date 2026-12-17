@@ -92,7 +92,7 @@ test('internal dashboard graph uses one task-bound legacy managed command with r
   const seed = `import sys, json
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from danus.core.factgraph import FactGraph
+from hana_math_engine.core.factgraph import FactGraph
 project = sys.argv[3]
 g = FactGraph(Path(sys.argv[2]) / 'context/projects' / project / 'shared')
 a = g.add(problem_id=project, author='fixture', statement=r'$x^2 \\ge 0$', proof='平方非负。')
@@ -148,7 +148,7 @@ test('internal dashboard memory stays task-bound and keeps shared prose out of o
   const seed = `import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from danus.core.global_memory import GlobalMemory
+from hana_math_engine.core.global_memory import GlobalMemory
 base = Path(sys.argv[2]) / 'context/projects'
 for project, text in ((sys.argv[3], '共享证明'), ('project-other', 'OTHER-PROJECT')):
     GlobalMemory(base / project / 'shared').append('verification', text, '非 ASCII', 'fixture', verdict='correct')`;
