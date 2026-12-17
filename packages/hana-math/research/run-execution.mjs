@@ -382,7 +382,7 @@ export function createResearchRunExecution({
 
   async function researchTurns(r, worker) {
     const policy = r.meta.executionPolicy.workerPolicy;
-    let feedback = null;
+    let feedback = null, change;
     for (let n = 1; !policy.maxRounds || n <= policy.maxRounds; n++) {
       ensure(r); if (r.meta.stopRequested || r.handoffRequested) return;
       check(Number.isSafeInteger(n), 'ROUND_COUNTER_EXHAUSTED');
@@ -393,16 +393,21 @@ export function createResearchRunExecution({
         if (r.meta.privateAssignment && !r.meta.refinementScope) {
           const refs = await referenceReader.getMounted(r.meta.projectId);
           let prompt = withReview(assignmentText(r.meta, brief, refs), feedback, { meta: r.meta, recovery: true });
-          let change;
           while (true) {
-            const result = await controlledWorkerRound(r, worker, prompt, change);
-            if (!result?.replace) return result;
-            change = result.replace;
+            const sending = change?.input.key === r.meta.privateAssignment.taskKey ? change : null;
+            const result = await controlledWorkerRound(r, worker, prompt, sending);
+            change = result?.replace;
+            if (!change) return result;
             const owner = candidateOwner(r, null);
-            const next = await directions.replace(r, change, await referenceReader.getMounted(r.meta.projectId), () => assertRound(owner));
-            feedback = null;
-            await phase(r, 'working');
-            prompt = withReview(next, result.previous, { meta: r.meta });
+            try {
+              const next = await directions.replace(r, change, await referenceReader.getMounted(r.meta.projectId), () => assertRound(owner));
+              feedback = null;
+              await phase(r, 'working');
+              prompt = withReview(next, result.previous, { meta: r.meta });
+            } catch (error) {
+              if (r.meta.privateAssignment.taskKey !== change.input.key) await change.confirm('undelivered');
+              throw error;
+            }
           }
         }
         const prefix = await projectWorkerOpening(r, brief, policy.maxRounds || 'unlimited', `${policy.roundTimeoutSeconds} s per round`);

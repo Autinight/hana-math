@@ -158,6 +158,7 @@ test('D41–43 invalid scopes never stop work, one delayed command cannot affect
   await h.command(await h.spawn('Iris'));
   await h.command(await h.spawn('Rowan'));
   const stop = await h.stop('Rowan'), all = await h.stop();
+  const advice = { action: 'steer', researcher: 'Rowan', decision: (await h.member('Rowan')).decision, guidance: 'Earlier task.' };
   for (const extra of [{ researcher: null }, { researcher: '' }, { researcher: 'Ghost' }, { all: true }, { all: false },
     { researcher: undefined, force: true }, { researcher: null, all: null }, { researcher: 'Iris' }]) {
     await assert.rejects(h.command({ ...stop, ...extra }));
@@ -166,7 +167,8 @@ test('D41–43 invalid scopes never stop work, one delayed command cannot affect
   const prior = [...h.f.jobs.values()][1];
   Object.assign(prior, { state: 'finished', coordinatorActive: false });
   assert.equal((await h.command(await h.spawn('Rowan'))).version, 2);
-  for (const late of [stop, all]) await assert.rejects(h.command(late), { code: 'POOL_DECISION_STALE' });
+  for (const late of [stop, all, advice]) await assert.rejects(h.command(late), { code: 'POOL_DECISION_STALE' });
+  assert.equal(h.f.calls.guidance?.length ?? 0, 0);
   assert.equal(h.f.calls.stops.length, 0);
   const next = await h.stop('Iris');
   await h.command(next); await h.command(next);
@@ -179,7 +181,10 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   await h.command(await h.spawn('Iris'));
   await h.command(await h.spawn('Rowan'));
   const stop = await h.stop('Iris');
+  const advice = { action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, guidance: 'Earlier task.' };
   await h.command(stop);
+  await assert.rejects(h.command(advice), { code: 'POOL_STOP_REQUESTED' });
+  assert.equal(h.f.calls.guidance?.length ?? 0, 0);
   const all = await h.stop();
   assert.equal((await h.command(all)).pending.length, 2);
   assert.equal(h.f.calls.stops.length, 2);
@@ -201,6 +206,41 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   assert.deepEqual(await h.command(all), completed);
   assert.equal(h.f.calls.stops.length, 2);
   assert.equal((await h.status()).remaining, 3);
+});
+
+test('H4 a failed steering admission cannot strand a pending switch or obscure an earlier confirmation', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  const change = async task => ({ action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, reassign: true, task });
+  const first = await change('Never confirmed.');
+  h.f.research.steerProjectWorker = async () => { throw new Error('Lost admission receipt'); };
+  assert.equal((await h.command(first)).state, 'unconfirmed');
+  assert.equal((await h.member('Iris')).reassignment, undefined);
+  assert.equal((await h.command(first)).replayed, true);
+  h.f.research.steerProjectWorker = async (_input, options) => {
+    await options.switchTask(() => true);
+    await options.confirm('delivered');
+    return { state: 'pending' };
+  };
+  const second = await change('New objective.');
+  const result = await h.command(second);
+  assert.deepEqual([result.state, result.version], ['delivered', 2]);
+  assert.deepEqual(await h.command(second), { ...result, replayed: true });
+  assert.equal((await h.member('Iris')).version, 2);
+  assert.equal((await h.command(first)).state, 'unconfirmed');
+
+  let receipt;
+  h.f.research.steerProjectWorker = async (_input, options) => {
+    await options.switchTask(() => true);
+    receipt = options.confirm;
+    throw new Error('Reply lost after installing the task');
+  };
+  const third = await change('Final objective.');
+  const late = await h.command(third);
+  assert.deepEqual([late.state, late.version], ['unconfirmed', 3]);
+  assert.equal((await h.member('Iris')).version, 3);
+  await receipt('delivered');
+  assert.deepEqual(await h.command(third), { ...late, state: 'delivered', replayed: true });
 });
 
 test('D43 operator stop targets the queued assignment without stopping its settled predecessor', async t => {

@@ -4,18 +4,19 @@ import templates from '../messages.generated.mjs';
 
 export function createDirections({ projectWorker, persist, ensure, coreCall }) {
   const eligible = (r, input) => {
-    ensure(r);
     const m = r.meta;
+    check(!m.stopRequested && m.state !== 'stopped', 'POOL_STOP_REQUESTED');
+    ensure(r);
     check(m.privateAssignment?.kind === 'goal' && !m.refinementScope && m.privateAssignment.attempt === input.runId
       && m.workerId === input.workerId && m.assignmentVersion === input.version
-      && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.stopRequested && !m.finalizing,
+      && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.finalizing,
     'POOL_DECISION_STALE');
   };
   function steerProjectWorker(input, { assertCurrent, switchTask, confirm, matchesSubgoal }) {
     const r = projectWorker(input.projectId, input.runId);
     assertCurrent();
     eligible(r, input);
-    check(!r.direction, 'POOL_DECISION_STALE');
+    check(!r.direction, 'POOL_GUIDANCE_PENDING');
     r.direction = { input: copy(input), assertCurrent, switchTask, confirm, matchesSubgoal };
     return { state: input.reassign ? 'pending' : 'accepted' };
   }
@@ -29,7 +30,7 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     const direction = detach(r);
     if (!direction) return null;
     if (r.handoffRequested || r.handoffPending || r.meta.stopRequested) {
-      await direction.confirm('undelivered');
+      await direction.confirm('undelivered', r.meta.stopRequested ? 'POOL_STOP_REQUESTED' : 'POOL_DECISION_STALE');
       return null;
     }
     check(!r.current && !r.roundSubmission && !r.operations.size && !r.unsettledMutation
@@ -59,8 +60,7 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     };
     active();
     const next = await switchTask(active);
-    active();
-    check(next.attempt === current.attempt && next.person === current.person && next.version === current.version + 1,
+    check(next.taskKey === input.key && next.attempt === current.attempt && next.person === current.person && next.version === current.version + 1,
       'POOL_ASSIGNMENT_STALE');
     r.meta.privateAssignment = { ...current, ...next };
     r.meta.assignmentVersion = next.version;

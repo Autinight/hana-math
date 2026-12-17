@@ -14,6 +14,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const fingerprint = input => hash(JSON.stringify(input));
 const observation = (...input) => 'd' + fingerprint(input).slice(0, 20);
 const decisionId = /^d[0-9a-f]{20}$/;
+const steeringRejections = new Set(['POOL_DECISION_STALE', 'POOL_GUIDANCE_PENDING', 'POOL_STOP_REQUESTED']);
 const requestPath = (pid, key) => `${POOL_ROOT}/requests/${pid}/${key}.json`;
 const normalizeTask = task => task.endsWith('\n') ? task : task + '\n';
 const validText = str => typeof str === 'string' && str.trim() && str.isWellFormed() && !str.includes('\0');
@@ -133,7 +134,7 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
     if (state === 'settled' && lease.kind === 'goal') onSettled?.(receipt);
     return result;
   }
-  async function reconcileLease(tx, lease) {
+  async function reconcileLease(tx, lease, change) {
     if (launching.has(lease.id)) return;
     if (lease.state === 'reserved') return finish(tx, lease, 'not-started');
     let current = observed(lease);
@@ -141,6 +142,15 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
       const prior = await bounded(research.readProjectWorkerDiagnostic(lease.projectId, lease.attempt)).catch(() => null);
       if (prior?.runId === lease.attempt && prior?.workerId === lease.person && prior?.projectId === lease.projectId
         && prior.mode === 'project-worker') current = prior;
+    }
+    if (lease.change) {
+      const request = change ?? await readRequest(lease.projectId, lease.change);
+      check(request?.op === 'reassign' && request.person === lease.person && request.target?.id === lease.id, 'POOL_LEDGER_INVALID');
+      // A saved receipt wins even if clearing the lease was interrupted. After
+      // restart, installing the task alone cannot prove the Worker received it.
+      if (request.confirmedAt || current?.coordinatorActive === false) {
+        await recordDirection(tx, request, lease.taskKey === request.key ? 'unconfirmed' : 'undelivered');
+      }
     }
     if (runSettlementState(current) === 'settled') return finish(tx, lease, 'settled', current);
   }
@@ -232,6 +242,7 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
           && prior.membership === member?.membership, 'POOL_DECISION_STALE');
         await authority.recheck();
         if (op === 'stop') return { result: await stopReceipt(p, index, prior), replayed: true };
+        if (op === 'reassign' && active?.change === key) await reconcileLease(tx, active, prior);
         const lease = index.reservations[key];
         return { result: lease ? launchState(p, index, lease)
           : prior.result ?? { state: 'unconfirmed' }, replayed: true };
@@ -239,6 +250,7 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
       if (op === 'spawn') Object.assign(row, await tx.load(member.id, await tx.models()));
       if (!task) {
         const stop = active && workerStopDelivery(owned(p, active.person), active);
+        check(!stop || args.action !== 'steer', 'POOL_STOP_REQUESTED');
         const keys = row && choices(before, row, stop);
         const expected = args.all ? allChoice(before, index)
           : op === 'stop' ? keys.stopDecision : keys.decision;
@@ -531,6 +543,7 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
     const p = await boundMain(ctx);
     check(p.meta.schemaVersion === 2 && (args.projectId === undefined || args.projectId === idOf(p)), 'PROJECT_MAIN_DENIED');
     args.projectId = idOf(p);
+    if (args.action === 'steer') await getGoals().prepareProject(idOf(p));
     const before = scope(p), authority = guardFor(p, ctx, before);
     const ticket = args.action === 'spawn' ? getGoals().admit(idOf(p)) : null;
     return execute(p, ctx, args, before, authority, ticket);
@@ -632,44 +645,46 @@ export function createPrivateDispatch({ onSettled, recoverResults, mainSessions,
         return copy(lease);
       });
     };
-    const confirm = state => pool.transaction(async ({ index, commit }) => {
-      const lease = index.reservations[target.id], record = await readRequest(pid, request.key);
-      if (record.confirmedAt) return;
-      const changed = args.reassign && lease?.taskKey === request.key && lease.switching?.key === request.key;
-      if (!changed && !sameTarget(lease, target)) state = 'undelivered';
-      if (lease && lease.change === request.key && (changed || state === 'undelivered')) {
-        delete lease.change; delete lease.switching;
-        await commit();
-      }
-      const result = { state, ...(state === 'delivered' && { version: lease.version }) };
-      await saveRequest({ ...record, confirmedAt: Date.now(), result });
-    });
-    const accept = async () => {
+    const confirm = (state, reason) => pool.transaction(async tx =>
+      recordDirection(tx, await readRequest(pid, request.key), state, reason));
+    let state, reason;
+    try {
       await authority.recheck();
-      const w = owned(p, target.person);
-      check(w?.start.runId === target.attempt && w.assignment?.version === target.version
-        && !w.stopRequested, 'POOL_DECISION_STALE');
-      return research.steerProjectWorker({ projectId: pid, runId: target.attempt, workerId: target.person,
-        version: target.version, guidance: args.guidance, task: args.task, subgoalId: args.subgoalId ?? null,
+      const worker = owned(p, target.person);
+      check(worker?.start.runId === target.attempt && worker.assignment?.version === target.version, 'POOL_DECISION_STALE');
+      check(!worker.stopRequested, 'POOL_STOP_REQUESTED');
+      const result = await research.steerProjectWorker({ projectId: pid, runId: target.attempt, workerId: target.person,
+        key: request.key, version: target.version, guidance: args.guidance, task: args.task, subgoalId: args.subgoalId ?? null,
         reassign: args.reassign === true }, { assertCurrent: authority.guard, switchTask, confirm,
         matchesSubgoal: goal => targetVersion(args.subgoalId, goal) === request.subgoal });
-    };
-    let outcome;
-    try { outcome = await accept(); }
-    catch (error) { outcome = { state: code(error) === 'POOL_DECISION_STALE' ? 'undelivered' : 'unconfirmed' }; }
-    return pool.transaction(async ({ index, commit }) => {
-      const l = index.reservations[target.id];
-      const current = sameTarget(l, target);
-      const state = ['pending', 'accepted', 'delivered', 'undelivered'].includes(outcome?.state) ? outcome.state : 'unconfirmed';
-      const result = { state: current ? state : 'undelivered' };
-      if (current && l.change === request.key && state === 'undelivered') {
-        delete l.change; await commit();
-      }
-      const record = await readRequest(pid, request.key);
-      if (record.confirmedAt) return record.result;
-      await saveRequest({ ...request, result });
-      return result;
-    });
+      state = result?.state;
+    } catch (error) {
+      reason = code(error);
+      state = steeringRejections.has(reason) ? 'undelivered' : 'unconfirmed';
+    }
+    return confirm(state, reason);
+  }
+
+  async function recordDirection({ index, commit }, record, state, reason) {
+    const { key, target } = record;
+    const lease = index.reservations[target.id];
+    const changed = record.op === 'reassign' && lease?.taskKey === key && lease.version === target.version + 1;
+    if (!changed && !sameTarget(lease, target)) state = 'undelivered';
+    if (!['pending', 'accepted', 'delivered', 'undelivered'].includes(state)) state = 'unconfirmed';
+    if (!record.confirmedAt || record.result.state === 'unconfirmed' && state === 'delivered') {
+      const result = { state };
+      if (state === 'delivered' || changed && state === 'unconfirmed') result.version = lease.version;
+      if (state === 'undelivered') result.code = lease?.stopping ? 'POOL_STOP_REQUESTED'
+        : steeringRejections.has(reason) ? reason : 'POOL_DECISION_STALE';
+      record.result = result;
+      if (state !== 'accepted' && state !== 'pending') record.confirmedAt = Date.now();
+      await saveRequest(record);
+    }
+    if (record.confirmedAt && lease?.change === key) {
+      delete lease.change; delete lease.switching;
+      await commit();
+    }
+    return record.result;
   }
 
   async function refinementReceipt(projectId, runId, owner) {
