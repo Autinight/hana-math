@@ -743,50 +743,47 @@ export function evaluateReadinessGate({
     }
   }
 
-  // 4. Blind Referee review (sole mathematical gate; required whenever revisionScope === 'math' or draft pipeline)
-  // Uses texDigest (excluding refs.bib) when available so pure bibliography edits never invalidate a passing math review.
-  const checkRoleGate = (gateName, reviews) => {
-    if (!reviews.length) {
-      blockers.push({ gate: gateName, waivable: false, message: `No ${gateName} review recorded for this version` });
-      return { stale: false, openMustFix: [], waivedApplied: [] };
+  const waivedApplied = [];
+  let refereeStale = false, microEdit;
+  const latest = [...refereeReviews].sort((a, b) => (a.round || 0) - (b.round || 0)).at(-1);
+  if (!latest) {
+    if (effectiveScope === 'math') {
+      blockers.push({ gate: 'referee', waivable: false, message: 'No referee review recorded for this version' });
+    } else {
+      warnings.push(`The ${effectiveScope} revision retains the frozen base's mathematical review.`);
     }
-    const latest = [...reviews].sort((a, b) => (a.round || 0) - (b.round || 0)).at(-1);
-    const stale = (latest.texDigest && texDigest)
-      ? latest.texDigest !== texDigest
-      : latest.manuscriptDigest !== manuscriptDigest;
-    const openAll = computeOpenMustFixIssues(reviews);
-    if (latest.verdict && !consistentVerdict(latest.verdict, openAll.length > 0)) {
-      blockers.push({ gate: gateName, waivable: false,
+  } else {
+    const open = computeOpenMustFixIssues(refereeReviews);
+    if (latest.verdict && !consistentVerdict(latest.verdict, open.length > 0)) {
+      blockers.push({ gate: 'referee', waivable: false,
         message: 'The latest referee verdict contradicts the outstanding must-fix issues. Obtain a corrected review.' });
     }
-    const openMustFix = [];
-    const waivedApplied = [];
-    for (const issue of openAll) {
-      if (waivedMap.has(issue.id)) {
-        waivedApplied.push({ issueId: issue.id, reason: waivedMap.get(issue.id), problem: issue.problem });
-      } else {
-        openMustFix.push(issue);
-      }
+    const issueIds = [];
+    for (const { id, problem } of open) {
+      if (waivedMap.has(id)) waivedApplied.push({ issueId: id, reason: waivedMap.get(id), problem });
+      else issueIds.push(id);
     }
-    if (openMustFix.length > 0) {
-      blockers.push({
-        gate: gateName,
-        waivable: true,
-        issueIds: openMustFix.map(i => i.id),
-        message: `${gateName} has ${openMustFix.length} open must-fix issue(s): ${openMustFix.map(i => i.id).join(', ')}`,
-      });
+    if (issueIds.length) {
+      blockers.push({ gate: 'referee', waivable: true, issueIds,
+        message: `Resolve the open must-fix findings ${issueIds.join(', ')}.` });
     }
-    let microEdit;
-    if (stale) {
+    if (waivedApplied.length) {
+      warnings.push(`Authorized exceptions cover ${waivedApplied.map(w => `${w.issueId} (${w.reason})`).join(', ')}.`);
+    }
+
+    refereeStale = (latest.texDigest && texDigest)
+      ? latest.texDigest !== texDigest
+      : latest.manuscriptDigest !== manuscriptDigest;
+    if (refereeStale) {
       const unchanged = bodyDigest && bodyDigest === latest.bodyDigest;
       if (confirmMicroEdit && unchanged) {
         microEdit = { round: latest.round, reviewedTexDigest: latest.texDigest, bodyDigest, summary: staleDiffSummary };
         const prevRef = (latest.texDigest || latest.manuscriptDigest || '').slice(0, 12);
         const currRef = (texDigest || manuscriptDigest || '').slice(0, 12);
-        warnings.push(`${gateName} review is stale (digest ${prevRef} vs ${currRef}), accepted by micro-edit confirmation${staleDiffSummary ? `: ${staleDiffSummary}` : ''}`);
+        warnings.push(`The micro-edit confirmation covers the change from ${prevRef} to ${currRef}. ${staleDiffSummary || ''}`.trim());
       } else {
         blockers.push({
-          gate: gateName,
+          gate: 'referee',
           waivable: false,
           stale: true,
           message: unchanged
@@ -795,17 +792,6 @@ export function evaluateReadinessGate({
         });
       }
     }
-    if (waivedApplied.length > 0) {
-      warnings.push(`${gateName} human override waived: ${waivedApplied.map(w => `${w.issueId} (${w.reason})`).join('; ')}`);
-    }
-    return { stale, openMustFix, waivedApplied, microEdit };
-  };
-
-  let refereeGate = { stale: false, openMustFix: [], waivedApplied: [] };
-  if (effectiveScope === 'math' || refereeReviews.length) {
-    refereeGate = checkRoleGate('referee', refereeReviews);
-  } else {
-    warnings.push(`Revision scope "${effectiveScope}" bypassed fresh mathematical referee gate (compile + citation hygiene still enforced).`);
   }
 
   const stamp = blockers.length === 0 ? 'READY' : 'DRAFT';
@@ -818,9 +804,9 @@ export function evaluateReadinessGate({
     ...(citationDigest ? { citationDigest } : {}),
     blockers,
     warnings,
-    waivedApplied: [...refereeGate.waivedApplied],
-    ...(refereeGate.microEdit && { microEdit: refereeGate.microEdit }),
-    stale: { referee: refereeGate.stale, citation: citationAuditStale },
+    waivedApplied,
+    ...(microEdit && { microEdit }),
+    stale: { referee: refereeStale, citation: citationAuditStale },
   };
 }
 

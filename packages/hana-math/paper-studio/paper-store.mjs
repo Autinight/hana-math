@@ -574,11 +574,10 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   async function markVersionDraft(paperId, version, { blockers = [], warnings = [], manuscriptDigest = null } = {}) {
     const pid = validatePaperId(paperId);
     const ver = validateVersion(version);
-    const digestInfo = await computeManuscriptDigest(pid, ver);
     return updateVersionStatus(pid, ver, {
       status: 'DRAFT',
       frozen: false,
-      manuscriptDigest: manuscriptDigest || digestInfo.digest,
+      manuscriptDigest: manuscriptDigest || (await computeManuscriptDigest(pid, ver)).digest,
       blockers: Array.isArray(blockers) ? [...blockers] : [],
       warnings: Array.isArray(warnings) ? [...warnings] : [],
     });

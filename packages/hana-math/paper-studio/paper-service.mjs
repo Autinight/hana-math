@@ -72,7 +72,7 @@ async function artifactEvidence(file) {
 async function checkFrozenArtifacts(status, digest, pdf, zipPath, manifestPath) {
   const evidence = status.artifacts;
   if (!evidence) return [{ gate: 'artifacts', waivable: false,
-    message: 'This older frozen version has no saved artifact digests. The original files are unchanged.' }];
+    message: 'This frozen version has no saved artifact digests. The original delivery cannot be verified.' }];
   const [zip, manifest] = await Promise.all([artifactEvidence(zipPath), artifactEvidence(manifestPath)]);
   return [
     ['manuscript', status.manuscriptDigest, digest],
