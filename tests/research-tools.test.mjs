@@ -174,6 +174,19 @@ test('the registered role schema rejects excluded choices before dispatch and ac
   }
 });
 
+test('researcher failures direct the caller to the Director or to check an uncertain save', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const args = { action: 'update', romanName: 'Iris', expectedRevision: 1, cost: 2 };
+  f.projects.researcher = async () => { throw Object.assign(new Error('PRIVATE'), { code: 'CALLER_UNBOUND' }); };
+  const unbound = (await f.execute('math_researcher', args)).details.error;
+  assert.equal(unbound.category, 'permission_denied');
+  assert.match(unbound.message, /Director/);
+  f.projects.researcher = async () => { throw new Error('PRIVATE'); };
+  const lost = (await f.execute('math_researcher', args)).details.error;
+  assert.match(lost.message, /save could not be confirmed.*check/i);
+  assert.doesNotMatch(JSON.stringify(lost), /PRIVATE/);
+});
+
 test('team optionals accept the same nulls at registration and execution without dropping explicit rosters', async t => {
   const f = await fixture(t, { nativeProjects: true });
   f.projects.checkMainMode = async () => {};

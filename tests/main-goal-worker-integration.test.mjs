@@ -1131,12 +1131,25 @@ test('Director saves a private researcher before project creation and can check 
   const create = { action: 'create', ...fields, avatarFileId: 'iris-avatar' };
   f.sdk.resources.stat = async ref => {
     assert.deepEqual(ref, { kind: 'session-file', fileId: ref.fileId, sessionPath: f.origin.sessionPath });
+    if (ref.fileId === 'stat-error') throw new Error('PRIVATE STAT');
     return { exists: true, size: ref.fileId === 'large' ? 512 * 1024 + 1 : avatar.length };
   };
   f.sdk.resources.read = async ref => {
+    if (ref.fileId === 'read-error') throw new Error('PRIVATE READ');
+    if (ref.fileId === 'undecodable') return { content: { type: 'unsupported' } };
+    if (ref.fileId === 'changed') return { content: avatar.subarray(1) };
+    if (ref.fileId === 'corrupt') return { content: Buffer.alloc(avatar.length) };
     assert.deepEqual(ref, { kind: 'session-file', fileId: 'iris-avatar', sessionPath: f.origin.sessionPath });
     return { content: avatar };
   };
+  for (const avatarFileId of ['stat-error', 'read-error', 'undecodable', 'changed', 'corrupt']) {
+    const { error } = (await call({ ...create, avatarFileId })).details;
+    assert.equal(error.code, avatarFileId === 'changed' ? 'SETTINGS_FILE_CHANGED'
+      : avatarFileId === 'corrupt' ? 'INVALID_AVATAR' : 'SETTINGS_FILE_UNAVAILABLE');
+    assert.match(error.message, /No profile was saved/);
+    assert.doesNotMatch(JSON.stringify(error), /PRIVATE/);
+  }
+  assert.match((await call({ ...create, description: 'Two\nlines' })).details.error.message, /English on one line/);
   assert.equal(good(await call(check)).found, false);
   assert.equal((await call({ ...create, avatarFileId: 'large' })).details.error.code, 'SETTINGS_AVATAR_TOO_LARGE');
   assert.equal((await call({ ...check, avatarFileId: 'iris-avatar' })).details.error.category, 'invalid_input');
@@ -1193,6 +1206,30 @@ test('Director saves a private researcher before project creation and can check 
   await assert.rejects(pool.authorize({ ...grant, expectedRevision: 3 }, operator), { code: 'POOL_NAME_UNAVAILABLE' });
   assert.equal(f.calls.tasks.length, 0);
   assert.equal(f.privateSdk.created.length, 0);
+});
+
+test('Director can distinguish total input and merged profile limits without losing the last revision', options, async t => {
+  const f = await fixture(t, { privatePool: true });
+  const call = args => f.tool('math_researcher', { romanName: 'Iris', ...args });
+  const model = { provider: 'opaque-provider', id: 'saved-worker-model' };
+  const long = 'X' + '"'.repeat(255 * 1024);
+  const big = { displayName: long, description: long, instructions: 'X'.repeat(128 * 1024) };
+  const input = (await call({ action: 'create', model, ...big })).details.error;
+  assert.equal(input.code, 'RESEARCH_TOOL_INPUT_LIMIT');
+  assert.equal(input.category, 'invalid_input');
+  assert.match(input.message, /shorten/i);
+  const image = Buffer.alloc(512 * 1024);
+  image.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  f.sdk.resources.stat = async () => ({ exists: true, size: image.length });
+  f.sdk.resources.read = async () => ({ content: image });
+  good(await call({ action: 'create', model, displayName: long, avatarFileId: 'avatar' }));
+  good(await call({ action: 'update', expectedRevision: 1, description: long }));
+  const persona = '"'.repeat(110 * 1024);
+  good(await call({ action: 'update', expectedRevision: 2, identity: persona }));
+  const saved = (await call({ action: 'update', expectedRevision: 3, instructions: persona })).details.error;
+  assert.equal(saved.code, 'POOL_PROFILE_TOO_LARGE');
+  assert.match(saved.message, /No profile was saved/);
+  assert.equal(good(await call({ action: 'check' })).revision, 3);
 });
 
 test('D11 D41 C08 real registration separates team controls, strict null stop never falls through to all', options, async t => {
