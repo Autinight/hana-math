@@ -153,6 +153,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
 
   async function status(p, ctx) {
     const actor = await authorize(p, ctx, false, undefined, { readOnly: true });
+    if (actor === 'main') await getGoals().prepareProject(idOf(p));
     await reconcile(idOf(p));
     const before = scope(p);
     const project = roster.publicProject(p);
@@ -180,7 +181,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
               ...(stop && { stop }) }) };
         }) };
     });
-    if (actor === 'main' && getGoals().outstanding) {
+    if (actor === 'main') {
       const outstanding = await getGoals().outstanding(idOf(p));
       if (outstanding.length) result.outstanding = outstanding;
       if (p.unconfirmedResults) result.unconfirmedResults = 'Some earlier results could not be confirmed.';
