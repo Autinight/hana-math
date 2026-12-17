@@ -1004,7 +1004,7 @@ export function createResearchRunExecution({
           return readPages([name, binding.projectId, binding.workerId, binding.runId, binding.assignmentVersion,
             r.meta.refinementScope?.branchId, args.submissionId], args, () => value, async () => {
             await authorizeRead();
-            check((await load()).review === value.review, 'WORKER_REVIEW_UNAVAILABLE');
+            check((await load()).review === value.review, 'WORKER_REVIEW_INTEGRITY');
             live();
           });
         }

@@ -149,6 +149,8 @@ export default {
   "steerUndelivered": "The request was not delivered. Check status before deciding whether the current assignment still needs guidance.",
   "steerUnknown": "Delivery to the intended run is unconfirmed. Do not resend. Check status and the original request first.",
   "startUnknown": "Startup for {{romanName}} is unconfirmed. The reservation remains in place. Check status for the original assignment before making another request.",
+  "reviewUnavailable": "Full reviews are available only for a wrong verdict on this assignment. Wait for feedback on pending work or use the registered Fact after acceptance.",
+  "reviewIntegrity": "The saved review could not be verified. Stop reading it and report the problem to Main.",
   "noReferences": "No reference projects are mounted here.",
   "referenceMissing": "The requested source is unavailable through these mounts.",
   "mountLimit": "A project can have up to eight read-only mounts. Check the existing selection before adding another.",

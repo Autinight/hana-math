@@ -167,6 +167,7 @@ select('tools/control', {
   startUnknown: 'Startup for {{romanName}} is unconfirmed',
 });
 select('recovery', {
+  reviewUnavailable: 'Full reviews are available only', reviewIntegrity: 'The saved review could not be verified.',
   noReferences: 'No reference projects are mounted', referenceMissing: 'The requested source is unavailable',
   mountLimit: 'A project can have up to eight read-only mounts',
 });

@@ -160,7 +160,7 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 
 | 超限、旧版或异常时按实选用 | 英文 |
 |---|---|
-| 超限且有获准的完整读回 | This feedback is incomplete here. Read the full review and repair guidance for this submission via {{feedbackReadback}}. |
+| 本委托的 rejected 或 not-recorded 提交有完整 wrong 报告且反馈超限 | This feedback is incomplete here. Read the full review and repair guidance for this submission via {{feedbackReadback}}. |
 | 消息未完且无可用读回 | This feedback is incomplete. The full review and repair guidance are unavailable in this session. |
 | 原报告残缺或字段不可核实 | The following parts of the review could not be confirmed: {{missingParts}}. |
 | 仅有部分问题，保留原文并说明 | The issue list is incomplete. |

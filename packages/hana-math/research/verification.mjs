@@ -7,7 +7,7 @@ import { contextId } from '../context-service.mjs';
 import { createResearchBindings } from '../research-bindings.mjs';
 import { MATERIAL_READ, predecessorPath, readMaterial } from '../material-read.mjs';
 import { auditVerificationReads } from '../verification-read-audit.mjs';
-import { workerVerificationFeedback, verificationPrompt, reviewText } from '../verification-report.mjs';
+import { assignmentSubmission, hasReview, workerVerificationFeedback, verificationPrompt, reviewText } from '../verification-report.mjs';
 import {
   FID,
   SHA,
@@ -452,15 +452,20 @@ export function createResearchVerification({
 
   async function readReview(r, binding, id) {
     const meta = r.meta;
-    const [sub, duplicate] = meta.submissions.filter(s => s.submissionId === id);
-    const owner = meta.sessions.find(s => s.sessionId === sub?.workerSessionId && s.role === 'worker');
-    check(!duplicate && sub?.reportWritten && ['rejected', 'not-recorded'].includes(sub.state)
-      && sub.reportFile === verifierReportPath(r, id) && owner && owner.agentId === binding.agentId && sub.workerAgentId === binding.agentId
+    const sub = assignmentSubmission(meta, id);
+    check(hasReview(sub) && sub.workerAgentId === binding.agentId
       && binding.runId === meta.runId && binding.projectId === meta.projectId && binding.workerId === meta.workerId
-      && sub.assignmentVersion === binding.assignmentVersion && sub.assignmentVersion === meta.assignmentVersion
-      && sub.attemptId && /^[0-9a-f]{64}$/.test(sub.reportDigest), 'WORKER_REVIEW_UNAVAILABLE');
-    const original = report(await store.readJson(sub.reportFile));
-    check(reportDigest(original) === sub.reportDigest && original.verdict === 'wrong', 'WORKER_REVIEW_UNAVAILABLE');
+      && sub.assignmentVersion === binding.assignmentVersion, 'WORKER_REVIEW_UNAVAILABLE');
+    check(sub.reportFile === verifierReportPath(r, id) && SHA.test(sub.reportDigest), 'WORKER_REVIEW_INTEGRITY');
+    let original;
+    try { original = await store.readJson(sub.reportFile); }
+    catch (error) {
+      if (error.code === 'ENOENT' || error instanceof SyntaxError) throw failure('WORKER_REVIEW_INTEGRITY');
+      throw error;
+    }
+    try { report(original); } catch { throw failure('WORKER_REVIEW_INTEGRITY'); }
+    check(reportDigest(original) === sub.reportDigest, 'WORKER_REVIEW_INTEGRITY');
+    check(original.verdict === 'wrong', 'WORKER_REVIEW_UNAVAILABLE');
     const f = workerVerificationFeedback({ verdict: original.verdict, repair_hints: original.repair_hints,
       ...(sub.operationalFailure ?? {}) }, original.verification_report, sub.assignmentVersion);
     return { section: 'review', submissionId: id, review: reviewText(f) };

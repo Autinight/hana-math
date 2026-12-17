@@ -85,6 +85,8 @@
 | 错误码或分支 | 场合 | 英文回执或引用 |
 |---|---|---|
 | `SUBMISSION_CORE_BUSY` | 已明确预检未进 Core 且无候选 | No candidate was registered or sent for review. If this assignment is still active, you may submit the proof once the service is available. |
+| `WORKER_REVIEW_UNAVAILABLE` | 本委托无可读的驳回报告，见 [T07](tools/study.md#t07-math_worker_context) | Full reviews are available only for a wrong verdict on this assignment. Wait for feedback on pending work or use the registered Fact after acceptance. |
+| `WORKER_REVIEW_INTEGRITY` | 已写入的报告缺失、损坏或与摘要不符 | The saved review could not be verified. Stop reading it and report the problem to Main. |
 | `HANDOFF_SUBMISSION_PENDING`、`HANDOFF_UNVERIFIED_FACTS` | 同一 Worker | 转 [T09](tools/study.md#t09-math_worker_handoff) 对应拒绝，不能在待审时改报遇阻来结束 |
 | `REPORT_CONTRADICTION` | 审核报告与判定不符 | 转 [T10](tools/study.md#t10-math_verification_report) 的拒绝或唯一机会耗尽回执，不再追加通用重试建议。`reason` 缺省或 `null` 本身不是矛盾 |
 | 已确认退稿，反馈过长或详情缺失 | 仅原作答 Worker | 转 [V3](research.md#v3-反馈) 的未完与完整读回、缺档或不可读分支；不重发判词，不以分类代替问题 |

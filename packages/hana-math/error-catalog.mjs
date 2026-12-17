@@ -513,6 +513,10 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           requiresUserApproval: false,
         } } : {}),
       };
+    case 'WORKER_REVIEW_UNAVAILABLE':
+      return { category: 'recoverable_state', retryable: false, message: lines.reviewUnavailable };
+    case 'WORKER_REVIEW_INTEGRITY':
+      return { category: 'internal_error', retryable: false, message: lines.reviewIntegrity };
     case 'PROJECT_CONTROL_BUSY':
     case 'SUBMISSION_CORE_BUSY':
     case 'EXPLORE_BUSY':

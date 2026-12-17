@@ -57,6 +57,19 @@ export function reviewText(feedback) {
   return join([verdictLine(feedback), ...reviewLines(feedback)]);
 }
 
+export function assignmentSubmission(meta, id, version = meta.assignmentVersion) {
+  const [sub, duplicate] = meta.submissions.filter(s => s.submissionId === id);
+  if (!sub || duplicate || sub.assignmentVersion !== version || !sub.attemptId
+    || sub.workerAgentId !== meta.selections.worker.agentId) return null;
+  const owner = meta.sessions.find(s => s.role === 'worker' && s.sessionId === sub.workerSessionId);
+  return owner && owner.assignmentVersion === version && owner.agentId === sub.workerAgentId ? sub : null;
+}
+
+export function hasReview(sub) {
+  return sub?.reportWritten === true && (sub.state === 'rejected'
+    || sub.state === 'not-recorded' && sub.operationalFailure?.verification_verdict !== 'correct');
+}
+
 export function withReview(prefix, f, { meta, recovery = false, advice = '' } = {}) {
   const combine = body => [prefix, body, advice].filter(Boolean).join('\n\n');
   if (!f) return combine('');
@@ -82,8 +95,9 @@ export function withReview(prefix, f, { meta, recovery = false, advice = '' } = 
   const rows = reviewLines(f);
   const rendered = build(join(rows));
   if (fits(rendered)) return rendered;
-  const sub = meta?.submissions?.find(s => s.submissionId === f.submissionId);
-  const available = !old && sub?.reportDigest && sub.reportWritten && sub.state !== 'pending';
+  const sub = !old && meta && assignmentSubmission(meta, f.submissionId);
+  const available = hasReview(sub) && /^[0-9a-f]{64}$/.test(sub.reportDigest)
+    && (f.verdict ?? f.verification_verdict) === 'wrong';
   const contextTool = researchToolName(WORKER_CONTEXT_TOOL, { refinement: !!meta?.refinementScope });
   const notice = available ? line('readReview', {
     feedbackReadback: `${contextTool}(${JSON.stringify({ section: 'review', submissionId: f.submissionId })})`,

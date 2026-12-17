@@ -222,11 +222,11 @@ export default {
     "$": "Recover the assignment, read a review, check current guidance or look up a symbol in the available glossaries.",
     "section=assignment": "Read the complete assignment and any bound subgoal for the work you are answering.",
     "section=guidance": "Read Main’s latest guidance, including supporting text.",
-    "section=review": "Read the full review and repair guidance for this submission.",
+    "section=review": "Read a complete report only for a rejected or not-recorded submission on this assignment with verdict wrong. Wait for feedback on pending submissions. Use the registered Fact after acceptance.",
     "section=glossary": "Compare the project and global definitions of the same symbol.",
     "section": "Select the assignment, review, guidance or glossary entry needed now.",
     "symbol": "For glossary only, give the exact symbol as indexed, including its case.",
-    "submissionId": "For review only, use the submission given with the feedback for this assignment.",
+    "submissionId": "For review, use the ID from feedback on the current assignment. A complete report with verdict wrong is required.",
     "cursor": "Continue the same section with the position returned for this version."
   },
   "math_local_memory": {
@@ -1480,11 +1480,11 @@ export default {
     "$": "Recover this run’s refinement assignment, read a review or look up a symbol in the available glossaries.",
     "section=assignment": "Read this run’s branch assignment and its task constraints.",
     "section=guidance": "Read Main’s latest guidance, including supporting text.",
-    "section=review": "Read the full review and repair guidance for this submission.",
+    "section=review": "Read a complete report only for a rejected or not-recorded submission on this assignment with verdict wrong. Wait for feedback on pending submissions. Use the registered Fact after acceptance.",
     "section=glossary": "Compare the project and global definitions of the same symbol.",
     "section": "Select this assignment, a review or a glossary entry.",
     "symbol": "For glossary only, give the exact symbol as indexed, including its case.",
-    "submissionId": "For review only, use the submission given with the feedback for this assignment.",
+    "submissionId": "For review, use the ID from feedback on the current assignment. A complete report with verdict wrong is required.",
     "cursor": "Continue the same section with the position returned for this version."
   },
   "branch_fact_submit": {

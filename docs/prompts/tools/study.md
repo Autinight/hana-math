@@ -82,7 +82,7 @@
 |---|---|---|---|
 | `math_worker_context` | `section` = `assignment` | `section` | Read the complete assignment and any bound subgoal for the work you are answering. |
 | `math_worker_context` | `section` = `guidance` | `section` | Read Main’s latest guidance, including supporting text. |
-| `math_worker_context` | `section` = `review` | `section`、`submissionId` | Read the full review and repair guidance for this submission. |
+| `math_worker_context` | `section` = `review` | `section`、`submissionId` | Read a complete report only for a rejected or not-recorded submission on this assignment with verdict wrong. Wait for feedback on pending submissions. Use the registered Fact after acceptance. |
 | `math_worker_context` | `section` = `glossary` | `section`、`symbol` | Compare the project and global definitions of the same symbol. |
 
 ### B2 参数
@@ -91,7 +91,7 @@
 |---|---|---|---|---|
 | `math_worker_context` | `section` | 字符串 | 是 | Select the assignment, review, guidance or glossary entry needed now. |
 | `math_worker_context` | `symbol` | 字符串 | 否·可空 | For glossary only, give the exact symbol as indexed, including its case. |
-| `math_worker_context` | ＋`submissionId` | 字符串 | 否 | For review only, use the submission given with the feedback for this assignment. |
+| `math_worker_context` | ＋`submissionId` | 字符串 | 否 | For review, use the ID from feedback on the current assignment. A complete report with verdict wrong is required. |
 | `math_worker_context` | ＋`cursor` | 字符串 | 否 | Continue the same section with the position returned for this version. |
 
 ### C 情境回执
