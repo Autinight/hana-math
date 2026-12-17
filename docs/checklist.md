@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **106 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **109 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -72,6 +72,7 @@
 | D14、D22–23、D33、D44、J01 | `project/private-dispatch`、`research/directions`、`main-goal-worker-integration`、`private-dispatch` | 集成组 1,428/1,428。J01 空池四人连续余额 4→3→2→2→3→0→1→4，原拒绝不复活，全停后 Goal 活跃。独立进程断在派工调用前归还预占、断在调用后未确认保留占用，均未重发。父子同账、交卷一次、A→B→A、指导改题与停止、换任、核验、写入未决交错均通过。核对申请、送达、清理和重启后原请求结算，普通 Fact 无余额提示 | 真实处理器及 Python Core，合成宿主与模型回执。界面及正式宿主另验 H |
 | T03–T04 | `research-tools`、`tool-normalizer`、`check-model-tool-arguments` | 外部只注册五项管理操作，完整合法 wait 在官方参数层拒绝，直调四项 Main 动作也拒绝。旧 Main 八项、私池六项，对照真实绑定、双 Beat、精确时间、换任代次、预算、旧等待及回执。注册与 Goal 集成组 894/894，官方参数检查通过 | 兼容动作移到受绑定的 math_goal_main 覆盖，保留参数与副作用断言。合成 Host |
 | T01–T02、A06 | `research-tools`、`worker-slots`、`project-service`、`project-entry` | 外部按名停止、复核，必填项目。旧槽位配置、单停、复核在 math_legacy_workers，旧 Main 六控制与四项视野、新 Main 用 spawn/steer/stop 保留四项视野。doctor 只查可见姓名。项目、偏好、引用、报告、修复、快照、交付、换任、旧槽位和注册组合 1,030/1,030。官方参数 43 项注册通过。建项 workers 的范围检查移至旧槽位配置，双人夹具改为实调配置后派工 | 仅 App 注册及合成 Host，不代表真实 Host 已授予能力 |
+| G33、T07–08 | `research/run-execution`、`test_memory_phase1`、`memory-phase1`、`main-goal-worker-integration` | `test_private_positions_offset_search_and_isolation` 验证短命中全文、长文节选从头读、追加仍读原篇、错域和换版拒绝。G33 同一条 40,000 字符笔记从原委托逐页拼回，读期间撤权原先仍返回末页，修复后拒绝交付。TASK、超长指导、审查原文、词表单符号及改题通过。联合组 991 项通过，另 1 项旧子目标夹具移至绑定 Main 启动后该文件 4/4 | 未读 Hana 管理的真实笔记。分支指导的历史差异另记 X05 |
 
 ## A 开工基线
 
@@ -217,7 +218,7 @@
 
 - [x] **G31 · ㉖** `gm_search`、`gm_recent` 只作目录；有 ID 可直读 `gm_get`。短文原样，长记录首次就给正文第一页，按同版读完。Worker 写入后由 Main 和另一授权 Worker 分别读取，比对正文、证据、公式及相关字段。审计频道、私人记忆和精炼隔离不变。替换只断言超限拒绝的旧用例。
 - [x] **G32 · ㉗** `math_local_memory` 保留 `append/read/search`。`offset` 跨笔记，按本批实际条数推进；`cursor` 定位某篇内部。请求最近 10 条、只能容纳 6 条时下批从 6 开始；若最新一条独自超限，立即给首段，分开标明“这条还有下文”和“还有更早的笔记”。
-- [ ] **G33 · ㉗** 搜索短命中给全文，长命中给明确标注的匹配节选和从头读的凭据。用 `read` 从头读取，正文返回的下一凭据才是接续位置。不得把节选当作第一页。追加新笔记后仍读原篇；换身份、跨项目、换版、撤权、混用公私凭据均不能取得不应见的内容。
+- [x] **G33 · ㉗** 搜索短命中给全文，长命中给明确标注的匹配节选和从头读的凭据。用 `read` 从头读取，正文返回的下一凭据才是接续位置。不得把节选当作第一页。追加新笔记后仍读原篇；换身份、跨项目、换版、撤权、混用公私凭据均不能取得不应见的内容。
 - [x] **G34** 公私笔记共用分段计算，各自授权。测试同一研究员跨轮恢复、另一研究员不可读、旧槽位/不同项目隔离，宿主处理后中段条件未丢；核查原生 `read` 不绕过边界。补 App 与 Python 两端的正反回归。
 - [x] **G35 · 小修一** JSONL 只按记录换行解析，避免 `splitlines()` 把正文 U+2028、U+2029 当新记录。普通 LF 作对照；旧记录无需改写，`gm_recent`、`gm_search`、`gm_get` 均可取回，损坏记录不能伪装成正常记录。
 - [x] **G36 · 小修二** 私人笔记 `limit` 按操作对齐声明与实际能力，现行 `read` 1–100、`search` 1–50。测缺省、`null`、0、50、51、100、101 和夹带无关参数。不得一层承诺可用、下一层无解释拒绝或暗改查询。
@@ -241,8 +242,8 @@
 - [x] **T04** `math_goal_main`：status、resume、acknowledge、wait、continue_work、pause、stop、complete。按 F05 移除新 Main 的两项等待控制，仍须验证精确 Beat、换任和原预算。
 - [ ] **T05** `math_assign`：普通新模式退役独立派题，核对 `spawn` 与 `steer` 的替代路径；不破坏旧项目和限时规划轮。不是新增一份同名注册。
 - [ ] **T06** `math_research`：run、status、result、stop、setup_status、set_tool_mode。保留限时和归属语义，重点重测 B2、结果与终态。
-- [ ] **T07** `math_worker_context`：assignment、guidance、glossary 三个 section；题版、超长指导、精确符号和项目/全局定义来源。
-- [ ] **T08** `math_local_memory`：read、append、search。落实 G32–G34、G36，不开放给其他研究员。
+- [x] **T07** `math_worker_context`：assignment、guidance、glossary 三个 section；题版、超长指导、精确符号和项目/全局定义来源。
+- [x] **T08** `math_local_memory`：read、append、search。落实 G32–G34、G36，不开放给其他研究员。
 - [ ] **T09** `math_worker_handoff`：completed 须附有效已验编号；blocked、needs_split 可省编号，分别写明障碍、拆题理由。核对待审拒绝、委托版本、时效、完整摘要、分模式收件人和回执。
 - [ ] **T10** `math_verification_report`：独立身份、当前候选、唯一报告、correct/wrong 与三种可选问题分类；不把缺分类当成无问题。
 - [ ] **T11** `math_subgoal`：create、update、solve、abandon、reopen、list、get、delegate、subproject_status、subproject_message、subproject_extend、subproject_resume、subproject_merge、subproject_abort。区分普通与限时；折叠、重开和子项目入口不能越权。

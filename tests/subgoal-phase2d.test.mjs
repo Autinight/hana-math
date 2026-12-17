@@ -544,7 +544,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(assigned.subgoalTitle, 'Establish base estimate');
   assert.equal(Object.hasOwn(assigned, 'advisory'), false);
 
-  const started = good(await available.get('math_project').execute({
+  const started = good(await available.get('math_project_main').execute({
     action: 'start', projectId, context: mainContext,
   }));
   completions.set('worker-run', workerRunDone);

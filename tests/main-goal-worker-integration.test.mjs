@@ -1294,6 +1294,35 @@ test('D31–33 D42–43 A → B → A uses one run and three bound assignments. 
   } finally { gates.forEach(g => g.resolve()); }
 });
 
+test('G33 a note page requested before revocation cannot reach the former assignment', options, async t => {
+  const holdWorker = deferred();
+  let revoke = false;
+  const h = await privateIntegration(t, { holdWorker, beforeCore: async request => {
+    if (revoke && request.operation === 'local_memory_read') {
+      await h.project.privateProjectSettings('authorize', {
+        projectId: h.pid, researchers: [], capacity: 2, expectedRevision: 1,
+      }, () => {});
+    }
+  } });
+  await h.command('spawn', { task: 'Check the boundary condition.' });
+  const job = h.dispatch();
+  try {
+    const worker = await h.wait('worker-send');
+    const note = args => h.tool('math_local_memory', args, worker.context);
+    const text = 'x'.repeat(40000) + '\nPrivate endpoint condition';
+    good(await note({ action: 'append', text }));
+    const first = good(await note({ action: 'read' }));
+    const next = { action: 'read', cursor: first.nextCursor };
+    assert.equal(first.fragment.fields.author, 'Iris');
+    assert.equal(first.fragment.text + good(await note(next)).fragment.text, text);
+    revoke = true;
+    const response = await note(next);
+    assert.equal(response.isError, true);
+    assert.doesNotMatch(JSON.stringify(response), /Private endpoint|person-/);
+  } finally { holdWorker.resolve(); }
+  await job;
+});
+
 test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Worker writes', options, async t => {
   const holdWorker = deferred();
   const h = await privateIntegration(t, { holdWorker });

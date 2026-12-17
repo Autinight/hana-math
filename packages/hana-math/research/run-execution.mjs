@@ -929,11 +929,12 @@ export function createResearchRunExecution({
     if (coverageAttempt.handled) return coverageAttempt.promise;
     const { r, binding, entry } = await authorizedInvocation(name, hostContext);
     const invocationLive = () => assertInvocation(r, binding, entry);
-    invocationLive();
-    if (binding.role === 'worker' && r.meta.privateAssignment) {
-      await step(r, () => confirmAssignment(sdk, r.meta));
+    const privateWorker = binding.role === 'worker' && r.meta.privateAssignment;
+    async function currentAssignment() {
+      if (privateWorker) await step(r, () => confirmAssignment(sdk, r.meta));
       invocationLive();
     }
+    if (privateWorker) await currentAssignment();
     if (SHARED_MUTATIONS.has(name) && name !== 'fact_revoke') {
       await assertProjectNotSupersededOnDisk(r.meta.projectId);
       invocationLive();
@@ -958,6 +959,7 @@ export function createResearchRunExecution({
         check(workerObservationMatches(operation, input, value), 'CORE_RESULT_INVALID');
         await releaseAfterAuthority(retire);
       }
+      if (privateWorker) await currentAssignment();
       return value;
     }
     const attempt = name === 'fact_submit' && binding.role === 'worker' ? beginSubmissionAttempt(r, binding, 'backend') : null;
@@ -966,10 +968,7 @@ export function createResearchRunExecution({
       encoded(args); check(object(args), 'INVALID_INPUT');
       if (name === MATERIAL_READ) {
         const predecessors = r.handles.find(item => item.entry === entry)?.predecessors;
-        return readMaterial(store, { ...binding, predecessors }, args, async () => {
-          if (binding.role === 'worker' && r.meta.privateAssignment) await confirmAssignment(sdk, r.meta);
-          invocationLive();
-        });
+        return readMaterial(store, { ...binding, predecessors }, args, currentAssignment);
       }
       if (name === WORKER_CONTEXT_TOOL) {
         check(binding.role === 'worker', 'ROLE_DENIED');
@@ -983,8 +982,7 @@ export function createResearchRunExecution({
         const authorizeRead = async () => {
           live();
           assertInvocation(r, await bindings.authorize(name, hostContext), entry);
-          if (r.meta.privateAssignment) await confirmAssignment(sdk, r.meta);
-          live();
+          await currentAssignment();
           const [enabled, capabilities, selected, task] = await Promise.all([
             workerToolStillEnabled(r, name),
             bounded(sdk.capabilities.get({ sessionId: binding.sessionId })),
@@ -1046,7 +1044,10 @@ export function createResearchRunExecution({
         check(binding.role === 'worker' || binding.role === 'main', 'ROLE_DENIED');
         return referenceReader.read(binding.projectId, args, {
           subject: [binding.role, binding.workerId, binding.sessionId, binding.runId],
-          recheck: async () => assertInvocation(r, await bindings.authorize(name, hostContext), entry),
+          recheck: async () => {
+            assertInvocation(r, await bindings.authorize(name, hostContext), entry);
+            await currentAssignment();
+          },
         });
       }
       if (name === 'fact_get') {
@@ -1084,6 +1085,7 @@ export function createResearchRunExecution({
           check(enabled && workerContextToolEnabled(name, binding.sessionId, capabilities, selected, bound), 'ROLE_DENIED');
           coreTaskReceipt(task, binding.runId, taskId, true);
           assertInvocation(r, await bindings.authorize(name, hostContext, { confirmLifecycle: true }), entry);
+          if (privateWorker) await currentAssignment();
           lookupLive();
         };
         await reauthorize();
