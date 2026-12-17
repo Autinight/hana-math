@@ -1,5 +1,6 @@
 // On-demand read-only orchestration. No lifecycle, bindings, Core or persistence APIs.
 import { readResearchSessionInfo } from './research-session-info.mjs';
+import { hasValidRunIdentity } from './project-workers.mjs';
 import { performance } from 'node:perf_hooks';
 import { READ_EVIDENCE_LIMITS, data, plainEvidence, evidenceId, sha256, candidatePredecessors, readEvidenceDTO, parseVerificationReads, evidenceFailure, evidenceFailureInfo } from './verification-read-evidence.mjs';
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -34,7 +35,7 @@ function selection(meta, role) {
 }
 /** Select only linkage fields. Never copy a run or read worker history/private memory. */
 function linkage(meta, ids, absolute) {
-  check(plainEvidence(meta) && meta.schemaVersion === 1 && meta.mode === 'project-worker'
+  check(plainEvidence(meta) && meta.mode === 'project-worker' && hasValidRunIdentity(meta)
     && meta.projectId === ids.projectId && meta.runId === ids.runId && meta.workerId === ids.workerId);
   check(Array.isArray(meta.submissions) && meta.submissions.length <= READ_EVIDENCE_LIMITS.entries
     && Array.isArray(meta.sessions) && meta.sessions.length <= READ_EVIDENCE_LIMITS.entries);
@@ -66,9 +67,11 @@ function linkage(meta, ids, absolute) {
   const workerBinding = bound(workers[0], 'worker', worker, absolute(`context/projects/${ids.projectId}/workers/${ids.workerId}`));
   if (meta.privateAssignment) {
     const { romanName, assignmentVersion } = workers[0].binding;
-    check(meta.privateAssignment.person === ids.workerId && evidenceId(romanName)
-      && meta.selections.worker.romanName === romanName && Number.isSafeInteger(assignmentVersion) && assignmentVersion > 0
-      && sub.assignmentVersion === assignmentVersion, 'CANDIDATE_LINKAGE_INVALID');
+    check(workerBinding.author === ids.workerId && sub.workerAgentId === worker.agentId && evidenceId(romanName)
+      && meta.privateAssignment.romanName === romanName && meta.selections.worker.romanName === romanName
+      && Number.isSafeInteger(assignmentVersion) && assignmentVersion > 0 && assignmentVersion <= meta.assignmentVersion
+      && workers[0].assignmentVersion === assignmentVersion && sub.assignmentVersion === assignmentVersion,
+    'CANDIDATE_LINKAGE_INVALID');
     Object.assign(workerBinding, { romanName, assignmentVersion });
   }
   const projection = { candidateFile, worker, verifier, workerBinding, verifierBinding, sid, cwd, kind: entry.kind,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isPrivateWorkerRun, isResearcherId } from '../project-workers.mjs';
+import { hasValidRunIdentity } from '../project-workers.mjs';
 import { readResearchExecutionPolicy } from '../worker-policy.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
 import { confirmResearchSessionStop, verifyResearchSessionIdle, researchSessionDiagnostics } from '../research-sessions.mjs';
@@ -537,8 +537,7 @@ export function createResearchRunStore({
       && typeof meta.finalizing === 'boolean' && typeof meta.cleanupPending === 'boolean' && typeof meta.indeterminate === 'boolean'
       && Array.isArray(meta.cleanupErrors) && Array.isArray(meta.sessions) && meta.sessions.every(object) && Array.isArray(meta.submissions)
       && Array.isArray(meta.verifiedFactIds) && meta.verifiedFactIds.every((fid) => typeof fid === 'string' && FID.test(fid)), 'RECOVERY_RECORD_INVALID');
-    check(isPrivateWorkerRun(meta) || meta.schemaVersion === 1 && !Object.hasOwn(meta, 'privateAssignment')
-      && !isResearcherId(meta.workerId), 'RECOVERY_RECORD_INVALID');
+    check(hasValidRunIdentity(meta), 'RECOVERY_RECORD_INVALID');
     if (meta.mode !== undefined) {
       check(meta.mode === 'project-worker', 'RECOVERY_RECORD_INVALID'); contextId(meta.projectId); contextId(meta.workerId);
       check(meta.sessions.every((entry) => (entry.role === 'worker'

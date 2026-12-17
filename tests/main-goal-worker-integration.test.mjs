@@ -19,13 +19,14 @@ import { createResearchService } from '../packages/hana-math/research-service.mj
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
-import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { createAppResearchCore, createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
 
 const APP = 'hana-math', repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const supportsWorkerExchange = process.platform === 'darwin' && process.arch === 'arm64';
 const execute = promisify(execFile), clone = structuredClone;
 // Software lock contention only: separate Core child, real LOCK_NB rejection.
 const lockedCore = `import fcntl, os, subprocess, sys
@@ -68,7 +69,7 @@ async function fixture(t, behavior = {}) {
   const hosts = new Map(), contextsByToken = new Map(), subscriptions = new Set(), processes = new Map(), events = new Map();
   const jobs = [], errors = [], gates = [];
   const calls = { create: [], send: [], abort: [], schedule: [], tasks: [], core: [], tools: [] };
-  let research, project, registration, workerIndex = 0, prepareLockHeld = false;
+  let research, project, registration, workerCore, workerIndex = 0, prepareLockHeld = false;
   const event = key => { if (!events.has(key)) events.set(key, deferred()); return events.get(key); };
   const gate = () => { const value = deferred(); gates.push(value); return value; };
   const wait = key => deadline(event(key).promise, key);
@@ -80,7 +81,7 @@ async function fixture(t, behavior = {}) {
     try {
       outcomes = await deadline(Promise.allSettled([closingProject, closingResearch]), 'service cleanup', 25000);
       await deadline(Promise.allSettled(jobs), 'script cleanup');
-    } finally { await registration?.dispose(); }
+    } finally { await registration?.dispose(); await workerCore?.dispose(); }
     for (const outcome of outcomes) assert.equal(outcome.status, 'fulfilled', outcome.reason?.stack);
     assert.equal(subscriptions.size, 0); assert.equal(handlers.size, 0);
   }
@@ -278,7 +279,9 @@ async function fixture(t, behavior = {}) {
   const literature = { async search() { assert.fail('no literature/network'); } };
   async function boot() {
     const deferHistoricalWork = behavior.deferHistoricalWork === true;
-    research = await createResearchService(sdk, { contexts, profiles, createCore, sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
+    if (supportsWorkerExchange && behavior.privatePool) workerCore = createAppResearchCore(sdk, { packageRoot, timeoutMs: 20000 });
+    research = await createResearchService(sdk, { contexts, profiles, createCore: workerCore?.createCore ?? createCore,
+      sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
     project = await createProjectService(sdk, { pool: behavior.privatePool ? undefined : null,
       directorAccess: { withStaffingDirector: async (ctx, fn) => {
         assert.equal(ctx, origin); return fn({ agentId: 'director', revision: 1 }, async () => true);
@@ -390,6 +393,13 @@ test('project worker root labels: bound main assignment controls only the next t
   t.diagnostic(JSON.stringify({ labels: inputs.map(row => row.label), roots: inputs.length, delivery: 'next-step', researchSchedulesDispatched: 0 }));
 });
 
+function materialEntries(sessionId, name, request, receipt) {
+  return { sessionId, leafId: 'result', entries: [
+    { id: 'call', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'read-id', name, arguments: request }] } },
+    { id: 'result', parentId: 'call', type: 'message', message: { role: 'toolResult', toolCallId: 'read-id', toolName: name, ...receipt } },
+  ] };
+}
+
 test('registered verification_reads follows real Project/Research candidate linkage without any write/Core/lifecycle work', options, async t => {
   const f = await fixture(t, { facts: true }), p = await f.create({ maxRounds: 1, roundTimeoutSeconds: 60, roundDelaySeconds: 0 });
   async function settled(runId) {
@@ -435,10 +445,7 @@ test('registered verification_reads follows real Project/Research candidate link
   let entries = 0;
   f.sdk.sessions.entries = async ref => {
     entries++; assert.deepEqual(ref, { sessionId: verifier.sessionId, scope: 'own' });
-    return { sessionId: verifier.sessionId, leafId: 'result', entries: [
-      { id: 'call', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'read-id', name: f.behavior.readAlias, arguments: request }] } },
-      { id: 'result', parentId: 'call', type: 'message', message: { role: 'toolResult', toolCallId: 'read-id', toolName: f.behavior.readAlias, ...receipt } },
-    ] };
+    return materialEntries(verifier.sessionId, f.behavior.readAlias, request, receipt);
   };
   const originalOpen = fs.open;
   t.mock.method(fs, 'open', async (file, flags, ...rest) => { assert.equal(flags & 3, 0); assert.equal(file, candidateFile, 'Only derived candidate file may be opened during audit'); return originalOpen(file, flags, ...rest); });
@@ -1515,7 +1522,7 @@ test('D23 D44 force stop keeps the reservation while the Core registration is un
   const h = await privateIntegration(t, { facts: true, unknownWrite: true, deferHistoricalWork: true });
   await h.command('spawn', { task: 'Check an identity.' });
   const job = h.dispatch();
-  await h.wait('unknown-write');
+  const request = await h.wait('unknown-write');
   const { metadata } = await job;
   const stop = good(await h.strict({ action: 'stop', force: true }, 'math_team_goal'));
   assert.equal(stop.workerStop.cleanupPending, true);
@@ -1526,6 +1533,7 @@ test('D23 D44 force stop keeps the reservation while the Core registration is un
   assert.equal((await h.status()).remaining, 1);
   const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', metadata.researchRunId, 'run.json')));
   assert.equal(run.pendingMutations.length, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/core-calls', request.requestId, 'request.json'))), request);
 });
 
 test('D22 D33 an accepted handoff beats a queued reassignment, survives stop and stays on the original task after restart', options, async t => {
@@ -1696,6 +1704,10 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
   assert.equal(log.assignmentVersion, 2);
   assert.equal(log.handoff.assignmentVersion, 2);
   assert.equal(log.handoff.subgoalId, 'sg-b');
+  const audit = good(await h.tool('math_project', { action: 'verification_reads', projectId: h.pid,
+    runId: log.runId, submissionId: log.submissions[0].submissionId }));
+  assert.equal(audit.coverage, 'not-needed', JSON.stringify(audit.reasons));
+  assert.equal(audit.verifierSessionId, log.sessions.find(s => s.role === 'verifier').sessionId);
   assert.deepEqual(h.calls.core.filter(row => row.request.operation === 'gm_add').map(row => row.request.arguments.links.subgoal),
     ['sg-a', 'sg-b', 'sg-a', null]);
   const later = await deadline(second.promise, 'B session');
@@ -1888,7 +1900,13 @@ for (const route of ['known', 'keyword', 'definition']) {
     const lemma = 'For real $x$, the absolute value satisfies $|x|^2=x^2$.';
     const proof = 'By definition, $|x|$ is either $x$ or $-x$. Both have square $x^2$.';
     let parent, verified, error;
-    const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    const h = await privateIntegration(t, { async verifierTurn(session, tool) {
+      if (!parent || route !== 'known') return;
+      const request = { path: 'facts/' + parent + '.md' };
+      const receipt = await tool('math_material_read', request, session.context);
+      assert.ok(good(receipt).content.includes(lemma));
+      h.sdk.sessions.entries = async () => materialEntries(session.sessionId, 'math_material_read', request, receipt);
+    }, workerTurn: async (session, tool) => {
       try {
         const use = async (name, args) => good(await tool(name, args, session.context));
         const prompt = h.calls.send.filter(s => s.sessionId === session.sessionId).at(-1).text;
@@ -1926,6 +1944,8 @@ for (const route of ['known', 'keyword', 'definition']) {
         assert.equal(receipt.accepted, false);
       } catch (e) { error = e; throw e; }
     } });
+    const ipc = path.join(h.dataDir, 'research/core-calls');
+    const baseline = await fs.readdir(ipc).catch(error => { if (error.code !== 'ENOENT') throw error; return []; });
     for (const next of ['Show the square identity.', task]) {
       const grant = await h.command('spawn', { task: next });
       assert.equal(grant.state, 'accepted');
@@ -1933,6 +1953,14 @@ for (const route of ['known', 'keyword', 'definition']) {
       if (error) throw error;
       assert.equal(root.status, 'completed');
       await t.waitFor(async () => assert.ok((await h.status()).remaining === 2), { timeout: 3000 });
+      if (supportsWorkerExchange) assert.deepEqual(await fs.readdir(ipc), baseline);
+      if (route === 'known' && next === task) {
+        const submissionId = h.calls.tools.findLast(call => call.name === 'fact_submit').result.details.submissionId;
+        const audit = good(await h.tool('math_project', { action: 'verification_reads', projectId: h.pid,
+          runId: root.metadata.researchRunId, submissionId }));
+        assert.equal(audit.coverage, 'complete', JSON.stringify(audit.reasons));
+        assert.partialDeepStrictEqual(audit.predecessors, [{ factId: parent, exactMatchCount: 1 }]);
+      }
     }
     assert.ok(parent && verified && parent !== verified);
     const reviews = h.calls.send.filter(s => h.hosts.get(s.sessionId).agentId === 'saved-verifier');

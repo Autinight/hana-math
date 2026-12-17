@@ -10,6 +10,11 @@ export function isPrivateWorkerRun(run) {
   return run?.schemaVersion === 2 && run.mode === 'project-worker' && assignmentMatchesRun(run);
 }
 
+export function hasValidRunIdentity(run) {
+  return isPrivateWorkerRun(run) || run?.schemaVersion === 1 && !Object.hasOwn(run, 'privateAssignment')
+    && !isResearcherId(run.workerId);
+}
+
 // Logical worker slots (1..7, expandable append-only via configure_workers), not a Host concurrency quota.
 export const MIN_PROJECT_WORKERS = 1;
 export const MAX_PROJECT_WORKERS = 7;

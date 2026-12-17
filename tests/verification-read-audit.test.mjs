@@ -57,14 +57,23 @@ test('a clean rejected verifier is enough; no acceptance gate, persistence, Core
 test('private review evidence uses the author and assignment bound to that submission', async () => {
   const person = 'person-' + '1'.repeat(32);
   const f = fixture({ ...ids, workerId: person });
-  f.meta.privateAssignment = { person, romanName: 'Iris', version: 3 };
+  f.meta.schemaVersion = 2;
+  f.meta.assignmentVersion = 3;
+  f.meta.privateAssignment = { person, projectId: ids.projectId, attempt: ids.runId, romanName: 'Iris', version: 3 };
   Object.assign(f.meta.selections.worker, { source: 'private-pool', romanName: 'Iris' });
   Object.assign(f.worker.binding, { author: person, romanName: 'Iris', assignmentVersion: 2 });
+  f.meta.submissions[0].workerAgentId = f.worker.agentId;
   f.worker.assignmentVersion = f.meta.submissions[0].assignmentVersion = f.candidate.assignmentVersion = 2;
   f.candidate.binding.author = 'Iris';
   assert.equal((await f.run()).predecessors[0].exactMatchCount, 1);
-  f.candidate.assignmentVersion = 3;
-  assert.equal((await f.run()).coverage, 'unavailable');
+  for (const [target, key, wrong] of [[f.candidate, 'assignmentVersion', 3], [f.worker, 'assignmentVersion', 3],
+    [f.meta.submissions[0], 'workerAgentId', 'foreign'], [f.meta.privateAssignment, 'person', 'person-' + '2'.repeat(32)],
+    [f.meta.privateAssignment, 'attempt', 'another-run'], [f.meta.privateAssignment, 'romanName', 'Ada']]) {
+    const value = target[key];
+    target[key] = wrong;
+    assert.equal((await f.run()).coverage, 'unavailable', key);
+    target[key] = value;
+  }
 });
 for (const change of [
   f => { f.meta.projectId = 'foreign'; }, f => { f.meta.runId = 'foreign'; }, f => { f.meta.workerId = 'foreign'; }, f => { f.meta.mode = 'legacy'; },
