@@ -2112,7 +2112,20 @@ test('F10 F13 replacement Main inherits pending reviews, in-flight work and prio
   assert.match(done.text, /Iris · Assignment 2/);
   assert.ok(done.text.endsWith('The strict bound needs a uniform gap.'));
   assert.equal(main.turn, oldCount);
-  assert.equal(good(await invoke('math_team_main', { action: 'status' })).remaining, 2);
+  const team = async () => good(await invoke('math_team_main', { action: 'status' }));
+  assert.equal((await team()).remaining, 2);
+  const { profileId, revision } = h.profiles.Iris;
+  await h.pool.saveProfile({ profileId, expectedRevision: revision, changes: { romanName: 'June' } }, h.operator);
+  const renamed = await team();
+  const original = renamed.outstanding?.find(r => r.version === 1);
+  assert.equal(original?.researcher, 'June');
+  assert.match(original.report, /^June · Assignment 1/);
+  assert.ok(original.report.endsWith(summary));
+  const grant = (expectedRevision, researchers) => h.project.privateProjectSettings('authorize',
+    { projectId, expectedRevision, researchers, capacity: 2 }, () => {});
+  const revoked = await grant(renamed.revision, []);
+  await grant(revoked.revision, ['June']);
+  assert.equal((await team()).outstanding, undefined);
 });
 
 test('F10 F13 a failed Main turn, compaction and deferred restart preserve accepted handoffs and skipped reviews', options, async t => {

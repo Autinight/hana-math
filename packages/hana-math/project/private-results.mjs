@@ -68,14 +68,18 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     }
     return missing;
   }
-  function authorized(index, projectId, row) {
-    const grant = index.grants[projectId];
-    return grant?.members.some(m => m.id === row.workerId && m.membership === row.membership
-      && index.people[m.id]?.romanName === row.romanName);
+  function currentName(index, projectId, { workerId, membership }) {
+    const members = index.grants[projectId]?.members;
+    if (members?.some(m => m.id === workerId && m.membership === membership)) return index.people[workerId].romanName;
   }
-  async function checkOutstanding(projectId, rows) {
-    return pool.transaction(async ({ index }) => rows.filter(({ source }) =>
-      source.kind === 'fact_accepted' || authorized(index, projectId, source)));
+  function checkOutstanding(projectId, rows) {
+    return pool.transaction(({ index }) => rows.flatMap(row => {
+      const { source } = row;
+      if (source.kind === 'fact_accepted') return row;
+      const romanName = currentName(index, projectId, source);
+      if (!romanName) return [];
+      return romanName === source.romanName ? row : { ...row, source: { ...source, romanName } };
+    }));
   }
   async function verifyRecipient(projectId, recipient, event) {
     const p = get(projectId);
@@ -95,8 +99,8 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       && selected.ok !== false && !selected.error && Array.isArray(selected.toolNames) && Array.isArray(target)
       && target.length > 0 && selected.toolNames.length === target.length && target.every(n => selected.toolNames.includes(n)),
     'MAIN_CONTROL_TOOLS_UNCONFIRMED');
-    const valid = await pool.transaction(async ({ index }) => !!index.grants[projectId]
-      && (!event || event.kind === 'fact_accepted' || authorized(index, projectId, event)));
+    const valid = await pool.transaction(({ index }) => !!index.grants[projectId]
+      && (!event || event.kind === 'fact_accepted' || currentName(index, projectId, event) === event.romanName));
     checkCurrent();
     return valid;
   }

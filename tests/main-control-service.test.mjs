@@ -2360,3 +2360,57 @@ test('F08 F13 A06 withholding a revoked handoff cannot suppress an independently
   assert.equal(after.due.control.notified, true);
   assert.equal(after.due.control.at, start.nextControlAt);
 });
+
+test('F08 a failed recipient check before send leaves an explicit resume possible without replay', async t => {
+  let unavailable = false;
+  const f = await fixture(t, { ...modern, write: row => {
+    if (row.send?.kind === 'event' && row.send.state === 'pending') unavailable = true;
+  } }, { options: { verifyRecipient: async () => {
+    if (unavailable) throw Object.assign(new Error('Selection unavailable'), { code: 'APP_HOST_ERROR' });
+    return true;
+  } } });
+  const start = await f.start();
+  f.handoff(syntheticHandoff('before-send'));
+  await until(async () => (await f.status()).state === 'blocked');
+  await flush();
+  assert.equal(f.count('send'), 1);
+  unavailable = false;
+  await f.service.resume({ projectId: PROJECT }, f.creator);
+  const resumed = await f.settled();
+  assert.equal(resumed.due.audit.at, start.due.audit.at);
+  assert.deepEqual((await f.service.outstanding(PROJECT)).map(r => r.delivery), ['rejected']);
+  assert.equal(f.count('send'), 2);
+  assert.match(sent(f)[1].text, /Iris · Assignment 7/);
+  assert.doesNotMatch(sent(f)[1].text, /Exact result/);
+});
+
+for (const report of [false, true]) test('F12 acknowledge during final recipient check ' +
+  (report ? 'keeps only the pending review with the handoff' : 'cancels an empty Beat'), async t => {
+  const checking = deferred(), release = deferred();
+  let pending = false;
+  const f = await fixture(t, { ...modern, write: row => {
+    if (row.ack?.control && row.send?.state === 'pending') pending = true;
+  } }, { options: { verifyRecipient: async () => {
+    if (pending) { checking.resolve(); await release.promise; }
+    return true;
+  } } });
+  const start = await f.start();
+  await f.ack();
+  f.clock.jump(start.nextAuditAt);
+  if (report) f.handoff(syntheticHandoff('at-review'));
+  else await f.fire(start.alarm.id);
+  await checking.promise;
+  try {
+    await f.service.acknowledge({ ...f.args(start), controlAt: start.nextAuditAt,
+      ...(!report && { auditAt: start.nextAuditAt }) }, f.main);
+  } finally { release.resolve(); }
+  await flush();
+  assert.equal(f.count('send'), report ? 2 : 1);
+  assert.equal(f.service.monitorLifecycle(PROJECT).state, 'active');
+  if (report) {
+    const text = sent(f)[1].text;
+    assert.doesNotMatch(text, /Control review due/);
+    assert.match(text, /Strategic review due/);
+    assert.ok(text.endsWith('Exact result'));
+  }
+});
