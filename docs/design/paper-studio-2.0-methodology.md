@@ -22,9 +22,9 @@
 
 ### 独立记录的写入权限
 
-**现状与缺口。** 主编没有引文台账和盲审的专用提交工具，但[文件权限](../../packages/hana-math/paper-studio/paper-roles.mjs)对主编写入只排除了稿件目录。通用 `paper_file` 的 `write` 和 `patch` 仍允许写根目录台账及未冻结版本的审查记录。[冻结保护](../../packages/hana-math/paper-studio/paper-store.mjs)只覆盖相应版本目录。[交付服务](../../packages/hana-math/paper-studio/paper-service.mjs)会读取这些证据；这说明记录归属未被充分保护，不能据此认定其他交付条件均可跳过。
+**B31 记录归属。** 主编使用 `paper_file` 写入或打补丁时，[文件权限](../../packages/hana-math/paper-studio/paper-roles.mjs)只允许上表四份规划文件。引文员通过 `paper_ledger_update` 更新台账、同步书目和提交审计。盲审通过 `paper_review_submit` 交卷。Reader 只能写[本次委托](../../packages/hana-math/paper-studio/paper-dispatch.mjs)指定的诊断。
 
-**待修与验收（B31）。** 从[工具处理器](../../packages/hana-math/paper-studio/paper-tools.mjs)分别用主编身份写入和补丁修改。允许上述规划文件；拒绝正文、书目、台账、引文审计、盲审及 Reader 诊断记录，核对拒绝前后内容不变。对照引文员经 `paper_ledger_update` 写台账、同步书目和提交审计，盲审经 `paper_review_submit` 交卷，Reader 仍可按[派工模式](../../packages/hana-math/paper-studio/paper-dispatch.mjs)写入对应诊断，包括已冻结版本允许的读后诊断。系统初始化和冻结保护不变。
+派工前按版本、角色和轮次查在途任务与已交卷记录。Writer 的许可范围不能重叠，同卷上指向同一文件的不同写法也算重叠。[冻结后](../../packages/hana-math/paper-studio/paper-store.mjs)不再接受该版的审稿、引文审计或编译写回。读后诊断和独立的台账更新仍可进行。
 
 ## 首稿怎样推进
 
@@ -53,15 +53,7 @@
 
 ### 未完成标记的交付检查
 
-**现状与缺口。** [扫描器](../../packages/hana-math/paper-studio/paper-review-schema.mjs)逐行检查[去除注释后的 TeX 正文](../../packages/hana-math/paper-studio/paper-citation-context.mjs)。合成测试固定其他条件为通过，结果如下；这是判定器的结果，不代表实际稿件已编译或交付。
-
-| 残留内容 | 当前判定 | 交付要求 |
-|---|---|---|
-| 单行 `[GAP: missing argument]`、`TODO:`、`FIXME:` | `DRAFT` | 继续阻止 `READY` |
-| 裸 `[GAP]`、跨行的 `[GAP: …]`、注释中的 `% [GAP: …]` | `READY` | 兼容识别遗留的显式缺口标记，指出文件与位置 |
-| `% PROOF_TODO` | `READY` | 阶段 1 允许占位和编译；交付时仍有占位则为 `DRAFT` |
-
-**待修与验收（B32）。** 对系统约定的缺口和占位标记，交付前检查原始稿件中对应的正文或注释，不依赖去注释后的引文文本。保留普通注释、转义百分号和无关数学用语的对照，不能按关键词推断证明是否完整。两条交付入口 `paper_deliver` 与 `math_paper(deliver)` 都要覆盖首稿与修订；移除标记、更新受影响的证据后，合格稿仍可通过。数学正确性由独立审稿判定。
+**B32 缺口与占位。** 阶段 1 可以带占位编译。`paper_deliver` 和 `math_paper(deliver)` 终审时都按[同一份源文件规则](../../packages/hana-math/paper-studio/paper-citation-context.mjs)检查 `.tex`、`.inc`、`.bbl`、`.sty`、`.cls`、`.def`、`.clo`，扩展名不分大小写。[扫描器](../../packages/hana-math/paper-studio/paper-review-schema.mjs)直接读原文，保留注释和位置。首稿或修订中若有 `[GAP]`、跨行的 `[GAP: …]`、`TODO:`、`FIXME:` 或 `PROOF_TODO`，交付会列出文件与位置。清除标记后仍要更新受影响的证据，数学正确性由独立审稿判定。
 
 ## 修订怎样继承证据
 
@@ -70,8 +62,14 @@
 | 实际改动 | 检查重点 |
 |---|---|
 | `math`：陈述、公式、论证或结构 | 回到受影响的陈述和证明，复核目标、引文、编译和盲审。 |
-| `citation_only`：书目、引文或文献背景 | 核对受影响的文献与正文语境，不要求新的数学盲审。 |
-| `prose_only`：不改数学的文字或版式 | 重新编译；无新审计时，只有冻结 `READY` 基稿且引文语境摘要一致才可沿用旧证据。 |
+| `citation_only`：书目、引文或文献背景 | 重新核对文献和语境。只有全部非 `.bib` 文件的 `texDigest` 与基稿一致时，才可沿用基稿盲审。 |
+| `prose_only`：不改数学的文字或版式 | 重新编译。沿用盲审须有一致的 `bodyDigest`，沿用引文审计还须有一致的 `citationDigest`。 |
+
+沿用前核实基稿已冻结为 `READY`、文件仍与冻结摘要一致，且版本差异完整。正文比对只忽略可识别的独立导读句、普通注释和纯文本段内的空白差异，保留公式、命令和注释续行的影响。缺少证据或改动超出范围时按 `math` 复核。本版盲审后又改稿，`confirmMicroEdit` 也要求与审稿时的正文摘要一致。
+
+**审稿结论。** 合并本轮问题和前轮处理结果。若仍有未解决的必修项，结论须为 `reject` 或 `major-revision`。没有必修项时用 `accept` 或 `minor-revision`。提交与终审均检查这一条件。交付时逐条核对获准的豁免和理由。
+
+**冻结与重交付。** PDF、源码包和清单齐备后，连同修订范围、豁免和微改依据一起记录摘要。再次交付沿用原决定，复核来源、原稿和三份原件。旧版缺摘要、文件损坏或来源失效时说明原因并保留原件。若上次冻结后未能更新当前版本，只有复核通过且仍是最新版本才补齐指针。
 
 ## 定向验证
 

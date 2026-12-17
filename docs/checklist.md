@@ -2,7 +2,7 @@
 
 **1.0.52 实机测试包 · 2026-12-17。** 已核对 **159 / 167**。待验 8 项为 T59、H01–H06、J05。见[验收记录](#验收记录)。
 
-后续复核发现部分已勾选场景仍有缺口。见[已确认的待修问题](confirmed-fixes.md)，按其中的反例补验。上方数字保留本轮验收记录。
+上方数字保留 1.0.52 当时的验收范围。后续四版成品见[验收记录](#验收记录)，补充的 51 项问题另见[修复与验证](confirmed-fixes.md)。
 
 原有 57 个逐工具条目按编号保留，新增入口在同号下或 T58 查找。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果。设计确认、旧版复现、离线原型通过都不能代勾。
 
@@ -28,10 +28,16 @@
 
 从表首查看交付、回退、全量回归和未验项。按[原讨论编号](#原讨论编号反查)、[逐角色交接](prompts/checks.md#逐角色交接检查)或[旧工具与新增入口](prompts/catalog.md)找到任务号，再查表中的提交、路径与测试名。[入口迁移](prompts/roster.md#接入位置与互斥选择)说明新旧模式各选哪些工具。
 
-软件回归使用合成数据。各组用例有重叠，总数以 J04 为准。[基线对照](#a03-与-j04-的回归对照)列出失败、取消、替换与压力测试。测试名可在 `tests/` 或 `engine/tests/` 中查找。本机重构回执在 `dist/refactor-20261217/`，各版成品回执在 `dist/validation/` 下的同名发布目录，当前为 `release-1.0.52-001/`。回执均未入库。
+软件回归使用合成数据。各组用例有重叠，总数以对应版本 J04 为准。[基线对照](#a03-与-j04-的回归对照)列出失败、取消、替换与压力测试。测试名可在 `tests/` 或 `engine/tests/` 中查找。本机重构回执在 `dist/refactor-20261217/`。成品与回执分别在 `dist/` 和 `dist/validation/` 下的同名目录，最新为 `release-1.0.56-001/`。回执均未入库。
+
+**1.0.53–1.0.56 成品补录。** 各版重新计算的 ZIP 大小和 SHA-256 与发布条目一致。按当版源码复跑 `check-package.py`，四份结果与原 `source-check.json` 逐字节一致，差异文件均为 0。下表列出通过清单核对的文件数和其中对照源码的文件数。四版暂存目录静态检查均通过。1.0.53–1.0.55 取自含本地改动的 `3fa10b4` 工作树，解包运行 Python 3.12.14 各通过五项诊断。下列回执均不能替代真实会话与任务验收。
 
 | 任务号 | 改动路径或提交 | 测试名和结果 | 未验边界及待办 |
 |---|---|---|---|
+| J08 · 1.0.56 | 16,131,867 字节，999 / 467 文件。`ce9ca21f036b67af3de37df4b19d16e0004d0100ba1ec2f19e17c1c0d9960df6` | `focused.log` 3/3，覆盖 Worker 557 字首发、罗马名与宿主 ID 重名、改名后身份及模型。成品 `archive-smoke.json` 后端加载、六页渲染和 SDK 握手通过 | 无 `source.head`、成品 Core 诊断或文档加载回执 |
+| J08 · 1.0.55 | 16,131,757 字节，999 / 467 文件。`7e1cd1186b20b42cf822a8f97776b4e85ad2f64e17ac7c4183c5a336d89ab53b` | `tests.log` 4/4，含并发和撤权。`contract.log` 核对 81 工具、288 动作、922 键，正反各 361 例。解包 `packed-director.log` 2/2，建档后重启核名和 `defineApp` 注册 | 无成品启动和文档加载回执。[30ca 观察](confirmed-fixes.md#30ca-实机验收补录2026-12-171055)单列 |
+| J08 · 1.0.54 | 16,130,632 字节，999 / 467 文件。`13a1251d53b5a29916eb626e18d8ee97e0a077618614a4c0a902127cf655bb0c` | 解包 `packed-director.log` 2/2，建档后重启核名和 `defineApp` 注册 | 无成品启动和文档加载回执 |
+| J08 · 1.0.53 | 16,129,787 字节，998 / 466 文件。`8805962259fee0b184c5ce9534ce92a1e1a1ce367b70cd52cbc198bf7c4ac794` | `targeted.log` 150/150，`director.log` 4/4。解包 `packed-director.log` 5/5，含建档、权限、停止范围、分页和注册。`packed-arguments.log` 53 项注册通过，8 个无效请求均在分发前拒绝。成品 `archive.json` 后端与六页握手通过，`snapshot.json`、`live.json` 两份示例初载通过 | 预览使用合成图和无效文件。未检验真实研究资料 |
 | C01、X01、T58 · Director 更新与退役 | [math_researcher](prompts/roster.md#t58-math_researcher)、`private-pool.mjs`、`project/roster.mjs` | `Director saves a private researcher` 覆盖局部更新、旧版本冲突、未结算拒绝、父子名单撤权、退役重启读回与重名保护。App 与官方参数校验器通过 361 组输入并拒绝 361 组多余字段 | 合成数据，未在真实会话中操作 |
 | C01、X01、T58 · Director 建档 | [math_researcher](prompts/roster.md#t58-math_researcher)、`private-pool.mjs`、`project/roster.mjs` | `Director saves a private researcher` 验证建项前保存、重启后按名核对、重名不覆盖。`Director losing staffing authority` 验证提交前撤权。App 和官方校验器通过 359 组样例，另 359 组多余字段均拒绝。Hana Server 和官方 SDK 1.6.60-beta 临时副本通过后端加载、六页渲染和握手 | 身份与保存使用合成数据。未在真实 Director 会话中建档 |
 | C01–C03 · 独立 Worker 池 | `d528121`，`ui/assets/math-view.mjs`、`researchers.mjs`、`panel.js`、`panel.css` | 设置页保留四个固定角色，原 Worker 仍能从「限时与旧项目」打开。私有池点头像编辑、点「＋」新建，项目授权单独打开。`ui`、`panel*`、`private-*`、`paper-studio-roles` 共 66/66。`npm run test:visual` 通过 35/35，包括复制同名成员后保留头像和点数、授权仍归原成员。空池、窄屏换行与深色预览见 `settings/` | 合成名单。沿用原角色和项目数据，无需迁移。真实会话及派工仍见 H01–H06 |
