@@ -1490,6 +1490,37 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
     assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'context', 'projects'))).sort(), [srcId]);
     assert.deepEqual((await svc.list(origin)).projects.map((p) => p.projectId), [srcId]);
 
+    for (const [category, codes] of [
+      ['invalid_input', ['invalid_request', 'missing_root', 'dangling_predecessor', 'dependency_cycle', 'unreachable_fact',
+        'fact_tampered', 'digest_mismatch', 'invalid_fact', 'invalid_glossary']],
+      ['recoverable_state', ['size_limit', 'capacity_exceeded', 'already_mounted', 'conflict', 'busy']],
+      ['internal_error', ['unsafe_path', 'io_error', 'internal_error', 'unknown_reason']],
+    ]) {
+      for (const code of codes) {
+        injectMountError = () => Object.assign(new Error('PRIVATE HOST'), {
+          code: 'RESEARCH_RUNTIME_REJECTED', operation: 'seed_mount_closure',
+          coreError: { code, message: 'fixture reason /Users/private/seed.md' },
+        });
+        const response = await forkTool.execute({
+          sourceProjectId: srcId, mode: 'supersede_goal', sourceArtifactId: artifact.artifactId,
+          sourceBranchId: null, seedRootFactIds: null, title: null, newProblem: null, confirmSupersede: true,
+          startGoal: false, idempotencyKey: 'mount-' + code, detail: 'summary',
+        }, origin);
+        const { error } = response.details;
+        assert.equal(error.code, 'FORK_SEED_MOUNT_' + (code === 'unknown_reason' ? 'REJECTED' : code.toUpperCase()));
+        assert.equal(error.category, category, code);
+        assert.equal(error.retryable, code === 'busy', code);
+        assert.equal(error.details.coreCode, code);
+        assert.match(error.message, /closure seed/i);
+        assert.doesNotMatch(JSON.stringify(response), /PRIVATE HOST|private|seed\.md|rolled back/);
+        if (category === 'internal_error' || code === 'capacity_exceeded') assert.doesNotMatch(error.message, /fixture reason/);
+        else assert.match(error.message, /fixture reason/);
+        assert.equal(await svc.lineages.read(srcId), null);
+        for (const root of ['research', 'context'])
+          assert.deepEqual(await fs.readdir(path.join(f.dataDir, root, 'projects')), [srcId]);
+      }
+    }
+
     // 3. Real derive_new_goal with multi-author array + single-author string externalRefs succeeds losslessly
     const derivedOk = await forkTool.execute({
       sourceProjectId: srcId,
