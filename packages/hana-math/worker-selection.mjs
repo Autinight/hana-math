@@ -46,30 +46,29 @@ export function normalizeWorkerDispatch(input) {
   return output;
 }
 export function validateWorkerSelection(input, catalog) {
-  normalizeWorkerDispatch(input);
-  if (!Object.hasOwn(input, 'model')) fail('INVALID_MODEL');
-  const model = validateWorkerModel(input.model);
-  const explicitThinking = Object.hasOwn(input, 'thinkingLevel');
+  const selection = normalizeWorkerDispatch(input);
+  const { model } = selection;
+  if (!model) fail('INVALID_MODEL');
   if (!plainArray(catalog)) fail('INVALID_MODEL_CATALOG');
-  const seen = new Set(); let selected;
+  let selected;
   for (const row of catalog) {
-    if (!row || typeof row !== 'object' || isProxy(row) || ![Object.prototype, null].includes(Object.getPrototypeOf(row))) fail('INVALID_MODEL_CATALOG');
+    if (!row || typeof row !== 'object' || isProxy(row)) continue;
+    if (Object.getOwnPropertyDescriptor(row, 'provider')?.value !== model.provider
+      || Object.getOwnPropertyDescriptor(row, 'id')?.value !== model.id) continue;
+    if (selected) fail('INVALID_MODEL_CATALOG');
+    selected = row;
+  }
+  if (!selected) fail('MODEL_NOT_AVAILABLE');
+  if (selection.thinkingLevel) {
     const read = key => {
-      const d = Object.getOwnPropertyDescriptor(row, key);
+      const d = Object.getOwnPropertyDescriptor(selected, key);
       if (d && (!d.enumerable || !Object.hasOwn(d, 'value'))) fail('INVALID_MODEL_CATALOG');
       return d?.value;
     };
-    const ref = validateWorkerModel({ provider: read('provider'), id: read('id') });
-    const key = JSON.stringify([ref.provider, ref.id]);
-    if (seen.has(key)) fail('INVALID_MODEL_CATALOG'); seen.add(key);
-    if (ref.provider === model.provider && ref.id === model.id) selected = { read };
-  }
-  if (!selected) fail('MODEL_NOT_AVAILABLE');
-  if (explicitThinking) {
-    const levels = selected.read('thinkingLevels'), custom = selected.read('customThinkingLevels');
+    const levels = read('thinkingLevels'), custom = read('customThinkingLevels');
     const supported = [...(levels === undefined ? [] : supportedStrings(levels)), ...(custom === undefined ? [] : supportedStrings(custom))];
     if (!supported.includes(input.thinkingLevel)) fail('INVALID_THINKING_LEVEL');
   }
   // defaultThinkingLevel is deliberately not read, expanded or persisted.
-  return { model, ...(explicitThinking ? { thinkingLevel: input.thinkingLevel } : {}) };
+  return selection;
 }

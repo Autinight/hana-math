@@ -154,7 +154,7 @@ export function createResearchRunExecution({
 
   // Runs in the existing pipeline, never in r.operations: verifier round waits
   // for authorized tool operations and must not wait for its own controller.
-  const directions = createDirections({ projectWorker, persist, ensure });
+  const directions = createDirections({ projectWorker, persist, ensure, coreCall });
   async function controlledWorkerRound(r, worker, prompt, change) {
     const scopeOwner = candidateOwner(r, null);
     let modelTurn = 0, advice;
@@ -200,7 +200,7 @@ export function createResearchRunExecution({
             r.roundFeedback = review; r.roundSubmission = null; entry.submitted = false;
             await persist(r);
           }
-          const direction = await directions.take(r);
+          const direction = await directions.take(r, entry.binding);
           if (direction?.input.reassign || !review && !direction || r.meta.stopRequested || r.handoffRequested) {
             const completed = await step(r, () => handle.complete());
             check(completed.sessionId === entry.sessionId && completed.modelTurn === modelTurn && completed.state === 'completed'

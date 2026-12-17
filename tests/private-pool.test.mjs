@@ -74,8 +74,7 @@ test('C02–09 name check and save linearize across services, stale edits and re
   await f.edit(edited, { model: { ...model, id: 'alternate' }, thinkingLevel: null });
   const after = await f.pool.roster('one');
   assert.deepEqual(after.researchers, before.researchers);
-  assert.notEqual(after.revision, before.revision);
-  await assert.rejects(f.grant('one', [], 4, before.revision), { code: 'POOL_CONFLICT' });
+  assert.equal(after.revision, before.revision);
   for (const actor of ['main', 'creator', 'assistant', 'worker']) {
     await assert.rejects(async () => f.grant('one', ['Rowan'], 4, after.revision, { ...operator, actor }), { code: 'POOL_ACCESS_DENIED' });
   }
@@ -86,6 +85,7 @@ test('C02–09 name check and save linearize across services, stale edits and re
   await assert.rejects(f.pool.roster('one', { validate: true }), { code: 'MODEL_NOT_AVAILABLE' });
   const empty = await f.grant('one', [], 4, after.revision);
   assert.deepEqual(empty.researchers, []);
+  await assert.rejects(f.grant('one', ['Rowan'], 4, before.revision), { code: 'POOL_CONFLICT' });
   await assert.rejects(f.pool.roster('missing'), { code: 'POOL_ROSTER_REQUIRED' });
 });
 

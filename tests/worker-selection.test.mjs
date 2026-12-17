@@ -22,7 +22,7 @@ test('per-run selection validates exact model/support and preserves omission wit
   assert.throws(() => validateWorkerSelection({ model }, [...catalog, ...catalog]), { code: 'INVALID_MODEL_CATALOG' });
   assert.throws(() => validateWorkerModel({ provider: ' ', id: 'm' }), { code: 'INVALID_MODEL' });
   const other = { provider: 'q', id: 'other', thinkingLevels: 12 };
-  assert.deepEqual(validateWorkerSelection({ model }, [...catalog, other]), { model });
+  assert.deepEqual(validateWorkerSelection({ model }, [...catalog, other, other, {}]), { model });
 });
 test('selection rejects non-JSON input without executing getters, proxies or toJSON', () => {
   const forbidden = () => assert.fail('must not execute untrusted accessor');

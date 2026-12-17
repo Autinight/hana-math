@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readWorkerAssignment } from '../worker-context.mjs';
-import { createPrivatePool, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
+import { createPrivatePool, memberState, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
 import { isResearcherId } from '../project-workers.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { substitute } from '../messages.mjs';
@@ -21,8 +21,8 @@ export async function confirmAssignment(sdk, meta, { startup = false, allowStop 
     check(member && active?.person === a.person && active.projectId === a.projectId && active.attempt === a.attempt
       && active.version === a.version && active.sha256 === a.sha256 && active.taskSha === a.taskSha
       && active.kind === a.kind && active.profileRevision === a.profileRevision, 'POOL_ASSIGNMENT_STALE');
-    if (startup) check(member.accepting && member.revision === a.profileRevision && grant.revision === a.grantRevision
-      && index.people[a.person]?.romanName === a.romanName, 'POOL_DECISION_STALE');
+    if (startup) check(memberState(index, meta.projectId, member).accepting
+      && index.people[a.person].romanName === a.romanName, 'POOL_DECISION_STALE');
     check(allowStop || !active.stopping, 'POOL_STOP_REQUESTED');
     return active;
   });

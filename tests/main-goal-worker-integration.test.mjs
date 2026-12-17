@@ -1190,12 +1190,15 @@ test('D31 ordinary guidance resumes the same Worker without touching the assignm
   } finally { unblock.resolve(); }
 });
 
-test('D32 D33 candidate review and notes retain the answering version across reassignment', options, async t => {
+for (const edit of ['A updated', 'B updated', 'B abandoned'])
+  test('D32 D33 candidate review and notes retain the answering version across reassignment, ' + edit, options, async t => {
   const verifier = deferred(), second = deferred();
   const h = await privateIntegration(t, {
     holdVerifier: verifier,
     workerTurn: async (session, tool) => {
-      if (session.workerIndex === 1) {
+      if (session.workerIndex === 1 && session.turn === 2) {
+        good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Still answering A.' }, session.context));
+      } else if (session.workerIndex === 1) {
         good(await tool('gm_add', { kind: 'direction', claim: 'Before' }, session.context));
         const receipt = good(await tool('fact_submit', { statement: 'For every $x$, $x=x$.',
           proof: 'This follows by reflexivity of equality.', predecessors: [], glossary_introduces: {} }, session.context));
@@ -1219,7 +1222,9 @@ test('D32 D33 candidate review and notes retain the answering version across rea
     assert.equal((await h.status()).researchers[0].status, 'verifying');
     const response = await h.command('steer', { reassign: true, task: 'Objective $B$.', subgoalId: 'sg-b' });
     assert.equal(response.state, 'pending');
-    good(await h.raw({ action: 'update', subgoalId: 'sg-a', title: 'A clarification unrelated to B' }, 'math_team_subgoal'));
+    const mutation = edit === 'B abandoned' ? { action: 'abandon', subgoalId: 'sg-b', reason: 'Route closed.' }
+      : { action: 'update', subgoalId: edit === 'A updated' ? 'sg-a' : 'sg-b', title: 'Revised objective' };
+    good(await h.raw(mutation, 'math_team_subgoal'));
     assert.equal((await h.status()).researchers[0].version, 1);
     const worker = await h.wait('worker-send');
     assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'Objective $A$.\n');
@@ -1232,6 +1237,16 @@ test('D32 D33 candidate review and notes retain the answering version across rea
   assert.equal(log.submissions[0].state, 'accepted');
   assert.equal(log.submissions[0].assignmentVersion, 1);
   assert.equal(log.submissions[0].subgoalId, 'sg-a');
+  if (edit !== 'A updated') {
+    assert.equal(log.assignmentVersion, 1);
+    assert.equal(log.handoff.assignmentVersion, 1);
+    assert.equal(log.handoff.subgoalId, 'sg-a');
+    const worker = await h.wait('worker-send');
+    assert.equal(await fs.readFile(path.join(worker.cwd, 'TASK.md'), 'utf8'), 'Objective $A$.\n');
+    assert.equal(h.calls.create.filter(c => c.agentId.startsWith('hmr-')).length, 1);
+    assert.ok(h.calls.send.filter(s => s.sessionId === worker.sessionId).at(-1).text.includes(log.submissions[0].factId));
+    return;
+  }
   assert.equal(log.assignmentVersion, 2);
   assert.equal(log.handoff.assignmentVersion, 2);
   assert.equal(log.handoff.subgoalId, 'sg-b');

@@ -2,7 +2,7 @@
 // the tool boundary. Host callToken stays in the live invocation.
 import { createHash, randomUUID } from 'node:crypto';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
-import { balance, POOL_ROOT } from '../private-pool.mjs';
+import { balance, POOL_ROOT, launchConfig, memberState } from '../private-pool.mjs';
 import { runSettlementState } from '../worker-stop-reconciliation.mjs';
 import { workerDisplayTitle } from '../worker-selection.mjs';
 import { extractSnippet } from '../session-naming.mjs';
@@ -51,19 +51,21 @@ function validate(args) {
   check(typeof args.decision === 'string' && decisionId.test(args.decision), 'POOL_DECISION_REQUIRED');
 }
 
-function choices(scope, team, row) {
-  const { grant } = team;
-  const member = grant.members.find(m => m.id === row.profileId);
-  const active = row.active?.kind === 'goal' ? row.active : null;
-  const identity = [scope, grant.revision, row.profileId, row.revision, active ? brief(active) : null];
+function choices(scope, row) {
+  const { member, active } = row;
+  const identity = [scope, member.id, member.membership, row.romanName];
+  if (!active) return row.accepting
+    ? { decision: observation('spawn', identity, row.cost, member.step ?? 0) } : {};
+  if (active.kind !== 'goal' || active.switching) return {};
+  const target = [identity, active.id, active.version];
   return {
-    ...(row.active && !active || active?.stopping || !active && !row.accepting ? {}
-      : { decision: observation('work', identity, member.step ?? 0) }),
-    ...(active && { stopDecision: observation('stop', identity, active.stopStep ?? 0) }),
+    ...(!active.stopping && !active.change && { decision: observation('steer', target, member.step ?? 0) }),
+    stopDecision: observation('stop', target, active.stopStep ?? 0),
   };
 }
-function allChoice(scope, index, grant) {
-  return observation('all', scope, grant.revision, goalsOnly(index, scope.projectId).map(l => [brief(l), l.stopStep ?? 0]));
+
+function allChoice(scope, index) {
+  return observation('all', scope, goalsOnly(index, scope.projectId).map(l => [brief(l), l.stopStep ?? 0]));
 }
 
 export function createPrivateDispatch({ onSettled, mainSessions, pool, store, slots, roster, contexts, research, boundMain,
@@ -82,7 +84,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     const guard = () => {
       ready(p); assertNotSuperseded(p);
       check(p.meta.schemaVersion === 2 && binding?.privatePool && binding === p.meta.main
-        && !p.rebindingMain && !p.recoveringSetup && !p.goalMutationCount
+        && !p.rebindingMain && !p.recoveringSetup
         && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     };
     async function recheck() {
@@ -159,7 +161,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       const { grant, rows, capacity, remaining } = team;
       const main = actor === 'main';
       return { ...project, revision: grant.revision, capacity, remaining,
-        ...(main && goalsOnly(index, idOf(p)).length > 0 && { stopAllDecision: allChoice(before, index, grant) }),
+        ...(main && goalsOnly(index, idOf(p)).length > 0 && { stopAllDecision: allChoice(before, index) }),
         researchers: rows.map(row => {
           const { romanName, description, cost, active, accepting } = row;
           const visible = active?.kind === 'goal';
@@ -170,7 +172,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
             : active.stopping ? current?.state === 'stopped' ? 'cleanup' : 'stopping'
               : current?.verifying ? 'verifying' : current?.state === 'running' ? current.firstRequest === false ? 'accepted' : 'started' : active.state === 'unknown' ? 'unconfirmed'
                 : current?.state === 'queued' ? 'accepted' : current ? 'cleanup' : 'accepted';
-          return { romanName, description, cost, status: state, ...(main && !active?.switching && choices(before, team, row)),
+          return { romanName, description, cost, status: state, ...(main && choices(before, row)),
             ...(!accepting && { accepting: false }),
             ...(visible && { assignment: assignment.title, version: assignment.version, reserved: active.cost,
               subgoalId: assignment.subgoalId, ...(active.change && { reassignment: 'pending' }),
@@ -187,12 +189,18 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     return result;
   }
 
+  function targetVersion(id, goal) {
+    if (goal?.subgoalId !== id || goal.status !== 'active') return null;
+    return fingerprint([id, goal.title, goal.description, goal.dependsOnFactIds.toSorted(),
+      goal.dependsOnSubgoalIds.toSorted(), goal.reopenHistory.length]);
+  }
   async function subgoal(p, args, ctx, checkCurrent) {
     if (!args.subgoalId) return null;
     const result = await queueCore(p, 'subgoal_get', { subgoalId: args.subgoalId }, ctx, true);
     checkCurrent();
-    check(result?.subgoal?.subgoalId === args.subgoalId && result.subgoal.status === 'active', 'SUBGOAL_NOT_ACTIVE');
-    return fingerprint(result.subgoal);
+    const version = targetVersion(args.subgoalId, result.subgoal);
+    check(version, 'SUBGOAL_NOT_ACTIVE');
+    return version;
   }
   async function claim(p, args, before, authority, ctx) {
     const op = operation(args), projectId = idOf(p), key = args.decision;
@@ -200,30 +208,33 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     return pool.transaction(async tx => {
       const { index, commit } = tx;
       authority.guard();
-      const team = await pool.team(index, projectId);
-      const { grant, rows, remaining, capacity } = team;
-      const row = rows.find(r => r.romanName === args.researcher);
-      check(args.all || row, 'POOL_NAME_UNAVAILABLE');
+      const grant = index.grants[projectId];
+      check(grant, 'POOL_ROSTER_REQUIRED');
+      const member = !args.all && grant.members.find(m => index.people[m.id].romanName === args.researcher);
+      check(args.all || member, 'POOL_NAME_UNAVAILABLE');
+      const row = member && memberState(index, projectId, member);
       const prior = await readRequest(projectId, key);
       const active = row?.active;
       if (prior) {
         check(prior.params === params, 'POOL_DECISION_CONFLICT');
         check(prior.person === (row?.profileId ?? null) && prior.actor === before.sessionId
           && prior.generation === before.generation && prior.goalId === before.goalId
-          && prior.grantRevision === grant.revision, 'POOL_DECISION_STALE');
+          && prior.membership === member?.membership, 'POOL_DECISION_STALE');
         await authority.recheck();
         const lease = index.reservations[key];
         return { result: lease ? launchState(index, lease)
           : prior.result ?? { state: 'unconfirmed' }, replayed: true };
       }
-      const keys = row && choices(before, team, row);
-      const expected = args.all ? allChoice(before, index, grant)
+      // Advice and stop operate on an existing assignment, even if a later
+      // profile edit or catalog change prevents starting a new one.
+      if (op === 'spawn') Object.assign(row, await tx.load(member.id, await tx.models()));
+      const keys = row && choices(before, row);
+      const expected = args.all ? allChoice(before, index)
         : op === 'stop' ? keys.stopDecision : keys.decision;
       check(expected === key, 'POOL_DECISION_STALE');
       const request = { projectId, key, op, params, actor: before.sessionId, generation: before.generation, goalId: before.goalId,
-        grantRevision: grant.revision, person: row?.profileId ?? null, profileRevision: row?.revision,
+        grantRevision: grant.revision, person: row?.profileId ?? null, membership: member?.membership,
         at: Date.now(), assignment: args.task ?? null, guidance: args.guidance ?? null };
-      const member = row && grant.members.find(m => m.id === row.profileId);
       async function publish(value) {
         await authority.recheck();
         await saveRequest(request, false);
@@ -253,12 +264,12 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         request.result = { state: 'unconfirmed' };
         if (op === 'reassign') {
           request.subgoal = await subgoal(p, args, ctx, authority.guard);
-          if (request.subgoal) request.subgoalIdentity = await store.fileIdentity(`context/projects/${projectId}/shared/subgoals.json`);
           active.change = key;
         }
         return publish({ steer: copy(active), request });
       }
       check(row.accepting && !active, 'POOL_UNAVAILABLE');
+      const { remaining, capacity } = balance(index, grant.root);
       if (remaining < row.cost) {
         request.result = { state: 'refused', code: 'POOL_INSUFFICIENT_CAPACITY', cost: row.cost, remaining, capacity };
         return publish({ result: request.result });
@@ -267,11 +278,10 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       check(!current || ['idle', 'settled'].includes(current.start.state)
         || current.lastRun && runSettlementState(observed({ projectId, person: row.profileId, attempt: current.lastRun })) === 'settled',
       'PROJECT_WORKER_UNSETTLED');
-      await tx.load(row.profileId, await tx.models());
       request.subgoal = await subgoal(p, args, ctx, authority.guard);
       const version = (current?.assignment?.version ?? 0) + 1;
       const lease = { id: key, kind: 'goal', projectId, root: grant.root, person: row.profileId, cost: row.cost,
-        version, membership: member.membership, attempt: 'run-' + randomUUID(), grantRevision: grant.revision, profileRevision: row.revision,
+        version, membership: member.membership, attempt: 'run-' + randomUUID(), profileRevision: row.revision,
         taskSha: hash(args.task), sha256: hash(normalizeTask(args.task)), title: jobTitle(args),
         subgoalId: args.subgoalId ?? null, state: 'reserved' };
       Object.assign(request, { attempt: lease.attempt, snapshot: copy(lease), profile: index.people[row.profileId].sha256 });
@@ -340,13 +350,13 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
         assertAdmission();
         const confirmed = await subgoal(p, args, ctx, assertAdmission);
         check(confirmed === request.subgoal, 'SUBGOAL_NOT_ACTIVE');
-        await pool.transaction(async ({ index, commit }) => {
+        await pool.transaction(async ({ index, commit, load }) => {
           assertAdmission();
           const current = index.reservations[id];
-          const { grant, rows } = await pool.team(index, projectId, true);
+          const member = index.grants[projectId].members.find(m => m.id === workerId && m.membership === lease.membership);
           check(sameTarget(current, lease) && !current.stopping && current.state === 'reserved'
-            && grant.revision === lease.grantRevision && rows.some(r => r.profileId === workerId && r.accepting
-              && r.revision === row.revision && r.romanName === row.romanName), 'POOL_DECISION_STALE');
+            && member && memberState(index, projectId, member).accepting
+            && launchConfig(await load(workerId)) === launchConfig(row), 'POOL_DECISION_STALE');
           await authority.recheck();
           const receipt = await contexts.assignWorkerTask({ projectId, workerId, task: args.task, subgoalId: lease.subgoalId }, { assertAdmission });
           assertAdmission();
@@ -457,7 +467,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       ...(decision.replayed && { replayed: true }) });
     if (decision.result) return receipt(decision.result);
     const run = decision.targets ? deliverStop(p, decision, args.force === true)
-      : decision.steer ? steer(p, args, decision, authority, ctx)
+      : decision.steer ? steer(p, args, decision, authority)
         : launch(p, ctx, args, decision, authority, ticket);
     const pending = track(p, run);
     try { return receipt(await bounded(pending)); }
@@ -472,7 +482,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     }
   }
 
-  async function steer(p, args, { steer: target, request }, authority, ctx) {
+  async function steer(p, args, { steer: target, request }, authority) {
     const pid = idOf(p), main = p.meta.main;
     const switchTask = async guard => {
       guard();
@@ -487,14 +497,11 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
           guard();
           check(!worker?.stopRequested && worker?.lastRun === target.attempt && worker.start.decision === target.id
             && sameTarget(lease, target) && !lease.stopping && lease.change === request.key
-            && grant.revision === request.grantRevision && grant.members.some(m => m.id === target.person && m.membership === lease.membership),
+            && grant.members.some(m => m.id === target.person && m.membership === lease.membership),
           'POOL_DECISION_STALE');
           return true;
         };
         validate();
-        if (request.subgoalIdentity) {
-          check(await store.fileIdentity(`context/projects/${pid}/shared/subgoals.json`) === request.subgoalIdentity, 'SUBGOAL_NOT_ACTIVE');
-        }
         const subgoalId = args.subgoalId ?? null;
         const receipt = await contexts.assignWorkerTask({ projectId: pid, workerId: target.person, task: args.task, subgoalId },
           { assertAdmission: validate });
@@ -544,7 +551,8 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
       try {
         return await research.steerProjectWorker({ projectId: pid, runId: target.attempt, workerId: target.person,
           version: target.version, decision: request.key, guidance: args.guidance, task: args.task, subgoalId: args.subgoalId ?? null,
-          reassign: args.reassign === true }, { assertCurrent: authority.guard, switchTask, confirm });
+          reassign: args.reassign === true }, { assertCurrent: authority.guard, switchTask, confirm,
+          matchesSubgoal: goal => targetVersion(args.subgoalId, goal) === request.subgoal });
       } finally { publishing.delete(target.id); }
     };
     let outcome;

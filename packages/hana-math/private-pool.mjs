@@ -76,7 +76,7 @@ function validateIndex(index) {
     }
     valid(g.root === [...visited].at(-1) && g.capacity === index.grants[g.root].capacity);
     for (const m of g.members) {
-      valid(isResearcherId(m.id) && index.people[m.id]?.revision === m.revision && typeof m.accepting === 'boolean'
+      valid(isResearcherId(m.id) && positive(m.revision) && m.revision <= index.people[m.id]?.revision && typeof m.accepting === 'boolean'
         && typeof m.membership === 'string' && /^[a-f0-9-]{36}$/.test(m.membership));
       if (g.parent) valid(index.grants[g.parent].members.some(s => s.id === m.id));
     }
@@ -94,6 +94,20 @@ export function balance(index, root) {
   const capacity = index.grants[root].capacity;
   const used = Object.values(index.reservations).filter(s => s.root === root).reduce((total, s) => total + s.cost, 0);
   return { capacity, remaining: capacity - used };
+}
+
+// An edit revision protects form saves. A run depends on the actual assignment
+// cost, persona and selected model. Neither depends on UI presentation.
+export function launchConfig({ romanName, cost, model, thinkingLevel, identity, instructions }) {
+  return digest(JSON.stringify([romanName, cost, model.provider, model.id, thinkingLevel, identity, instructions]));
+}
+
+export function memberState(index, projectId, member) {
+  let accepting = member.accepting && !index.suspended;
+  for (let parent = index.grants[projectId].parent; accepting && parent; parent = index.grants[parent].parent)
+    accepting = index.grants[parent].members.some(row => row.id === member.id && row.accepting);
+  const active = Object.values(index.reservations).find(a => a.projectId === projectId && a.person === member.id);
+  return { member, profileId: member.id, romanName: index.people[member.id].romanName, accepting, active };
 }
 
 function serialized(key, run) {
@@ -188,7 +202,10 @@ export function createPrivatePool(sdk) {
       const revision = profileId ? current.revision + 1 : 1;
       const { profileId: _, revision: __, ...base } = current ?? defaults;
       if (!profileId) requirePool(Object.hasOwn(changes, 'romanName'), 'POOL_INVALID_ROMAN_NAME');
-      const next = validateConfig({ ...base, ...changes }, await models());
+      const config = { ...base, ...changes };
+      const select = !profileId || config.model?.id !== current.model.id || config.model?.provider !== current.model.provider
+        || config.thinkingLevel !== current.thinkingLevel;
+      const next = validateConfig(config, select ? await models() : null);
       requirePool(!Object.entries(index.people).some(([other, row]) =>
         id !== other && canonical(row.romanName) === canonical(next.romanName)), 'POOL_NAME_TAKEN');
       const profile = { profileId: id, revision, ...next };
@@ -198,16 +215,11 @@ export function createPrivatePool(sdk) {
       try { await store.write(path, bytes); }
       catch (error) { if (error.code !== 'EEXIST' || digest(await store.read(path)) !== sha256) throw error; }
       index.people[id] = { revision, romanName: next.romanName, sha256 };
-      for (const g of Object.values(index.grants)) {
-        const member = g.members.find(m => m.id === id);
-        if (member) { member.revision = revision; g.revision++; }
-      }
+      const rosterChanged = profileId && ['romanName', 'cost', 'description'].some(key => next[key] !== current[key]);
+      const affected = rosterChanged ? Object.entries(index.grants).filter(([, g]) => g.members.some(m => m.id === id)) : [];
+      for (const [, g] of affected) g.revision++;
       await commit(authority);
-      if (profileId && ['romanName', 'cost', 'description'].some(key => next[key] !== current[key])) {
-        for (const [projectId, grant] of Object.entries(index.grants)) {
-          if (grant.members.some(m => m.id === id)) changed(projectId, current.romanName === next.romanName ? 'member' : 'roster', id);
-        }
-      }
+      for (const [projectId] of affected) changed(projectId, current.romanName === next.romanName ? 'member' : 'roster', id);
       return profile;
     });
   }
@@ -216,16 +228,9 @@ export function createPrivatePool(sdk) {
     const grant = index.grants[projectId];
     requirePool(Object.hasOwn(index.grants, projectId), 'POOL_ROSTER_REQUIRED');
     const catalog = checkModels && grant.members.length ? await models() : null;
-    const rows = [];
-    for (const m of grant.members) {
-      const profile = await loadProfile(index, m.id, catalog);
-      let accepting = m.accepting && !index.suspended;
-      for (let parent = grant.parent; parent; parent = index.grants[parent].parent) {
-        accepting &&= index.grants[parent].members.some(row => row.id === m.id && row.accepting);
-      }
-      const active = Object.values(index.reservations).find(a => a.projectId === projectId && a.person === m.id);
-      rows.push({ ...profile, accepting, active });
-    }
+    const rows = await Promise.all(grant.members.map(async m => ({
+      ...await loadProfile(index, m.id, catalog), ...memberState(index, projectId, m),
+    })));
     return { grant, rows, ...balance(index, grant.root) };
   }
 
@@ -260,8 +265,9 @@ export function createPrivatePool(sdk) {
         requirePool(matches.length === 1, 'POOL_NAME_UNAVAILABLE');
         const [id, profile] = matches[0];
         if (parent) requirePool(index.grants[parent].members.some(p => p.id === id), 'POOL_NAME_UNAVAILABLE');
+        const previous = prior?.members.find(m => m.id === id);
         return { id, revision: profile.revision, accepting: !suspended.includes(name),
-          membership: prior?.members.find(m => m.id === id)?.membership ?? randomUUID() };
+          membership: previous?.membership ?? randomUUID(), ...(previous?.step && { step: previous.step }) };
       });
       requirePool(unique(members.map(m => m.id)), 'POOL_NAME_UNAVAILABLE');
       const authorizedBy = { role: authority.actor, ...(authority.actor === 'director'
@@ -279,12 +285,13 @@ export function createPrivatePool(sdk) {
         for (const [childId, child] of Object.entries(index.grants)) {
           if (child.parent !== pid) continue;
           child.members = child.members.filter(m => index.grants[pid].members.some(p => p.id === m.id));
-          child.revision++;
+          const [before, oldCapacity] = previous.get(childId);
+          if (before !== visible(child) || oldCapacity !== points) child.revision++;
           child.capacity = points;
           pending.push(childId);
         }
       }
-      const { rows, remaining } = await team(index, projectId, true);
+      const { rows, remaining } = await team(index, projectId);
       requirePool(remaining >= 0, 'POOL_CAPACITY_IN_USE');
       await commit(authority);
       for (const pid of pending) {

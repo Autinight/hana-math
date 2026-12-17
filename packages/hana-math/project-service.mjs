@@ -1506,7 +1506,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       ready(p);
       if (p.meta.schemaVersion === 2) {
         check(p.meta.main?.privatePool === true, 'PROJECT_MAIN_UNCONFIRMED');
-        await pool.roster(projectId, { validate: true });
+        if (p.meta.startup?.state === 'skipped') await pool.roster(projectId, { validate: true });
       }
       check(typeof projectMainSession.ensureProjectMainGoalTools === 'function', 'MAIN_CONTROL_DEPENDENCY_MISSING');
       const previousToolSelection = p.meta.main?.toolSelection ? copy(p.meta.main.toolSelection) : null;

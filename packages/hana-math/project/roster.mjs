@@ -40,7 +40,7 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
       const goal = goalState();
       check(p.meta.schemaVersion === 2 && p.meta.state === state && p.meta.main === main && main?.sessionId === session
         && main?.sessionPath === path && !p.rebindingMain && !p.recoveringSetup && goal?.generation === before?.generation
-        && goal?.state === before?.state && !p.goalMutationCount, 'POOL_CONFLICT');
+        && goal?.state === before?.state, 'POOL_CONFLICT');
     };
     guard(); return guard;
   }
@@ -131,7 +131,7 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
   async function kickoff(p, info) {
     const { projectId, referenceProjects, researchMode = 'default' } = p.meta;
     const { problem } = await store.readJson(location(p, 'input.json'));
-    const team = await pool.roster(projectId, { validate: true });
+    const team = await pool.roster(projectId);
     const policy = projectWorkerPolicy(p.meta);
     return [message('M1', { projectId, objective: problem }), teamText(team),
       p.meta.parentProjectId && line('child'),

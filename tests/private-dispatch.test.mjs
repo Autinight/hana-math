@@ -74,7 +74,11 @@ test('A06 dispatch checks the selected model, not another researcher’s unavail
   const talent = h.profiles.Talent;
   await h.pool.saveProfile({ profileId: talent.profileId, expectedRevision: talent.revision, changes: { model: other } }, operator);
   sdk.models.listAvailable = catalog;
-  assert.equal((await h.command(await h.spawn('Iris'))).state, 'started');
+  const input = await h.spawn('Iris');
+  const { revision } = await h.status();
+  await h.f.service.privateProjectSettings('authorize', { projectId: h.projectId, researchers: ['Iris', 'Talent'],
+    capacity: 4, expectedRevision: revision }, () => {});
+  assert.equal((await h.command(input)).state, 'started');
   await assert.rejects(h.command(await h.spawn('Talent')), { code: 'MODEL_NOT_AVAILABLE' });
   assert.equal((await h.status()).remaining, 3);
   assert.equal(h.f.calls.starts.length, 1);
@@ -137,6 +141,7 @@ test('D12 D24 concurrent claims for the last point have one winner even before T
   const intent = h.command(a);
   try {
     await entering.promise;
+    await h.pool.saveProfile({ profileId: h.profiles.Iris.profileId, expectedRevision: 1, changes: { displayName: '启动中更名' } }, operator);
     assert.equal((await h.command(b)).code, 'POOL_INSUFFICIENT_CAPACITY');
     assert.equal((await h.command(a)).replayed, true);
     assert.equal(h.f.calls.starts.length, 0);

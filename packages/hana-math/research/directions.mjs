@@ -5,7 +5,7 @@ import { substitute, message } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
 import { referenceText } from '../project/roster.mjs';
 
-export function createDirections({ projectWorker, persist, ensure }) {
+export function createDirections({ projectWorker, persist, ensure, coreCall }) {
   const eligible = (r, input) => {
     ensure(r);
     const m = r.meta;
@@ -14,12 +14,12 @@ export function createDirections({ projectWorker, persist, ensure }) {
       && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.stopRequested && !m.finalizing,
     'POOL_DECISION_STALE');
   };
-  async function steerProjectWorker(input, { assertCurrent, switchTask, confirm }) {
+  async function steerProjectWorker(input, { assertCurrent, switchTask, confirm, matchesSubgoal }) {
     const r = projectWorker(input.projectId, input.runId);
     assertCurrent();
     eligible(r, input);
     check(!r.direction, 'POOL_DECISION_STALE');
-    const direction = { input: copy(input), assertCurrent, switchTask, confirm };
+    const direction = { input: copy(input), assertCurrent, switchTask, confirm, matchesSubgoal };
     r.direction = direction;
     r.meta.pendingDirection = { decision: input.decision, version: input.version, type: input.reassign ? 'reassign' : 'advice' };
     direction.saved = persist(r);
@@ -27,7 +27,7 @@ export function createDirections({ projectWorker, persist, ensure }) {
     catch (error) { if (r.direction === direction) delete r.direction; throw error; }
     return { state: input.reassign ? 'pending' : 'accepted' };
   }
-  async function take(r) {
+  async function take(r, binding) {
     r.acceptingDirections = false;
     const direction = r.direction;
     if (!direction) return null;
@@ -43,7 +43,14 @@ export function createDirections({ projectWorker, persist, ensure }) {
       && !candidatePending(r.meta) && !r.meta.pendingMutations.length, 'POOL_ASSIGNMENT_STALE');
     try { direction.assertCurrent(); }
     catch { await direction.confirm('undelivered'); return null; }
-    if (direction.input.reassign) return direction;
+    if (direction.input.reassign) {
+      const { subgoalId } = direction.input;
+      if (!subgoalId) return direction;
+      const { subgoal } = await coreCall(r, binding, 'subgoal_get', { subgoalId });
+      if (direction.matchesSubgoal(subgoal)) return direction;
+      await direction.confirm('undelivered');
+      return null;
+    }
     const text = message('R2', { assignmentVersion: direction.input.version, guidance: direction.input.guidance });
     return { ...direction, text };
   }
