@@ -7,6 +7,7 @@ import { message, substitute } from '../messages.mjs';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from '../project-core-access.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
+import { validateFactPage } from '../fact-page.mjs';
 
 export const CANONICAL_GRAPH_AUTHORITY = 'canonical-fact-graph';
 export const NON_CANONICAL_MEMORY_AUTHORITY = 'non-canonical-memory';
@@ -80,7 +81,7 @@ export function validateCompletionNarrative(value) {
   check(typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
     && Buffer.byteLength(value, 'utf8') <= MAX_NARRATIVE_BYTES,
     'MAIN_CONTROL_INVALID_INPUT', 'narrative must be non-empty UTF-8 text (<= 64 KiB, no NUL)');
-  return value.trim();
+  return value;
 }
 
 /** Read a UTF-8 file safely from store, returning null if ENOENT. */
@@ -224,7 +225,7 @@ export function createProjectReadQuery({
     if (cursor !== undefined) args.cursor = cursor;
     if (limit !== undefined) args.limit = limit;
     const data = await callCoreRead(pid, 'fact_list_page', args);
-    return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
+    return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...validateFactPage(data, pid, args) };
   }
 
   /** Read subproject provenance metadata (seed facts + encapsulated/closure imports). */
@@ -400,18 +401,14 @@ export function createProjectReadQuery({
     return { projectId: pid, ...data };
   }
 
-  /** Read source project meta-documents: PROBLEM.md, OPERATOR.md, RESEARCH_NARRATIVE.md, latest master_guidance, completion info. */
-  async function projectDocs({ projectId } = {}) {
-    const pid = resolveProjectId(projectId);
+  async function projectSummary(pid) {
     let problem = null;
-    let operator = null;
     let researchNarrative = null;
     let completion = null;
     let goalState = null;
 
     if (effectiveStore) {
       problem = await readOptionalText(effectiveStore, `context/projects/${pid}/main/PROBLEM.md`);
-      operator = await readOptionalText(effectiveStore, `context/projects/${pid}/main/OPERATOR.md`);
       researchNarrative = await readOptionalText(effectiveStore, `research/projects/${pid}/${RESEARCH_NARRATIVE_FILENAME}`)
         ?? await readOptionalText(effectiveStore, `context/projects/${pid}/main/${RESEARCH_NARRATIVE_FILENAME}`);
       const goalRecord = await readOptionalJson(effectiveStore, `research/main-controls/${pid}.json`);
@@ -426,6 +423,14 @@ export function createProjectReadQuery({
       }
     }
 
+    return { problem, researchNarrative, goalState, completion, completionFactIds: completion?.factIds ?? [] };
+  }
+
+  /** Read source project meta-documents: PROBLEM.md, OPERATOR.md, RESEARCH_NARRATIVE.md, latest master_guidance, completion info. */
+  async function projectDocs({ projectId } = {}) {
+    const pid = resolveProjectId(projectId);
+    const summary = await projectSummary(pid);
+    const operator = effectiveStore ? await readOptionalText(effectiveStore, `context/projects/${pid}/main/OPERATOR.md`) : null;
     let latestMasterGuidance = null;
     try {
       const recent = await callCoreRead(pid, 'gm_recent', { kinds: ['master_guidance'], limit: 1, include_verified: true, include_folded: true });
@@ -442,13 +447,9 @@ export function createProjectReadQuery({
     return {
       authority: NON_CANONICAL_MEMORY_AUTHORITY,
       projectId: pid,
-      problem,
+      ...summary,
       operator,
-      researchNarrative,
       latestMasterGuidance,
-      goalState,
-      completion,
-      completionFactIds: completion?.factIds ?? [],
     };
   }
 
@@ -524,6 +525,25 @@ export function createProjectReadQuery({
     return { count: rows.length, projects: rows };
   }
 
+  async function factSummary(projectId, limit) {
+    let index = await factListPage({ projectId, limit: limit === 0 ? 1 : undefined });
+    const totalFacts = index.page.total;
+    if (limit === 0) return { totalFacts, terminalFacts: null };
+
+    // A later page can cite any earlier Fact, so select tips only after the last page.
+    const facts = [...index.facts];
+    while (index.page.hasMore) {
+      index = await factListPage({ projectId, cursor: index.page.nextCursor });
+      facts.push(...index.facts);
+    }
+    const referenced = new Set(facts.flatMap(f => f.predecessors));
+    const terminalFacts = facts.filter(f => !referenced.has(f.fact_id)).slice(0, limit)
+      .map(({ fact_id, statementPreview, statementPreviewTruncated }) => ({
+        factId: fact_id, statementPreview, statementPreviewTruncated,
+      }));
+    return { totalFacts, terminalFacts };
+  }
+
   /**
    * Read-only inspection of one source project for Paper Studio mounting:
    * problem text, goalState, completionFactIds, narrative preview, totalFacts,
@@ -531,63 +551,16 @@ export function createProjectReadQuery({
    */
   async function inspectProject({ projectId, maxTerminalFacts = 32 } = {}) {
     const pid = resolveProjectId(projectId);
-    const docs = await projectDocs({ projectId: pid });
-    const limit = Number.isInteger(maxTerminalFacts) && maxTerminalFacts > 0
+    const docs = await projectSummary(pid);
+    const limit = Number.isInteger(maxTerminalFacts) && maxTerminalFacts >= 0
       ? Math.min(maxTerminalFacts, 64)
       : 32;
-
-    let totalFacts = 0;
-    const terminalFacts = [];
-    let graphAvailable = false;
-    try {
-      const map = await factGraphMap({ projectId: pid, includeSolvedSubgoals: true });
-      const rawNodes = Array.isArray(map?.facts) ? map.facts
-        : Array.isArray(map?.nodes) ? map.nodes
-          : [];
-      totalFacts = Number.isInteger(map?.total_facts) ? map.total_facts : rawNodes.length;
-      graphAvailable = true;
-      const referenced = new Set();
-      for (const n of rawNodes) {
-        const preds = Array.isArray(n?.predecessors) ? n.predecessors : [];
-        for (const p of preds) referenced.add(p);
-      }
-      const candidates = rawNodes.filter(n => {
-        const fid = n?.fact_id || n?.id;
-        return typeof fid === 'string' && FACT_ID_RE.test(fid) && !referenced.has(fid);
-      });
-      for (const n of candidates.slice(0, limit)) {
-        const fid = n.fact_id || n.id;
-        const preview = typeof n.statement === 'string' ? n.statement
-          : typeof n.statement_preview === 'string' ? n.statement_preview
-            : typeof n.title === 'string' ? n.title
-              : '';
-        terminalFacts.push({
-          factId: fid,
-          statementPreview: preview.trim().replace(/\s+/g, ' ').slice(0, 280),
-        });
-      }
-    } catch {
-      // Fallback: inspect via fact_list_page if fact_graph_map is unavailable
-      try {
-        const page = await factListPage({ projectId: pid, limit });
-        const items = Array.isArray(page?.facts) ? page.facts : Array.isArray(page?.items) ? page.items : [];
-        totalFacts = Number.isInteger(page?.total) ? page.total : items.length;
-        graphAvailable = true;
-        for (const item of items.slice(0, limit)) {
-          const fid = item?.fact_id || item?.id;
-          if (typeof fid === 'string' && FACT_ID_RE.test(fid)) {
-            const preview = typeof item.statement === 'string' ? item.statement : typeof item.statement_preview === 'string' ? item.statement_preview : '';
-            terminalFacts.push({ factId: fid, statementPreview: preview.trim().replace(/\s+/g, ' ').slice(0, 280) });
-          }
-        }
-      } catch {
-        graphAvailable = false;
-      }
-    }
-
+    // Keep completion records available if the index changes during inspection.
+    const { totalFacts, terminalFacts } = await factSummary(pid, limit)
+      .catch(() => ({ totalFacts: null, terminalFacts: null }));
     const suggestedHeadlineFactIds = docs.completionFactIds.length > 0
       ? [...docs.completionFactIds]
-      : terminalFacts.map(f => f.factId);
+      : terminalFacts?.map(f => f.factId) ?? null;
 
     return {
       projectId: pid,
@@ -597,7 +570,7 @@ export function createProjectReadQuery({
       hasResearchNarrative: Boolean(docs.researchNarrative && docs.researchNarrative.trim()),
       researchNarrativePreview: typeof docs.researchNarrative === 'string' ? docs.researchNarrative.trim().slice(0, 1500) : '',
       completionFactIds: docs.completionFactIds,
-      graphAvailable,
+      graphAvailable: totalFacts !== null,
       totalFacts,
       terminalFacts,
       suggestedHeadlineFactIds,

@@ -542,6 +542,9 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   let capturedRefinerCtx = null;
   let capturedIds = null;
   let submittedFactId = null;
+  const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
+  const proof = 'First step.\n\n## Second step\nLast step.';
+  const intuition = 'A geometric illustration is not evidence.';
   const report = 'Proved direct bypass theorem using base + live-imported ext1.\n' + 'x'.repeat(1300)
     + '\n  Only under condition $H$. {{factId}}  ';
   let round1OutOfScopeError = null;
@@ -597,8 +600,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
 
         // Submit clean bypass theorem citing [base, ext1] -> goes to Verifier -> Core write -> canonical readback!
         const pending = await researchSvc.invoke('fact_submit', {
-          statement: 'Target Theorem proved directly from base and live-imported ext1.',
-          proof: 'Direct geometric argument combining base and ext1, completely avoiding heavy spectral lemma.',
+          statement, proof, intuition,
           predecessors: [capturedIds.base, capturedIds.ext1],
         }, ctx);
         assert.equal(pending.pending, true);
@@ -825,6 +827,10 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
 
   const branchFinal = await f.projectSvc.refinement({ action: 'branch_get', projectId, branchId: branch.branchId }, f.creatorOrigin);
   assert.deepEqual(branchFinal.branch.newFactIds, [submittedFactId], 'newFactIds must record accepted fact exactly once');
+  const [recorded] = branchFinal.branch.newFactRecords;
+  assert.equal(recorded.statement, statement);
+  assert.equal(recorded.proof, proof);
+  assert.equal(recorded.intuition, intuition);
 
   const taskFinal = await f.projectSvc.refinement({ action: 'task_get', projectId, taskId: task.taskId }, f.creatorOrigin);
   assert.equal(taskFinal.task.lastWorkerHandoff?.status, 'completed');

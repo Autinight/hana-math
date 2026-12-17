@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
-import { createPaperBindings, createPaperToolHandlers } from '../packages/hana-math/paper-studio/paper-tools.mjs';
+import { buildPaperToolDefinitions, createPaperBindings, createPaperToolHandlers } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createProjectReferenceReader } from '../packages/hana-math/project-references.mjs';
 import { readPages } from '../packages/hana-math/read-pages.mjs';
@@ -104,6 +104,29 @@ test('G16 G37 source documents distinguish empty, partial and unavailable subgoa
   mounts.pop();
   await assert.rejects(read({ ...fact, cursor: start.nextCursor }), { code: 'PROJECT_REFERENCE_NONE' });
   await reader.dispose();
+});
+
+test('B13 public source inspection preserves all terminal previews and candidate IDs across envelopes', async () => {
+  const terminalFacts = Array.from({ length: 32 }, (_, i) => ({
+    factId: String(i).padStart(16, '0'), statementPreview: '\\mu\\nu\\xi'.repeat(70), statementPreviewTruncated: true,
+  }));
+  const suggestedHeadlineFactIds = terminalFacts.map(f => f.factId);
+  const result = { projectId: source, problemPreview: '曲面'.repeat(950), terminalFacts, suggestedHeadlineFactIds };
+  const paperService = { invoke: async () => result };
+  const tool = buildPaperToolDefinitions({ paperService }).find(t => t.name === 'math_paper');
+  const pages = [];
+  let cursor;
+  do {
+    const response = await tool.execute({ action: 'inspect_source', projectId: source, cursor }, { sessionPath: '/synthetic/user' });
+    const text = response.content[0].text;
+    assert.ok(!response.isError, text);
+    assert.ok(Buffer.byteLength(text) <= 32768);
+    const page = JSON.parse(text);
+    pages.push(page);
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(pages.flatMap(page => page.terminalFacts), terminalFacts);
+  assert.deepEqual(pages.flatMap(page => page.suggestedHeadlineFactIds), suggestedHeadlineFactIds);
 });
 
 test('G16 paper reads verify the current binding, file version and source before every continuation', async t => {

@@ -386,7 +386,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       query: { type: 'string', maxLength: 256 },
       fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
       limit: { type: 'integer', minimum: 1, maximum: 100 },
-      cursor: { type: 'string', maxLength: 128 },
+      cursor: { type: 'string', maxLength: readCursorSchema.maxLength },
       waiveIssues: {
         type: 'array',
         items: {
@@ -402,14 +402,14 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       confirmMicroEdit: { type: 'boolean' },
     },
     actions: {
-      list_sources: { optional: ['includeSubprojects'], sideEffects: false, example: { action: 'list_sources' } },
-      inspect_source: { optional: ['projectId'], sideEffects: false, example: { action: 'inspect_source', projectId: 'project-1' } },
+      list_sources: { optional: ['includeSubprojects', 'cursor'], sideEffects: false, example: { action: 'list_sources' } },
+      inspect_source: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'inspect_source', projectId: 'project-1' } },
       role_status: { optional: [], sideEffects: false, example: { action: 'role_status' } },
       create: { optional: ['sources', 'title', 'brief', 'paperId', 'autoDraft', 'idempotencyKey'], sideEffects: true, example: { action: 'create', sources: [{ projectId: 'project-1' }], title: 'Main Theorem' } },
       resume: { optional: ['paperId', 'instructions', 'autoDraft'], sideEffects: true, example: { action: 'resume', paperId: 'paper-1' } },
       polish: { optional: ['paperId', 'theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'polish', paperId: 'paper-1', theme: 'prose', instructions: 'Clarify notation' } },
       list: { optional: ['includeArchived', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
-      status: { optional: ['paperId'], sideEffects: false, example: { action: 'status', paperId: 'paper-1' } },
+      status: { optional: ['paperId', 'cursor'], sideEffects: false, example: { action: 'status', paperId: 'paper-1' } },
       deliver: { optional: ['paperId', 'version', 'waiveIssues', 'confirmMicroEdit', 'revisionScope'], sideEffects: true, example: { action: 'deliver', paperId: 'paper-1' } },
       archive: { optional: ['paperId', 'archived'], sideEffects: true, example: { action: 'archive', paperId: 'paper-1', archived: true } },
       list_proposals: { optional: ['paperId', 'includeArchived', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list_proposals', paperId: 'paper-1' } },
@@ -1253,6 +1253,10 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           const validated = validateAndStripPaperArgs(def.name, input, rawSchema);
           if (def.name === 'math_paper') {
             check(typeof paperService?.invoke === 'function', 'PAPER_SERVICE_UNAVAILABLE', 'Paper Studio service is not available');
+            if (['list_sources', 'inspect_source', 'status'].includes(validated.action)) {
+              const { cursor, ...request } = validated;
+              return reply(await readPages([def.name, ctx.sessionPath], validated, () => paperService.invoke(request, ctx)));
+            }
             return reply(await paperService.invoke(validated, ctx));
           }
           return reply(await handlers[def.name](validated, ctx));

@@ -10,6 +10,7 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { createZipArchive } from './paper-compile-plan.mjs';
+import { truncateChars } from './session-naming.mjs';
 
 export const BUNDLE_POINT_IN_TIME_DISCLAIMER =
   'Point-in-time verification snapshot: this standalone bundle reflects verification status at export time and does NOT automatically synchronize future fact revocations from the source Hana Math project.';
@@ -171,17 +172,17 @@ function renderProofOverviewMd(artifact, exportedAt) {
     `- **Exported At**: ${exportedAt}`,
     `- **Status at Export**: \`${validity.status || 'unknown'}\``,
     '',
-    '## Topological Proof Chain (Axioms → Root Results)',
+    '## Statement previews in dependency order',
     '',
   ];
   for (let i = 0; i < (artifact.facts || []).length; i += 1) {
     const f = artifact.facts[i];
     const isRoot = (artifact.rootFactIds || []).includes(f.factId);
-    const snippet = String(f.statement || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const snippet = truncateChars(f.statement, 140);
     const preds = (f.predecessors || []).length
       ? ` ← [${f.predecessors.join(', ')}]`
       : ' (leaf)';
-    lines.push(`${i + 1}. \`${f.factId}\`${isRoot ? ' **[ROOT]**' : ''}${preds}: ${snippet}`);
+    lines.push(`${i + 1}. [\`${f.factId}\`](facts/${f.factId}.md)${isRoot ? ' **[ROOT]**' : ''}${preds} — ${snippet}`);
   }
   lines.push('');
   return `${lines.join('\n')}`;

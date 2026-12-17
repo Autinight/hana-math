@@ -1,3 +1,4 @@
+import { readClosureFacts } from '../proof-artifact-service.mjs';
 import { factSections } from '../fact-sections.mjs';
 import { contextId } from '../context-service.mjs';
 import {
@@ -232,7 +233,8 @@ export function createRefinementScope({
       const recordById = new Map((branch.importedFactRecords || []).map((f) => [f.factId, f]));
       const newlyAddedFactIds = [];
 
-      for (const f of extracted.facts) {
+      const facts = await readClosureFacts(projectId, extracted, invokeCore);
+      for (const f of facts) {
         if (!existingAllowed.has(f.factId)) {
           newlyAddedFactIds.push(f.factId);
           existingAllowed.add(f.factId);

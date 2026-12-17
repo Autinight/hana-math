@@ -100,6 +100,43 @@ class ResearchTests(unittest.TestCase):
                 main('fact_revoke', fact_id=fid, reason='withdraw')
                 self.assertFalse(self.call('fact_pruned_search', {'fact_id': fid}, role='main')['ok'])
 
+    def test_exact_archive_read_tracks_its_record_not_unrelated_facts(self):
+        statement = '极小曲面\n' + r'\[x=y\]' * 6000 + '\n## Hypotheses\nOnly on the boundary.'
+        proof = 'First step.\n\n## Second step\nLast step.'
+        fid = self.add(dict(statement=statement, proof=proof))
+        reason = 'archive' + 'R' * 300
+        self.assertTrue(self.call('fact_prune', {'fact_ids': [fid], 'reason': reason}, role='main')['ok'])
+        args = {'fact_id': fid}
+        page = self.call('fact_pruned_search', args, role='main')['result']
+        self.assertTrue(page['hasMore'])
+        start = page['nextCursor']
+        unrelated = self.add()
+        self.assertTrue(self.call('fact_prune', {'fact_ids': [unrelated], 'reason': 'unrelated'}, role='main')['ok'])
+        other = self.add(dict(statement='Unrelated active claim.', proof=proof))
+        pieces = []
+        while True:
+            self.assertLessEqual(len(r.encoded(page)), 32768)
+            pieces.append(page['fragment']['text'])
+            if not page['hasMore']:
+                break
+            receipt = self.call('fact_pruned_search', {**args, 'cursor': page['nextCursor']}, role='main')
+            self.assertTrue(receipt['ok'], receipt.get('error'))
+            page = receipt['result']
+        entry = json.loads(''.join(pieces))
+        self.assertEqual((entry['statement'], entry['proof'], entry['reason']), (statement, proof, reason))
+        graph = self.shared / 'fact_graph'
+        (graph / 'facts' / f'{other}.md').write_text('ambiguous')
+        (graph / '_pruned' / f'{unrelated}.md').write_text('ambiguous')
+        self.assertTrue(self.call('fact_pruned_search', args, role='main')['ok'])
+        record = graph / '_pruned' / f'{fid}.md'
+        record.write_text(record.read_text().replace(proof, 'Changed proof.'))
+        changed = self.call('fact_pruned_search', {**args, 'cursor': start}, role='main')
+        self.assertEqual(changed['error']['code'], 'invalid_cursor')
+        (graph / '_revoked').mkdir(exist_ok=True)
+        (graph / '_revoked' / f'{fid}.md').write_text('revoked')
+        denied = self.call('fact_pruned_search', {**args, 'cursor': start}, role='main')
+        self.assertEqual(denied['error']['code'], 'not_found')
+
     def test_prepare_does_not_write_fact(self):
         response = self.call('prepare_submission', CANDIDATE)
         self.assertTrue(response['result']['precheck']['passed'])

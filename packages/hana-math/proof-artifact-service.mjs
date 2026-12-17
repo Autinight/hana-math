@@ -10,6 +10,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { factSections } from './fact-sections.mjs';
 import { createContextStore, contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import {
@@ -123,6 +124,19 @@ function makeFamilyId() {
 
 function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
+}
+
+export async function readClosureFacts(projectId, extracted, invokeCore) {
+  if (!extracted.bodiesOmitted) return extracted.facts;
+  const facts = [];
+  for (const item of extracted.facts) {
+    const { factId } = item;
+    const { markdown } = await invokeCore(projectId, 'fact_get', { fact_id: factId });
+    check(typeof markdown === 'string' && sha256Hex(markdown) === extracted.proofManifest.factDigests[factId],
+      'PROOF_FACT_TAMPERED', `Fact ${factId} changed since closure extraction`);
+    facts.push({ ...item, ...factSections(markdown, factId) });
+  }
+  return facts;
 }
 
 /** Deterministic normalization for exact mathematical statement identity checks (no heuristic equivalence). */
@@ -770,28 +784,6 @@ export function createProofArtifactService({
     return { ...dto, currentValidity: await evaluateCurrentValidity(projectId, dto, policy) };
   }
 
-  /** Hydrate omitted proof bodies when Core returned bodiesOmitted=true for very large closures. */
-  async function hydrateOmittedBodies(projectId, extracted) {
-    if (!extracted.bodiesOmitted) return extracted.facts;
-    const digests = extracted.proofManifest?.factDigests || {};
-    const hydrated = [];
-    for (const item of extracted.facts) {
-      const fid = item.factId;
-      const got = await invokeCore(projectId, 'fact_get', { fact_id: fid });
-      if (typeof got?.markdown === 'string' && digests[fid]) {
-        const actualSha = sha256Hex(Buffer.from(got.markdown, 'utf8'));
-        check(actualSha === digests[fid], 'PROOF_FACT_TAMPERED',
-          `Hydrated fact ${fid} digest mismatch against Core closure manifest`);
-      }
-      hydrated.push({
-        ...item,
-        proof: typeof got?.proof === 'string' ? got.proof : '',
-        intuition: typeof got?.intuition === 'string' ? got.intuition : '',
-      });
-    }
-    return hydrated;
-  }
-
   /**
    * Shared Goal-coverage resolver & preflight evaluator (Wave 1B).
    * Used identically by BOTH `proofRefinement.prepareCandidateReview` (early fail-fast gate)
@@ -1148,7 +1140,7 @@ export function createProofArtifactService({
       }
       const targetStatement = requestedTarget ?? cleanText(extracted.targetStatement, MAX_TARGET_STATEMENT_BYTES,
         'PROOF_ARTIFACT_CORE_INVALID', { required: true });
-      const facts = await hydrateOmittedBodies(projectId, extracted);
+      const facts = await readClosureFacts(projectId, extracted, invokeCore);
 
       // --- Substantive Goal-Coverage Evidence Verification (shared with prepareCandidateReview; NEVER weakened!) ---
       if (artifactKind === 'goal_proof') {

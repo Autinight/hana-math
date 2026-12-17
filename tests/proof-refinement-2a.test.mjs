@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
+import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import {
   createProofRefinementService,
@@ -69,6 +71,7 @@ for item in req['specs']:
         external_refs=[],
         statement=item['statement'],
         proof=item.get('proof', 'Detailed synthetic proof body.'),
+        intuition=item.get('intuition', ''),
     )
     ids[item['key']] = fid
 sys.stdout.write(json.dumps(ids))
@@ -105,6 +108,7 @@ async function setupWorkspace(projectId, specs, { state = 'paused' } = {}) {
   return {
     dataDir,
     sharedRoot,
+    callCore,
     ids,
     proofArtifacts,
     makeRefinement,
@@ -115,6 +119,54 @@ async function setupWorkspace(projectId, specs, { state = 'paused' } = {}) {
     },
   };
 }
+
+test('B15 a large closure keeps each proof in the pinned paper source and a refinement import', async t => {
+  const projectId = 'project-large-closure';
+  const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
+  const proof = 'First step.\n\n## Second step\nLast step.';
+  const intuition = 'An intuition marker outside the proof.';
+  const lemmas = Array.from({ length: 4 }, (_, i) => ({
+    key: 'p' + i, statement: '前件 ' + i, proof: '条件 $x$.\n'.repeat(17000) + `End of proof ${i}.`,
+  }));
+  const env = await setupWorkspace(projectId, [
+    ...lemmas, { key: 'root', statement, proof, intuition, preds: lemmas.map(row => row.key) },
+    { key: 'other', statement: 'A separate result.' },
+  ]);
+  const { ids, proofArtifacts } = env;
+  const ref = env.makeRefinement();
+  const readQuery = createProjectReadQuery({ dataDir: env.dataDir, readCore: env.callCore });
+  t.after(async () => { await ref.dispose(); await readQuery.dispose(); await env.cleanup(); });
+  const extract = root => proofArtifacts.extract({
+    projectId, artifactKind: 'independent_result', rootFactIds: [root], targetStatement: 'A bound.', setCanonical: true,
+  });
+  const { artifact } = await extract(ids.root);
+  const { artifact: other } = await extract(ids.other);
+  const saved = await proofArtifacts.get({ projectId, artifactId: artifact.artifactId });
+  assert.equal(saved.canonicalArtifactId, other.artifactId);
+  const { branch } = await ref.createBranch({ projectId, baseArtifactId: other.artifactId,
+    name: 'Import the large closure', objective: 'Check the assumptions.' });
+  const scope = { projectId, branchId: branch.branchId };
+  await ref.importProjectFacts({ ...scope, factIds: [ids.root] });
+  const layer = await ref.readContextLayer({ ...scope, level: 'L3' });
+  for (const { facts } of [saved.artifact, layer]) {
+    const conclusion = facts.find(f => f.factId === ids.root);
+    assert.equal(conclusion.statement, statement);
+    assert.equal(conclusion.proof, proof);
+    for (const { key, proof: body } of lemmas) assert.ok(facts.find(f => f.factId === ids[key]).proof === body, key);
+  }
+  assert.equal(saved.artifact.facts.find(f => f.factId === ids.root).intuition, intuition);
+  const inspection = await readQuery.inspectProject({ projectId });
+  const preview = inspection.terminalFacts.find(f => f.factId === ids.root);
+  assert.equal(preview.statementPreview, statement.replace(/\s+/g, ' '));
+  assert.equal(preview.statementPreviewTruncated, false);
+  const reader = createPaperSourceReader({ readQuery, proofArtifacts });
+  for (const source of [{ headlineFactIds: [ids.root] }, { artifactId: artifact.artifactId, artifactContentHash: artifact.contentHash }]) {
+    const { skeleton, narrative } = await reader.initializeFromSources([{ projectId, ...source }]);
+    assert.equal(skeleton.nodes.find(n => n.factId === ids.root).statement, statement);
+    assert.ok(narrative.includes(statement));
+    assert.ok(!narrative.includes(proof) && !narrative.includes(intuition));
+  }
+});
 
 test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid baseline blocked), scope conflict detection, state machine, concurrency cap, and restart recovery', async () => {
   const pid = 'project-ref-2a';

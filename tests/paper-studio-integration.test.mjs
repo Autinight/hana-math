@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fixtureFactPage } from './fact-page-fixture.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createPaperCompileService } from '../packages/hana-math/paper-compile-service.mjs';
@@ -1235,10 +1236,7 @@ test('any Hana assistant can discover source projects, inspect terminal facts, c
     texCompiler: makeMockCompiler(dataDir),
     readCore: async (pid, op, args) => {
       const bag = factsByProject[pid] || {};
-      if (op === 'fact_graph_map') {
-        const nodes = Object.values(bag).map(f => ({ fact_id: f.fact_id, predecessors: f.predecessors, statement: f.markdown }));
-        return { total_facts: nodes.length, facts: nodes };
-      }
+      if (op === 'fact_list_page') return fixtureFactPage(Object.values(bag), args, pid);
       if (op === 'fact_get') return bag[args.fact_id];
       if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
@@ -1289,6 +1287,13 @@ test('any Hana assistant can discover source projects, inspect terminal facts, c
     assert.equal(betaInfo.totalFacts, 2);
     assert.deepEqual(betaInfo.terminalFacts.map(f => f.factId), [hexId(4)]);
     assert.deepEqual(betaInfo.suggestedHeadlineFactIds, [hexId(4)]);
+
+    for (let i = 5; i <= 67; i++) {
+      factsByProject['project-beta'][hexId(i)] = makeFact(hexId(i), `Extension ${i}.`, [hexId(i - 1)]);
+    }
+    const extended = await paperService.invoke({ action: 'inspect_source', projectId: 'project-beta' }, shirahaCtx);
+    assert.equal(extended.totalFacts, 65);
+    assert.deepEqual(extended.suggestedHeadlineFactIds, [hexId(67)]);
 
     // 4. Shiraha creates a paper from project-alpha + project-beta directly without PROJECT_OWNER_DENIED
     const created = await paperService.invoke({

@@ -465,6 +465,16 @@ class Phase2CGraphNavTests(unittest.TestCase):
             self.assertEqual(denied['error']['code'], 'incomplete_closure')
             self.assertNotIn(d, str(denied))
 
+    def test_unrelated_section_error_does_not_block_structure_or_local_reads(self):
+        a = self.submit_fact('original')['fact_id']
+        b = self.submit_fact('other')['fact_id']
+        file = self.shared / 'fact_graph/facts' / f'{b}.md'
+        file.write_text(file.read_text() + '\n## proof\nambiguous')
+        self.assertTrue(self.call('fact_graph_map')['ok'])
+        self.assertTrue(self.call('fact_closure', {'fact_ids': [a], 'mode': 'full'})['ok'])
+        self.assertTrue(self.call('graph_neighbors', {'anchorId': a})['ok'])
+        self.assertEqual(self.call('fact_closure', {'fact_ids': [b]})['error']['code'], 'invalid_fact')
+
     def test_long_statements_modes_cursors_graph_changes_and_complete_lists(self):
         fid = self.submit_fact('target')['fact_id']
         file = self.shared / 'fact_graph/facts' / f'{fid}.md'

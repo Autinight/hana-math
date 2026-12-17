@@ -375,7 +375,7 @@ export function createProjectReferenceReader({
     if (args.action === 'list') {
       const enriched = await Promise.all(mounted.map(async ref => {
         try {
-          const info = await readQuery.inspectProject({ projectId: ref.projectId });
+          const info = await readQuery.inspectProject({ projectId: ref.projectId, maxTerminalFacts: 0 });
           return {
             projectId: ref.projectId,
             ...(ref.label ? { label: ref.label } : {}),
@@ -385,7 +385,7 @@ export function createProjectReferenceReader({
             goalState: info.goalState ?? 'unknown',
             completed: Boolean(info.completed),
             completionFactIds: Array.isArray(info.completionFactIds) ? info.completionFactIds : [],
-            totalFacts: info.totalFacts ?? 0,
+            totalFacts: info.totalFacts,
             hasResearchNarrative: Boolean(info.hasResearchNarrative),
           };
         } catch {

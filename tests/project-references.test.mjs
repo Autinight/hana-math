@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fixtureFactPage } from './fact-page-fixture.mjs';
 import { fixture } from './helpers/project-service-fixture.mjs';
 import {
   MAX_PROJECT_REFERENCES,
@@ -100,8 +101,8 @@ test('math_reference_read enforces mounted whitelist, read-only authority tags, 
       dataDir,
       resolveMounted: async () => mounted,
       readCore: async (pid, op, args) => {
-        if (op === 'fact_graph_map') {
-          return { total_facts: 2, facts: [{ fact_id: F1, predecessors: [], statement: `Base lemma in ${pid}` }, { fact_id: F2, predecessors: [F1], statement: `Main thm in ${pid}` }] };
+        if (op === 'fact_list_page') {
+          return fixtureFactPage([{ fact_id: F1, predecessors: [] }, { fact_id: F2, predecessors: [F1] }], args, pid);
         }
         if (op === 'fact_get') {
           return { fact_id: args.fact_id, predecessors: [], markdown: `## Statement\nVerified fact in ${pid}.\n` };
@@ -127,6 +128,7 @@ test('math_reference_read enforces mounted whitelist, read-only authority tags, 
     assert.equal(listed.readOnlyReference, true);
     assert.equal(listed.referenceProjects[0].projectId, 'project-3d');
     assert.equal(listed.referenceProjects[0].hasResearchNarrative, true);
+    assert.equal(listed.referenceProjects[0].totalFacts, 2);
     assert.match(listed.referenceProjects[0].problemPreview, /3D Fraser-Schoen/);
 
     // 2. Single mounted reference allows omitting projectId

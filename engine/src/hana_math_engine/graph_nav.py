@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
+from functools import cache
 import json
 from pathlib import Path
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from hana_math_engine.core.bm25 import bm25_scores, tokenize
-from hana_math_engine.core.factgraph import fact_sections, parse_frontmatter, statement_of
+from hana_math_engine.core.factgraph import fact_sections, parse_frontmatter
 
 from . import memory as _memory
 from . import subgoal as _subgoal
@@ -57,6 +58,34 @@ def _author_of(raw: str) -> str:
     return ''
 
 
+def _fact_paths(root, folder, inventory):
+    directory = Path('fact_graph') / folder
+    paths = inventory if inventory is not None else (
+        path.relative_to(root) for path in (root / directory).glob('*.md')
+    )
+    return {
+        rel.stem: rel for rel in sorted(paths)
+        if rel.parent == directory and rel.suffix == '.md' and _FID_RE.fullmatch(rel.stem)
+        and not _is_fact_revoked(root, rel.stem, inventory=inventory)
+    }
+
+
+def _read_fact(root, rel, inventory, read_file_bytes):
+    data = inventory[rel] if inventory is not None else (read_file_bytes or Path.read_bytes)(root / rel)
+    raw = data.decode('utf-8')
+    preds = parse_frontmatter(raw)['predecessors']
+    if not all(isinstance(p, str) and _FID_RE.fullmatch(p) for p in preds):
+        raise GraphNavError('invalid_fact', f'cannot confirm direct predecessors for {rel.stem}')
+    return {'fact_id': rel.stem, 'raw': raw, 'predecessors': list(dict.fromkeys(preds))}
+
+
+def _sections(record):
+    try:
+        return fact_sections(record['raw'])
+    except ValueError as error:
+        raise GraphNavError('invalid_fact', f"{record['fact_id']}: {error}") from None
+
+
 def _load_active_facts(
     root: Path,
     *,
@@ -64,57 +93,15 @@ def _load_active_facts(
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
     allowed_fact_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    raw_by_id: Dict[str, str] = {}
-    if inventory is not None:
-        facts_dir = Path('fact_graph/facts')
-        revoked_dir = Path('fact_graph/_revoked')
-        for rel in sorted(inventory.keys(), key=lambda p: p.as_posix()):
-            if rel.parent != facts_dir or rel.suffix != '.md':
-                continue
-            fid = rel.stem
-            if not _FID_RE.fullmatch(fid):
-                continue
-            if allowed_fact_ids is not None and fid not in allowed_fact_ids:
-                continue
-            if (revoked_dir / rel.name) in inventory:
-                continue
-            raw_by_id[fid] = inventory[rel].decode('utf-8')
-    else:
-        facts_dir = root / 'fact_graph' / 'facts'
-        revoked_dir = root / 'fact_graph' / '_revoked'
-        if facts_dir.exists():
-            for path in sorted(facts_dir.glob('*.md'), key=lambda p: p.name):
-                fid = path.stem
-                if not _FID_RE.fullmatch(fid):
-                    continue
-                if allowed_fact_ids is not None and fid not in allowed_fact_ids:
-                    continue
-                if (revoked_dir / path.name).exists():
-                    continue
-                data = read_file_bytes(path) if read_file_bytes is not None else path.read_bytes()
-                raw_by_id[fid] = data.decode('utf-8')
-
-    parsed: Dict[str, Dict[str, Any]] = {}
-    for fid, raw in raw_by_id.items():
-        meta = parse_frontmatter(raw)
-        raw_preds = meta['predecessors']
-        if not all(isinstance(p, str) and _FID_RE.fullmatch(p) for p in raw_preds):
-            raise GraphNavError('invalid_fact', f'cannot confirm direct predecessors for {fid}')
-        preds = list(dict.fromkeys(
-            p for p in raw_preds if allowed_fact_ids is None or p in allowed_fact_ids
-        ))
-        try:
-            parts = fact_sections(raw)
-        except ValueError as error:
-            raise GraphNavError('invalid_fact', f'{fid}: {error}') from None
-        parsed[fid] = {
-            'fact_id': fid,
-            'author': _author_of(raw),
-            'predecessors': preds,
-            'statement': parts['statement'],
-            'proof_chars': len(parts['proof']),
-            'depth': 0,
-        }
+    parsed = {}
+    for fid, rel in _fact_paths(root, 'facts', inventory).items():
+        if allowed_fact_ids is not None and fid not in allowed_fact_ids:
+            continue
+        record = _read_fact(root, rel, inventory, read_file_bytes)
+        if allowed_fact_ids is not None:
+            record['predecessors'] = [p for p in record['predecessors'] if p in allowed_fact_ids]
+        record['depth'] = 0
+        parsed[fid] = record
 
     # Iterative Kahn traversal also handles chains longer than Python's call stack.
     pending = {}
@@ -299,7 +286,7 @@ def _summarize_fact_node(f: Dict[str, Any], *, mode: str = 'full', hop: Optional
         'fact_id': f['fact_id'],
         'predecessors': list(f['predecessors']),
         'depth': f['depth'],
-        **({'statement': f['statement']} if mode == 'full' else {}),
+        **({'statement': _sections(f)['statement']} if mode == 'full' else {}),
     }
     if hop is not None:
         item = {'hop': hop, **item}
@@ -541,7 +528,7 @@ def _compute_closure_order(
     # All ancestors are present. Their global DAG depths are the induced depths.
     sub_depth = {fid: active[fid]['depth'] for fid in closure_set}
     topo = sorted(closure_set, key=lambda f: (sub_depth[f], f))
-    total_proof_chars = sum(active[fid]['proof_chars'] for fid in topo)
+    total_proof_chars = sum(len(_sections(active[fid])['proof']) for fid in topo)
     return topo, sub_depth, total_proof_chars
 
 
@@ -730,7 +717,7 @@ def fact_prune_preview(
             'would_auto_fold': would_auto_fold,
         })
 
-    proof_chars = sum(active[fid]['proof_chars'] for fid in prunable_sorted)
+    proof_chars = sum(len(_sections(active[fid])['proof']) for fid in prunable_sorted)
     result: Dict[str, Any] = {
         'targets': ordered_targets,
         'prunable': prunable_sorted,
@@ -829,70 +816,23 @@ def fact_frontier(
             'fact_id': fid,
             'depth': active[fid]['depth'],
             'closure_size': len(cset),
-            'author': active[fid]['author'],
             'is_seed': fid in seed_ids,
             'subgoals': sorted(set(subgoals_by_fact.get(fid, ()))),
-            'statement': active[fid]['statement'],
         })
 
     entries.sort(key=lambda e: (-e['closure_size'], -e['depth'], e['fact_id']))
     total_frontier = len(entries)
     truncated = total_frontier > limit
     entries = entries[:limit]
+    for entry in entries:
+        record = active[entry['fact_id']]
+        entry['author'] = _author_of(record['raw'])
+        entry['statement'] = _sections(record)['statement']
 
     return {
         'total_active_facts': len(active), 'frontier_count': total_frontier,
         'returned': len(entries), 'frontier': entries, 'truncated': truncated,
     }
-
-
-def _load_pruned_facts(
-    root: Path,
-    *,
-    inventory: Optional[Dict[Path, bytes]] = None,
-    read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-) -> Dict[str, Dict[str, Any]]:
-    raw_by_id: Dict[str, str] = {}
-    if inventory is not None:
-        pruned_dir = Path('fact_graph/_pruned')
-        facts_dir = Path('fact_graph/facts')
-        revoked_dir = Path('fact_graph/_revoked')
-        for rel in sorted(inventory.keys(), key=lambda p: p.as_posix()):
-            if rel.parent != pruned_dir or rel.suffix != '.md':
-                continue
-            fid = rel.stem
-            if not _FID_RE.fullmatch(fid):
-                continue
-            if (revoked_dir / rel.name) in inventory or (facts_dir / rel.name) in inventory:
-                continue
-            raw_by_id[fid] = inventory[rel].decode('utf-8')
-    else:
-        pruned_dir = root / 'fact_graph' / '_pruned'
-        facts_dir = root / 'fact_graph' / 'facts'
-        revoked_dir = root / 'fact_graph' / '_revoked'
-        if pruned_dir.exists():
-            for path in sorted(pruned_dir.glob('*.md'), key=lambda p: p.name):
-                fid = path.stem
-                if not _FID_RE.fullmatch(fid) or (revoked_dir / path.name).exists() or (facts_dir / path.name).exists():
-                    continue
-                data = read_file_bytes(path) if read_file_bytes is not None else path.read_bytes()
-                raw_by_id[fid] = data.decode('utf-8')
-
-    parsed: Dict[str, Dict[str, Any]] = {}
-    for fid, raw in raw_by_id.items():
-        meta = parse_frontmatter(raw)
-        raw_preds = meta.get('predecessors')
-        preds = list(dict.fromkeys(
-            p for p in (raw_preds if isinstance(raw_preds, list) else [])
-            if isinstance(p, str) and _FID_RE.fullmatch(p)
-        ))
-        parsed[fid] = {
-            'fact_id': fid,
-            'author': _author_of(raw),
-            'predecessors': preds,
-            'statement': statement_of(raw).strip(),
-        }
-    return parsed
 
 
 def _load_prune_log_latest(
@@ -938,32 +878,31 @@ def fact_pruned_search(
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
 ) -> Dict[str, Any]:
     """Search archived pruned facts in ``_pruned/`` with provenance & restore needs."""
-    pruned = _load_pruned_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
-    active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
+    active = _fact_paths(root, 'facts', inventory)
+    pruned = {fid: rel for fid, rel in _fact_paths(root, '_pruned', inventory).items() if fid not in active}
     log_meta = _load_prune_log_latest(root, inventory=inventory, read_file_bytes=read_file_bytes)
+
+    @cache
+    def record(fid):
+        return _read_fact(root, active.get(fid) or pruned[fid], inventory, read_file_bytes)
 
     def restore_plan(fid: str) -> Tuple[List[str], List[str]]:
         """Return ``(extra_pruned_needed_in_topo_order, blocked_predecessors)``."""
         needed: Set[str] = set()
         blocked: Set[str] = set()
         visited: Set[str] = {fid}
-        stack = list(pruned[fid]['predecessors'])
+        stack = list(record(fid)['predecessors'])
         while stack:
             pred = stack.pop()
             if pred in visited:
                 continue
             visited.add(pred)
-            if _is_fact_revoked(root, pred, inventory=inventory):
+            if pred not in active and pred not in pruned:
                 blocked.add(pred)
-                continue
-            if pred in active:
-                stack.extend(active[pred]['predecessors'])
                 continue
             if pred in pruned:
                 needed.add(pred)
-                stack.extend(pruned[pred]['predecessors'])
-            else:
-                blocked.add(pred)
+            stack.extend(record(pred)['predecessors'])
         # Order needed pruned predecessors bottom-up (dependencies before dependents)
         ordered_needed: List[str] = []
         vis: Set[str] = set()
@@ -977,7 +916,7 @@ def fact_pruned_search(
                 elif node not in vis:
                     vis.add(node)
                     stack.append((node, True))
-                    stack.extend((p, False) for p in reversed(pruned[node]['predecessors']) if p in needed)
+                    stack.extend((p, False) for p in reversed(record(node)['predecessors']) if p in needed)
         return ordered_needed, sorted(blocked)
 
     q = (query or '').strip()
@@ -993,11 +932,11 @@ def fact_pruned_search(
         tokenized_docs: List[List[str]] = []
         raw_texts: List[str] = []
         for fid in ordered_ids:
-            info = pruned[fid]
+            statement = _sections(record(fid))['statement']
             meta = log_meta.get(fid, {})
             reason = str(meta.get('reason') or '')
             replaced_str = ' '.join(meta.get('replaced_by') or ())
-            doc_text = f"{fid} {info['statement']} {reason} {replaced_str}"
+            doc_text = f'{fid} {statement} {reason} {replaced_str}'
             raw_texts.append(doc_text.lower())
             tokenized_docs.append(tokenize(doc_text))
         scores = bm25_scores(q, tokenized_docs)
@@ -1021,12 +960,13 @@ def fact_pruned_search(
 
     results: List[Dict[str, Any]] = []
     for fid, score in scored_ids:
-        info = pruned[fid]
+        info = record(fid)
+        sections = _sections(info)
         meta = log_meta.get(fid, {})
         restore_requires, blocked_preds = restore_plan(fid)
         entry: Dict[str, Any] = {
             'fact_id': fid,
-            'statement': info['statement'],
+            'statement': sections['statement'],
             'reason': str(meta.get('reason') or ''),
             'predecessors': info['predecessors'],
             'replaced_by': [
@@ -1039,11 +979,10 @@ def fact_pruned_search(
             'blocked_predecessors': blocked_preds,
         }
         if fact_id is not None:
-            rel = Path('fact_graph/_pruned') / (fid + '.md')
-            raw = (inventory[rel] if inventory is not None else (read_file_bytes or Path.read_bytes)(root / rel)).decode('utf-8')
+            raw = info['raw']
             if not raw.startswith('---\nfact_id: ' + fid + '\n'):
                 raise GraphNavError('invalid_fact', 'inconsistent archive record')
-            entry.update(fact_sections(raw), markdown=raw, archived=True)
+            entry.update(sections, markdown=raw, archived=True)
         if score is not None:
             entry['score'] = score
         results.append(entry)

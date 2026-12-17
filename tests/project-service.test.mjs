@@ -544,6 +544,7 @@ for (const uncertain of [false, true]) test(`main Core queue retains prior ${unc
 });
 
 test('Goal complete uses the same main Core admission queue for canonical fact_get', async t => {
+  const narrative = '    \\[x \\ge 0\\]\n\n## Equality case\n  Equality holds for $x=0$.  ';
   const entered = defer(), release = defer(), factId = 'a'.repeat(16);
   const f = await fixture(t, { async coreCall(_binding, operation, args) {
     if (operation === 'fact_list_page') { entered.resolve(); await release.promise; return { facts: [] }; }
@@ -553,9 +554,11 @@ test('Goal complete uses the same main Core admission queue for canonical fact_g
   const first = f.service.result({ projectId: p.projectId }, origin); let complete;
   try {
     await entered.promise;
-    complete = f.service.goal('complete', { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation, factIds: [factId] }, p.context);
+    complete = f.service.goal('complete', { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation, factIds: [factId], narrative }, p.context);
     await admissionsTurn(); assert.equal(f.calls.factories.length, 1);
     release.resolve(); await first; assert.equal((await complete).state, 'completed');
+    const handoff = await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'RESEARCH_NARRATIVE.md'), 'utf8');
+    assert.ok(handoff.includes(narrative));
     assert.deepEqual(f.calls.core.map(c => c.operation), ['fact_list_page', 'fact_get']);
   } finally { release.resolve(); await Promise.allSettled([first, complete]); }
 });
@@ -824,7 +827,14 @@ test('Goal completion reads the real Python Core for canonical, revoked and miss
   } });
   const p = await f.create(), graph = path.join(f.dataDir, 'context/projects', p.projectId, 'shared/fact_graph'), accepted = 'a'.repeat(16), revoked = 'b'.repeat(16), missing = 'c'.repeat(16);
   await fs.mkdir(path.join(graph, 'facts'), { recursive: true }); await fs.mkdir(path.join(graph, '_revoked'), { recursive: true });
-  for (const id of [accepted, revoked]) await fs.writeFile(path.join(graph, 'facts', `${id}.md`), `---\nfact_id: ${id}\npredecessors: []\n---\nOpaque stored software fixture, not a mathematical assertion.\n`);
+  const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
+  const proof = 'First step.\n\n## Second step\nLast step.';
+  const ambiguous = 'd'.repeat(16);
+  for (const id of [accepted, revoked, ambiguous]) {
+    const claim = id === ambiguous ? 'Uncertain.\n\n## proof\nExtra section.' : statement;
+    await fs.writeFile(path.join(graph, 'facts', `${id}.md`),
+      `---\nfact_id: ${id}\npredecessors: []\n---\n## statement\n${claim}\n\n## proof\n${proof}\n\n## intuition\nNot evidence.\n`);
+  }
   await fs.writeFile(path.join(graph, '_revoked', `${revoked}.md`), 'opaque revocation fixture');
   const goal = await f.service.goal('status', { projectId: p.projectId }, origin), identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
   for (const id of [missing, revoked]) {
@@ -843,8 +853,12 @@ test('Goal completion reads the real Python Core for canonical, revoked and miss
   const paused = await f.service.goal('status', { projectId: p.projectId }, origin); assert.equal(paused.state, 'paused'); assert.equal(paused.completion, null);
   delayRead = false;
   const resumed = await f.service.goal('resume', { projectId: p.projectId }, origin);
-  const complete = await f.service.goal('complete', { projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation, factIds: [accepted] }, p.context);
-  assert.equal(complete.state, 'completed'); assert.deepEqual(complete.completion.factIds, [accepted]);
+  const complete = await f.service.goal('complete', { projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation, factIds: [accepted, ambiguous] }, p.context);
+  assert.equal(complete.state, 'completed'); assert.deepEqual(complete.completion.factIds, [accepted, ambiguous]);
+  const handoff = await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'RESEARCH_NARRATIVE.md'), 'utf8');
+  assert.ok(handoff.includes(`${accepted}\n${statement}`));
+  assert.ok(handoff.includes(`${ambiguous}\nThe registered statement was unavailable`));
+  assert.doesNotMatch(handoff, /Uncertain|First step|Last step|Not evidence/);
   assert.deepEqual(complete.completionSemantics, { decisionBy: 'bound-main', appCheck: 'canonical-fact-existence',
     targetCoverage: 'not-checked-by-app', operatorFinalize: { performedByThisAction: false, observedState: 'unknown' } });
 });

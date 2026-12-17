@@ -620,7 +620,7 @@ export default {
     "query": "Filter the paper or proposal list by text.",
     "fields": "Return selected list fields or leave null for the standard view.",
     "limit": "Limit a paper or proposal list page to 1–100 entries.",
-    "cursor": "Continue the same list using its returned nextCursor.",
+    "cursor": "Continue the same list, source inspection or status read with its returned nextCursor.",
     "waiveIssues": "List only individually authorized exceptions to eligible Referee findings. Source, build and citation requirements cannot be waived.",
     "waiveIssues[].issueId": "Copy the exact open Referee issue ID covered by the decision.",
     "waiveIssues[].reason": "State the specific reason for accepting this exception.",

@@ -142,7 +142,7 @@ test('project-read-query supports single-project default, multi-project isolatio
 
 test('RESEARCH_NARRATIVE.md formatting and validation handle explicit and fallback narratives', () => {
   assert.equal(validateCompletionNarrative(undefined), undefined);
-  assert.equal(validateCompletionNarrative('  Key proof insight  '), 'Key proof insight');
+  assert.equal(validateCompletionNarrative('  Key proof insight  '), '  Key proof insight  ');
   assert.throws(() => validateCompletionNarrative('   '), { code: 'MAIN_CONTROL_INVALID_INPUT' });
   assert.throws(() => validateCompletionNarrative('bad\0text'), { code: 'MAIN_CONTROL_INVALID_INPUT' });
 

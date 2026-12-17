@@ -13,7 +13,7 @@ import re
 
 MODEL_TOOL_TEXT_BYTES = 32 * 1024
 GRAPH = frozenset(('fact_graph_map', 'graph_neighbors', 'fact_closure',
-                   'fact_frontier', 'fact_pruned_search', 'fact_search'))
+                   'fact_frontier', 'fact_search'))
 GROUPS = {
     'fact_graph_map': ('facts', 'activeSubgoals', 'abandonedSubgoals', 'delegatedSubgoals', 'solvedSubgoals'),
     'graph_neighbors': ('anchor', 'facts', 'subgoals', 'memories', 'edges'),
@@ -166,7 +166,8 @@ def paginate(request, result, inventory):
         return result
 
     query = {**DEFAULTS.get(op, {}), **{k: v for k, v in args.items() if k != 'cursor' and v is not None}}
-    version = digest([graph, result])
+    selected = result['results'] if op == 'fact_pruned_search' and args.get('fact_id') else result
+    version = digest([graph, selected])
     key = digest([binding(request), op, query, version])
     fixed, rows = _rows(op, result)
     first = offset = 0
