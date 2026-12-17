@@ -141,17 +141,24 @@ async function mountPapers(projectId) {
   await view.refresh();
 }
 
-// Resolve a visible point on a real force-layout node, not a synthetic chart event.
-function nodePoint(kind = 'fact') {
-  const host = document.querySelector('#graph'), bounds = host.getBoundingClientRect();
+async function nodePoint(kind = 'fact') {
+  const host = document.querySelector('#graph');
   const data = echarts.getInstanceByDom(host).getModel().getSeriesByIndex(0).getData();
-  for (let i = data.count() - 1; i >= 0; i--) {
-    if (data.getRawDataItem(i).nodeKind !== kind) continue;
-    const item = data.getItemGraphicEl(i), r = item.getBoundingRect();
-    const [x, y] = item.transformCoordToGlobal(r.x + r.width / 2, r.y + r.height / 2);
-    if (document.elementFromPoint(bounds.x + x, bounds.y + y)?.closest('#graph')) return { x: bounds.x + x, y: bounds.y + y };
-  }
-  throw new Error(`No visible ${kind} node`);
+  const last = [], until = performance.now() + 1500;
+  do {
+    await new Promise(requestAnimationFrame);
+    const bounds = host.getBoundingClientRect();
+    for (let i = data.count() - 1; i >= 0; i--) {
+      if (data.getRawDataItem(i).nodeKind !== kind) continue;
+      const item = data.getItemGraphicEl(i), r = item.getBoundingRect();
+      const [dx, dy] = item.transformCoordToGlobal(r.x + r.width / 2, r.y + r.height / 2);
+      const x = Math.round(bounds.x + dx), y = Math.round(bounds.y + dy);
+      const previous = last[i];
+      last[i] = { x, y };
+      if (previous?.x === x && previous.y === y && document.elementFromPoint(x, y)?.closest('#graph')) return { x, y };
+    }
+  } while (performance.now() < until);
+  throw new Error(`No stable visible ${kind} node`);
 }
 
 async function check(isolated, width, height, theme) {
