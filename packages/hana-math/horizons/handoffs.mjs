@@ -180,9 +180,9 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     async function remember(receipt) {
       const id = receipt?.projectId;
       const matches = project(id) && (!row.projectId || row.projectId === id)
-        && (mode === 'create' ? task(receipt.taskId) && (!row.taskId || row.taskId === receipt.taskId)
+        && (mode === 'create' ? receipt.taskId == null || task(receipt.taskId) && (!row.taskId || row.taskId === receipt.taskId)
           : pinned(receipt, row.draft) && id !== sourceProjectId && receipt.snapshotCreatedFromBranch !== true);
-      if (matches && row.state === 'setup_unconfirmed') return;
+      if (matches && row.state === 'setup_unconfirmed' && (row.taskId || receipt.taskId == null)) return;
       if (!row.projectId && project(id)) row.projectId = id;
       if (mode === 'create' && !row.taskId && task(receipt?.taskId)) row.taskId = receipt.taskId;
       // Pin the receipt now, but publish a queue link only after an authorized
@@ -204,13 +204,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
           ...setup, idempotencyKey: row.handoffId }, context);
       }
     } catch (error) {
-      if (!row.projectId && project(error?.projectId)) {
-        if (mode === 'create' && error.taskId == null) {
-          row.projectId = error.projectId;
-          row.state = 'setup_unconfirmed';
-          await save(() => true);
-        } else await remember(error);
-      }
+      if (!row.projectId && project(error?.projectId)) await remember(error);
       if (!row.projectId && row.attempts === 1 && creationDenials.has(error?.code)) {
         row.state = 'create_failed';
         await save(() => true);
@@ -233,9 +227,10 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
       if (row.state === 'queued') { row.state = 'setup_unconfirmed'; await save(); }
       fail('RECEIPT_MISMATCH');
     }
-    if (actual?.projectId !== projectId || (ordinary && taskId && actual.taskId !== taskId)) return mismatch();
+    if (actual?.projectId !== projectId || (ordinary && taskId && actual.taskId !== taskId)
+      || !matchesConfiguration(actual, draft)) return mismatch();
     if (ordinary && !taskId) {
-      if (!task(actual.taskId) || !matchesConfiguration(actual, draft)) return mismatch();
+      if (!task(actual.taskId)) return mismatch();
       row.taskId = actual.taskId;
       await save();
     }
@@ -248,8 +243,7 @@ export function createHorizonHandoffs({ dataDir, archive, projects, proofArtifac
     // A separate math_goal start can precede the first check. A managed Goal
     // explains an accepted kickoff, but cannot confirm a lost handoff start.
     const managed = actual.goalState && actual.goalState !== 'unmanaged';
-    if ((actual.startup?.state !== 'skipped' && !(managed && actual.startup?.state === 'accepted'))
-        || !matchesConfiguration(actual, draft)) return mismatch();
+    if (actual.startup?.state !== 'skipped' && !(managed && actual.startup?.state === 'accepted')) return mismatch();
     if (row.state === 'queued' || row.state === 'setup_unconfirmed') {
       await inspectHistory(actor, draft);
       row.state = 'ready';
