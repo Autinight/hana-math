@@ -1575,6 +1575,8 @@ test('Worker failures stay with the originating project and run when Iris works 
     assert.equal(runs[0].runId, done[i].metadata.researchRunId);
     const failures = runs[0].workerToolFailures;
     assert.equal(failures.length, i ? 1 : 32);
+    const record = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', runs[0].runId, 'run.json')));
+    assert.deepEqual(record.workerToolFailures, failures);
     for (const { at, ...row } of failures) {
       assert.ok(Number.isSafeInteger(at) && at > 0);
       assert.deepEqual(row, i ? { tool: 'math_worker_handoff', assignmentVersion: 1, code: 'HANDOFF_UNVERIFIED_FACTS' }

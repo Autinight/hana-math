@@ -1,7 +1,7 @@
 import { toolDeclaration } from './tool-text.mjs';
 import { researchOperations } from './research-bindings.mjs';
 import { localSubgoalSchema, teamTools, teamInput, teamReceipt, names as privateNames, capacity } from './team-tools.mjs';
-import { teamBase, memoryKinds as KINDS } from './tool-contracts.mjs';
+import { teamBase, memoryKinds as KINDS, localMemoryActions, subgoalReadActions } from './tool-contracts.mjs';
 import lines from './lines.generated.mjs';
 import { line } from './messages.mjs';
 import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
@@ -620,7 +620,7 @@ function validate(name, input, projects = false, declaration, publishedName = na
     }
   } else if (name === 'math_subgoal_read') {
     const sgReadHint = 'Invalid math_subgoal_read input: use {action:"list", status?} or {action:"get", subgoalId:"sg-..."}.';
-    check(typeof input.action === 'string' && ['list', 'get'].includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgReadHint);
+    check(subgoalReadActions.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgReadHint);
     const subgoalIdCheck = (v) => check(typeof v === 'string' && SUBGOAL_ID.test(v), 'RESEARCH_TOOL_INVALID_INPUT', sgReadHint);
     if (input.action === 'list') {
       if (input.status === null) delete input.status;
@@ -812,7 +812,7 @@ function validate(name, input, projects = false, declaration, publishedName = na
     }
   } else if (name === 'math_local_memory') {
     const memHint = 'Use read with a limit of 1–100 and an offset, or a cursor alone. Use search with a query and a limit of 1–50. Use append with text.';
-    check(['read', 'append', 'search'].includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', memHint);
+    check(localMemoryActions.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', memHint);
     for (const key of ['offset', 'text', 'query', 'cursor', 'limit']) if (input[key] === null) delete input[key];
     if (input.action === 'read') {
       if (input.cursor !== undefined) {
@@ -906,7 +906,7 @@ const schemas = {
   fact_graph_map: obj({ cursor: coreCursor, mode: graphMode, include_solved_subgoals: { type: ['boolean', 'null'] } }, []),
   graph_neighbors: obj({ cursor: coreCursor, anchorId: anchorIdSchema, view: { type: ['string', 'null'], enum: [...graphViews, null] }, depth: { type: ['integer', 'null'], minimum: 1 }, include_folded: { type: ['boolean', 'null'] }, include_verified: { type: ['boolean', 'null'] } }, ['anchorId']),
   math_subgoal_read: obj({
-    action: { type: 'string', enum: ['list', 'get'] },
+    action: { type: 'string', enum: subgoalReadActions },
     subgoalId: nil(sgIdSchema),
     status: nil(subgoalStatusSchema),
   }, ['action']),
@@ -959,7 +959,7 @@ const schemas = {
   fact_pruned_search: obj({ cursor: coreCursor, fact_id: nil(fidSchema), query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
   search_arxiv_theorems: obj({ cursor: readCursorSchema, query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
-  math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'] },
+  math_local_memory: obj({ action: { type: 'string', enum: localMemoryActions },
     text: { type: ['string', 'null'], maxLength: TEXT }, query: { type: ['string', 'null'], maxLength: SMALL },
     cursor: { type: ['string', 'null'], pattern: '^n[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$' },
     limit: { ...int(1, 100), type: ['integer', 'null'] }, offset: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] } }, ['action']),

@@ -1,5 +1,8 @@
 export const sessionFileId = { type: 'string', minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$' };
 
+export const localMemoryActions = Object.freeze(['read', 'append', 'search']);
+export const subgoalReadActions = Object.freeze(['list', 'get']);
+
 export const memoryKinds = Object.freeze([
   'conclusion', 'example', 'counterexample', 'proof_attempt',
   'dead_end', 'direction', 'obstacle', 'master_guidance', 'elaboration',

@@ -57,16 +57,15 @@ export function reviewText(feedback) {
   return join([verdictLine(feedback), ...reviewLines(feedback)]);
 }
 
-export function assignmentSubmission(meta, id, version = meta.assignmentVersion) {
+export function workerSubmission(meta, id) {
   const [sub, duplicate] = meta.submissions.filter(s => s.submissionId === id);
-  if (!sub || duplicate || sub.assignmentVersion !== version || !sub.attemptId
-    || sub.workerAgentId !== meta.selections.worker.agentId) return null;
+  if (!sub || duplicate || !sub.attemptId || !sub.workerAgentId || sub.workerAgentId !== meta.selections?.worker?.agentId) return null;
   const owner = meta.sessions.find(s => s.role === 'worker' && s.sessionId === sub.workerSessionId);
-  return owner && owner.assignmentVersion === version && owner.agentId === sub.workerAgentId ? sub : null;
+  return owner && owner.assignmentVersion === sub.assignmentVersion && owner.agentId === sub.workerAgentId ? sub : null;
 }
 
-export function hasReview(sub) {
-  return sub?.reportWritten === true && (sub.state === 'rejected'
+export function hasReview(meta, sub) {
+  return sub?.reportWritten === true && sub.assignmentVersion === meta.assignmentVersion && (sub.state === 'rejected'
     || sub.state === 'not-recorded' && sub.operationalFailure?.verification_verdict !== 'correct');
 }
 
@@ -95,8 +94,8 @@ export function withReview(prefix, f, { meta, recovery = false, advice = '' } = 
   const rows = reviewLines(f);
   const rendered = build(join(rows));
   if (fits(rendered)) return rendered;
-  const sub = !old && meta && assignmentSubmission(meta, f.submissionId);
-  const available = hasReview(sub) && /^[0-9a-f]{64}$/.test(sub.reportDigest)
+  const sub = !old && meta && workerSubmission(meta, f.submissionId);
+  const available = hasReview(meta, sub) && /^[0-9a-f]{64}$/.test(sub.reportDigest)
     && (f.verdict ?? f.verification_verdict) === 'wrong';
   const contextTool = researchToolName(WORKER_CONTEXT_TOOL, { refinement: !!meta?.refinementScope });
   const notice = available ? line('readReview', {

@@ -1,4 +1,6 @@
 import { createDirections } from './directions.mjs';
+import { workerCall, recordWorkerFailure } from './worker-failures.mjs';
+import { localMemoryActions, subgoalReadActions } from '../tool-contracts.mjs';
 import { exactAssignment, confirmAssignment, assignmentText } from './assignment.mjs';
 import { readPages } from '../read-pages.mjs';
 import { MATERIAL_READ, readMaterial } from '../material-read.mjs';
@@ -934,11 +936,6 @@ export function createResearchRunExecution({
       if (privateWorker) await step(r, () => confirmAssignment(sdk, r.meta));
       invocationLive();
     }
-    if (privateWorker) await currentAssignment();
-    if (SHARED_MUTATIONS.has(name) && name !== 'fact_revoke') {
-      await assertProjectNotSupersededOnDisk(r.meta.projectId);
-      invocationLive();
-    }
     async function releaseAfterAuthority(retire, delivered = () => true) {
       invocationLive();
       check(await workerToolStillEnabled(r, name), 'ROLE_DENIED');
@@ -962,9 +959,15 @@ export function createResearchRunExecution({
       if (privateWorker) await currentAssignment();
       return value;
     }
-    const attempt = name === 'fact_submit' && binding.role === 'worker' ? beginSubmissionAttempt(r, binding, 'backend') : null;
-    let submissionStage = 'input', prepareBusyError;
+    const call = workerCall(r.meta, binding, tool, args);
+    let attempt, submissionStage = 'input', prepareBusyError;
     const job = (async () => {
+      if (privateWorker) await currentAssignment();
+      if (SHARED_MUTATIONS.has(name) && name !== 'fact_revoke') {
+        await assertProjectNotSupersededOnDisk(r.meta.projectId);
+        invocationLive();
+      }
+      if (name === 'fact_submit' && binding.role === 'worker') attempt = beginSubmissionAttempt(r, binding, 'backend');
       encoded(args); check(object(args), 'INVALID_INPUT');
       if (name === MATERIAL_READ) {
         const predecessors = r.handles.find(item => item.entry === entry)?.predecessors;
@@ -1120,7 +1123,7 @@ export function createResearchRunExecution({
       }
       if (name === 'math_local_memory') {
         check(binding.role === 'worker', 'ROLE_DENIED');
-        check(['read', 'append', 'search'].includes(args.action), 'INVALID_INPUT');
+        check(localMemoryActions.includes(args.action), 'INVALID_INPUT');
         if (args.action === 'append') {
           fields(args, ['action', 'text'], ['action', 'text']);
           text(args.text, 256 * 1024);
@@ -1169,7 +1172,7 @@ export function createResearchRunExecution({
       }
       if (name === 'math_subgoal_read') {
         check(binding.role === 'main' || binding.role === 'worker', 'ROLE_DENIED');
-        check(typeof args.action === 'string' && ['list', 'get'].includes(args.action), 'INVALID_INPUT');
+        check(subgoalReadActions.includes(args.action), 'INVALID_INPUT');
         const { action, ...rest } = args;
         const op = `subgoal_${action}`;
         try { return await (binding.role === 'worker' ? observe(op, rest) : coreCall(r, binding, op, rest)); }
@@ -1269,6 +1272,7 @@ export function createResearchRunExecution({
     r.operations.add(job);
     try { return await job; }
     catch (e) {
+      recordWorkerFailure(r.meta, call, e?.code);
       if (r.persistenceFailed || /^(EIO|EACCES|EPERM|ENOSPC|SYMLINK_REFUSED|UNSAFE_PATH|INVALID_FILE)$/.test(e.code || '')) void terminate(r, 'failed', e);
       throw e;
     } finally { r.operations.delete(job); }

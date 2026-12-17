@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { hasValidRunIdentity, runResearcherName } from '../project-workers.mjs';
 import { readResearchExecutionPolicy } from '../worker-policy.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
+import { workerFailures } from './worker-failures.mjs';
 import { confirmResearchSessionStop, verifyResearchSessionIdle, researchSessionDiagnostics } from '../research-sessions.mjs';
 import { contextId } from '../context-service.mjs';
 import { assertResearchOwner } from '../research-bindings.mjs';
@@ -974,6 +975,7 @@ export function createResearchRunStore({
     if (r.terminalTimedOut && deferredAdmissionUnreconciled(r)) warnings.push({ runId, error: { code: 'CONTROL_TIMEOUT' } });
     return {
       projectId, runId, workerId: m.workerId, mode: m.mode, state: m.state,
+      workerToolFailures: workerFailures(m),
       ...(m.privateAssignment && { researcher: runResearcherName(m), assignmentVersion: m.assignmentVersion, handoffRecorded: !!m.handoff,
         firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
         verifying: m.phase === 'verifying' || candidatePending(m) }),

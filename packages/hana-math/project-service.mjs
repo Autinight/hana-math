@@ -846,6 +846,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       else {
         row.state = state; const failure = errorCode(own(status, 'error')); row.error = failure ? { code: failure } : null;
         if (p.meta.schemaVersion === 2 && actor === 'creator') row.researcher = own(status, 'researcher') ?? null;
+        const failures = own(status, 'workerToolFailures');
+        if (actor === 'creator' && Array.isArray(failures) && failures.length) row.workerToolFailures = failures;
         for (const key of runFlags) row[key] = flag(own(status, key));
         const count = own(status, 'pendingMutationCount'), pending = own(status, 'pendingMutations');
         row.pendingMutationCount = uint(count) ? count : Array.isArray(pending) ? pending.length : 'unknown';

@@ -7,7 +7,7 @@ import { contextId } from '../context-service.mjs';
 import { createResearchBindings } from '../research-bindings.mjs';
 import { MATERIAL_READ, predecessorPath, readMaterial } from '../material-read.mjs';
 import { auditVerificationReads } from '../verification-read-audit.mjs';
-import { assignmentSubmission, hasReview, workerVerificationFeedback, verificationPrompt, reviewText } from '../verification-report.mjs';
+import { workerSubmission, hasReview, workerVerificationFeedback, verificationPrompt, reviewText } from '../verification-report.mjs';
 import {
   FID,
   SHA,
@@ -452,8 +452,8 @@ export function createResearchVerification({
 
   async function readReview(r, binding, id) {
     const meta = r.meta;
-    const sub = assignmentSubmission(meta, id);
-    check(hasReview(sub) && sub.workerAgentId === binding.agentId
+    const sub = workerSubmission(meta, id);
+    check(hasReview(meta, sub) && sub.workerAgentId === binding.agentId
       && binding.runId === meta.runId && binding.projectId === meta.projectId && binding.workerId === meta.workerId
       && sub.assignmentVersion === binding.assignmentVersion, 'WORKER_REVIEW_UNAVAILABLE');
     check(sub.reportFile === verifierReportPath(r, id) && SHA.test(sub.reportDigest), 'WORKER_REVIEW_INTEGRITY');
