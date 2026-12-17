@@ -68,7 +68,7 @@ These projects supply background through math_reference_read. Their Fact IDs can
 | 仅 Main，首次需要只读咨询且 T14 未说明时 | Ask Explorer through math_explore for an independent assessment of a proposed route. |
 | 未配置、身份不确定或不支持 | Explorer is unavailable for this request. You can continue the research without a consultation. |
 
-查源补救随失败或截断回执给出，不常驻。保留真实网络授权和原生读取范围，不给未授权的替代渠道。移除 `nativeExplorationGuidance` 中全局代理、线程和模型选择配方。旧线程只保留历史归属，不重放。Explorer 独立于 Worker 名单。
+查源补救随失败或截断回执给出，不常驻。保留真实网络授权和材料读取范围，不给未授权的替代渠道。移除 `nativeExplorationGuidance` 中全局代理、线程和模型选择配方。旧线程只保留历史归属，不重放。Explorer 独立于 Worker 名单。
 
 ## R4 接续
 
@@ -120,7 +120,7 @@ Candidate proof · {{proofBytes}} UTF-8 bytes
 
 ## V2 目标覆盖核验
 
-只有原流程确需另查覆盖时使用。不会因交卷或新 Fact 自动生成。保留原开头锚点。工具只有 `read` 和 [T10](tools/study.md)。不拼 V1、项目挂载、查源建议或一般研究工作区指引。
+只有原流程确需另查覆盖时使用。不会因交卷或新 Fact 自动生成。保留原开头锚点。工具只有 [T58 的受限材料读取](roster.md#受限材料读取)和 [T10](tools/study.md)。不拼 V1、项目挂载、查源建议或一般研究工作区指引。
 
 ```text
 Independent Goal coverage check.

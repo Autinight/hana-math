@@ -19,7 +19,7 @@ export const MAIN_TOOLS = new Set([
   'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune',
   'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview',
   'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_subgoal_read',
-  'math_reference_read', 'math_explore', 'search_arxiv_theorems',
+  'math_material_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
 ]);
 
 // Canonical key aliases per tool (only applied when the target canonical key is valid for that tool).
@@ -461,6 +461,7 @@ const TOOL_EXAMPLES = Object.freeze({
   math_subgoal_read: { action: 'list' },
   math_explore: { action: 'spawn', task: 'Check counterexample for n=3', subgoalId: 'sg-01' },
   math_reference_read: { action: 'list' },
+  math_material_read: { path: 'PROBLEM.md' },
   math_local_memory: { action: 'read', limit: 20 },
   math_worker_context: { section: 'assignment' },
   math_worker_handoff: { status: 'completed', summary: 'Proved target lemma.', fact_ids: ['0123456789abcdef'] },

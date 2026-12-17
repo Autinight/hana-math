@@ -5,6 +5,7 @@ import { submissionProjection } from '../submission-diagnostics.mjs';
 import { runtimeFailureInfo } from '../runtime/research-runtime.mjs';
 import { contextId } from '../context-service.mjs';
 import { createResearchBindings } from '../research-bindings.mjs';
+import { MATERIAL_READ, predecessorPath, readMaterial } from '../material-read.mjs';
 import { auditVerificationReads } from '../verification-read-audit.mjs';
 import { workerVerificationFeedback, verificationPrompt, reviewText } from '../verification-report.mjs';
 import {
@@ -86,12 +87,11 @@ export function createResearchVerification({
     return attempt;
   }
 
-  function verifierPrompt(r, submissionId, args) {
+  function verifierPrompt(args) {
     const predecessors = args.predecessors ?? [];
     check(Array.isArray(predecessors) && predecessors.every((id) => typeof id === 'string' && FID.test(id)), 'INVALID_INPUT');
-    const paths = predecessors.map((fact_id) => ({ fact_id, path: store.absolute(`context/projects/${r.meta.projectId}/shared/fact_graph/facts/${fact_id}.md`) }));
-    const glossaryPath = store.absolute(`context/projects/${r.meta.projectId}/shared/fact_graph/glossary.json`);
-    return verificationPrompt('V1', { glossaryLocation: glossaryPath, factIdAndLocationList: JSON.stringify(paths),
+    const paths = predecessors.map((fact_id) => ({ fact_id, path: predecessorPath(fact_id) }));
+    return verificationPrompt('V1', { glossaryLocation: 'glossary.json', factIdAndLocationList: JSON.stringify(paths),
       statementBytes: Buffer.byteLength(args.statement), statement: args.statement,
       proofBytes: Buffer.byteLength(args.proof), proof: args.proof });
   }
@@ -181,7 +181,8 @@ export function createResearchVerification({
     await store.mkdir(`${verify.relative}/results/${sub.submissionId}`);
     sub.state = 'verifying'; await persist(r);
     const verifierTitle = formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, statement: payload.arguments.statement, submissionId: sub.submissionId });
-    const verdict = await round(r, 'verifier', verify, verifierPrompt(r, sub.submissionId, payload.arguments), sub.submissionId, verifierTitle);
+    verify.predecessors = payload.arguments.predecessors;
+    const verdict = await round(r, 'verifier', verify, verifierPrompt(payload.arguments), sub.submissionId, verifierTitle);
     check(sub.reportWritten === true, 'VERIFICATION_REPORT_MISSING');
     const actualReport = report(await store.readJson(sub.reportFile));
     check(sub.reportDigest === reportDigest(actualReport), 'VERIFICATION_REPORT_CHANGED');
@@ -353,6 +354,10 @@ export function createResearchVerification({
     const live = () => active && !abort.aborted && !isDisposed();
     const authority = createResearchBindings(sdk, { isRunActive: (id) => id === runId && live() });
     async function accept(name, args, context) {
+      if (name === MATERIAL_READ) {
+        const caller = await authority.authorize(name, context);
+        return readMaterial(store, { ...caller, role: 'coverage' }, args, () => check(live(), 'COVERAGE_INTERRUPTED'));
+      }
       try {
         check(name === 'math_verification_report' && live(), 'ROLE_DENIED');
         check(!attempted, 'REPORT_CONFLICT'); attempted = true;
@@ -370,7 +375,7 @@ export function createResearchVerification({
     try {
       handle = sessions.start({
         role, selection: copy(selection), cwd, prompt, kind: 'math-coverage:' + runId,
-        deadlineAt: Date.now() + 10 * 60_000, toolNames: ['read', 'math_verification_report'],
+        deadlineAt: Date.now() + 10 * 60_000, toolNames: [MATERIAL_READ, 'math_verification_report'],
         onBound: async (actual) => {
           check(live() && !binding && actual.role === role && actual.agentId === selection.agentId && actual.cwd === cwd
             && !coverageReports.has(actual.sessionPath) && !bindings.hasActivePath(actual.sessionPath), 'SESSION_BINDING_MISMATCH');
@@ -414,7 +419,7 @@ export function createResearchVerification({
     fields(args, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
     text(args.statement, 256 * 1024); text(args.proof, 256 * 1024);
     const submissionId = `submission-${randomUUID()}`;
-    verifierPrompt(r, submissionId, args); // Reject before consuming this worker's submission slot.
+    verifierPrompt(args); // Reject before consuming this worker's submission slot.
     entry.submitted = true;
     setSubmissionStage('prepare');
     await persist(r); runStore.ensure(r); // The synchronous slot check/set above stays ahead of every await.

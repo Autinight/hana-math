@@ -77,15 +77,7 @@ async function integration(t, scenario) {
     await Promise.allSettled(scriptJobs);
     await fs.rm(base, { recursive: true, force: true });
   });
-  // Model-selected Skill listings are supplied by the fake Host, never by Math.
-  const skillFixture = ['repair', 'controlled-chain', 'controlled-configured-chain'].includes(scenario);
-  const skillCases = skillFixture ? ['app release', 'user revision', 'disabled same name', 'unavailable'].map((kind, index) => ({
-    location: path.join(base, kind, 'opaque-skill', 'SKILL.md'), content: `opaque ${kind}\n`, enabled: index !== 2, available: index !== 3,
-  })) : [];
-  const skillReads = [], skillListings = new Map();
-  for (const { location, content, available } of skillCases) if (available) {
-    await fs.mkdir(path.dirname(location), { recursive: true }); await fs.writeFile(location, content);
-  }
+  const checkSkills = ['repair', 'controlled-chain', 'controlled-configured-chain'].includes(scenario);
   // Copy native package roles, prompts, runtime entrypoints, and Python Core.
   const sourcePackage = path.join(repo, 'packages/hana-math');
   for (const relDir of ['roles', 'prompts']) {
@@ -323,22 +315,16 @@ async function integration(t, scenario) {
     await emit(session, { type: 'agent_start' });
     let finalText;
     const ctx = hostContext(session);
-    if (skillFixture) {
-      const freshWorker = skillListings.has(session.sessionId) && calls.send.filter(call => call.sessionId === session.sessionId).length === 1;
-      assert.doesNotMatch(prompt, /<location>/);
-      assert.doesNotMatch(prompt, /<available_skills>|opaque-skill|extension_manager/);
-      if (freshWorker) {
-        assert.ok(session.toolNames.includes('read'));
-        const { listing, fixture } = skillListings.get(session.sessionId);
-        const location = listing.match(/<location>([^<]+)<\/location>/)?.[1];
-        if (location !== undefined) {
-          // Script the model's single native-read attempt, not a Hana permission check.
-          const args = { path: location }; skillReads.push(args);
-          assert.equal(location, fixture.location);
-          const delivery = fs.readFile(args.path, 'utf8');
-          if (fixture.available) assert.equal(await delivery, fixture.content);
-          else await assert.rejects(delivery, { code: 'ENOENT' });
-        }
+    const material = path => tool('math_material_read', { path, cursor: null }, ctx);
+    assert.equal(session.toolNames.includes('read'), false);
+    if (checkSkills && session.agentId === 'saved-worker') {
+      assert.doesNotMatch(prompt, /<location>|<available_skills>|extension_manager/);
+      const { skills } = good(await material('skills'));
+      const skill = 'skills/direct-proving/SKILL.md';
+      assert.ok(skills.includes(skill));
+      assert.equal(good(await material(skill)).content, await fs.readFile(path.join(sourcePackage, 'roles/worker', skill), 'utf8'));
+      for (const file of ['skills/elaboration/SKILL.md', path.join(sourcePackage, 'roles/worker', skill), 'local_memory/notes.jsonl']) {
+        assert.equal((await material(file)).details.error.code, 'ROLE_DENIED');
       }
     }
     if ((confirmedFailures || confirmedModelErrors) && session.agentId === 'saved-worker') {
@@ -465,8 +451,13 @@ async function integration(t, scenario) {
       for (const file of ['PROBLEM.md', 'OPERATOR.md', 'TASK.md']) assert.ok(!index.includes(path.join(session.cwd, file)));
       const candidate = chain && verifierRounds === 2 ? chainCandidate : repair && verifierRounds === 2 ? CORRECTED_CANDIDATE : CANDIDATE;
       const report = (repair && verifierRounds === 1) || toolWrongContradictoryFinal ? WRONG_REPORT : FIXTURE_REPORT;
-      assert.equal(await fs.readFile(path.join(session.cwd, 'STATEMENT.md'), 'utf8'), candidate.statement);
-      assert.equal(await fs.readFile(path.join(session.cwd, 'PROOF.md'), 'utf8'), candidate.proof);
+      assert.equal(good(await material('STATEMENT.md')).content, candidate.statement);
+      assert.equal(good(await material('PROOF.md')).content, candidate.proof);
+      assert.equal((await material('PROBLEM.md')).details.error.code, 'ROLE_DENIED');
+      for (const id of candidate.predecessors ?? []) {
+        const path = `facts/${id}.md`;
+        assert.equal(good(await material(path)).content, await fs.readFile(verifierPaths.shared.factGraph + '/' + path, 'utf8'));
+      }
       const receipt = good(await tool('math_verification_report', report, ctx));
       assert.equal(receipt.written, true);
       const results = path.join(session.cwd, 'results');
@@ -526,12 +517,6 @@ async function integration(t, scenario) {
         const sessionId = `fixture-session-${hostSessions.size + 1}`, sessionPath = `/fixture-only/${sessionId}.jsonl`;
         const session = { sessionId, path: sessionPath, namespace: 'app', ownerPluginId: 'hana-math', visibility: 'plugin_private',
           lifecycle: 'active', archivedAt: null, agentId: input.agentId, cwd: input.cwd, kind: input.kind, streaming: false };
-        if (skillFixture && role === 'worker') {
-          const fixture = skillCases[skillListings.size]; assert.ok(fixture);
-          assert.ok(path.isAbsolute(fixture.location) && path.relative(input.cwd, fixture.location).startsWith(`..${path.sep}`));
-          const listing = fixture.enabled ? `<available_skills><skill><name>opaque-skill</name><location>${fixture.location}</location></skill></available_skills>` : '';
-          skillListings.set(sessionId, { listing, fixture });
-        }
         hostSessions.set(sessionId, session); calls.create.push(clone(input));
         return { ok: true, ...session, sessionPath, sessionRef: { sessionId, sessionPath }, modelProvider: input.model.provider,
           modelId: input.model.id, workspaceFolders: [], authorizedFolders: [], thinkingLevel: null, permissionMode: null };
@@ -864,7 +849,6 @@ async function integration(t, scenario) {
   }
   const workers = [...hostSessions.values()].filter((session) => session.agentId === 'saved-worker');
   assert.equal(workers.length, configured ? 4 : 3);
-  if (skillFixture) assert.deepEqual(skillReads, skillCases.slice(0, workers.length).filter(item => item.enabled).map(item => ({ path: item.location })));
   if (configured) {
     assert.equal(status.round, 4); assert.equal(status.executionPolicy.totalTimeoutSeconds, 60);
     assert.equal(status.executionPolicy.workerPolicy.roundTimeoutSeconds, 14400);

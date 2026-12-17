@@ -73,6 +73,8 @@
 | Referee / Citation / Reader | Referee 只用 T37 的盲审读视图与 T39。Citation 用 T15、T35–T37、T40 和获准联网，书目变更经 T40，不编译。Reader 只用 T37 的盲读视图，写本次指定诊断。两位盲读角色都不看源项目或网络，原生读取也须隔离 |
 | 报告作者 / 探针 | 报告作者无工具。探针只有宿主 `read`，仅处理隔离的合成材料 |
 
+**工作区读取。** 研究会话使用 [T58 受限材料读取](roster.md#受限材料读取)，论文会话使用 T37。宿主的文件读取不提供逐角色的路径保证。
+
 **权限表的用法。** 当前声明取 [researchAppToolNames](../../packages/hana-math/research-bindings.mjs)、[Main 的额外工具](../../packages/hana-math/project-main-session.mjs)、[Explorer](../../packages/hana-math/explorer-service.mjs)、[Refiner](../../packages/hana-math/refiner-session.mjs) 与[论文角色](../../packages/hana-math/paper-studio/paper-roles.mjs)。[Core 的角色常量](../../engine/src/hana_math_engine/roles.py)不是 App 当前注册表。`read` 等原生能力单独核对，只有模板需要且会话实有的入口才写入。`T02`、`T04`、`T26`、`T27` 等增减项须同时检查可发现、可调用和结果可读三个环节。
 
 **只有会话校验分支的旧标签。** `reference-auditor`、`reference-verifier`、`paper-reviser` 在 [research-sessions.mjs](../../packages/hana-math/research-sessions.mjs) 里仍有约束。当前 App 无对应独立角色卡或业务发信模板。保留兼容校验，不据此增设新角色，也不把其工具范围套给当前的 Citation、Verifier 或 Writer。

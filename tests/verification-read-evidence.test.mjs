@@ -1,6 +1,7 @@
 // Opaque software evidence only; hashes test byte/protocol handling, never mathematics.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readPages } from '../packages/hana-math/read-pages.mjs';
 import { candidatePredecessors, parseVerificationReads, readEvidenceDTO, READ_EVIDENCE_LIMITS as L, sha256 } from '../packages/hana-math/verification-read-evidence.mjs';
 const ids = { projectId: 'project-fixture', runId: 'run-fixture', submissionId: 'submission-fixture', workerId: 'worker-1' };
 const fid = 'a'.repeat(16), cwd = '/fixture/app/context/projects/project-fixture/research/run-fixture/verifiers/submission-fixture';
@@ -11,6 +12,25 @@ const message = (id, parentId, body) => ({ id, parentId, type: 'message', messag
 const call = (id = 'call-1', args = { path: canonical }) => ({ type: 'toolCall', id, name: 'read', arguments: args });
 const result = (id = 'call-1', text = raw) => ({ role: 'toolResult', toolCallId: id, toolName: 'read', isError: false, content: [{ type: 'text', text }], details: { truncation: { truncated: false } } });
 const pair = (args, text) => [message('a', null, { role: 'assistant', content: [call('call-1', args)] }), message('b', 'a', result('call-1', text))];
+test('material receipts establish a predecessor match only after one complete, contiguous reading', async () => {
+  const path = `facts/${fid}.md`, content = raw.repeat(1700), entries = [];
+  const expected = [{ factId: fid, expectedSHA: sha256(content) }];
+  let cursor = null, parent = null;
+  do {
+    const args = { path, cursor }, page = await readPages(['verifier'], args, () => ({ path, content }));
+    const id = String(entries.length), name = 'math_material_read';
+    entries.push(message('a' + id, parent, { role: 'assistant', content: [{ ...call(id, args), name }] }),
+      message('b' + id, 'a' + id, { ...result(id, JSON.stringify(page)), toolName: name }));
+    parent = 'b' + id;
+    cursor = page.nextCursor;
+    const dto = parse(entries, parent, expected);
+    assert.equal(dto.predecessors[0].exactMatchCount, cursor ? 0 : 1);
+    quiet(dto);
+  } while (cursor);
+  assert.ok(entries.length >= 6);
+  entries[2].message.content[0].arguments.cursor = 'other';
+  assert.equal(parse(entries, parent, expected).predecessors[0].exactMatchCount, 0);
+});
 const parse = (entries, leafId = 'b', predecessors = pred, paths = [canonical]) => parseVerificationReads({ entries, leafId }, ids, predecessors, cwd, paths, 'verifier-sid');
 function quiet(dto) {
   const s = JSON.stringify(dto); assert.ok(Buffer.byteLength(s) <= L.outputBytes);

@@ -14,8 +14,8 @@ async function until(predicate) { for (let index = 0; index < 5000; index += 1) 
 function fixture(t, behavior = {}) {
   const calls = []; const updates = []; const bindings = []; const known = new Map(); const selections = new Map(); let callback; let session; let sessionCount = 0;
   const webTools = ['web_search', 'web_fetch'].map(name => ({ name, source: { kind: 'custom' }, availability: { registered: true } }));
-  const availableTools = new Set(['read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
-  const appTools = [{ name: 'fact_search', description: 'Software fixture', parameters: {}, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }];
+  const availableTools = new Set(['math_material_read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
+  const appTools = ['fact_search', 'math_material_read'].map(name => ({ name, description: 'Software fixture', parameters: {}, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));
   const call = (name, input) => { calls.push({ name, input: structuredClone(input) }); };
   const sdk = {
     models: { async listAvailable() {
@@ -81,7 +81,7 @@ function fixture(t, behavior = {}) {
   const service = createResearchSessions(officialSdk);
   t.after(() => service.dispose());
   const input = { role: 'worker', selection: { agentId: 'hana-math-worker-saved', model: { ...model } }, cwd: '/fixture/research/run/worker',
-    toolNames: ['read', 'fact_search'], prompt: 'Software fixture only. No mathematical computation.', deadlineAt: Date.now() + 60000, kind: 'research.fixture-run',
+    toolNames: ['math_material_read', 'fact_search'], prompt: 'Software fixture only. No mathematical computation.', deadlineAt: Date.now() + 60000, kind: 'research.fixture-run',
     onBound: async (binding) => { call('bound', binding); bindings.push(structuredClone(binding)); },
     onUpdate: async (record) => { updates.push(record); },
   };
@@ -104,7 +104,7 @@ test('uses only the saved instance, binds before send, and keeps local requests 
   assert.equal(f.calls.filter((entry) => entry.name === 'sessions.create').length, 1);
   assert.equal(f.calls.findIndex((entry) => entry.name === 'bound') < f.calls.findIndex((entry) => entry.name === 'sessions.send'), true);
   assert.equal(f.calls.findIndex((entry) => entry.name === 'bus.subscribe') < f.calls.findIndex((entry) => entry.name === 'sessions.send'), true);
-  assert.deepEqual(handle.snapshot().toolSelection, { requested: ['read', 'fact_search'], resolved: ['read', 'opaque-host-resolved-name-7'], effective: 'current', pendingToolNames: null });
+  assert.deepEqual(handle.snapshot().toolSelection, { requested: ['math_material_read', 'fact_search'], resolved: ['math_material_read', 'opaque-host-resolved-name-7'], effective: 'current', pendingToolNames: null });
   f.end(); const result = await handle.done;
   assert.equal(result.state, 'completed'); assert.equal(result.roundEnded, true); assert.equal(result.finalText, 'Final software fixture text');
   assert.deepEqual(result.actualModel, model); assert.equal(result.sessionId, f.session.sessionId);
@@ -233,7 +233,7 @@ test('saved main dispatch and summary use two explicitly started private session
     assert.ok(boundIndex >= 0 && sendIndex > boundIndex);
   }
   assert.deepEqual(second.toolSelection.requested, input.toolNames ?? f.input.toolNames);
-  assert.deepEqual(second.toolSelection.resolved, ['read', 'opaque-host-resolved-name-7']);
+  assert.deepEqual(second.toolSelection.resolved, ['math_material_read', 'opaque-host-resolved-name-7']);
   await turn(); assert.equal(f.calls.filter((entry) => entry.name === 'sessions.send').length, 2);
 });
 
@@ -284,12 +284,12 @@ for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worke
   f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 
-const webSelection = ['read', 'web_search', 'web_fetch', 'fact_search'];
+const webSelection = ['math_material_read', 'web_search', 'web_fetch', 'fact_search'];
 test('new research selection uses only own-App catalog and reads back exact target names before send', async (t) => {
   const f = fixture(t, { officialSdk: true }), handle = f.start({ toolNames: webSelection });
   await until(() => handle.snapshot().sendState === 'accepted');
   assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
-  assert.deepEqual(handle.snapshot().toolSelection.resolved, ['read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
+  assert.deepEqual(handle.snapshot().toolSelection.resolved, ['math_material_read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
   assert.ok(f.calls.findIndex(c => c.name === 'sessions.getToolSelection') < f.calls.findIndex(c => c.name === 'sessions.send'));
   f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
@@ -303,7 +303,7 @@ for (const role of ['worker']) for (const lane of ['custom', 'absent', 'denied']
   assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
   assert.equal(f.calls.filter(c => c.name === 'sessions.setActiveTools').length, 1); assert.equal(f.calls.filter(c => c.name === 'sessions.getToolSelection').length, 1);
 });
-for (const role of ['worker']) for (const name of ['read', 'web_fetch']) test(`${role} with unavailable target ${name} creates then fails selection without sending`, async t => {
+for (const role of ['worker']) for (const name of ['math_material_read', 'web_fetch']) test(`${role} with unavailable target ${name} creates then fails selection without sending`, async t => {
   const f = fixture(t); f.availableTools.delete(name);
   const result = await f.start({ role, selection: { agentId: `saved-${role}`, model }, toolNames: webSelection }).done;
   assert.equal(result.error, 'HOST_TOOL_UNAVAILABLE'); assert.equal(result.failurePhase, 'tool-selection');
@@ -355,8 +355,8 @@ function researchToolCalls(f) {
 }
 
 for (const [role, toolNames, resolved] of [
-  ['worker', ['fact_search', 'read', 'web_fetch', 'web_search'], ['opaque-host-resolved-name-7', 'read', 'web_fetch', 'web_search']],
-  ['verifier', ['fact_search', 'read'], ['opaque-host-resolved-name-7', 'read']],
+  ['worker', ['fact_search', 'math_material_read', 'web_fetch', 'web_search'], ['opaque-host-resolved-name-7', 'math_material_read', 'web_fetch', 'web_search']],
+  ['verifier', ['fact_search', 'math_material_read'], ['opaque-host-resolved-name-7', 'math_material_read']],
   ['reference-verifier', ['web_search', 'web_fetch'], ['web_search', 'web_fetch']],
 ]) test(`research prepared-selection order recovery for ${role} proves final selection before send`, async t => {
   const f = fixture(t, { officialSdk: true }); orderSensitiveResearch(f, resolved);
@@ -375,9 +375,9 @@ for (const [role, toolNames, resolved] of [
 for (const [stage, defect, expected] of [
   ['empty', { effective: 'next-turn', pendingToolNames: [] }, 'TOOL_SELECTION_UNCONFIRMED'],
   ['empty', new AppSdkError({ code: 'APP_CAPABILITY_DENIED', operation: 'session:tool-selection' }), 'APP_CAPABILITY_DENIED'],
-  ['final', { toolNames: ['read', 'different-opaque-app'] }, 'TOOL_SELECTION_UNCONFIRMED'],
+  ['final', { toolNames: ['math_material_read', 'different-opaque-app'] }, 'TOOL_SELECTION_UNCONFIRMED'],
 ]) test(`research prepared-selection order recovery rejects ${stage} readback: ${expected}`, async t => {
-  const f = fixture(t, { officialSdk: true }); orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'read']);
+  const f = fixture(t, { officialSdk: true }); orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'math_material_read']);
   let reads = 0; const get = f.hostSessions.getToolSelection;
   f.hostSessions.getToolSelection = async input => {
     const receipt = await get(input);
@@ -385,7 +385,7 @@ for (const [stage, defect, expected] of [
     if (defect instanceof Error) throw defect;
     return { ...receipt, ...defect };
   };
-  const toolNames = ['fact_search', 'read'];
+  const toolNames = ['fact_search', 'math_material_read'];
   const result = await f.start({ toolNames }).done;
   assert.equal(result.error, expected);
   assert.equal(result.failurePhase, 'tool-selection'); assert.equal(result.sendState, 'not-sent');
@@ -396,7 +396,7 @@ for (const [stage, defect, expected] of [
 for (const [ending, stage] of [['stop', 'empty set'], ['stop', 'empty get'], ['deadline', 'empty get'], ['stop', 'final set']]) test(`research prepared-selection order recovery prevents send on ${ending} during ${stage}`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const f = fixture(t, { officialSdk: true }), gate = deferred(), entered = deferred();
-  orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'read']);
+  orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'math_material_read']);
   const get = f.hostSessions.getToolSelection, set = f.hostSessions.setActiveTools;
   let sets = 0;
   f.hostSessions.setActiveTools = async input => {
@@ -410,7 +410,7 @@ for (const [ending, stage] of [['stop', 'empty set'], ['stop', 'empty get'], ['d
     if (stage === 'empty get') { entered.resolve(); await gate.promise; }
     return receipt;
   };
-  const toolNames = ['fact_search', 'read'];
+  const toolNames = ['fact_search', 'math_material_read'];
   const handle = f.start({ toolNames, deadlineAt: Date.now() + 1000 });
   try {
     assert.equal(await Promise.race([entered.promise.then(() => true), handle.done.then(() => false)]), true);
@@ -443,10 +443,11 @@ test('only fixed natives bypass own-App preflight; arbitrary unknown names never
   assert.equal(result.error, 'TOOL_NOT_AVAILABLE');
   assert.equal(f.calls.some(c => c.input?.scope === 'all' || c.name === 'sessions.create' || c.name === 'sessions.send'), false);
 });
-test('legacy read-only helper needs neither new catalog nor web readback', async (t) => {
-  const f = fixture(t); f.sdk.tools.list = () => assert.fail('No catalog for legacy read-only');
-  f.sdk.sessions.getToolSelection = () => assert.fail('No new SDK requirement for legacy selection');
-  const handle = f.start({ toolNames: ['read'] }); await until(() => handle.snapshot().sendState === 'accepted');
+test('a material-only session checks its App catalog and needs no web provider', async t => {
+  const f = fixture(t);
+  f.sdk.sessions.getToolSelection = () => assert.fail('No web selection to resolve');
+  const handle = f.start({ toolNames: ['math_material_read'] }); await until(() => handle.snapshot().sendState === 'accepted');
+  assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
   f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 for (const name of ['web_search']) for (const method of ['setActiveTools', 'getToolSelection']) {
@@ -547,7 +548,7 @@ for (const catalog of ['model', 'tool']) test(`unknown saved ${catalog} fails ex
 
 test('input validation rejects general write/exec, namespaces, invalid callbacks and missing explicit saved model', (t) => {
   const f = fixture(t);
-  for (const change of [{ toolNames: ['read', 'exec'] }, { toolNames: ['read', 'write'] }, { toolNames: ['read', 'app:hana-math/fact_search'] }, { toolNames: ['read', 'read'] },
+  for (const change of [{ toolNames: ['read', 'fact_search'] }, { toolNames: ['math_material_read', 'exec'] }, { toolNames: ['math_material_read', 'write'] }, { toolNames: ['math_material_read', 'app:hana-math/fact_search'] }, { toolNames: ['math_material_read', 'math_material_read'] },
     { selection: { agentId: 'saved' } }, { onBound: null }, { cwd: 'relative' }, { deadlineAt: NaN }, { role: 'observer' }]) assert.throws(() => f.start(change));
   assert.equal(f.calls.length, 0);
 });
@@ -561,7 +562,7 @@ test('paper reviser accepts only explicit toolless empty-tool sessions', async t
   assert.ok(f.calls.some(entry => entry.name === 'sessions.setActiveTools' && entry.input.toolNames.length === 0));
   assert.ok(f.calls.some(entry => entry.name === 'sessions.send'));
   f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
-  for (const invalid of [{ toolNames: ['read'] }, { toolNames: [], toolless: undefined }, { toolNames: ['read'], toolless: true }, { toolNames: [], toolless: false }]) {
+  for (const invalid of [{ toolNames: ['math_material_read'] }, { toolNames: [], toolless: undefined }, { toolNames: ['math_material_read'], toolless: true }, { toolNames: [], toolless: false }]) {
     assert.throws(() => f.service.start({ ...input, ...invalid }));
   }
 });
@@ -578,9 +579,9 @@ for (const [key, value] of [['ownerPluginId', 'foreign'], ['agentId', 'another-a
   });
 }
 
-for (const [name, change] of [['expanded', { toolNames: ['read', 'opaque', 'exec'] }], ['duplicate', { toolNames: ['read', 'read'] }],
+for (const [name, change] of [['expanded', { toolNames: ['math_material_read', 'opaque', 'exec'] }], ['duplicate', { toolNames: ['math_material_read', 'math_material_read'] }],
   ['pending-empty', { pendingToolNames: [] }], ['pending-missing', { pendingToolNames: undefined }], ['deferred', { effective: 'next-turn' }],
-  ['foreign', { sessionId: 'foreign' }], ['missing-read', { toolNames: ['other', 'opaque'] }], ['unsafe', { toolNames: ['read', 'write'] }]]) {
+  ['foreign', { sessionId: 'foreign' }], ['native-read-substitution', { toolNames: ['read', 'opaque'] }], ['unsafe', { toolNames: ['math_material_read', 'write'] }]]) {
   test(`unconfirmed tool receipt ${name} refuses model start`, async (t) => {
     const f = fixture(t); const original = f.sdk.sessions.setActiveTools;
     f.sdk.sessions.setActiveTools = async (input) => ({ ...await original(input), ...change });

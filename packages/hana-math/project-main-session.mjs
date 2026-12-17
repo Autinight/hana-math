@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readResearchSessionInfo } from './research-session-info.mjs';
 import { researchAppToolNames } from './research-bindings.mjs';
-import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
+import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
 import { NATIVE_EXPLORATION_TOOLS, MODERN_EXPLORATION_TOOLS, hasNativeExplorationTools, resolveNativeExplorer } from './native-exploration.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
@@ -9,12 +9,12 @@ import { enqueueSessionTitleUpdate } from './session-naming.mjs';
 const APP = 'hana-math';
 const LEGACY_TASK_TOOLS = Object.freeze(['wait_for_tasks']);
 const MODERN_TASK_TOOLS = Object.freeze(['task']);
-const CORE_REQUIRED_BUILTINS = Object.freeze([...NATIVE_RESEARCH_TOOLS, 'current_status', 'loop_control']);
+const CORE_REQUIRED_BUILTINS = Object.freeze([...NATIVE_WEB_TOOLS, 'current_status', 'loop_control']);
 const RETIRED_BUILTIN_TOOLS = Object.freeze([...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS]);
-const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
-const BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
-const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
-const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
+const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
+const BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
+const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
+const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
 const APP_TOOLS = Object.freeze([...researchAppToolNames('main'), 'math_project_main']);
 // Tool declarations are global to an App. Select the narrow declarations
 // explicitly so legacy schemas and Host-global agents never reach this Main.
@@ -26,7 +26,7 @@ function teamSelection(aliases) {
   const additional = Object.values(aliases);
   const app = [...researchAppToolNames('main', { assign: false }), 'math_project_main', 'math_goal_main']
     .map(name => aliases[name] ?? name);
-  return { additional, app, tools: Object.freeze([...NATIVE_RESEARCH_TOOLS, ...app]) };
+  return { additional, app, tools: Object.freeze([...NATIVE_WEB_TOOLS, ...app]) };
 }
 const parentTools = teamSelection(TEAM_ALIASES);
 const childTools = teamSelection({ ...TEAM_ALIASES, math_subgoal: 'math_child_subgoal' });
@@ -159,8 +159,8 @@ function confirmTarget(names, requested) {
   if (isTeamSelection(requested)) {
     const forbidden = new Set([...BUILTIN_TOOLS, ...MODERN_BUILTIN_TOOLS, ...Object.keys(TEAM_ALIASES),
       requested.includes('math_child_subgoal') ? 'math_team_subgoal' : 'math_child_subgoal',
-      'math_assign', 'math_project', 'math_goal'].filter(name => !NATIVE_RESEARCH_TOOLS.includes(name)));
-    check(toolNames(names) && names.length === requested.length && NATIVE_RESEARCH_TOOLS.every(name => names.includes(name))
+      'math_assign', 'math_project', 'math_goal'].filter(name => !NATIVE_WEB_TOOLS.includes(name)));
+    check(toolNames(names) && names.length === requested.length && NATIVE_WEB_TOOLS.every(name => names.includes(name))
       && names.every(name => !UNSAFE_TOOLS.has(name.toLowerCase()) && !forbidden.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
     return;
   }

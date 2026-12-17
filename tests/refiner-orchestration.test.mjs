@@ -269,7 +269,17 @@ async function coverageWorkflow(t, turn) {
 test('coverage: public submission waits for bound verifier before creator promotion', { timeout: 30000 }, async t => {
   const gate = Promise.withResolvers();
   const { submit, merge, projectId, taskId, root, statement, candidate, starts, receipts, f, research } = await coverageWorkflow(t,
-    async ({ submit }) => { await gate.promise; await submit(); });
+    async ({ submit, input, research, caller }) => {
+      await gate.promise;
+      const read = path => research.invoke('math_material_read', { path }, caller);
+      for (const file of ['STATEMENT.md', 'PROOF.md', 'DEFINITIONS.json']) {
+        assert.equal((await read(file)).content, await fs.readFile(path.join(input.cwd, file), 'utf8'));
+      }
+      for (const file of ['PROBLEM.md', 'CONTEXT.md', 'glossary.json', 'facts/aaaaaaaaaaaaaaaa.md']) {
+        await assert.rejects(read(file), { code: 'ROLE_DENIED' });
+      }
+      await submit();
+    });
   const pending = await submit();
   assert.equal(pending.status, 'verifying_coverage', JSON.stringify(pending.error));
   assert.equal(pending.pending, true); assert.equal(pending.requiresUserApproval, false);
@@ -282,7 +292,7 @@ test('coverage: public submission waits for bound verifier before creator promot
   assert.equal(row.result.status, 'review_ready'); assert.equal(row.result.requiresUserApproval, false);
   assert.equal(row.result.mergeRequiresExplicitDecision, true);
   assert.ok(row.result.metrics); assert.equal(typeof row.result.prunedCount, 'number');
-  assert.equal(starts.length, 1); assert.deepEqual(starts[0].toolNames, ['read', 'math_verification_report']);
+  assert.equal(starts.length, 1); assert.deepEqual(starts[0].toolNames, ['math_material_read', 'math_verification_report']);
   const read = file => fs.readFile(path.join(starts[0].cwd, file), 'utf8');
   assert.equal(await read('STATEMENT.md'), statement); assert.match(await read('PROOF.md'), /Every real square/);
   const index = JSON.parse(await read('DEFINITIONS.json'));
@@ -1717,6 +1727,9 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
 
   // Refiner reads project facts read-only, is blocked from write/expansion tools, and submits review_ready
   assert.equal(await f.service.handlesRefiner(refinerCtx), true);
+  const brief = path => tools.get('math_material_read').execute({ path, context: refinerCtx });
+  assert.match((await brief('./REFINEMENT_BRIEF.md')).details.content, /bypass heavy Lemma B/);
+  assert.equal((await brief('TASK.md')).details.error.code, 'ROLE_DENIED');
   const factGetRes = await tools.get('fact_get').execute({ fact_id: fidA, context: refinerCtx });
   assert.equal(factGetRes.isError ?? false, false);
   const canonical = await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_get', args: { fact_id: fidB } });

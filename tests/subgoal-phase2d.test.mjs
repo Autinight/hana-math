@@ -173,7 +173,7 @@ test('Phase 2D role table and project-core-access allow Main/Worker graph nav, M
   assert.ok(RESEARCH_ROLE_TOOLS.worker.includes('graph_neighbors'));
   assert.equal(RESEARCH_ROLE_TOOLS.worker.includes('math_subgoal'), false);
 
-  assert.deepEqual(researchAppToolNames('verifier'), ['search_arxiv_theorems', 'math_verification_report']);
+  assert.deepEqual(researchAppToolNames('verifier'), ['search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
 
   assert.deepEqual(normalizeProjectCoreArguments('subgoal_create', { title: 'Step 1', dependsOnFactIds: [FID] }), { title: 'Step 1', dependsOnFactIds: [FID] });
   assert.deepEqual(normalizeProjectCoreArguments('subgoal_update', { subgoalId: 'sg-1', title: 'Step 1b' }), { subgoalId: 'sg-1', title: 'Step 1b' });
@@ -187,7 +187,7 @@ test('Phase 2D role table and project-core-access allow Main/Worker graph nav, M
   assert.deepEqual(normalizeProjectCoreArguments('gm_recent', { include_folded: true }), { include_folded: true });
 });
 
-test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and Phase-1 (9 tools) Main sessions and upgrades to Phase-2 (12 tools)', async () => {
+test('Pre-Phase-1 and Phase-1 Main sessions recover once file access is scoped', async () => {
   const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
   const historicalSets = [
     {
@@ -207,7 +207,7 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
     'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune',
     'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
     'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
-    'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main',
+    'math_material_read', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main',
   ];
 
   for (const { label, savedApp } of historicalSets) {
@@ -247,12 +247,14 @@ test('Phase 2D preserves recovery readiness for both pre-Phase-1 (7 tools) and P
       toolSelection: { sessionId: identity.sessionId, requested: [...liveTools], resolved: [...liveTools], effective: 'current', pendingToolNames: null },
     };
 
-    const readiness = await readProjectMainRecoveryReadiness(sdk, { profiles, binding });
-    assert.equal(readiness.ready, true, `${label} should remain recovery-ready: ${JSON.stringify(readiness)}`);
+    await assert.rejects(readProjectMainRecoveryReadiness(sdk, { profiles, binding }), { code: 'TOOL_SELECTION_UNCONFIRMED' });
 
     const ensured = await ensureProjectMainGoalTools(sdk, { profiles, binding });
     assert.equal(ensured.state, 'ready');
-    for (const toolName of ['fact_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal']) {
+    assert.ok(!liveTools.includes('read'));
+    const readiness = await readProjectMainRecoveryReadiness(sdk, { profiles, binding: { ...binding, toolSelection: ensured.selection } });
+    assert.equal(readiness.ready, true, label);
+    for (const toolName of ['math_material_read', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal']) {
       assert.ok(ensured.selection.requested.includes(toolName), `${label} should upgrade to include ${toolName}`);
       assert.ok(liveTools.includes(toolName), `${label} live tools should include ${toolName}`);
     }
@@ -621,7 +623,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(verifierSelection.toolNames.includes('fact_get'), false, 'Verifier must stay isolated');
   assert.equal(verifierSelection.toolNames.includes('fact_search'), false, 'Verifier must stay isolated');
   for (const name of mainGraphTools) assert.equal(verifierSelection.toolNames.includes(name), false, `Verifier must NOT receive ${name}`);
-  assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary\n.*\/shared\/fact_graph\/glossary\.json\nCanonical predecessors\n/m);
+  assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary\nglossary\.json\nCanonical predecessors\n/m);
 
   // Verifier calling graph_neighbors, fact_graph_map, or fact_get is denied
   assert.equal((await available.get('fact_graph_map').execute({ context: verifierContext })).isError, true);

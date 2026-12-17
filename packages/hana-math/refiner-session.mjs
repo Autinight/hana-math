@@ -10,6 +10,7 @@ const APP = 'hana-math';
 export const REFINER_ROLE = 'refiner';
 
 export const REFINER_READ_TOOLS = Object.freeze([
+  'math_material_read',
   'fact_get',
   'fact_search',
   'fact_graph_map',
@@ -26,9 +27,9 @@ export const REFINER_APP_TOOLS = Object.freeze([
   ...REFINER_READ_TOOLS,
 ]);
 
-const MODERN_REFINER_BUILTINS = Object.freeze(['read', 'current_status', 'task']);
-const LEGACY_REFINER_BUILTINS = Object.freeze(['read', 'current_status', 'wait_for_tasks']);
-const MINIMAL_REFINER_BUILTINS = Object.freeze(['read', 'current_status']);
+const MODERN_REFINER_BUILTINS = Object.freeze(['current_status', 'task']);
+const LEGACY_REFINER_BUILTINS = Object.freeze(['current_status', 'wait_for_tasks']);
+const MINIMAL_REFINER_BUILTINS = Object.freeze(['current_status']);
 
 const FORBIDDEN_EXPANSION_TOOLS = new Set([
   'math_subgoal', 'math_subgoal_read', 'gm_add', 'fact_submit', 'fact_revoke',

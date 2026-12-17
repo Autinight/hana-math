@@ -10,7 +10,8 @@ const root = '/fixture/private-app', fid = 'a'.repeat(16), raw = 'opaque canonic
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const turn = () => new Promise(setImmediate);
 async function until(fn) { for (let i = 0; i < 100; i++) { if (fn()) return; await turn(); } assert.fail('Fixture did not reach expected boundary'); }
-function fixture() {
+function fixture(identity = ids) {
+  const ids = identity;
   const absolute = relative => path.posix.join(root, relative);
   const candidateFile = `research/runs/${ids.runId}/submissions/${ids.submissionId}/candidate.json`;
   const cwd = absolute(`context/projects/${ids.projectId}/research/${ids.runId}/verifiers/${ids.submissionId}`), workerCwd = absolute(`context/projects/${ids.projectId}/workers/${ids.workerId}`);
@@ -52,6 +53,18 @@ test('a clean rejected verifier is enough; no acceptance gate, persistence, Core
   assert.equal(dto.verdictTiming, 'not-established'); assert.equal(dto.currentGraphValidity, 'not-queried'); assert.equal(dto.hostMaterializationBounded, false);
   assert.equal(f.calls.filter(c => c[0] === 'entries').length, 1); assert.equal(f.calls.filter(c => c[0] === 'get').length, 2);
   assert.equal(f.calls.filter(c => c[0] === 'list').length, 2); assert.equal(JSON.stringify({ meta: f.meta, candidate: f.candidate, host: f.host }), before);
+});
+test('private review evidence uses the author and assignment bound to that submission', async () => {
+  const person = 'person-' + '1'.repeat(32);
+  const f = fixture({ ...ids, workerId: person });
+  f.meta.privateAssignment = { person, romanName: 'Iris', version: 3 };
+  Object.assign(f.meta.selections.worker, { source: 'private-pool', romanName: 'Iris' });
+  Object.assign(f.worker.binding, { author: person, romanName: 'Iris', assignmentVersion: 2 });
+  f.worker.assignmentVersion = f.meta.submissions[0].assignmentVersion = f.candidate.assignmentVersion = 2;
+  f.candidate.binding.author = 'Iris';
+  assert.equal((await f.run()).predecessors[0].exactMatchCount, 1);
+  f.candidate.assignmentVersion = 3;
+  assert.equal((await f.run()).coverage, 'unavailable');
 });
 for (const change of [
   f => { f.meta.projectId = 'foreign'; }, f => { f.meta.runId = 'foreign'; }, f => { f.meta.workerId = 'foreign'; }, f => { f.meta.mode = 'legacy'; },

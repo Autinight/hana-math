@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
+import { MATERIAL_READ, predecessorPath } from './material-read.mjs';
 export const READ_EVIDENCE_LIMITS = Object.freeze({ predecessors: 128, candidateBytes: 1 << 20, depth: 16, nodes: 16384,
   entries: 16384, records: 16384, resultBytes: 1 << 20, totalResultBytes: 8 << 20, outputBytes: 256 << 10 });
 export const data = (value, key) => value !== null && typeof value === 'object' && !isProxy(value)
@@ -46,11 +47,14 @@ export function candidatePredecessors(bytes, identity) {
     for (const value of Object.values(v)) visit(value, depth + 1);
   }
   visit(candidate, 0);
-  keys(candidate, ['binding', 'arguments', 'prepared']);
+  const privateWorker = identity.assignmentVersion !== undefined;
+  keys(candidate, ['binding', 'arguments', 'prepared', ...(privateWorker ? ['assignmentVersion'] : [])]);
   const b = candidate.binding, a = candidate.arguments, p = candidate.prepared;
   keys(b, ['projectId', 'runId', 'workerId', 'role', 'author']);
   check(b.projectId === identity.projectId && b.runId === identity.runId && b.workerId === identity.workerId
-    && b.role === 'worker' && (b.author === identity.workerId || b.author === identity.workerAgentId), 'CANDIDATE_BINDING_INVALID');
+    && b.role === 'worker' && (privateWorker
+      ? candidate.assignmentVersion === identity.assignmentVersion && b.author === identity.romanName
+      : b.author === identity.workerId || b.author === identity.workerAgentId), 'CANDIDATE_BINDING_INVALID');
   keys(a, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
   text(a.statement, 256 << 10, true); text(a.proof, 256 << 10, true);
   if (Object.hasOwn(a, 'intuition')) text(a.intuition, 256 << 10);
@@ -126,8 +130,37 @@ function truncation(message) {
   if (typeof data(value, 'firstLineExceedsLimit') === 'boolean') result.firstLineExceedsLimit = data(value, 'firstLineExceedsLimit');
   return result;
 }
+// Hash only bytes present in the recorded result. A cursor or version alone
+// says nothing about the content returned to the reviewer.
+function materialResult(call, text, pending) {
+  let page;
+  try { page = JSON.parse(text); } catch { return null; }
+  if (page?.path !== call.path) return null;
+  if (typeof page.content === 'string' && !call.cursor && !page.fragment && !page.hasMore) {
+    return { text: page.content, complete: true };
+  }
+  const f = page.fragment, previous = pending.get(call.row);
+  if (f?.group !== 'content' || typeof f.text !== 'string' || !f.text.isWellFormed()
+    || f.end !== f.start + [...f.text].length || f.end > f.total || !SHA.test(page.readVersion)
+    || page.hasMore !== (f.end < f.total) || (page.hasMore && !page.nextCursor)) return null;
+  const chain = call.cursor ? previous : { hash: createHash('sha256'), version: page.readVersion,
+    total: f.total, end: 0, cursor: null, pages: 0, bytes: 0 };
+  if (!chain || chain.cursor !== call.cursor || chain.end !== f.start
+    || chain.total !== f.total || chain.version !== page.readVersion) return null;
+  chain.hash.update(f.text);
+  chain.bytes += Buffer.byteLength(f.text);
+  chain.pages++;
+  if (page.hasMore) {
+    chain.end = f.end;
+    chain.cursor = page.nextCursor;
+    pending.set(call.row, chain);
+    return { text: f.text, complete: false };
+  }
+  pending.delete(call.row);
+  return { text: f.text, complete: true, whole: { sha256: chain.hash.digest('hex'), bytes: chain.bytes, pages: chain.pages } };
+}
 /** Host payload already materialized. Never touch unrelated text, thinking, args or result bodies. */
-export function parseVerificationReads(response, identity, predecessors, cwd, canonicalPaths, verifierSessionId) {
+export function parseVerificationReads(response, identity, predecessors, cwd, canonicalPaths, verifierSessionId, reviewToolAliases = []) {
   if (predecessors.length > READ_EVIDENCE_LIMITS.predecessors) return readEvidenceDTO(identity, 'limited', ['PREDECESSOR_LIMIT'], predecessors.slice(0, READ_EVIDENCE_LIMITS.predecessors), verifierSessionId);
   let dto = readEvidenceDTO(identity, 'complete', [], predecessors, verifierSessionId);
   const reasons = new Set();
@@ -162,6 +195,8 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
     while (node) { cap(chain.length < entries.length, 'ANCESTOR_LIMIT'); chain.push(node); node = map.get(node.parent); }
     chain.reverse();
     const canonical = new Map(predecessors.map((p, i) => [canonicalPaths[i], dto.predecessors[i]]));
+    const materials = new Map(dto.predecessors.map(row => [predecessorPath(row.factId), row]));
+    const pending = new Map();
     const calls = new Map(), results = new Map();
     function append(map, id, value) { const list = map.get(id) || []; list.push(value); map.set(id, list); }
     for (const [order, node] of chain.entries()) {
@@ -177,8 +212,20 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
           const id = data(block, 'id'), name = data(block, 'name');
           if (!evidenceId(id)) { limited('CALL_ID_INVALID'); continue; }
           const call = { id, name, order, entryId: node.id };
-          if (name === 'read') {
-            Object.assign(call, target(data(block, 'arguments'), cwd, canonical));
+          if (name === 'read' || name === MATERIAL_READ
+            || (reviewToolAliases.includes(name) && materials.has(data(data(block, 'arguments'), 'path')))) {
+            const args = data(block, 'arguments');
+            if (name === 'read') Object.assign(call, target(args, cwd, canonical));
+            else {
+              call.path = data(args, 'path');
+              call.row = materials.get(call.path);
+              call.cursor = data(args, 'cursor') ?? null;
+              call.matchBasis = 'assigned-predecessor';
+              call.range = null;
+              call.unknown = !plainEvidence(args) || typeof call.path !== 'string'
+                || (call.cursor !== null && typeof call.cursor !== 'string')
+                || Reflect.ownKeys(args).some(k => k !== 'path' && k !== 'cursor');
+            }
             if (call.unknown) limited('READ_TARGET_UNKNOWN');
             if (call.row) {
               call.row.invocationCount++;
@@ -194,11 +241,11 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
         append(results, id, { entryId: node.id, name: data(message, 'toolName'), message, order });
       }
     }
-    for (const [id, group] of results) if (!calls.has(id) && group.some(result => result.name === 'read')) limited('READ_CORRELATION_UNKNOWN');
+    for (const [id, group] of results) if (!calls.has(id) && group.some(result => result.name === 'read' || result.name === MATERIAL_READ)) limited('READ_CORRELATION_UNKNOWN');
     for (const [id, group] of calls) for (const call of group) {
       if (!call.row) continue;
       const row = call.row, matches = results.get(id) || [];
-      if (call.unknown || group.length !== 1 || matches.length !== 1 || matches[0].name !== 'read' || matches[0].order <= call.order) {
+      if (call.unknown || group.length !== 1 || matches.length !== 1 || matches[0].name !== call.name || matches[0].order <= call.order) {
         row.ambiguousCount++; limited('READ_CORRELATION_UNKNOWN'); continue;
       }
       const result = matches[0], error = data(result.message, 'isError');
@@ -216,12 +263,15 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
       }
       const bytes = Buffer.byteLength(text); resultBytes += bytes;
       cap(resultBytes <= READ_EVIDENCE_LIMITS.totalResultBytes, 'RESULT_TOTAL_LIMIT');
-      const metadata = { entryId: call.entryId, resultEntryId: result.entryId, callId: id, bytes, sha256: sha256(Buffer.from(text, 'utf8')),
+      const body = call.name === 'read' ? { text, complete: true } : materialResult(call, text, pending);
+      if (!body) { row.ambiguousCount++; limited('RESULT_TEXT_UNSUPPORTED'); continue; }
+      const metadata = { entryId: call.entryId, resultEntryId: result.entryId, callId: id,
+        bytes: Buffer.byteLength(body.text), sha256: sha256(body.text), ...body.whole,
         matchBasis: call.matchBasis, range: call.range, truncation: truncation(result.message) };
       // Branch coverage is independent of optional read-completeness metadata.
       // known:false remains explicit; only exact recorded bytes support a match.
       if (row.firstCall?.callId === id) row.firstCall = metadata;
-      if (metadata.sha256 === row.expectedSHA) { row.exactMatchCount++; row.firstExactMatch ??= metadata; }
+      if (body.complete && metadata.sha256 === row.expectedSHA) { row.exactMatchCount++; row.firstExactMatch ??= metadata; }
     }
     dto.reasons = [...reasons];
     if (Buffer.byteLength(JSON.stringify(dto)) > READ_EVIDENCE_LIMITS.outputBytes) {

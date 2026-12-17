@@ -4,7 +4,7 @@
 
 首版目标是 **App 层逻辑私有池**，研究员在真实的 App 私有会话中工作。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
 
-下表的「成员设置」「项目授权」是待接入的能力定位，不是两个已注册工具。**实际入口和参数名未定。** 标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
+成员设置和 Austin 的授权经设置页 `/settings/researchers`。Director 通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。 标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
 ## A 能力说明
 
@@ -102,3 +102,16 @@ Use your existing project permissions. You cannot add researchers to a private r
 | `math_proof_refinement(run_worker)` | [T33](tools/refinement.md) 派工同时检查任务并发人数和共享点数，两项都通过才预占，不比较人数与点数的大小 | 保留精炼专属派工、分支隔离和审核，旧项目仍按原限额 |
 
 不向普通助手开放全池视图。未确认实际启动、投递或停止时，不以界面显示代替回执。
+
+## 受限材料读取
+
+`math_material_read` 是 T58 的新增研究工具。会话绑定决定根目录和可读文件。研究、盲读和覆盖核验均不选原生 `read`，论文沿用 T37。独立合成探针的原生读取不授予研究会话。长文沿同一会话、文件和内容版本续读，在返回前重验权限。
+
+| 位置 | 英文 |
+|---|---|
+| Description | Read an assigned file by relative path. Main and Worker can use "skills" to list methods. While hasMore, repeat the path with nextCursor as cursor. |
+| `path` | Use a file name from your assignment or a path returned by the method directory. |
+| `cursor` | To continue a long file, copy nextCursor and keep the path unchanged. |
+| 拒绝 | This file is outside the assigned materials. |
+
+Main 和普通 Worker 可读本项目题面、偏好、上下文和定位信息，普通 Worker 另可读自己的任务文件。两者只能打开本人角色卡声明的随包方法。分支 Worker 和 Explorer 只取题面与偏好，分支委托走 T07。Refiner 限 `REFINEMENT_BRIEF.md`。候选核验限命题、证明、词表和本次前件，覆盖核验限命题、证明与定义。材料工具不接受任意文件系统路径，也不能替别人打开私人笔记。

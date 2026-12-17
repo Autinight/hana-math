@@ -4,12 +4,13 @@
 // the Host generic `agent` tool's Code subagentPool whitelist while enforcing exact
 // explorer identity, model, thinkingLevel, and strict read-only tools.
 import { randomUUID } from 'node:crypto';
-import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
+import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
 import { formatExplorerSessionTitle } from './session-naming.mjs';
 
 export const EXPLORE_TOOL = 'math_explore';
 export const EXPLORE_ACTIONS = Object.freeze(['spawn', 'reply', 'status', 'result', 'stop', 'list']);
 export const EXPLORE_APP_READ_TOOLS = Object.freeze([
+  'math_material_read',
   'fact_graph_map',
   'fact_search',
   'fact_get',
@@ -33,7 +34,7 @@ export const EXPLORE_CORE_READ_OPS = Object.freeze([
   'subgoal_get',
 ]);
 export const EXPLORE_SUBGOAL_READ_ACTIONS = Object.freeze(['list', 'get']);
-export const EXPLORE_TOOL_NAMES = Object.freeze([...NATIVE_RESEARCH_TOOLS, ...EXPLORE_APP_READ_TOOLS]);
+export const EXPLORE_TOOL_NAMES = Object.freeze([...NATIVE_WEB_TOOLS, ...EXPLORE_APP_READ_TOOLS]);
 
 export const DEFAULT_EXPLORE_TIMEOUT_MS = 30 * 60 * 1000;
 export const MIN_EXPLORE_TIMEOUT_SECONDS = 60;

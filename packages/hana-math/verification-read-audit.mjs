@@ -27,7 +27,8 @@ export function verificationReadBudget() {
 }
 function selection(meta, role) {
   const value = meta.selections?.[role];
-  check(plainEvidence(value) && value.role === role && value.source === 'saved-role' && agentId(value.agentId)
+  const source = role === 'worker' && meta.privateAssignment ? 'private-pool' : 'saved-role';
+  check(plainEvidence(value) && value.role === role && value.source === source && agentId(value.agentId)
     && plainEvidence(value.model) && typeof value.model.id === 'string' && typeof value.model.provider === 'string');
   return { role, agentId: value.agentId, model: { id: value.model.id, provider: value.model.provider } };
 }
@@ -63,7 +64,15 @@ function linkage(meta, ids, absolute) {
   const verifierBinding = bound(entry, 'verifier', verifier, cwd);
   const workers = meta.sessions.filter(e => e?.sessionId === sub.workerSessionId); check(workers.length === 1 && workers[0].role === 'worker');
   const workerBinding = bound(workers[0], 'worker', worker, absolute(`context/projects/${ids.projectId}/workers/${ids.workerId}`));
-  const projection = { candidateFile, worker, verifier, workerBinding, verifierBinding, sid, cwd, kind: entry.kind };
+  if (meta.privateAssignment) {
+    const { romanName, assignmentVersion } = workers[0].binding;
+    check(meta.privateAssignment.person === ids.workerId && evidenceId(romanName)
+      && meta.selections.worker.romanName === romanName && Number.isSafeInteger(assignmentVersion) && assignmentVersion > 0
+      && sub.assignmentVersion === assignmentVersion, 'CANDIDATE_LINKAGE_INVALID');
+    Object.assign(workerBinding, { romanName, assignmentVersion });
+  }
+  const projection = { candidateFile, worker, verifier, workerBinding, verifierBinding, sid, cwd, kind: entry.kind,
+    reviewToolAliases: entry.reviewToolAliases };
   return { ...projection, token: JSON.stringify(projection), workerAgentId: worker.agentId };
 }
 export async function auditVerificationReads(sdk, { identity, getMeta, store, recheck, budget = verificationReadBudget() }) {
@@ -99,7 +108,8 @@ export async function auditVerificationReads(sdk, { identity, getMeta, store, re
     const digest = sha256(bytes);
     if (candidateHash) check(digest === candidateHash, 'CANDIDATE_CHANGED');
     candidateHash = digest;
-    return candidatePredecessors(bytes, { ...ids, workerAgentId: captured.workerAgentId });
+    return candidatePredecessors(bytes, { ...ids, workerAgentId: captured.workerAgentId,
+      romanName: captured.workerBinding.romanName, assignmentVersion: captured.workerBinding.assignmentVersion });
   }
   try {
     await access(); captured = sameLink();
@@ -118,7 +128,7 @@ export async function auditVerificationReads(sdk, { identity, getMeta, store, re
     await candidate(); await access(); sameLink();
     check(data(response, 'sessionId') === captured.sid, 'ENTRIES_SESSION_MISMATCH');
     const paths = predecessors.map(p => store.absolute(`context/projects/${ids.projectId}/shared/fact_graph/facts/${p.factId}.md`));
-    const result = parseVerificationReads(response, ids, predecessors, captured.cwd, paths, captured.sid);
+    const result = parseVerificationReads(response, ids, predecessors, captured.cwd, paths, captured.sid, captured.reviewToolAliases);
     budget.guard(); sameLink(); return result;
   } catch (error) {
     if (accessFailures.has(error)) throw sanitized(accessFailures.get(error), 'VERIFICATION_READ_AUTHORITY_UNAVAILABLE');

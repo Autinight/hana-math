@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { formatWorkerSessionTitle, formatVerifierSessionTitle } from '../session-naming.mjs';
 import { workerExchangeOptions, scopedCallOptions, takeSettledCoreExchange } from '../runtime/research-runtime.mjs';
 import { researchToolNames } from '../research-bindings.mjs';
+import { MATERIAL_READ } from '../material-read.mjs';
 import { isProjectSuperseded } from '../project/primitives.mjs';
 import {
   CORE_TASK_KIND,
@@ -478,7 +479,7 @@ export function createResearchRuntime({
       },
     });
     check(handle?.done && typeof handle.stop === 'function' && typeof handle.snapshot === 'function', 'SESSION_HANDLE_INVALID');
-    r.handles.push({ handle, entry });
+    r.handles.push({ handle, entry, predecessors: workspaceObj.predecessors });
     if (controlled) {
       check(['nextTurn', 'resume', 'complete'].every((key) => typeof handle[key] === 'function'), 'SESSION_HANDLE_INVALID');
       // nextTurn carries failures to the controller; done settles only on close.
@@ -517,7 +518,15 @@ export function createResearchRuntime({
       confirmedModelFailure(r, result, entry, handle);
       check(result.state === 'completed' && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.updateFailed && result.roundEnded !== false, 'SESSION_NOT_COMPLETED');
       // A syntactically complete report can still be a truncated/interrupted turn.
-      if (role === 'verifier') check(result.modelStopReason === 'stop', 'VERIFIER_NOT_NORMALLY_COMPLETED');
+      if (role === 'verifier') {
+        check(result.modelStopReason === 'stop', 'VERIFIER_NOT_NORMALLY_COMPLETED');
+        // Receipts can rename App tools and reorder them. Only the assigned
+        // reader takes a path and returns a file in this session.
+        const tools = result.toolSelection;
+        if (tools?.resolved && !tools.resolved.includes(MATERIAL_READ)) {
+          entry.reviewToolAliases = tools.resolved.filter(name => !tools.requested.includes(name));
+        }
+      }
       text(result.finalText, 512 * 1024);
       return { ...result, sessionId: entry.sessionId };
     } finally { await closeRound(r, entry); }

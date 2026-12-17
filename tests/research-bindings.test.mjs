@@ -77,7 +77,7 @@ const expectedRoles = {
   worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems'],
   verifier: ['search_arxiv_theorems'],
 };
-const expectedIO = { main: ['math_assign'], worker: ['math_local_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'], verifier: ['math_verification_report'] };
+const expectedIO = { main: ['math_material_read', 'math_assign'], worker: ['math_material_read', 'math_local_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'], verifier: ['math_material_read', 'math_verification_report'] };
 
 test('host resolves invocation path to stable ID; only host locator changes persist', async () => {
   const f = fixture();
@@ -98,16 +98,15 @@ for (const role of Object.keys(expectedRoles)) test(`${role} exact public tool t
   assert.deepEqual(RESEARCH_IO_TOOLS[role], expectedIO[role]);
   assert.deepEqual(researchAppToolNames(role), [...expectedRoles[role], ...expectedIO[role]]);
   assert.deepEqual(researchAppToolNames(role, { assign: false }), [...expectedRoles[role], ...expectedIO[role].filter((name) => name !== 'math_assign')]);
-  assert.deepEqual(researchToolNames(role), ['read', 'web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role]]);
+  assert.deepEqual(researchToolNames(role), ['web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role]]);
   assert.deepEqual(researchToolNames(role, { assign: false }),
-    ['read', 'web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role].filter((name) => name !== 'math_assign')]);
+    ['web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role].filter((name) => name !== 'math_assign')]);
   const f = fixture(role, role === 'worker' ? 'worker-1' : undefined);
   const allowed = [...expectedRoles[role], ...expectedIO[role]];
   for (const name of allowed) assert.equal((await f.authorize(name)).role, role);
   const all = new Set([...Object.values(expectedRoles).flat(), ...Object.values(expectedIO).flat(),
     'exec', 'write', 'read', 'web_search', 'web_fetch', 'constructor', 'math_project', 'app:hana-math/fact_submit']);
   for (const name of all) if (!allowed.includes(name)) await assert.rejects(f.authorize(name), hasCode('ROLE_DENIED'));
-  // read is intentionally host-owned, not a facade-dispatched authority.
 });
 
 for (const [key, value] of [

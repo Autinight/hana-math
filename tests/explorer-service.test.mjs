@@ -254,7 +254,7 @@ test('explorer-service runs spawn -> complete -> reply -> close via official SDK
   assert.equal(sessionInput.role, 'explorer');
   assert.equal(sessionInput.turnMode, 'controlled');
   assert.deepEqual(sessionInput.toolNames, EXPLORE_TOOL_NAMES);
-  assert.deepEqual(sessionInput.toolNames, ['read', 'web_search', 'web_fetch', ...EXPLORE_APP_READ_TOOLS]);
+  assert.deepEqual(sessionInput.toolNames, ['web_search', 'web_fetch', ...EXPLORE_APP_READ_TOOLS]);
   assert.equal(sessionInput.toolNames.includes('fact_submit'), false);
   assert.equal(sessionInput.toolNames.includes('gm_add'), false);
   assert.equal(sessionInput.toolNames.includes('math_assign'), false);
@@ -578,7 +578,7 @@ test('project-service integration: bound Main runs math_explore, non-Main is den
   assert.equal(st.status, 'stopped');
 });
 
-test('historical pre-0.44.5 project resumes cleanly from Main even when Host keeps math_explore upgrade in pendingToolNames', async (t) => {
+for (const liveRead of ['read', 'math_material_read']) test(`Main may resume with pending Explorer only when live file access is scoped: ${liveRead}`, async (t) => {
   const f = await createProjectServiceFixture(t);
   const p = await f.create({ problem: 'Historical project resume under frozen prompt cache' });
   await f.service.goal('pause', { projectId: p.projectId }, origin);
@@ -587,7 +587,7 @@ test('historical pre-0.44.5 project resumes cleanly from Main even when Host kee
   // live toolNames already contain all pre-0.44.5 Goal tools (including math_goal_main),
   // while adding math_explore stays in pendingToolNames (effective: "next-turn").
   const livePreExploreTools = [
-    'read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close',
+    liveRead, 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close',
     'wait_for_tasks', 'current_status', 'loop_control',
     'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke',
     'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read',
@@ -605,9 +605,11 @@ test('historical pre-0.44.5 project resumes cleanly from Main even when Host kee
     pendingToolNames: pendingUpgraded ? [...pendingUpgraded] : null,
   });
 
-  const resumed = await f.service.mainGoal('resume', { projectId: p.projectId }, p.context);
-  assert.equal(resumed.state, 'active');
-  assert.ok(pendingUpgraded && pendingUpgraded.includes('math_explore'));
+  const resume = f.service.mainGoal('resume', { projectId: p.projectId }, p.context);
+  if (liveRead === 'read') await assert.rejects(resume, { code: 'MAIN_CONTROL_TOOLS_PENDING' });
+  else assert.equal((await resume).state, 'active');
+  assert.ok(pendingUpgraded.includes('math_explore') && pendingUpgraded.includes('math_material_read'));
+  assert.equal(pendingUpgraded.includes('read'), false);
 });
 
 test('explorer-service supports subgoalId focus, session title anchor, and auto-upgrades standard explorer role to full tool mode', async (t) => {
@@ -742,6 +744,13 @@ test('project-service + registerMathResearch: full-vision read-only explorer rea
 
   const explorerCtx = { sessionPath: explorerSessionPath, callToken: 'explorer-token-1', messageId: null, messageText: null };
   assert.equal(f.service.handlesExplorer(explorerCtx), true);
+  const material = (context, path) => registeredTools.get('math_material_read').execute({ context, path });
+  for (const context of [explorerCtx, p.context]) {
+    assert.equal((await material(context, './PROBLEM.md')).details.content.trim(), 'Full-vision explorer read-only test');
+    assert.equal((await material(context, '../workers/worker-1/local_memory/notes.jsonl')).details.error.code, 'ROLE_DENIED');
+  }
+  assert.deepEqual((await material(p.context, 'skills')).details.skills, ['skills/elaboration/SKILL.md']);
+  assert.equal((await material(explorerCtx, 'skills/elaboration/SKILL.md')).details.error.code, 'ROLE_DENIED');
 
   const read = (context, cursor) => registeredTools.get('fact_get').execute({ context, fact_id, cursor });
   assert.deepEqual((await read(explorerCtx, null)).details, (await read(explorerCtx, 'start')).details);

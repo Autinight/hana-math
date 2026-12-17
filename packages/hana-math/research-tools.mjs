@@ -1,5 +1,6 @@
 import { teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
 import { readPages, readCursorSchema } from './read-pages.mjs';
+import { MATERIAL_READ } from './material-read.mjs';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -528,6 +529,11 @@ function validate(name, input, projects = false, declaration) {
       string(input.evidence, TEXT, true,
         'Invalid gm_add input: verifiable kinds (conclusion, example, counterexample, proof_attempt, or verifiable:true) require non-empty string evidence; pass verifiable:false only for non-verifiable judgments.');
     }
+  } else if (name === MATERIAL_READ) {
+    fields(input, ['path', 'cursor'], ['path']);
+    string(input.path, 128, true);
+    optional(input, 'cursor', nullable(value => check(typeof value === 'string' && value.length <= readCursorSchema.maxLength
+      && new RegExp(readCursorSchema.pattern).test(value), 'RESEARCH_TOOL_INVALID_INPUT')));
   } else if (name === WORKER_CONTEXT_TOOL) {
     if (input.cursor === null) delete input.cursor;
     if (input.submissionId === null) delete input.submissionId;
@@ -962,6 +968,7 @@ const schemas = {
     fact_ids: { ...nil({ type: 'array', maxItems: 32, items: fidSchema }), description: 'Verified 16-hex fact_ids proving the subgoal (required non-empty for status="completed"; optional for blocked/needs_split).' },
   }, ['status', 'summary']),
   math_verification_report: obj({ verification_report: obj({ summary: str(), critical_errors: list(reportIssue), gaps: list(reportIssue) }), verdict: { type: 'string', enum: ['correct', 'wrong'] }, repair_hints: str() }),
+  [MATERIAL_READ]: obj({ path: str(128, true), cursor: readCursorSchema }, ['path']),
 };
 const workerPolicySchema = { ...obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER), roundTimeoutSeconds: int(1, MAX_TIMER_SECONDS),
   roundDelaySeconds: { type: 'number', minimum: 0, maximum: MAX_TIMER_SECONDS }, maxConsecutiveFailures: int(0, Number.MAX_SAFE_INTEGER) }, []),
@@ -1228,6 +1235,7 @@ const MAIN_GOAL_PERMISSION = { auto: 'allow',
   sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false } };
 const PROJECT_MAIN_TOOLS = new Set(['math_assign', ...MAIN_TOOLS]);
 const descriptions = {
+  [MATERIAL_READ]: 'Read an assigned file by relative path. Main and Worker can use "skills" to list methods. While hasMore, repeat the path with nextCursor as cursor.',
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
   math_proof_refinement: PROOF_REFINEMENT_REGISTRY.description,
   math_project_main: 'Bound Main: status (see enabledWorkerIds), worker_models, start(workerId), stop, doctor, result. Horizons: horizons_search(query,kind?) shared summaries; horizons_reviews(offset?,limit? or reviewId); horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body).',
@@ -1816,7 +1824,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       // Do not turn queued/pending, a wrong verdict or finished into accepted:true.
       const response = reply(value);
-      if (corePagedReads.has(name) || name === REFERENCE_READ_TOOL || indexRequest || name === 'math_local_memory' || name === 'fact_get' || name === WORKER_CONTEXT_TOOL
+      if (corePagedReads.has(name) || name === MATERIAL_READ || name === REFERENCE_READ_TOOL || indexRequest || name === 'math_local_memory' || name === 'fact_get' || name === WORKER_CONTEXT_TOOL
         || name === 'fact_diff' || name === 'fact_prune_preview'
         || name === 'math_subgoal_read'
         || (name === 'math_subgoal' && (input.action === 'get' || input.action === 'list'))) {
@@ -1887,7 +1895,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       const registration = await sdk.tools.register({ name, description, parameters: published,
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
-          : name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL ? { sessionPermission: { readOnly: true } } : {}),
+          : name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL || name === MATERIAL_READ ? { sessionPermission: { readOnly: true } } : {}),
         async execute(args) { return execute(name, args); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }

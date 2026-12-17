@@ -84,6 +84,7 @@ export function createContextStore(dataDir) {
       return target;
     },
     async read(name) { return readFile(absolute(name), dataDir); },
+    async readWorkspace(cwd, name) { return readFile(path.join(cwd, relative(name)), dataDir); },
     async readWitness(name) {
       return withReadFile(absolute(name), dataDir, async file => {
         const { size, identity } = await readIdentity(file), buffer = Buffer.alloc(size + 1);

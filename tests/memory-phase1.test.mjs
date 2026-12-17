@@ -148,13 +148,13 @@ test('Phase 1 role table and project-core-access isolate verifier and allow main
   assert.throws(() => normalizeProjectCoreArguments('local_memory_search', { query: 'q' }), { code: 'PROJECT_CORE_FORBIDDEN_OPERATION' });
 });
 
-test('Phase 1 preserves recovery readiness for legacy Main sessions and upgrades active tools on ensure', async () => {
+test('Legacy Main sessions recover after replacing unrestricted read and upgrading memory tools', async () => {
   const model = { provider: 'fixture-provider', id: 'fixture-model' };
   const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
   const legacyApp = ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'];
   const currentApp = [...researchAppToolNames('main'), 'math_project_main', 'math_goal_main'];
   const legacyRequested = [...builtins, ...legacyApp];
-  const currentRequested = [...builtins, ...currentApp];
+  const currentRequested = [...builtins.filter(name => name !== 'read'), ...currentApp];
   let liveTools = [...legacyRequested];
   const setCalls = [];
   const identity = {
@@ -193,8 +193,8 @@ test('Phase 1 preserves recovery readiness for legacy Main sessions and upgrades
     toolSelection: { sessionId: identity.sessionId, requested: legacyRequested, resolved: [...legacyRequested], effective: 'current', pendingToolNames: null },
   };
 
-  // Recovery readiness accepts pre-Phase-1 legacy tool selection without mutation
-  assert.deepEqual(await readProjectMainRecoveryReadiness(sdk, { profiles, binding: legacyBinding }), { ready: true });
+  // Observation cannot replace a legacy file tool or authorize a new turn.
+  await assert.rejects(readProjectMainRecoveryReadiness(sdk, { profiles, binding: legacyBinding }), { code: 'TOOL_SELECTION_UNCONFIRMED' });
   assert.equal(setCalls.length, 0);
 
   // ensureProjectMainGoalTools upgrades the session to include gm_recent & gm_get
@@ -202,6 +202,9 @@ test('Phase 1 preserves recovery readiness for legacy Main sessions and upgrades
   assert.equal(ensured.state, 'ready');
   assert.equal(setCalls.length, 1);
   assert.deepEqual(setCalls[0], currentRequested);
+  assert.deepEqual(await readProjectMainRecoveryReadiness(sdk, {
+    profiles, binding: { ...legacyBinding, toolSelection: ensured.selection },
+  }), { ready: true });
   assert.ok(ensured.selection.requested.includes('gm_recent'));
   assert.ok(ensured.selection.requested.includes('gm_get'));
 });

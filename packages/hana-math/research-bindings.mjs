@@ -1,8 +1,9 @@
 // Research authority comes from host session metadata and a backend-owned binding.
 // Model arguments never select a role, author, project, or filesystem root.
 import { readResearchSessionInfo, readFastSessionInfo } from './research-session-info.mjs';
-import { NATIVE_RESEARCH_TOOLS } from './native-literature.mjs';
+import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
 import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
+import { MATERIAL_READ } from './material-read.mjs';
 
 export const RESEARCH_ROLE_TOOLS = Object.freeze({
   main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']),
@@ -10,9 +11,9 @@ export const RESEARCH_ROLE_TOOLS = Object.freeze({
   verifier: Object.freeze(['search_arxiv_theorems']),
 });
 export const RESEARCH_IO_TOOLS = Object.freeze({
-  main: Object.freeze(['math_assign']),
-  worker: Object.freeze(['math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL, 'math_worker_handoff']),
-  verifier: Object.freeze(['math_verification_report']),
+  main: Object.freeze([MATERIAL_READ, 'math_assign']),
+  worker: Object.freeze([MATERIAL_READ, 'math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL, 'math_worker_handoff']),
+  verifier: Object.freeze([MATERIAL_READ, 'math_verification_report']),
 });
 const PROJECT_WORKER_READS = Object.freeze(['fact_closure', 'fact_diff']);
 export const REFINEMENT_STRIPPED_WORKER_TOOLS = Object.freeze([
@@ -56,7 +57,7 @@ export function researchAppToolNames(role, { assign = true, refinement = false, 
   return [...roleTools, ...RESEARCH_IO_TOOLS[role].filter((name) => assign || name !== 'math_assign')];
 }
 export function researchToolNames(role, options) {
-  return [...NATIVE_RESEARCH_TOOLS, ...researchAppToolNames(role, options)];
+  return [...NATIVE_WEB_TOOLS, ...researchAppToolNames(role, options)];
 }
 function invocation(context) {
   if (!plain(context) || typeof context.callToken !== 'string' || !context.callToken

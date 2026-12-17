@@ -13,6 +13,7 @@ import { createMainControlService } from './main-control-service.mjs';
 import { normalizeResearchWorkerPolicy } from './worker-policy.mjs';
 import { EXPLORE_TOOL, EXPLORE_APP_READ_TOOLS, EXPLORE_SUBGOAL_READ_ACTIONS, createExplorerService } from './explorer-service.mjs';
 import { createResearchSessions } from './research-sessions.mjs';
+import { MATERIAL_READ, readMaterial } from './material-read.mjs';
 import { factGetRequest, factGetResult } from './fact-page.mjs';
 import { runtimeFailureInfo } from './runtime/research-runtime.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
@@ -726,11 +727,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     if (main?.state === 'ready' && main.sessionId && typeof sdk?.sessions?.setActiveTools === 'function') {
       const currentRequested = Array.isArray(main.toolSelection?.requested) ? main.toolSelection.requested : null;
       const currentResolved = Array.isArray(main.toolSelection?.resolved) ? main.toolSelection.resolved : null;
-      if (currentRequested && !currentRequested.includes(REFERENCE_READ_TOOL) && (!currentResolved || !currentResolved.includes(REFERENCE_READ_TOOL))) {
+      if (currentRequested && (currentRequested.includes('read')
+        || (!currentRequested.includes(REFERENCE_READ_TOOL) && !currentResolved?.includes(REFERENCE_READ_TOOL)))) {
         try {
-          const nextRequested = [...currentRequested, REFERENCE_READ_TOOL];
+          const nextRequested = [...new Set([...currentRequested.map(n => n === 'read' ? MATERIAL_READ : n), REFERENCE_READ_TOOL])];
           const receipt = await bounded(sdk.sessions.setActiveTools({ sessionId: main.sessionId, toolNames: nextRequested }));
-          if (receipt?.ok !== false && Array.isArray(receipt?.toolNames)) {
+          if (receipt?.sessionId === main.sessionId && receipt.ok !== false && receipt.effective === 'current'
+            && receipt.pendingToolNames === null && Array.isArray(receipt.toolNames) && !receipt.toolNames.includes('read')) {
             main.toolSelection = {
               ...main.toolSelection,
               requested: nextRequested,
@@ -1041,14 +1044,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const p = projects.get(binding.projectId);
     check(p !== undefined, 'PROJECT_NOT_FOUND');
     live(p); ready(p); assertNotSuperseded(p);
-    if (name === REFERENCE_READ_TOOL) {
-      return referenceReader.read(p.meta.projectId, args, {
-        subject: ['explorer', ctx.sessionPath],
-        recheck: () => {
-          live(p); ready(p); assertNotSuperseded(p);
-          check(explorerService.resolveSession(ctx.sessionPath)?.projectId === p.meta.projectId, 'EXPLORER_SESSION_INACTIVE');
-        },
-      });
+    if (name === MATERIAL_READ || name === REFERENCE_READ_TOOL) {
+      const recheck = () => {
+        live(p); ready(p); assertNotSuperseded(p);
+        check(explorerService.resolveSession(ctx.sessionPath)?.sessionId === binding.sessionId, 'EXPLORER_SESSION_INACTIVE');
+      };
+      if (name === MATERIAL_READ) return readMaterial(store, { ...binding, role: 'explorer', cwd: p.meta.main.cwd }, args, recheck);
+      return referenceReader.read(p.meta.projectId, args, { subject: ['explorer', ctx.sessionPath], recheck });
     }
     if (name === 'search_arxiv_theorems') {
       fields(args, ['query', 'num_results'], ['query']); text(args.query);
@@ -1097,13 +1099,12 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function invoke(name, args, ctx) {
     check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
     const lookup = name === 'fact_get' ? factGetRequest(args, 'PROJECT_CORE_INVALID_INPUT') : null;
-    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, lookup?.args ?? args);
+    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== MATERIAL_READ && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, lookup?.args ?? args);
     const p = await boundMain(ctx); ready(p);
-    if (name === REFERENCE_READ_TOOL) {
-      return referenceReader.read(p.meta.projectId, args, {
-        subject: ['main', p.meta.main.sessionId],
-        recheck: async () => { check(await boundMain(ctx) === p, 'PROJECT_TOOL_DENIED'); ready(p); },
-      });
+    if (name === MATERIAL_READ || name === REFERENCE_READ_TOOL) {
+      const recheck = async () => { check(await boundMain(ctx) === p, 'PROJECT_TOOL_DENIED'); ready(p); };
+      if (name === MATERIAL_READ) return readMaterial(store, { ...p.meta.main, projectId: p.meta.projectId, role: 'main' }, args, recheck);
+      return referenceReader.read(p.meta.projectId, args, { subject: ['main', p.meta.main.sessionId], recheck });
     }
     if (name === EXPLORE_TOOL) {
       if (p.meta.schemaVersion === 2) check(!Object.hasOwn(args, 'model') && !Object.hasOwn(args, 'thinkingLevel'), 'POOL_LEGACY_DENIED');
@@ -1359,6 +1360,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   const { inspectMainHandoff, checkRetiredMain, resumeWithNewMain, resumeSetup, acceptMainRebind, recoveryReadiness, requireIdleWorkers } = mainHandoff;
   refinementOrchestration = createProjectRefinementOrchestration({
     sdk, pool, dispatch,
+    store,
     dataDir,
     profiles,
     research,

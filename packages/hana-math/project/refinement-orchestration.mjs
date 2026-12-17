@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
+import { MATERIAL_READ, readMaterial } from '../material-read.mjs';
 import { readResearchSessionInfo, readFastSessionInfo } from '../research-session-info.mjs';
 import {
   REFINER_ROLE, REFINER_READ_TOOLS, createRefinerSession, writeRefinerBrief, sendToRefiner,
@@ -21,6 +22,7 @@ import {
 
 export function createProjectRefinementOrchestration({
   sdk, pool, dispatch,
+  store,
   dataDir,
   profiles,
   research,
@@ -160,6 +162,13 @@ export function createProjectRefinementOrchestration({
     check(found !== null, 'REFINER_SESSION_INACTIVE');
     const bound = await authorizeRefinerBinding(found, ctx);
     assertNotSuperseded(bound.p);
+    if (name === MATERIAL_READ) {
+      return readMaterial(store, { ...bound.leadSession, projectId: bound.projectId, role: 'refiner' }, args, async () => {
+        const current = await authorizeRefinerBinding(await findRefinerBinding(ctx), ctx);
+        check(current.leadSession.sessionId === bound.leadSession.sessionId, 'REFINER_SESSION_DENIED');
+        assertNotSuperseded(current.p);
+      });
+    }
     if (name === 'search_arxiv_theorems') {
       fields(args, ['query', 'num_results'], ['query']); text(args.query);
       check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');

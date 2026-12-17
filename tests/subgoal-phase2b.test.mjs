@@ -115,7 +115,7 @@ test('Phase 2B math_assign schema and bindings enforce worker-only subgoalId and
   }), { code: 'BINDING_INVALID' });
 
   // Verifier has no subgoal/memory/context tools
-  assert.deepEqual(researchAppToolNames('verifier'), ['search_arxiv_theorems', 'math_verification_report']);
+  assert.deepEqual(researchAppToolNames('verifier'), ['search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
 });
 
 test('Phase 2B project assign validates active subgoal, supports many-to-one workers, unbinding, and start propagation', async t => {

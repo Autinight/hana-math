@@ -2,6 +2,7 @@ import { createDirections } from './directions.mjs';
 import { exactAssignment, confirmAssignment, assignmentText } from './assignment.mjs';
 import { isResearcherId } from '../project-workers.mjs';
 import { readPages } from '../read-pages.mjs';
+import { MATERIAL_READ, readMaterial } from '../material-read.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { recordHandoff, boundedSummary } from './handoff.mjs';
 import { withReview } from '../verification-report.mjs';
@@ -951,6 +952,13 @@ export function createResearchRunExecution({
     let submissionStage = 'input', prepareBusyError;
     const job = (async () => {
       encoded(args); check(object(args), 'INVALID_INPUT');
+      if (name === MATERIAL_READ) {
+        const predecessors = r.handles.find(item => item.entry === entry)?.predecessors;
+        return readMaterial(store, { ...binding, predecessors }, args, async () => {
+          if (binding.role === 'worker' && r.meta.privateAssignment) await confirmAssignment(sdk, r.meta);
+          invocationLive();
+        });
+      }
       if (name === WORKER_CONTEXT_TOOL) {
         check(binding.role === 'worker', 'ROLE_DENIED');
         check(validWorkerContextInput(args), 'INVALID_INPUT');

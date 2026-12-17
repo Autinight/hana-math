@@ -175,7 +175,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
           'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors',
           'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
           'math_subgoal', 'math_subgoal_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
-          'math_assign', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report',
+          'math_assign', 'math_material_read', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report',
           'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'submit_refinement_review',
         ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
@@ -485,7 +485,11 @@ test('coverage: registered verifier report delivers a review without confirmatio
   const f = await createFullStackFixture(t, {
     async onVerifierSend({ ctx, row }) {
       try {
-        const read = name => fs.readFile(path.join(row.cwd, name), 'utf8');
+        const read = async path => {
+          const result = await tools.get('math_material_read').execute({ context: ctx, path });
+          assert.equal(result.isError, false, JSON.stringify(result.details.error));
+          return result.details.content;
+        };
         assert.equal(await read('STATEMENT.md'), target);
         assert.equal(await read('PROOF.md'), stronger);
         const index = JSON.parse(await read('DEFINITIONS.json'));
@@ -548,6 +552,10 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       workerRound += 1;
       if (workerRound === 1) {
         capturedWorkerTools = f.toolSelections.get(row.sessionId)?.toolNames || [];
+        assert.ok(capturedWorkerTools.includes('math_material_read') && !capturedWorkerTools.includes('read'));
+        for (const path of ['TASK.md', 'PATHS.json', `facts/${capturedIds.ext1}.md`]) {
+          await assert.rejects(researchSvc.invoke('math_material_read', { path }, ctx), { code: 'ROLE_DENIED' });
+        }
         // Round 1: Verify ext1 is blocked BEFORE import, then trigger LIVE import while Worker is still running!
         try {
           await researchSvc.invoke('fact_get', { fact_id: capturedIds.ext1 }, ctx);
@@ -615,6 +623,9 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       }
     },
     async onVerifierSend({ ctx, researchSvc }) {
+      const read = id => researchSvc.invoke('math_material_read', { path: `facts/${id}.md` }, ctx);
+      assert.ok((await read(capturedIds.ext1)).content.includes(capturedIds.ext1));
+      await assert.rejects(read(capturedIds.heavy), { code: 'ROLE_DENIED' });
       await researchSvc.invoke('math_verification_report', {
         verdict: 'correct',
         verification_report: {

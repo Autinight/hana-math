@@ -9,11 +9,11 @@ import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRe
 
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const NATIVE_EXPLORATION_FIXTURES = ['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'];
-const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
-const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main'];
+const builtins = ['web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
+const appTools = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_material_read', 'math_assign', 'math_project_main'];
 const requested = [...builtins, ...appTools];
 // Opaque names are supplied by the fixture host, never computed by the helper.
-const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-fg', 'opaque-d', 'opaque-fp', 'opaque-fu', 'opaque-m', 'opaque-n', 'opaque-fc', 'opaque-fd', 'opaque-fpp', 'opaque-ff', 'opaque-fps', 'opaque-s', 'opaque-ref', 'opaque-exp', 'opaque-e', 'opaque-f', 'opaque-g'];
+const resolved = [...builtins, 'opaque-a', 'opaque-b', 'opaque-r', 'opaque-g2', 'opaque-c', 'opaque-fg', 'opaque-d', 'opaque-fp', 'opaque-fu', 'opaque-m', 'opaque-n', 'opaque-fc', 'opaque-fd', 'opaque-fpp', 'opaque-ff', 'opaque-fps', 'opaque-s', 'opaque-ref', 'opaque-exp', 'opaque-e', 'opaque-material', 'opaque-f', 'opaque-g'];
 const goalRequested = [...requested, 'math_goal_main'], goalResolved = [...resolved, 'opaque-goal'];
 function fixture(includeGoalTools = false) {
   const identity = { sessionId: 'stable-main-fixture', path: '/fixture/session.jsonl', agentId: 'hana-math-main-saved',
@@ -205,7 +205,7 @@ for (const operation of ['run', 'ensure']) for (const lane of ['custom', 'absent
   if (operation === 'ensure') assertExistingOnly(f);
 });
 // One required base tool and one optional exploration tool cover both branches.
-for (const operation of ['run', 'ensure']) for (const name of ['read', 'subagent_close']) test(`main ${operation} handles unavailable target ${name}`, async () => {
+for (const operation of ['run', 'ensure']) for (const name of ['web_search', 'subagent_close']) test(`main ${operation} handles unavailable target ${name}`, async () => {
   const f = operation === 'ensure' ? upgradeFixture() : fixture(true); f.availableTools.delete(name);
   if (operation === 'ensure') f.replies['session:tool-selection'] = { sessionId: f.identity.sessionId, toolNames: [...resolved], effective: 'current', pendingToolNames: null };
   if (NATIVE_EXPLORATION_FIXTURES.includes(name)) {
@@ -255,7 +255,7 @@ function assertToolSelectionFailure(f, error, expected, operations) {
 }
 
 for (const [label, operation, message, reason, names] of [
-  ['Host availability list', 'set', `${unavailablePrefix}web_fetch, read`, 'unavailable-tools', ['read', 'web_fetch']],
+  ['Host availability list', 'set', `${unavailablePrefix}math_material_read, web_fetch`, 'unavailable-tools', ['web_fetch', 'math_material_read']],
   ['mixed Host preflight list', 'set', 'session tool selection contains unavailable tool names: gm_add, PRIVATE_TOKEN, math_goal_main, write, opaque-private', 'unavailable-tools', ['gm_add']],
   ['only unknown names', 'set', `${unavailablePrefix}PRIVATE_TOKEN, math_goal_main`, 'unknown'],
   ['non-public prefix', 'set', `PRIVATE: ${unavailablePrefix}read`, 'unknown'],
@@ -285,9 +285,9 @@ test('main tool-selection diagnostic does not trust mismatched operation metadat
 test('main tool-selection diagnostic uses only the baseline request on a failed exploration fallback', async () => {
   const f = fixture(true);
   f.hooks[toolSelectionVerb.set] = ({ toolNames }) => {
-    throw new Error(`${unavailablePrefix}${toolNames.includes('subagent') ? 'subagent' : 'read, subagent'}`);
+    throw new Error(`${unavailablePrefix}${toolNames.includes('subagent') ? 'subagent' : 'math_material_read, subagent'}`);
   };
-  assertToolSelectionFailure(f, await rejected(f, 'APP_HOST_ERROR'), { operation: 'set', reason: 'unavailable-tools', names: ['read'] }, ['set', 'set']);
+  assertToolSelectionFailure(f, await rejected(f, 'APP_HOST_ERROR'), { operation: 'set', reason: 'unavailable-tools', names: ['math_material_read'] }, ['set', 'set']);
   assert.deepEqual(f.calls.filter(call => call.verb === toolSelectionVerb.set).map(call => call.input.toolNames),
     [goalRequested, goalRequested.filter(name => !NATIVE_EXPLORATION_FIXTURES.includes(name))]);
 });
@@ -435,7 +435,7 @@ test('exact Host unavailable message triggers one baseline retry', async () => {
   assert.equal(Object.hasOwn(result, 'toolSelectionFailure'), false);
 });
 // Receipts are compared as exact name lists; one base and one exploration name are representative.
-for (const operation of ['run', 'ensure']) for (const name of ['read', 'subagent']) test(`main ${operation} rejects the same substituted native in both receipts: ${name}`, async () => {
+for (const operation of ['run', 'ensure']) for (const name of ['web_search', 'subagent']) test(`main ${operation} rejects the same substituted native in both receipts: ${name}`, async () => {
   const f = operation === 'ensure' ? upgradeFixture() : fixture(true), bad = goalResolved.map(n => n === name ? 'opaque-not-native' : n);
   f.replies['session:set-active-tools'].toolNames = [...bad];
   if (operation === 'run') f.replies['session:tool-selection'].toolNames = [...bad];
@@ -946,7 +946,7 @@ for (const behavior of ['reject', 'false', 'not-ok', 'error']) test(`model-readb
 for (const [label, patch] of [
   ['foreign ID', { sessionId: 'other' }], ['deferred', { effective: 'next-turn' }], ['pending empty', { pendingToolNames: [] }],
   ['pending missing', { pendingToolNames: undefined }], ['extra tools', { toolNames: [...resolved, 'extra'] }],
-  ...['read'].map((name) => [`missing builtin ${name}`, { toolNames: resolved.map((tool) => tool === name ? 'other' : tool) }]),
+  ...['web_search'].map((name) => [`missing builtin ${name}`, { toolNames: resolved.map((tool) => tool === name ? 'other' : tool) }]),
   ['duplicates', { toolNames: [...resolved.slice(0, -1), resolved[builtins.length]] }],
   ...['exec', 'exec_command', 'write', 'tool_call'].map((name) => [name, { toolNames: [...resolved.slice(0, -1), name] }]),
 ]) test(`tool receipt ${label} is not ready`, async () => {
@@ -1025,8 +1025,8 @@ for (const patch of [{ cwd: 'relative' }, { cwd: '/fixture/../other' }, { onStat
   });
 }
 
-const modernBuiltins = ['read', 'web_search', 'web_fetch', 'agent', 'task', 'current_status', 'loop_control'];
-const modernBaseBuiltins = ['read', 'web_search', 'web_fetch', 'task', 'current_status', 'loop_control'];
+const modernBuiltins = ['web_search', 'web_fetch', 'agent', 'task', 'current_status', 'loop_control'];
+const modernBaseBuiltins = ['web_search', 'web_fetch', 'task', 'current_status', 'loop_control'];
 const modernGoalRequested = [...modernBuiltins, ...appTools, 'math_goal_main'];
 const modernBaseGoalRequested = [...modernBaseBuiltins, ...appTools, 'math_goal_main'];
 const opaqueGoalAppTools = goalResolved.slice(builtins.length);

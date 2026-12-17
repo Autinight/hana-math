@@ -118,8 +118,8 @@ If the passage is unavailable, identify the exact assertion left unchecked. A di
 | `diagnose-failures` | Diagnose a gap | Locate the first unsupported step | Use $diagnose-failures to identify what would repair the disputed inference. |
 | `literature-check` | Check a source | Match a theorem to its application | Use $literature-check to compare the relevant source passage with the claim we need. |
 
-若宿主目录已给技能地址与读取办法，不再追加 `WORKER_SKILL_READ_GUIDANCE`。若目录只列出地址且需要说明读取办法，在末尾附一次下句。
+研究会话通过 T58 按需打开随包方法。工具说明已提供目录入口，不重复注入路径或固定次序。模型只传目录返回的相对名称。
 
 ```text
-To open a listed skill, pass its exact location as the path to read. If it is unavailable, continue without it.
+Use math_material_read with path "skills" to list the methods available to you. To open one, use its returned path. If it is unavailable, continue without it.
 ```

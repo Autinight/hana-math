@@ -652,7 +652,7 @@ test('registered math_goal_main enforces bound-main identity and drives the actu
   const p = await f.create({ problem: 'opaque goal main', startGoal: false }), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
   assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
   const readOnly = ['fact_closure', 'fact_diff', 'fact_frontier', 'fact_get', 'fact_graph_map', 'fact_prune_preview', 'fact_pruned_search',
-    'fact_search', 'gm_get', 'gm_recent', 'gm_search', 'graph_neighbors', 'math_reference_read', 'math_subgoal_read', 'math_worker_context', 'search_arxiv_theorems'];
+    'fact_search', 'gm_get', 'gm_recent', 'gm_search', 'graph_neighbors', 'math_reference_read', 'math_material_read', 'math_subgoal_read', 'math_worker_context', 'search_arxiv_theorems'];
   assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
     [...readOnly, 'math_goal_main', 'math_team_goal'].sort());
   assert.deepEqual(tools.get('math_team_goal').sessionPermission.sideEffect, mainTool.sessionPermission.sideEffect);
@@ -2089,7 +2089,7 @@ test('context readback failure keeps setup failed with readable code and no star
   assert.equal(f.tasks.get(p.queued.taskId).error, 'Project setup failed: HOST_CONTEXT_FAILED.');
 });
 
-for (const missingNative of ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close']) test(`missing target ${missingNative} ${['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative) ? 'falls back to worker/verifier lane' : 'retains one unsent main'}`, async t => {
+for (const missingNative of ['web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close']) test(`missing target ${missingNative} ${['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative) ? 'falls back to worker/verifier lane' : 'retains one unsent main'}`, async t => {
   const f = await fixture(t, { missingNative }), p = await f.create();
   assert.equal(f.calls.sessions.length, 1);
   if (['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative)) {
@@ -2122,10 +2122,10 @@ test('startup adapter names actual tools and bounded capabilities without adding
   // The native kickoff is compact; check actual Host selection rather than a CLI tool catalogue in the prompt.
   const selection = await f.sdk.sessions.getToolSelection({ sessionId: p.status.main.sessionId });
   assert.equal(selection.effective, 'current');
-  for (const name of ['read', 'web_search', 'web_fetch', 'current_status', 'loop_control', 'search_arxiv_theorems', 'math_explore',
+  for (const name of ['math_material_read', 'web_search', 'web_fetch', 'current_status', 'loop_control', 'search_arxiv_theorems', 'math_explore',
     'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors',
     'math_subgoal', 'math_assign', 'math_project_main', 'math_goal_main']) assert.ok(selection.toolNames.includes(name), name);
-  for (const name of ['math_project', 'math_goal', 'fact_submit', 'exec_command']) assert.equal(selection.toolNames.includes(name), false, name);
+  for (const name of ['read', 'math_project', 'math_goal', 'fact_submit', 'exec_command']) assert.equal(selection.toolNames.includes(name), false, name);
   assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.core.length, 0);
   const task = f.tasks.get(p.queued.taskId);
   assert.equal(task.status, 'completed'); assert.equal(typeof task.result, 'object'); assert.equal(task.result.projectId, p.projectId);

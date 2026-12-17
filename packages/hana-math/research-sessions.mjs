@@ -6,14 +6,13 @@ import { AppSdkError } from './sdk/app-contract/sdk-error.js';
 import { APP_SDK_BUS_METHODS } from './sdk/app-contract/bus-requests.js';
 import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js';
 import { validateWorkerSelection } from './worker-selection.mjs';
-import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
+import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
 
 const APP = 'hana-math';
 const CONTROL_MS = 10000;
 const ACTIVE = new Set(['preparing', 'running']);
 const REFERENCE_VERIFIER_TOOLS = Object.freeze(['web_search', 'web_fetch']);
-const UNSAFE_TOOLS = new Set(['write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command']);
 const copy = (value) => structuredClone(value);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 256) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f]/.test(value);
@@ -58,15 +57,12 @@ export function researchSessionDiagnostics(value) {
 }
 function ok(value) { check(value && value.ok !== false && !value.error, 'HOST_OPERATION_FAILED'); return value; }
 function deferred() { let resolve; const promise = new Promise((yes) => { resolve = yes; }); return { promise, resolve }; }
-function confirmTools(value, sessionId, requested, role) {
+function confirmTools(value, sessionId, requested) {
   ok(value);
   check(value.sessionId === sessionId && value.effective === 'current' && value.pendingToolNames === null && Array.isArray(value.toolNames)
     && value.toolNames.length === requested.length && new Set(value.toolNames).size === value.toolNames.length
     && requested.filter(isNativeResearchTool).every((name) => value.toolNames.includes(name))
     && value.toolNames.every((name) => text(name) && !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
-  // App tools may resolve to opaque Host names, but never to a local-read tool
-  // in this online-only lane, even when both Host receipts repeat that name.
-  if (role === 'reference-verifier') check(!value.toolNames.includes('read'), 'TOOL_SELECTION_UNCONFIRMED');
 }
 async function bounded(promise) {
   let timer;
@@ -151,7 +147,7 @@ function validate(input) {
     // Empty tools are permitted only for explicit isolated report writers.
     check(['report-writer', 'reference-auditor', 'paper-reviser'].includes(input.role) ? input.toolless === true && input.turnMode === undefined : input.toolless === undefined, 'INVALID_TOOL_SELECTION');
     if (input.toolless === true) check(Array.isArray(names) && names.length === 0, 'INVALID_TOOL_SELECTION');
-    else check(Array.isArray(names) && names.length > 0 && names.length <= 32 && names.includes('read') && new Set(names).size === names.length
+    else check(Array.isArray(names) && names.length > 0 && names.length <= 32 && new Set(names).size === names.length
       && names.every((name) => text(name, 128) && /^[A-Za-z][A-Za-z0-9_-]*$/.test(name) && !UNSAFE_TOOLS.has(name.toLowerCase())), 'INVALID_TOOL_SELECTION');
   }
   return { role: input.role, selection: { agentId: selection.agentId, model: { provider: selection.model.provider, id: selection.model.id },
@@ -449,17 +445,15 @@ export function createResearchSessions(sdk) {
         selected = await recoverFreshToolSelection(cause, { sessionId, toolNames }, { setActiveTools, getToolSelection });
         reapplied = true;
       }
-      confirmTools(selected, sessionId, toolNames, run.input.role);
+      confirmTools(selected, sessionId, toolNames);
       if (run.input.toolless) {
         const current = await getToolSelection({ sessionId });
         confirmTools(current, sessionId, []);
         check(current.toolNames.length === 0, 'TOOL_SELECTION_UNCONFIRMED');
         selected = current;
       } else if (nativeLiterature || reapplied) {
-        // Verify the accepted set after recovery even for legacy read-only
-        // callers, without adding a readback requirement to their normal path.
         const current = await getToolSelection({ sessionId });
-        confirmTools(current, sessionId, toolNames, run.input.role);
+        confirmTools(current, sessionId, toolNames);
         check(current.toolNames.every((name) => selected.toolNames.includes(name)), 'TOOL_SELECTION_UNCONFIRMED');
         selected = current;
       }

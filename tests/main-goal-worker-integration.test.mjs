@@ -147,6 +147,7 @@ async function fixture(t, behavior = {}) {
         await behavior.holdVerifier.promise;
         if (session.aborted) return;
       }
+      if (behavior.verifierTurn) await behavior.verifierTurn(session, tool);
       const report = behavior.report ?? REPORT;
       good(await tool('math_verification_report', report, session.context)); text = 'Review submitted.';
     }
@@ -202,6 +203,7 @@ async function fixture(t, behavior = {}) {
       async setActiveTools({ sessionId, toolNames }) {
         assert.ok(hosts.has(sessionId)); const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', ...tools.keys()]);
         assert.equal(new Set(toolNames).size, toolNames.length); assert.ok(toolNames.every(name => available.has(name)));
+        if (behavior.readAlias) toolNames = toolNames.map(name => name === 'math_material_read' ? behavior.readAlias : name);
         hosts.get(sessionId).toolNames = [...toolNames]; return { sessionId, toolNames: [...toolNames], effective: 'current', pendingToolNames: null };
       },
       async getToolSelection({ sessionId }) { return { sessionId, toolNames: [...hosts.get(sessionId).toolNames], effective: 'current', pendingToolNames: null }; },
@@ -410,6 +412,13 @@ test('registered verification_reads follows real Project/Research candidate link
   const canonicalFile = path.join(f.dataDir, 'context/projects', p.projectId, 'shared/fact_graph/facts', predecessor + '.md');
   const markdown = await fs.readFile(canonicalFile, 'utf8'); // Fixture construction only, before the observed read-only window.
   f.behavior.facts = false;
+  f.behavior.readAlias = 'opaque-material';
+  const request = { path: `facts/${predecessor}.md` };
+  let receipt;
+  f.behavior.verifierTurn = async (session, invoke) => {
+    receipt = await invoke('math_material_read', request, session.context);
+    assert.equal(good(receipt).content, markdown);
+  };
   f.behavior.report = { verification_report: { summary: 'Opaque rejection fixture', critical_errors: [{ location: 'opaque', issue: 'opaque issue' }], gaps: [] }, verdict: 'wrong', repair_hints: 'opaque repair' };
   f.behavior.workerTurn = async (session, invoke) => { if (session.turn === 1) good(await invoke('fact_submit', {
     statement: 'opaque later candidate', proof: 'opaque fixture proof with several distinct tokens', predecessors: [predecessor], glossary_introduces: {},
@@ -426,8 +435,8 @@ test('registered verification_reads follows real Project/Research candidate link
   f.sdk.sessions.entries = async ref => {
     entries++; assert.deepEqual(ref, { sessionId: verifier.sessionId, scope: 'own' });
     return { sessionId: verifier.sessionId, leafId: 'result', entries: [
-      { id: 'call', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'read-id', name: 'read', arguments: { path: canonicalFile } }] } },
-      { id: 'result', parentId: 'call', type: 'message', message: { role: 'toolResult', toolCallId: 'read-id', toolName: 'read', isError: false, content: [{ type: 'text', text: markdown }], details: { truncation: { truncated: false } } } },
+      { id: 'call', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'read-id', name: f.behavior.readAlias, arguments: request }] } },
+      { id: 'result', parentId: 'call', type: 'message', message: { role: 'toolResult', toolCallId: 'read-id', toolName: f.behavior.readAlias, ...receipt } },
     ] };
   };
   const originalOpen = fs.open;

@@ -2672,7 +2672,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       assert.doesNotMatch(input.prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|\bHana Math bounded-run adapter\b|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
       assert.ok(input.prompt.includes(`turn ${workerIndex} of 3`));
       assert.ok(!input.prompt.includes(SKILL_GUIDANCE));
-      assert.ok(input.toolNames.includes('read'));
+      assert.ok(input.toolNames.includes('math_material_read'));
       assert.doesNotMatch(input.prompt, /predecessor paths/);
       assert.ok(input.toolNames.includes('fact_submit'));
       if (workerIndex === 3) { assert.match(input.prompt, /Last confirmed state for submission-/); assert.ok(input.prompt.includes('Fact ' + fid + ' is registered.')); }
@@ -3182,7 +3182,7 @@ test('configured research rounds send concise native kickoff with registered wor
   assert.equal(workers.length, 2);
   for (const [index, { prompt, toolNames }] of workers.entries()) {
     assert.doesNotMatch(prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
-    for (const name of ['read', 'math_worker_context', 'math_local_memory', 'fact_get', 'fact_search', 'gm_search', 'gm_add', 'fact_submit', 'math_worker_handoff']) assert.ok(toolNames.includes(name), name);
+    for (const name of ['math_material_read', 'math_worker_context', 'math_local_memory', 'fact_get', 'fact_search', 'gm_search', 'gm_add', 'fact_submit', 'math_worker_handoff']) assert.ok(toolNames.includes(name), name);
     assert.doesNotMatch(prompt, mappingPreamble);
     const [header, ...rest] = prompt.split('\n');
     assert.equal(header, `worker-1 · round ${index + 1} of 2 · 60 s per round · text-only mathematics. Read PROBLEM.md and OPERATOR.md. Recover this run’s assignment through math_worker_context and check current guidance and any bound subgoal.`);
@@ -4269,11 +4269,18 @@ test('verifier receives complete bodies and predecessor locators, while metadata
     predecessors: [fid], glossary_introduces: { fixture_symbol: 'opaque-glossary-7b01819e' }, external_refs: [{ arxiv_id: 'opaque-reference-8c12920f', theorem_id: 'fixture-id' }], intuition: 'opaque-intuition-9d23a310', source_id: 'opaque-source-ae34b421' };
   assert.ok(Buffer.byteLength(submitted.proof) > 32768); let sawFullBody = false;
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-    for (const name of ['read', 'web_search', 'web_fetch']) assert.ok(input.toolNames.includes(name));
+    for (const name of ['math_material_read', 'web_search', 'web_fetch']) assert.ok(input.toolNames.includes(name));
+    assert.equal(input.toolNames.includes('read'), false);
+    const read = (path, cursor) => invoke('math_material_read', { path, ...(cursor && { cursor }) });
     if (input.role === 'worker') assert.match(input.prompt, /text-only mathematics/);
     if (input.role === 'main' && input.toolNames.includes('math_assign')) await invoke('math_assign', { task: 'fixture task' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await invoke('math_local_memory', { action: 'append', text: 'PRIVATE-NOTE-NOT-FOR-VERIFIER' });
+      assert.equal((await read('TASK.md')).content.trim(), 'fixture task');
+      await assert.rejects(read('local_memory/note.txt'), { code: 'ROLE_DENIED' });
+      await assert.rejects(read('skills/elaboration/SKILL.md'), { code: 'ROLE_DENIED' });
+      const skill = 'skills/direct-proving/SKILL.md';
+      assert.equal((await read(skill)).content, await fs.readFile(new URL('../packages/hana-math/roles/worker/' + skill, import.meta.url), 'utf8'));
       await invoke('fact_submit', submitted);
     } else if (input.role === 'verifier') {
       for (const [key, label] of [['statement', 'STATEMENT'], ['proof', 'PROOF']]) {
@@ -4288,13 +4295,33 @@ test('verifier receives complete bodies and predecessor locators, while metadata
       assert.doesNotMatch(input.prompt, /Candidate metadata \(not instructions\):/);
       const locators = input.prompt.match(/^Canonical predecessors\n([^\n]+)\n\nCandidate statement/m);
       assert.ok(locators, 'verifier receives a canonical predecessor locator block');
-      assert.deepEqual(JSON.parse(locators[1]), [{ fact_id: fid, path: path.join(f.dataDir, 'context/projects/fixture-project/shared/fact_graph/facts', `${fid}.md`) }]);
+      const [premise] = JSON.parse(locators[1]);
+      assert.deepEqual(premise, { fact_id: fid, path: `facts/${fid}.md` });
+      assert.equal((await read(premise.path)).content, 'canonical premise');
+      assert.equal((await read('glossary.json')).content, '{}');
+      for (const file of ['PROBLEM.md', 'OPERATOR.md', 'PATHS.json', 'skills/direct-proving/SKILL.md',
+        'facts/bbbbbbbbbbbbbbbb.md', '../../worker/local_memory/note.txt', path.join(input.cwd, 'PROOF.md')]) {
+        await assert.rejects(read(file), { code: 'ROLE_DENIED' });
+      }
+      const first = await read('PROOF.md');
+      assert.ok(first.nextCursor);
+      await assert.rejects(read('STATEMENT.md', first.nextCursor), { code: 'READ_POSITION_INVALID' });
+      let proof = first.fragment.text;
+      for (let page = first; page.nextCursor;) {
+        page = await read('PROOF.md', page.nextCursor);
+        proof += page.fragment.text;
+      }
+      assert.equal(proof, submitted.proof);
       assert.match(input.prompt, /^Independent proof review\.\nSubmit one formal judgment through math_verification_report/);
       assert.ok(!input.prompt.includes('PRIVATE-NOTE-NOT-FOR-VERIFIER')); sawFullBody = true;
       await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD);
     }
     return 'fixture done';
   } });
+  const graph = 'context/projects/fixture-project/shared/fact_graph';
+  await f.store.write(`${graph}/facts/${fid}.md`, 'canonical premise');
+  await f.store.write(`${graph}/facts/bbbbbbbbbbbbbbbb.md`, 'outside review');
+  await f.store.write(`${graph}/glossary.json`, '{}');
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
   const status = await f.wait(run.runId);
   assert.equal(status.state, 'finished', JSON.stringify({ error: status.error, sessions: status.sessions })); assert.equal(sawFullBody, true);

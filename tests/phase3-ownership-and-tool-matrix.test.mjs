@@ -270,7 +270,7 @@ test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', as
     'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors',
     'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_pruned_search',
     'gm_recent', 'gm_get', 'gm_search', 'search_arxiv_theorems',
-    'math_subgoal_read', 'math_worker_context', 'math_reference_read',
+    'math_subgoal_read', 'math_worker_context', 'math_material_read', 'math_reference_read',
   ];
   for (const name of expectedReadOnlyMarked) {
     assert.equal(tools.get(name)?.sessionPermission?.readOnly, true, `${name} should declare sessionPermission.readOnly=true`);
@@ -580,7 +580,7 @@ test('Phase 3.3 role capability matrix: research roles, refinement worker, explo
     assert.ok(normalWorker.includes(stripped), `normal worker includes ${stripped}`);
     assert.ok(!refinementWorker.includes(stripped), `refinement worker strips ${stripped}`);
   }
-  assert.deepEqual(researchToolNames('verifier'), ['read', 'web_search', 'web_fetch', 'search_arxiv_theorems', 'math_verification_report']);
+  assert.deepEqual(researchToolNames('verifier'), ['web_search', 'web_fetch', 'search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
 
   // 2. Explorer: read-only tools only, zero mutating or unsafe tools
   for (const tool of EXPLORE_TOOL_NAMES) {
@@ -645,7 +645,9 @@ test('Phase 3.3 role capability matrix: research roles, refinement worker, explo
   assert.equal(checkPaperFileAccess('paper-referee', 'read', 'NARRATIVE.md', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-referee', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-reader', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
-  assert.equal(checkPaperFileAccess('paper-reader', 'write', 'versions/v1/reviews/diagnosis-1.json', 'v1').ok, true);
+  const diagnosisPath = 'versions/v1/reviews/diagnosis-1.json';
+  assert.equal(checkPaperFileAccess('paper-reader', 'write', diagnosisPath, 'v1').ok, false);
+  assert.equal(checkPaperFileAccess('paper-reader', 'write', diagnosisPath, 'v1', { diagnosisPath }).ok, true);
   assert.equal(checkPaperFileAccess('paper-editor', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, false);
   assert.equal(checkPaperFileAccess('paper-editor', 'write', 'OUTLINE.md', 'v1').ok, true);
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, true);

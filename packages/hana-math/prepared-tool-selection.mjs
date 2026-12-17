@@ -1,5 +1,5 @@
 export const UNSAFE_TOOLS = new Set([
-  'write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call',
+  'read', 'write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call',
 ]);
 
 export function isPreparedToolSelectionError(error) {
