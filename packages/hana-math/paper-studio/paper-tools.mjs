@@ -776,7 +776,8 @@ export function createPaperToolHandlers({
     const activeVersion = await resolveActiveVersion(binding);
     const { paperId, roleId } = binding;
     const blind = roleId === 'paper-referee' || roleId === 'paper-reader';
-    const access = (action, file) => checkPaperFileAccess(roleId, action, file, activeVersion, binding);
+    const fileKey = ['write', 'patch'].includes(args.action) ? await paperStore.fileKey(paperId) : String;
+    const access = (action, file) => checkPaperFileAccess(roleId, action, file, activeVersion, binding, fileKey);
     const readFile = (result, revision) => readPages([name, paperId, activeVersion, revision,
       binding.runId, binding.sessionId ?? ctx.sessionPath], args, () => result, async () => {
       const current = await bindings.authorize(name, ctx);
@@ -805,17 +806,15 @@ export function createPaperToolHandlers({
       const sliced = sliceLines(text, args.startLine, args.endLine, Boolean(args.lineNumbers));
       return readFile({ ok: true, path: relPath, ...sliced }, hashRequestPayload(text));
     }
-    return write(binding, relPath, () => editFile(binding, relPath, args));
+    return write(binding, fileKey(relPath), () => editFile(binding, relPath, args, fileKey));
   }
 
-  async function editFile(binding, relPath, args) {
-    const { roleId, paperId, activeVersion } = binding;
-    if (binding.parallel) {
-      check(!bindings.snapshot().some(other => other.paperId === paperId && other.activeVersion === activeVersion
-        && other.sessionPath !== binding.sessionPath && other.parallel
-        && (other.assignedFiles.has(relPath) || other.receipt.files.has(relPath))),
-      'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
-    }
+  async function editFile(binding, relPath, args, fileKey) {
+    const { roleId, paperId } = binding;
+    check(!bindings.snapshot().some(other => other.paperId === paperId && other.roleId === 'paper-writer'
+      && other.sessionPath !== binding.sessionPath
+      && checkPaperFileAccess(other.roleId, 'write', relPath, other.activeVersion, other, fileKey).ok),
+    'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
     if (args.action === 'write') {
       check(typeof args.content === 'string', 'PAPER_TOOL_INVALID_INPUT', 'content string is required');
       const written = await paperStore.writeText(paperId, relPath, args.content, { readerDiagnosis: roleId === 'paper-reader' });

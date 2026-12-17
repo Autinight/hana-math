@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { hashRequestPayload } from '../idempotency-store.mjs';
 import {
   PAPER_DISPATCH_ROLE_MAP,
+  checkPaperFileAccess,
   paperRoleToolNames,
 } from './paper-roles.mjs';
 import { normalizeRelativePaperPath, OUTLINE_PENDING_MARKER } from './paper-store.mjs';
@@ -167,14 +168,29 @@ export function reviewLimits(pipeline) {
   return pipeline === 'polish' ? POLISH_REVIEW_ROUND_LIMITS : DRAFT_REVIEW_ROUND_LIMITS;
 }
 
-function writerPaths(version, files) {
+function writerScope(version, files, parallel, fileKey) {
   const dir = `versions/${version}/manuscript/`;
-  return [...new Set((files || []).map(raw => {
+  const assignedFiles = new Set((files || []).map(raw => {
     const file = normalizeRelativePaperPath(raw.trim());
     if (file === 'NOTATION.md' || file.startsWith(dir)) return file;
     check(!file.startsWith('versions/'), 'PAPER_DISPATCH_INVALID_INPUT', 'Select files in the working version.');
     return dir + file.replace(/^manuscript\//, '');
-  }))];
+  }));
+  for (const file of assignedFiles) {
+    const access = checkPaperFileAccess('paper-writer', 'write', file, version);
+    check(access.ok, 'PAPER_DISPATCH_INVALID_INPUT', access.reason);
+  }
+  return { activeVersion: version, assignedFiles, parallel, fileKey };
+}
+
+function checkWriters(first, second) {
+  const [specific, other] = first.assignedFiles.size ? [first, second] : [second, first];
+  const overlap = specific.assignedFiles.size
+    ? [...specific.assignedFiles].some(file =>
+      checkPaperFileAccess('paper-writer', 'write', file, other.activeVersion, other, other.fileKey).ok)
+    : first.activeVersion === second.activeVersion || (!first.parallel && !second.parallel);
+  check(!overlap, 'PAPER_DISPATCH_FILE_CONFLICT',
+    'Assign disjoint files to concurrent writers. An unrestricted writer needs exclusive access.');
 }
 
 function writingTask(spec, pipeline, files, started) {
@@ -380,7 +396,7 @@ export function createPaperDispatch({
     };
   }
 
-  async function prepare(meta, status, spec, parallel) {
+  async function prepare(meta, status, spec, writer) {
     const { paperId } = meta;
     const { version, pipeline } = status;
     const { task, role, section } = spec;
@@ -413,12 +429,13 @@ export function createPaperDispatch({
         check(!(meta.closureSize >= 10) || spec.factIds?.length, 'PAPER_DISPATCH_PIVOT_FACTS_REQUIRED',
           'Select the pivotal Facts for this writing assignment.', { totalFacts: meta.closureSize });
       }
-      const files = writerPaths(version, spec.files);
+      const { parallel, assignedFiles } = writer;
+      const files = [...assignedFiles];
       const started = parallel || pipeline === 'polish' || (await paperStore.listFiles(paperId, `versions/${version}/manuscript`))
         .includes(`versions/${version}/manuscript/main.tex`);
       const assignmentType = parallel && pipeline === 'draft' ? 'paperProofs' : writingTask(spec, pipeline, files, started);
       const body = writerPrompt({ version, section, files, assignment: assignmentType, parallel });
-      assignment = { body, assignedFiles: new Set(files), parallel };
+      assignment = { body, assignedFiles, parallel };
     } else if (role === 'citation') {
       let current, recheck;
       if (stage === 'audit') {
@@ -511,7 +528,7 @@ export function createPaperDispatch({
   }
 
   /** Bind the assignment, then deliver only evidence from this run. */
-  async function dispatchOne(editorBinding, spec, ctx = null, { asyncMode = false, parallel = false } = {}) {
+  async function dispatchOne(editorBinding, spec, ctx = null, { asyncMode = false, writer = null } = {}) {
     check(isPlainObject(spec) && typeof spec.role === 'string' && Object.hasOwn(PAPER_DISPATCH_ROLE_MAP, spec.role),
       'PAPER_DISPATCH_INVALID_ROLE', `Unknown dispatch role: ${spec?.role}`);
     check(typeof spec.task === 'string' && spec.task.trim().length > 0,
@@ -525,7 +542,8 @@ export function createPaperDispatch({
     const versionStatus = await paperStore.readVersionStatus(paperId, version);
     const pipeline = versionStatus.pipeline || 'draft';
 
-    const assignment = await prepare(meta, versionStatus, spec, parallel);
+    if (shortRole === 'writer' && !writer) writer = writerScope(version, spec.files, false, await paperStore.fileKey(paperId));
+    const assignment = await prepare(meta, versionStatus, spec, writer);
     const { prompt, stage: citationStage, round: effectiveRound, mode } = assignment;
     const toolNames = paperRoleToolNames(roleId, assignment);
     const selection = await resolveSelection(roleId, toolNames);
@@ -546,6 +564,11 @@ export function createPaperDispatch({
       }
     } else if (assignment.editsVersion) {
       await paperStore.assertEditable(paperId, version);
+    }
+    if (writer) {
+      for (const active of activeRuns.values()) {
+        if (active.record.paperId === paperId && active.writer) checkWriters(writer, active.writer);
+      }
     }
     if (mode) check(!pending.some(r => r.mode === mode),
       'PAPER_DISPATCH_INVALID_INPUT', 'This reading is already in progress.');
@@ -589,7 +612,7 @@ export function createPaperDispatch({
           diagnosisPath: assignment.diagnosisPath,
           priorDiagnosisPath: assignment.priorDiagnosisPath,
           assignedFiles: assignment.assignedFiles,
-          parallel,
+          parallel: assignment.parallel,
           receipt,
         });
         return { ok: true };
@@ -652,7 +675,7 @@ export function createPaperDispatch({
       return result;
     })();
 
-    activeRuns.set(runId, { handle, record, promise: finalizePromise });
+    activeRuns.set(runId, { handle, record, writer, promise: finalizePromise });
     if (!asyncMode) return finalizePromise;
     await registration;
     return {
@@ -749,22 +772,22 @@ export function createPaperDispatch({
       check(args.items.length <= MAX_PARALLEL_ITEMS, 'PAPER_DISPATCH_INVALID_INPUT',
         `At most ${MAX_PARALLEL_ITEMS} parallel dispatches per call`);
       const version = args.version || editorBinding.activeVersion;
-      const writers = args.items.filter(item => item?.role === 'writer');
-      const owners = new Set();
+      const parallelWriters = args.items.filter(item => item?.role === 'writer').length > 1;
+      const fileKey = parallelWriters ? await paperStore.fileKey(editorBinding.paperId) : null;
+      const owners = [];
       const reviews = new Set();
       const settled = await Promise.allSettled(args.items.map(async item => {
         if (isReview(item)) {
           check(!reviews.has(item.role), 'PAPER_DISPATCH_INVALID_INPUT', 'Assign each review role once per batch.');
           reviews.add(item.role);
         }
-        const parallel = item?.role === 'writer' && writers.length > 1;
-        if (parallel) {
-          const files = writerPaths(version, item.files);
-          check(!files.some(file => owners.has(file)), 'PAPER_DISPATCH_FILE_CONFLICT',
-            'Give each manuscript file one writer in this batch.');
-          files.forEach(file => owners.add(file));
+        let writer;
+        if (parallelWriters && item?.role === 'writer') {
+          writer = writerScope(version, item.files, true, fileKey);
+          for (const owner of owners) checkWriters(writer, owner);
+          owners.push(writer);
         }
-        return dispatchOne(editorBinding, { ...item, version }, ctx, { asyncMode, parallel });
+        return dispatchOne(editorBinding, { ...item, version }, ctx, { asyncMode, writer });
       }));
       const results = settled.map((res, idx) => (res.status === 'fulfilled'
         ? res.value

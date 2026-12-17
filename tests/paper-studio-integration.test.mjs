@@ -501,6 +501,14 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     ] }, editorCtx);
     assert.equal(collision.results[0].ok, true);
     assert.equal(collision.results[1].error.code, 'PAPER_DISPATCH_FILE_CONFLICT');
+    const unassigned = await h.paper_dispatch({ items: [
+      { role: 'writer', task: 'Edit sections' },
+      { role: 'writer', task: 'Also edit sections' },
+      { role: 'writer', task: 'Check main file', files: ['main.tex'] },
+    ] }, editorCtx);
+    assert.equal(unassigned.results[0].ok, true);
+    assert.equal(unassigned.results[1].error?.code, 'PAPER_DISPATCH_FILE_CONFLICT');
+    assert.equal(unassigned.results[2].ok, true);
     await assert.rejects(h.paper_dispatch({ role: 'writer', task: 'Compile the draft' }, editorCtx),
       { code: 'PAPER_ROLE_TOOLS_DISABLED' });
     disabledWriterTools.length = 0;
@@ -1728,8 +1736,8 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
     const batch = await paperService.toolHandlers.paper_dispatch({
       parallelGroup: 'draft-v1',
       items: [
-        { role: 'writer', section: '01-intro', task: 'Write intro' },
-        { role: 'writer', section: '02-main', task: 'Write main' },
+        { role: 'writer', section: '01-intro', task: 'Write intro', files: ['sections/01-intro.tex'] },
+        { role: 'writer', section: '02-main', task: 'Write main', files: ['sections/02-main.tex'] },
       ],
     }, edCtx);
     assert.equal(batch.ok, true);
@@ -2037,4 +2045,62 @@ test('one review starts per paper, version, role and round even if selection ret
   assert.equal(batch.results[1].citationAuditSummary.verdict, 'pass');
   assert.equal(batch.results[2].error.code, 'PAPER_DISPATCH_INVALID_INPUT');
   assert.equal(starts.length, 4);
+});
+
+test('concurrent writers own their actual files across batches, including solo tasks and volume aliases', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-owners-'));
+  const editor = { sessionPath: '/editor' }, paperId = 'paper-owners', version = 'v1';
+  const runs = [];
+  const papers = createPaperService({ dataDir }, {
+    resolveRoleSelection: async role => ({ agentId: role }),
+    sessions: { start({ onBound }) {
+      const { promise: done, resolve } = Promise.withResolvers();
+      const run = { sessionPath: '/writer-' + runs.length, finish: () => resolve({ state: 'stopped' }) };
+      runs.push(run);
+      onBound(run);
+      return { done, stop: run.finish };
+    } },
+  });
+  t.after(async () => {
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const { store, bindings, toolHandlers: h } = papers;
+  await store.createPaper({ paperId, sources: [{ projectId: 'source-a' }],
+    outline: '# Outline\n\nProof', referenceLedger: { entries: [], preDraftCompletedAt: Date.now() } });
+  bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: version });
+  const writer = (...files) => ({ role: 'writer', task: 'Edit the lemma', files });
+  const dispatch = spec => h.paper_dispatch({ ...spec, async: true }, editor);
+  const conflict = { code: 'PAPER_DISPATCH_FILE_CONFLICT' };
+
+  const upper = 'sections/Lemma.tex', lower = 'sections/lemma.tex';
+  const dir = 'versions/v1/manuscript/';
+  await store.writeText(paperId, dir + upper, 'Original');
+  const sameFile = await fs.stat(store.absolutePath(paperId, dir + lower)).then(() => true, e => {
+    if (e.code === 'ENOENT') return false;
+    throw e;
+  });
+  const batch = await dispatch({ items: [writer(upper), writer(lower), writer('main.tex')] });
+  assert.equal(batch.results[0].ok, true);
+  assert.equal(batch.results[2].ok, true);
+  if (sameFile) assert.equal(batch.results[1].error?.code, conflict.code);
+  else assert.equal(batch.results[1].ok, true);
+  assert.equal(runs.length, sameFile ? 2 : 3);
+  await assert.rejects(dispatch(writer('manuscript/' + upper)), conflict);
+  await assert.rejects(dispatch(writer()), conflict);
+  assert.equal((await dispatch(writer('sections/proof.tex'))).ok, true);
+  assert.equal((await dispatch(writer('NOTATION.md'))).ok, true);
+  await assert.rejects(h.paper_file({ action: 'write', path: 'NOTATION.md', content: 'Changed' }, editor),
+    { code: 'PAPER_FILE_FORBIDDEN' });
+
+  const intruder = { sessionPath: '/sole-writer' };
+  bindings.register({ ...intruder, paperId, roleId: 'paper-writer', activeVersion: version });
+  const edit = { action: 'write', path: dir + lower, content: 'Changed' };
+  await assert.rejects(h.paper_writer_file(edit, intruder), { code: 'PAPER_FILE_FORBIDDEN' });
+  assert.equal(await store.readText(paperId, dir + upper), 'Original');
+  const owner = bindings.snapshot().find(b => b.assignedFiles?.has(dir + upper));
+  await assert.rejects(h.paper_writer_file({ ...edit, path: dir + upper }, owner), { code: 'PAPER_FILE_FORBIDDEN' });
+  bindings.unregister(intruder.sessionPath);
+  await h.paper_writer_file({ ...edit, path: dir + upper }, owner);
+  assert.equal(await store.readText(paperId, dir + upper), 'Changed');
 });

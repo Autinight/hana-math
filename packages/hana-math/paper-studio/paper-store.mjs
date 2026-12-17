@@ -201,6 +201,19 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     return ctxStore.absolute(paperRel(paperId, sub));
   }
 
+  async function fileKey(paperId) {
+    const root = absolutePath(paperId);
+    const alias = await fs.stat(path.join(root, 'VERSIONS')).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (alias) {
+      const dir = await fs.stat(path.join(root, 'versions'));
+      if (dir.dev === alias.dev && dir.ino === alias.ino) return name => name.normalize().toLowerCase();
+    }
+    return name => name;
+  }
+
   async function exists(relPath) {
     try {
       await fs.lstat(ctxStore.absolute(relPath));
@@ -254,9 +267,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   /** Enforce immutable version freeze for any write inside versions/vN/... */
   async function assertWritablePath(paperId, relPath, { readerDiagnosis = false } = {}) {
     const norm = normalizeRelativePaperPath(relPath);
-    const match = /^versions\/(v[1-9][0-9]*)\/(.+)$/.exec(norm);
+    const match = /^versions\/(v[1-9][0-9]*)\/(.+)$/i.exec(norm);
     if (!match) return norm;
-    const [, ver, inner] = match;
+    const ver = match[1].toLowerCase(), inner = match[2];
     const frozen = await isVersionFrozen(paperId, ver);
     if (!frozen) return norm;
     if (readerDiagnosis && /^reviews\/diagnosis-[^/]+\.json$/.test(inner)) return norm;
@@ -809,6 +822,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   return Object.freeze({
     rootDir,
     absolutePath,
+    fileKey,
     resolveSafeAbsolute,
     createPaper,
     ensurePaperScaffold: guarded(ensurePaperScaffold),

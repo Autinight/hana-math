@@ -52,7 +52,8 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     const ctxReader = { sessionPath: '/sess/reader' };
 
     bindings.register({ sessionPath: ctxEditor.sessionPath, paperId: 'paper-1e', roleId: 'paper-editor', activeVersion: 'v1' });
-    bindings.register({ sessionPath: ctxWriter.sessionPath, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1' });
+    bindings.register({ ...ctxWriter, paperId: 'paper-1e', roleId: 'paper-writer', activeVersion: 'v1',
+      assignedFiles: new Set(['versions/v1/manuscript/main.tex']) });
     const receipt = { files: new Set() };
     const bindReferee = async round => bindings.register({ ...ctxReferee, paperId: 'paper-1e', roleId: 'paper-referee',
       activeVersion: 'v1', round, runId: 'ref-' + round, receipt,
