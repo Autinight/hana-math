@@ -186,7 +186,8 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
   assert.equal(Object.hasOwn(calls.at(-1).args, 'branchId'), false);
 
   // Non-null constraints (including preferMethods/avoidMethods aliases) and taskBudget (including maxWallTimeMs alias) preserve all fields
-  const resTaskAlias = await tool.execute({
+  const refiner = tools.get('math_refiner');
+  const resTaskAlias = await refiner.execute({
     action: 'task_create',
     projectId: 'project-abc',
     branchId: 'rb-1234567890ab',
@@ -201,7 +202,7 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
   assert.deepEqual(calls.at(-1).args.taskBudget, { maxRounds: 4, maxFacts: 7, timeoutSeconds: 120 });
 
   // Out-of-range maxRounds (65 > 64) rejected consistently at tool boundary
-  const resBadRounds = await tool.execute({
+  const resBadRounds = await refiner.execute({
     action: 'task_create',
     projectId: 'project-abc',
     branchId: 'rb-1234567890ab',
@@ -214,7 +215,7 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
   assert.equal(resBadRounds.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
 
   // Main / model tool CANNOT transition a task to 'merged' (Canonical Pointer is user-only)
-  const resMerge = await tool.execute({
+  const resMerge = await refiner.execute({
     action: 'task_transition',
     projectId: 'project-abc',
     taskId: 'rt-1',

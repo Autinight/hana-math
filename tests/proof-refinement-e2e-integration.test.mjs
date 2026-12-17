@@ -176,7 +176,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
           'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
           'math_subgoal', 'math_subgoal_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
           'math_assign', 'math_material_read', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report',
-          'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'submit_refinement_review',
+          'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', 'submit_refinement_review',
         ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },

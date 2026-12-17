@@ -24,7 +24,7 @@ export const REFINER_READ_TOOLS = Object.freeze([
 ]);
 
 export const REFINER_APP_TOOLS = Object.freeze([
-  'math_proof_refinement',
+  'math_refiner',
   'submit_refinement_review',
   ...REFINER_READ_TOOLS,
 ]);
@@ -95,8 +95,8 @@ export async function ensureRefinerFullToolMode(profiles, agentId = null) {
   return { checked: true, mode: 'full', switched: true };
 }
 
-async function applyRefinerToolSelection(sdk, sessionId) {
-  const appTools = [...REFINER_APP_TOOLS];
+async function applyRefinerToolSelection(sdk, sessionId, privatePool) {
+  const appTools = REFINER_APP_TOOLS.map(name => privatePool && name === 'math_refiner' ? 'math_team_refinement' : name);
   const candidates = [
     [...MODERN_REFINER_BUILTINS, ...appTools],
     [...LEGACY_REFINER_BUILTINS, ...appTools],
@@ -173,6 +173,7 @@ export async function createRefinerSession(sdk, {
   projectId,
   branchId,
   taskId = null,
+  privatePool = false,
   branchName = '',
   objective = '',
   baseArtifactId = null,
@@ -242,7 +243,7 @@ export async function createRefinerSession(sdk, {
   }
   check(cleanText(confirmedPath, 4096), 'REFINER_CREATE_FAILED', 'Host did not confirm sessionPath');
 
-  const toolSelection = await applyRefinerToolSelection(sdk, sessionId);
+  const toolSelection = await applyRefinerToolSelection(sdk, sessionId, privatePool);
 
   return {
     projectId,

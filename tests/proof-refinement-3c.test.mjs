@@ -980,12 +980,21 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
   const reg = await registerMathResearch(fakeSdk, fakeResearch, fakeProjects);
   t.after(() => reg.dispose());
 
-  const tool = registered.get('math_proof_refinement');
+  const external = registered.get('math_proof_refinement');
+  const tool = registered.get('math_refiner');
+  const team = registered.get('math_team_refinement');
+  assert.equal(external.parameters.properties.action.enum.length, 10);
+  assert.equal(team.parameters.properties.action.enum.length, 13);
+  assert.ok(team.parameters.properties.researcher);
+  for (const key of ['workerId','model','thinkingLevel']) assert.equal(team.parameters.properties[key], undefined);
+  assert.equal(external.parameters.properties.replacementMap, undefined);
+  assert.ok(!external.parameters.properties.action.enum.includes('run_worker'));
   assert.ok(tool, 'math_proof_refinement must be registered');
   const actions = tool.parameters.properties.action.enum;
   assert.ok(actions.includes('prepare_review'));
   assert.ok(actions.includes('report_error'));
-  assert.ok(actions.includes('resolve_error'));
+  assert.ok(!actions.includes('resolve_error'));
+  assert.ok(external.parameters.properties.action.enum.includes('resolve_error'));
   assert.equal(actions.includes('merge_promote'), false, 'merge_promote must NEVER be exposed on model tool');
   assert.equal(actions.includes('save_alternative'), false, 'save_alternative must NEVER be exposed on model tool');
 
@@ -1036,7 +1045,7 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
   assert.equal(repOut.isError, false);
   assert.equal(forwarded.at(-1).action, 'report_error');
 
-  const resOut = await tool.execute({
+  const resOut = await external.execute({
     action: 'resolve_error',
     projectId: 'project-abc',
     branchId: 'rb-0123456789ab',
@@ -1094,7 +1103,7 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
       },
     );
     t.after(() => realReg.dispose());
-    const realTool = realToolMap.get('math_proof_refinement');
+    const realTool = realToolMap.get('math_refiner');
     const realRes = await realTool.execute({
       action: 'prepare_review',
       projectId: 'project-ref3c-m1-tool',

@@ -775,9 +775,11 @@ async function planTool(t, f, projectId) {
     async register(def) { tools.set(def.name, def); return () => tools.delete(def.name); },
   } }, { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop }, f.service);
   t.after(() => reg.dispose());
-  const tool = tools.get('math_proof_refinement');
-  const empty = Object.fromEntries(tool.parameters.required.map(key => [key, null]));
-  return async (args, context = origin) => (await tool.execute({ ...empty, projectId, ...args, context })).details;
+  return async (args, context = origin, name = 'math_proof_refinement') => {
+    const tool = tools.get(name);
+    const empty = Object.fromEntries(tool.parameters.required.map(key => [key, null]));
+    return (await tool.execute({ ...empty, ...(name === 'math_proof_refinement' && { projectId }), ...args, context })).details;
+  };
 }
 
 async function planFixture(t, options) {
@@ -815,7 +817,9 @@ async function workerPlan(t, maxWorkers, behavior = {}) {
   const launch = (...args) => f.service.refinement(input(...args), refiner);
   const stop = (options = {}) => f.service.refinement({ action: 'stop_worker', projectId, taskId, ...options }, origin);
   const read = async () => (await f.service.refinement({ action: 'task_get', projectId, taskId }, origin)).task;
-  return { f, projectId, taskId, branchId, read, launch, stop, dispatch: (...args) => call(input(...args), refiner) };
+  const tool = behavior.privatePool ? 'math_team_refinement' : 'math_refiner';
+  return { f, projectId, taskId, branchId, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
+    bound: (args, name = tool) => call(args, refiner, name) };
 }
 
 const budgetBusy = { code: 'REFINEMENT_WORKER_BUDGET_BUSY' };
@@ -1894,9 +1898,14 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
 
 test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {
   const directorAccess = { withStaffingDirector: (_ctx, run) => run({ agentId: 'director', revision: 1 }, async () => {}) };
-  const { f, projectId, read, launch, stop } = await workerPlan(t, 2, { privatePool: true, recoveryIdle: true, directorAccess });
+  const { f, projectId, taskId, read, launch, stop, dispatch, bound } = await workerPlan(t, 2, { privatePool: true, recoveryIdle: true, directorAccess });
   const balance = async () => (await f.service.status(projectId, origin)).remaining;
-  const talent = await launch('Talent', 'talent');
+  const inspect = { action: 'task_get', taskId };
+  const { team } = await bound(inspect);
+  assert.deepEqual(team.researchers.map(r => r.romanName), ['Talent','Iris','Rowan','Sage']);
+  assert.equal((await bound(inspect, 'math_proof_refinement')).error.code, 'REFINER_TOOL_DENIED');
+  assert.equal((await bound(inspect, 'math_refiner')).error.code, 'REFINER_TOOL_DENIED');
+  const talent = await dispatch('Talent', 'talent');
   assert.equal(talent.remaining, 1);
   assert.equal((await launch('Talent', 'talent')).run.runId, talent.run.runId);
   assert.equal((await launch('Sage', 'costly')).code, 'POOL_INSUFFICIENT_CAPACITY');

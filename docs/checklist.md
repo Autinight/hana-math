@@ -58,6 +58,8 @@
 | G34、T58 材料 | `material-read.mjs`、`research-bindings.mjs`、`research/verification.mjs`、`verification-read-evidence.mjs` | 移除研究和论文原生 read。绑定允许的材料、随包方法、直接前件、覆盖三证据分开，核验读回比对原文摘要。`test_memory_phase1` 11/11。联合 Node 回归 1735 项，首轮仅两条旧清单失败，按新注册和 Reader 指定诊断路径校正后两文件 16/16 | 不接收任意用户 Skill 路径。H 仍缺真实会话验证，G33 继续验证撤权与混用游标 |
 | F08、F10、F13 | `main-delivery.mjs`、`main-events.mjs`、`project/private-results.mjs`、`project/roster.mjs` | 换任时交接未结清委托，旧回执损坏保留证据且不重发，撤权扣留不阻断到期审查。结项只确认已引用的 Fact。`main-control-service`、`main-goal-worker-integration` 和精炼等组合回归 839/839 | 压缩、宿主受理及乱序使用合成事件，未安装验证 |
 | X05、T33 文案 | `b7d3e40` | Q1–Q4 取受权计划及实际任务。`proof-refinement-e2e-integration` 以实际 Core 核对禁用前件只有编号、末尾条件及不唤醒主线。Q1 旧提案字样更新后 5 个受影响情境通过 | 模型及真实交付另验，T33 角色参数拆分继续 |
+| T33 | `research-tools.mjs`、`refiner-session.mjs`、`refinement-orchestration.mjs` | 公开管理者 10 动作 26 个顶层键。旧 Refiner 和私有池 Refiner 各 13 动作，只有旧入口有槽位和模型覆盖。新入口从可信会话取项目。正式注册器、固定证明、独立分支、Main 禁权、严格 Schema 与 Skill 相关回归 238/238 | 通用文案及超长回执验收见 G。精炼原有指导差异见 X05 |
+| T49–T54 | `954e637`，`horizons/`、`project/access.mjs` | `horizons-*`、`permission-writes`、`private-project` 180/180。视野长回复续读、来源授权、首写与同署名重放分开，回信和实际送达分开，明确名单并按固定身份启动 | 派生模式与 T46 继续核实，通用文案及实际宿主另验 |
 
 ## A 开工基线
 

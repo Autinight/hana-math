@@ -17,7 +17,7 @@ export function roleDefaultAvatarUrl(id) {
 }
 const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
-  ...REFINER_APP_TOOLS,
+  ...REFINER_APP_TOOLS, 'math_team_refinement',
   'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
   'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,

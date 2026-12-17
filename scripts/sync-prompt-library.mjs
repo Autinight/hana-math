@@ -72,6 +72,8 @@ select('refinement', {
   branchInterrupted: 'The coverage check ended',
 });
 select('tools/refinement', {
+  refinementExternal: 'Plan a revision of a fixed', refinementBranch: 'Inspect your proof branch',
+  branchResearcher: 'Choose a Roman name authorized',
   branchPoints: 'Shared points available:', branchTeam: 'Worker places in use on this task:',
   branchFull: 'This task has no free Worker place. Check', branchCost: 'This run needs {{cost}}',
   branchBoth: 'This task has no free Worker place and', branchSelection: 'The selected researcher is unavailable',

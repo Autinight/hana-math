@@ -528,6 +528,7 @@ export function createProjectRefinementOrchestration({
       });
       leadSession = await createRefinerSession(sdk, {
         profiles, projectId, branchId, taskId, branchName, objective, baseArtifactId, cwd, selection, create,
+        privatePool: get(projectId).meta.schemaVersion === 2,
       });
     }
     check(leadSession.sessionId && leadSession.sessionPath && leadSession.projectId === projectId
@@ -646,22 +647,27 @@ export function createProjectRefinementOrchestration({
     return result;
   }
 
-  async function refinement(args, ctx) {
+  async function refinement(args, ctx, tool) {
     const goals = getGoals();
     check(object(args) && typeof args.action === 'string', 'INVALID_INPUT');
     const { action } = args;
-    const p = get(args.projectId);
+    const refinerCandidate = await findRefinerBinding(ctx, args.projectId);
+    const p = get(args.projectId ?? refinerCandidate?.projectId);
     const projectId = p.meta.projectId;
     const planAction = ['plan_save', 'plan_get', 'plan_start'].includes(action);
     let actorRole;
     let boundBranchId = null;
-    const refinerCandidate = await findRefinerBinding(ctx, projectId);
     if (refinerCandidate && refinerCandidate.projectId === projectId) {
       const bound = await authorizeRefinerBinding(refinerCandidate, ctx);
       actorRole = 'refiner';
       boundBranchId = bound.branchId;
+      if (tool) check(tool === (p.meta.schemaVersion === 2 ? 'math_team_refinement' : 'math_refiner'), 'REFINER_TOOL_DENIED');
     } else {
       actorRole = await authorize(p, ctx, false, undefined, { readOnly: planAction });
+      if (tool) {
+        check(tool === 'math_proof_refinement', 'REFINER_TOOL_DENIED');
+        check(actorRole === 'creator', 'PROJECT_OWNER_DENIED');
+      }
     }
     live(p);
 
@@ -1097,6 +1103,10 @@ export function createProjectRefinementOrchestration({
       check(targetRunId, 'REFINEMENT_NO_ACTIVE_WORKER');
       const target = active.find(run => run.runId === targetRunId);
       check(target && (args.workerId == null || target.workerId === args.workerId), 'REFINEMENT_WORKER_MISMATCH');
+      if (args.researcher != null) {
+        const roster = await pool.roster(projectId, { operator: true });
+        check(roster.researchers.some(r => r.profileId === target.workerId && r.romanName === args.researcher), 'REFINEMENT_WORKER_MISMATCH');
+      }
       const worker = workerFor(p, target);
       check(worker.lastRun === targetRunId && worker.start.runId === targetRunId && worker.runs.includes(targetRunId)
         && ownsRefinement(worker.runOwnership?.[targetRunId], taskInfo.task), 'REFINEMENT_WORKER_MISMATCH');

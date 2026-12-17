@@ -1,4 +1,5 @@
 import { teamTools, teamInput, teamBase, teamReceipt, teamError, names as privateNames, capacity } from './team-tools.mjs';
+import lines from './lines.generated.mjs';
 import { readPages, readCursorSchema } from './read-pages.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
 import * as fs from 'node:fs/promises';
@@ -272,19 +273,21 @@ function validate(name, input, projects = false, declaration) {
       input.factIds.forEach(fid);
       optional(input, 'narrative', value => string(value, 64 * 1024, true));
     }
-  } else if (name === 'math_proof_refinement') {
+  } else if (Object.hasOwn(refinementTools, name)) {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const spec = PROOF_REFINEMENT_REGISTRY.actionSpecs[input.action];
+    const registry = refinementTools[name];
+    const spec = registry.actionSpecs[input.action];
     check(typeof input.action === 'string' && Boolean(spec),
       'RESEARCH_TOOL_INVALID_INPUT',
-      `Invalid math_proof_refinement input: action must be one of ${PROOF_REFINEMENT_REGISTRY.actionNames.join(', ')}.`);
+      `Choose an action supported by ${name}.`);
     const allowedKeys = spec.fields;
-    for (const key of Object.keys(proofRefinementSchema.properties)) {
+    for (const key of Object.keys(registry.strictSchema.properties)) {
       if (key === 'action') continue;
       if (input[key] === null) delete input[key];
     }
     fields(input, ['action', ...allowedKeys], spec.required);
-    id(input.projectId);
+    optional(input, 'projectId', id);
+    optional(input, 'researcher', value => string(value, 64, true));
     optional(input, 'baseArtifactId', id);
     optional(input, 'contentHash', v => check(typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)));
     optional(input, 'planId', v => check(typeof v === 'string' && /^rp-[a-f0-9]{64}$/.test(v)));
@@ -1147,10 +1150,7 @@ const refinementBudgetSchema = obj({
   maxFacts: nil(int(1, 512)),
   timeoutSeconds: nil(int(60, 7200)),
 });
-const PROOF_REFINEMENT_REGISTRY = defineActionTool({
-  name: 'math_proof_refinement',
-  description: 'External: plan_save for a current independent_result even while active, plan_get, plan_start by planId when idle, queries, stop_worker, resolve_error. Branch writes and dispatch: Refiner only.',
-  sharedRequired: ['projectId'],
+const refinementDefinition = {
   properties: {
     projectId: idSchema,
     baseArtifactId: idSchema,
@@ -1211,13 +1211,44 @@ const PROOF_REFINEMENT_REGISTRY = defineActionTool({
     report_error: { required: ['branchId', 'factIds', 'reason'], optional: ['detail'], sideEffects: true, example: { action: 'report_error', projectId: 'project-1', branchId: 'rb-1', factIds: ['0123456789abcdef'], reason: 'Gap in step 3' } },
     resolve_error: { required: ['branchId', 'outcome'], optional: ['reason', 'confirmRevoke'], sideEffects: true, example: { action: 'resolve_error', projectId: 'project-1', branchId: 'rb-1', outcome: 'no_error' } },
   },
+};
+
+function refinementTool(name, role) {
+  const external = role === 'operator';
+  const shared = ['branch_list', 'branch_get', 'task_list', 'task_get', 'context_layer', 'stop_worker'];
+  const actions = {};
+  for (const [action, spec] of Object.entries(refinementDefinition.actions)) {
+    const management = action.startsWith('plan_') || action === 'resolve_error';
+    if (!shared.includes(action) && management !== external) continue;
+    const required = [...(spec.required ?? [])];
+    let optional = [...(spec.optional ?? [])];
+    if (!external) optional.push('projectId');
+    if (role === 'team' && (action === 'run_worker' || action === 'stop_worker')) {
+      optional = optional.filter(key => !['workerId', 'model', 'thinkingLevel'].includes(key));
+      (action === 'run_worker' ? required : optional).push('researcher');
+    }
+    const example = { ...spec.example };
+    if (role === 'team' && action === 'run_worker') {
+      delete example.workerId;
+      example.researcher = 'Iris';
+    }
+    actions[action] = { ...spec, required, optional, example };
+  }
+  const used = new Set(['projectId', ...Object.values(actions).flatMap(spec => [...spec.required, ...spec.optional])]);
+  const properties = Object.fromEntries(Object.entries(refinementDefinition.properties).filter(([key]) => used.has(key)));
+  if (role === 'team') properties.researcher = { ...str(64, true), description: lines.branchResearcher };
+  return defineActionTool({ name, description: external ? lines.refinementExternal : lines.refinementBranch,
+    sharedRequired: external ? ['projectId'] : [], properties, actions });
+}
+const refinementTools = Object.freeze({
+  math_proof_refinement: refinementTool('math_proof_refinement', 'operator'),
+  math_refiner: refinementTool('math_refiner', 'legacy'),
+  math_team_refinement: refinementTool('math_team_refinement', 'team'),
 });
-const proofRefinementSchema = PROOF_REFINEMENT_REGISTRY.strictSchema;
-export const RESEARCH_ACTION_REGISTRIES = Object.freeze({
-  math_project: PROJECT_ACTION_REGISTRY,
-  math_proof_refinement: PROOF_REFINEMENT_REGISTRY,
-});
-const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema, math_subgoal: schemas.math_subgoal, math_goal: goalSchema, math_proof_refinement: proofRefinementSchema };
+const refinementSchemas = Object.fromEntries(Object.entries(refinementTools).map(([name, tool]) => [name, tool.strictSchema]));
+export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: PROJECT_ACTION_REGISTRY, ...refinementTools });
+const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_project_main: mainProjectSchema,
+  math_subgoal: schemas.math_subgoal, math_goal: goalSchema, ...refinementSchemas };
 const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
 // Optional columns on the flat transport may contain empty placeholders. The action
 // validator above enforces the exact ID, generation, timestamps and facts when consumed.
@@ -1237,7 +1268,7 @@ const PROJECT_MAIN_TOOLS = new Set(['math_assign', ...MAIN_TOOLS]);
 const descriptions = {
   [MATERIAL_READ]: 'Read an assigned file by relative path. Main and Worker can use "skills" to list methods. While hasMore, repeat the path with nextCursor as cursor.',
   math_goal_main: 'Bound project main only. Control an already authorized Goal: status, resume, acknowledge, wait, continue_work, pause, stop, complete. Supply projectId (plus exact goalId/generation for acknowledge/wait/continue_work/complete). Resume reactivates a paused/stopped/blocked/parked Goal without refilling a capped budget. For persistent worker blockers, use math_project_main status or doctor. Acknowledge only completed substantive reviews; wait requires no pending reviews (event wakeups need no acknowledge). Pause halts main beats while workers continue; stop/complete stop workers (stop.force terminates immediately). Complete checks fact existence only.',
-  math_proof_refinement: PROOF_REFINEMENT_REGISTRY.description,
+  ...Object.fromEntries(Object.entries(refinementTools).map(([name, tool]) => [name, tool.description])),
   math_project_main: 'Bound Main: status (see enabledWorkerIds), worker_models, start(workerId), stop, doctor, result. Horizons: horizons_search(query,kind?) shared summaries; horizons_reviews(offset?,limit? or reviewId); horizons_nominate(body,idempotencyKey,source?,reviewId?,factIds?,correctsNominationId?); horizons_reply(requestId,body).',
   math_goal: 'Goal start: external assistant with authorized:true; resume/status/pause/stop: external assistant or bound main. newMain:true replaces Main. To finish a committed handoff use plain resume. math_project create auto-starts Goal unless startGoal:false; start requires setup state="ready". maxAutomaticContinues (0=unlimited) counts reservations; deadline reviews do not. Acknowledge due reviews with exact goalId/generation/controlAt/auditAt; wait only with no pending review. Pause keeps workers running; stop/complete stop workers. complete checks fact existence only, not operator finalize.',
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
@@ -1607,7 +1638,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
     try {
       check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
       const { input: rawInput, context } = invocation(raw);
-      const normalized = normalizeToolInput(name, rawInput, { allowNativeProjectFields: projects !== undefined });
+      const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : name, rawInput, { allowNativeProjectFields: projects !== undefined });
       const input = privateTool ? teamInput(normalized, team[name]) : normalized;
       if (privateTool) {
         if (name === 'math_staffing') {
@@ -1688,9 +1719,10 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           if (pending) return reply({ error: pending }, true);
           throw cause;
         }
-      } else if (name === 'math_proof_refinement') {
+      } else if (Object.hasOwn(refinementTools, name)) {
         check(typeof projects.refinement === 'function', 'PROJECT_REFINEMENT_UNAVAILABLE');
-        value = await projects.refinement(input, context);
+        value = await projects.refinement(input, context, name);
+        if (['refused', 'not-started'].includes(value.state)) return reply(value, true);
       } else if (name === 'math_project' || name === 'math_project_main') {
         const { action, ...args } = input;
         if (name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, action)) {
@@ -1874,7 +1906,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
     const subgoalIdSchema = { ...nil({ type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' }),
       description: 'Optional active subgoalId (sg-*) to bind this worker to, or null to unbind. Multiple workers may bind to the same subgoalId. When bound, worker gm_add automatically stamps links.subgoal unless explicitly overridden.' };
     const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: nil(workerIdSchema), model: nil(dispatchProperties.model), thinkingLevel: nil(dispatchProperties.thinkingLevel),
-      displayTitle: { ...nil({ type: 'string' }), description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema, idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }) }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, math_proof_refinement: proofRefinementSchema } : schemas;
+      displayTitle: { ...nil({ type: 'string' }), description: WORKER_DISPLAY_TITLE_GUIDANCE }, subgoalId: subgoalIdSchema, idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }) }, ['task']), math_project: projectSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, ...refinementSchemas } : schemas;
     for (const [name, declaration] of Object.entries(team)) {
       const registration = await sdk.tools.register({ name, ...structuredClone(declaration),
         ...(name === 'math_team_goal' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) } : {}),
