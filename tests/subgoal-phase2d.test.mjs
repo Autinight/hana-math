@@ -557,7 +557,8 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.ok(workerSelection.toolNames.includes('graph_neighbors'));
   assert.ok(workerSelection.toolNames.includes('math_subgoal_read'), 'Worker must receive read-only math_subgoal_read');
   assert.equal(workerSelection.toolNames.includes('math_subgoal'), false, 'Worker must NOT receive math_subgoal');
-  for (const name of mainGraphTools) assert.equal(workerSelection.toolNames.includes(name), false, `Worker must NOT receive ${name}`);
+  for (const name of mainGraphTools)
+    assert.equal(workerSelection.toolNames.includes(name), ['fact_closure', 'fact_diff'].includes(name), name);
   const workerKickoffText = sent.get(workerSession.sessionId)?.text ?? '';
   assert.match(workerKickoffText, /\| subgoal: sg-step-1 \|/);
   assert.match(workerKickoffText, /math_subgoal_read\(\{action:"get", subgoalId:"sg-step-1"\}\)/);
@@ -641,6 +642,15 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   const workerFacts = good(await available.get('fact_search').execute({ query: 'base estimate', context: workerContext }));
   assert.equal(workerFacts.results.length, 1);
   const factId = workerFacts.results[0].fact_id;
+  const workerClosure = good(await available.get('fact_closure').execute({ fact_ids: [factId], context: workerContext }));
+  const workerFull = good(await available.get('fact_closure').execute({ fact_ids: [factId], mode: 'full', context: workerContext }));
+  assert.equal(workerFull.nodes[0].statement, workerFacts.results[0].statement);
+  assert.ok(!('statement' in workerClosure.nodes[0]));
+  const workerDiff = good(await available.get('fact_diff').execute({ left: [factId], right: [factId], context: workerContext }));
+  for (const [op, input] of [['fact_prune_preview', { fact_ids: [factId] }], ['fact_frontier', {}]]) {
+    const denied = await available.get(op).execute({ ...input, context: workerContext });
+    assert.equal(denied.details.error.code, 'ROLE_DENIED');
+  }
   emitEnd(workerSession.path, true);
   await within(workerRunDone.promise, 'workerRunDone');
 
@@ -659,8 +669,10 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(frontier.frontier[0].closure_size, 1);
   const closure = good(await available.get('fact_closure').execute({ fact_ids: [factId], context: mainContext }));
   assert.deepEqual(closure.closure, [factId]);
+  assert.deepEqual(closure, workerClosure);
   const diff = good(await available.get('fact_diff').execute({ left: [factId], right: [factId], context: mainContext }));
   assert.deepEqual(diff.shared, [factId]);
+  assert.deepEqual(diff, workerDiff);
   assert.deepEqual(diff.left_only, []);
   assert.deepEqual(diff.right_only, []);
 

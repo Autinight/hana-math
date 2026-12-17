@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FrenzyMath (Danus observability portions).
 # From Danus 6d92e8d415933ca2ef52fd1a4da73fdfcd418f1c,
-# danus/observability/app.py. _FM, _parse_fact and _depths are unchanged;
-# build_factgraph's projection is adapted to checked Hana DTOs, not files.
+# danus/observability/app.py. Adapted for Hana DTOs and canonical Fact sections.
 """Pure inner adapter for Danus's /api/factgraph response shape."""
 from __future__ import annotations
 
@@ -10,6 +9,7 @@ from collections.abc import Iterable
 import re
 from typing import Any, Dict, List, Optional
 
+from .core.factgraph import fact_sections
 from .research import MAX_ITEMS, MAX_JSON, MAX_TREE_BYTES, MAX_TREE_FILES, encoded
 
 
@@ -60,24 +60,12 @@ def _parse_fact(text: str) -> Dict[str, Any]:
                 fm[k] = [x.strip().strip("'\"") for x in inner.split(",") if x.strip()] if inner else []
             else:
                 fm[k] = v
-    secs: Dict[str, List[str]] = {"statement": [], "proof": [], "intuition": []}
-    cur: Optional[str] = None
-    for line in body.splitlines():
-        if line.startswith("## "):
-            h = re.match(r"^##\s+(\w+)", line)
-            if h and h.group(1).lower() in secs:
-                cur = h.group(1).lower()
-                continue
-        if cur:
-            secs[cur].append(line)
     return {
         "fact_id": fm.get("fact_id", ""),
         "problem_id": fm.get("problem_id", ""),
         "author": fm.get("author", ""),
         "predecessors": fm.get("predecessors", []) or [],
-        "statement": "\n".join(secs["statement"]).strip(),
-        "proof": "\n".join(secs["proof"]).strip(),
-        "intuition": "\n".join(secs["intuition"]).strip(),
+        **fact_sections(body),
     }
 
 

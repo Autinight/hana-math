@@ -217,7 +217,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
         inv = r.inventory(self.shared, _shared=True)
         self.assertEqual(
             gnav.fact_graph_map(self.shared, include_solved_subgoals=True, inventory=inv),
-            res_with_solved,
+            {k: v for k, v in res_with_solved.items() if k != 'version'},
         )
 
     # 3. graph_neighbors: subgoal & fact anchors, depth 1 vs 2, solved bridging, isolation & no verification/evidence
@@ -300,7 +300,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
         inv = r.inventory(self.shared, _shared=True)
         self.assertEqual(
             gnav.graph_neighbors(self.shared, sg_mine, depth=2, inventory=inv),
-            n2,
+            {k: v for k, v in n2.items() if k != 'version'},
         )
 
     # 4. Role isolation, Verifier forbidden, invalid/revoked/missing anchor errors
@@ -323,7 +323,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
         self.assertEqual(self.call('graph_neighbors', {'anchorId': 'f' * 16})['error']['code'], 'not_found')
         self.assertEqual(self.call('graph_neighbors', {'anchorId': 'sg-9999'})['error']['code'], 'not_found')
         self.assertEqual(self.call('graph_neighbors', {'anchorId': 'bad'})['error']['code'], 'invalid_request')
-        self.assertEqual(self.call('graph_neighbors', {'anchorId': f1, 'depth': 3})['error']['code'], 'invalid_request')
+        self.assertTrue(self.call('graph_neighbors', {'anchorId': f1, 'depth': 3})['ok'])
         self.assertEqual(self.call('graph_neighbors', {'anchorId': f1, 'depth': 0})['error']['code'], 'invalid_request')
         self.assertEqual(self.call('graph_neighbors', {'anchorId': f1, 'depth': True})['error']['code'], 'invalid_request')
 
@@ -339,7 +339,7 @@ class Phase2CGraphNavTests(unittest.TestCase):
             preds = [prev] if prev is not None and i > 10 else []
             raw = (
                 f'---\nfact_id: {fid}\nproblem_id: project-a\nauthor: worker-1\n'
-                f'timestamp_utc: 2026-12-06T00:00:00+00:00\npredecessors: {json.dumps(preds)}\n'
+                f'timestamp_utc: 2026-12-06T00:00:00+00:00\npredecessors: [{", ".join(preds)}]\n'
                 f'glossary_introduces: {{}}\nexternal_refs: []\n---\n\n'
                 f'## statement\nSynthetic statement {i:03d} ' + ('S' * 160) + '\n\n'
                 f'## proof\nSECRET_PROOF_{i:03d}\n'
@@ -352,17 +352,14 @@ class Phase2CGraphNavTests(unittest.TestCase):
             'title': 'Depends on pinned root', 'dependsOnFactIds': [pinned_id],
         })['result']['subgoal']['subgoalId']
 
-        m = self.call('fact_graph_map', {}, role='worker', worker='worker-1')['result']
-        self.assertTrue(m['truncated'])
-        self.assertEqual(m['counts']['facts'], 220)
-        self.assertGreater(m['omitted']['facts'], 0)
-        self.assertLessEqual(len(r.encoded(m)), mem.MODEL_TOOL_TEXT_BYTES)
-        returned_fids = {f['fact_id'] for f in m['facts']}
-        # Pinned dependency fact and deepest frontier fact are retained
-        self.assertIn(pinned_id, returned_fids)
-        self.assertIn(f'{219:016x}', returned_fids)
+        pages = self.read_all('fact_graph_map', {'mode': 'full'})
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(page['counts']['facts'] == 220 for page in pages))
+        returned_fids = [f['fact_id'] for page in pages for f in page['facts']]
+        self.assertEqual(returned_fids, [f'{i:016x}' for i in range(220)])
+        self.assertEqual(pages[-1]['activeSubgoals'][0]['dependsOnFactIds'], [pinned_id])
 
-        # Attach 140 memories with 280B claims to sg_pin -> graph_neighbors trims <= 32 KiB
+        # A dense one-hop neighborhood spans pages without losing memories or edges.
         gm = GlobalMemory(self.shared)
         for i in range(140):
             gm.append(
@@ -372,16 +369,151 @@ class Phase2CGraphNavTests(unittest.TestCase):
                 'worker-1',
                 links={'subgoal': sg_pin},
             )
-        nbrs = self.call('graph_neighbors', {'anchorId': sg_pin, 'depth': 1}, role='worker', worker='worker-1')['result']
-        self.assertTrue(nbrs['truncated'])
-        self.assertEqual(nbrs['counts']['memories'], 140)
-        self.assertLess(len(nbrs['memories']), 140)
-        self.assertLessEqual(len(r.encoded(nbrs)), mem.MODEL_TOOL_TEXT_BYTES)
-        # Edges only reference kept nodes
-        kept_ids = {sg_pin} | {f['fact_id'] for f in nbrs['facts']} | {s['subgoalId'] for s in nbrs['subgoals']} | {x['id'] for x in nbrs['memories']}
-        for edge in nbrs['edges']:
-            self.assertIn(edge['from'], kept_ids)
-            self.assertIn(edge['to'], kept_ids)
+        pages = self.read_all('graph_neighbors', {'anchorId': sg_pin})
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(pages[0]['counts']['memories'], 140)
+        ids = {m['id'] for page in pages for m in page['memories']}
+        self.assertEqual(len(ids), 140)
+        edges = [e for page in pages for e in page['edges']]
+        self.assertEqual(len(edges), pages[0]['counts']['edges'])
+        self.assertEqual({e['from'] for e in edges if e['to'] == sg_pin}, ids)
+
+    def read_all(self, op, args, worker='worker-1'):
+        pages = []
+        cursor = None
+        while True:
+            res = self.call(op, {**args, **({'cursor': cursor} if cursor else {})}, role='worker' if worker else 'main', worker=worker)
+            self.assertTrue(res['ok'], res.get('error'))
+            page = res['result']
+            self.assertLessEqual(len(r.encoded(page)), mem.MODEL_TOOL_TEXT_BYTES)
+            if cursor or page.get('hasMore'):
+                self.assertFalse(page['complete'])
+                self.assertEqual(page['hasMore'], page['nextCursor'] is not None)
+                if pages:
+                    self.assertEqual(page['version'], pages[0]['version'])
+            pages.append(page)
+            if not page.get('hasMore'):
+                return pages
+            self.assertNotEqual(cursor, page['nextCursor'])
+            cursor = page['nextCursor']
+
+    def test_directed_views_union_diff_and_only_bound_workers(self):
+        e = self.submit_fact('E')['fact_id']
+        d = self.submit_fact('D', predecessors=[e])['fact_id']
+        c = self.submit_fact('C', predecessors=[d])['fact_id']
+        b = self.submit_fact('B', predecessors=[c])['fact_id']
+        a = self.submit_fact('A', predecessors=[c])['fact_id']
+        isolated = self.submit_fact('island')['fact_id']
+        note = self.call('gm_add', {'kind': 'direction', 'claim': 'α', 'links': {'fact_ids': [c]}})['result']['id']
+        previous = r.inventory(self.shared, _shared=True)
+        def neighbor(anchor, **kw):
+            return self.read_all('graph_neighbors', {'anchorId': anchor, **kw})[0]
+        result = neighbor(a, view='dependencies', depth=3)
+        self.assertEqual(result['anchor']['node']['hop'], 0)
+        self.assertEqual([(f['fact_id'], f['hop'], f['depth']) for f in result['facts']],
+                         [(c, 1, 2), (d, 2, 1), (e, 3, 0)])
+        self.assertEqual(result['memories'], [])
+        self.assertEqual(neighbor(a, view='dependencies', depth=10**12)['facts'], result['facts'])
+        self.assertEqual(neighbor(isolated, depth=10**12)['facts'], [])
+        self.assertEqual({f['fact_id'] for f in neighbor(c, view='dependents')['facts']}, {a, b})
+        notes = neighbor(c, view='notes')
+        self.assertEqual(notes['facts'], [])
+        self.assertEqual([m['id'] for m in notes['memories']], [note])
+        self.assertEqual({f['fact_id'] for f in neighbor(c)['facts']}, {a, b, d})
+        self.assertEqual([m['id'] for m in neighbor(c)['memories']], [note])
+        self.assertEqual({f['fact_id'] for f in neighbor(a, depth=2)['facts']}, {b, c, d})
+        self.assertEqual({(edge['from'], edge['to']) for edge in result['edges']}, {(a, c), (c, d), (d, e)})
+        for op, args in [('fact_graph_map', {}), ('fact_closure', {'fact_ids': [a]})]:
+            structures = self.read_all(op, args)
+            self.assertEqual(structures, self.read_all(op, {**args, 'mode': 'structure'}))
+            full = self.read_all(op, {**args, 'mode': 'full'})
+            records = full[0]['nodes' if args else 'facts']
+            self.assertTrue(all('Synthetic lemma' in row.pop('statement') for row in records))
+            full[0]['mode'] = 'structure'
+            self.assertEqual(structures, full)
+            self.assertNotIn('statement', json.dumps(structures))
+        self.assertEqual(structures[0]['closure'], [e, d, c, a])
+        roots = {'fact_ids': [a, b]}
+        union = self.read_all('fact_closure', roots)[0]
+        self.assertEqual(union['closure'], [e, d, c, *sorted([a, b])])
+        self.assertEqual(union['size'], 5)
+        self.assertEqual(union['depth'], 3)
+        compare = {'left': [a], 'right': [b]}
+        diff = self.read_all('fact_diff', compare)[0]
+        self.assertEqual(diff['shared'], [e, d, c])
+        flipped = self.read_all('fact_diff', {'left': [b], 'right': [a]})[0]
+        self.assertEqual((diff['left_only'], diff['right_only']), ([a], [b]))
+        self.assertEqual((flipped['left_only'], flipped['right_only']), ([b], [a]))
+        same = self.read_all('fact_diff', {'left': [a], 'right': [a]})[0]
+        self.assertEqual((same['left_only'], same['right_only']), ([], []))
+        for op, args in [('fact_closure', roots), ('fact_diff', compare)]:
+            self.assertEqual(self.read_all(op, args), self.read_all(op, args, worker=None))
+            for role in ('worker', 'verifier'):
+                self.assertEqual(self.call(op, args, role=role)['error']['code'], 'forbidden')
+            req = self.request(op, args, role='worker', worker='worker-1')
+            req['refinementScope'] = {'branchId': 'branch', 'allowedFactIds': [a]}
+            self.assertEqual(r.dispatch(self.data, req)['error']['code'], 'forbidden')
+        self.assertTrue(self.call('fact_prune_preview', roots)['ok'])
+        for bad in [{'mode': 'full'}, {'cursor': None}]:
+            self.assertFalse(self.call('fact_prune_preview', {**roots, **bad})['ok'])
+        for op in ('fact_prune_preview', 'fact_prune', 'fact_revoke', 'fact_frontier', 'fact_pruned_search'):
+            self.assertFalse(self.call(op, roots, role='worker', worker='worker-1')['ok'])
+        self.assertEqual(previous, r.inventory(self.shared, _shared=True))
+        (self.shared / 'fact_graph/facts' / f'{d}.md').unlink()
+        for op, args in [('fact_closure', roots), ('fact_diff', compare)]:
+            denied = self.call(op, args, role='worker', worker='worker-1')
+            self.assertEqual(denied['error']['code'], 'incomplete_closure')
+            self.assertNotIn(d, str(denied))
+
+    def test_long_statements_modes_cursors_graph_changes_and_complete_lists(self):
+        fid = self.submit_fact('target')['fact_id']
+        file = self.shared / 'fact_graph/facts' / f'{fid}.md'
+        body = 'conormal ' + ('Σ "x" \n' * 7000) + '\n## Hypotheses\nonly at the boundary'
+        file.write_text(file.read_text().replace('Synthetic lemma target about spectral gap', body))
+        for op, args, alternate in [
+            ('fact_graph_map', {'mode': 'full'}, {'mode': 'structure'}),
+            ('graph_neighbors', {'anchorId': fid}, {'view': 'dependencies'}),
+            ('graph_neighbors', {'anchorId': fid}, {'depth': 3}),
+            ('fact_closure', {'fact_ids': [fid], 'mode': 'full'}, {'mode': 'structure'}),
+            ('fact_search', {'query': 'conormal'}, {'query': 'boundary'}),
+            ('fact_frontier', {}, {'limit': 2}),
+        ]:
+            worker = None if op == 'fact_frontier' else 'worker-1'
+            pages = self.read_all(op, args, worker=worker)
+            self.assertGreater(len(pages), 1)
+            self.assertEqual(''.join(p['fragment']['text'] for p in pages), body)
+            self.assertEqual(pages[0]['fragment']['field'], 'statement')
+            if op == 'fact_closure':
+                self.assertEqual([f for p in pages for f in p['closure']], [fid])
+            cursor = pages[0]['nextCursor']
+            for new, subject in [({**args, **alternate}, worker), (args, 'worker-2')]:
+                denied = self.call(op, {**new, 'cursor': cursor}, role='worker' if subject else 'main', worker=subject)
+                self.assertFalse(denied['ok'])
+        mapping = self.read_all('fact_graph_map', {'mode': 'full'})
+        self.submit_fact('new graph version')
+        invalid = self.call('fact_graph_map', {'mode': 'full', 'cursor': mapping[0]['nextCursor']},
+                            role='worker', worker='worker-1')
+        self.assertEqual(invalid['error']['code'], 'invalid_cursor')
+
+    def test_long_deep_closure_structure_and_diff_truncation(self):
+        facts = self.shared / 'fact_graph/facts'
+        facts.mkdir(parents=True)
+        ids = [f'{i:016x}' for i in range(1800)]
+        for i, fid in enumerate(ids):
+            pred = ids[i-1] if i else ''
+            (facts / f'{fid}.md').write_text(
+                f'---\nfact_id: {fid}\npredecessors: [{pred}]\n---\n\n## statement\nX\n\n## proof\nY\n')
+        for mode in ('structure', 'full'):
+            pages = self.read_all('fact_closure', {'fact_ids': [ids[-1]], 'mode': mode})
+            self.assertEqual([f for p in pages for f in p['closure']], ids)
+            self.assertEqual([n['fact_id'] for p in pages for n in p['nodes']], ids)
+            self.assertEqual(pages[-1]['proof_chars'], len(ids))
+            self.assertEqual(pages[-1]['depth'], len(ids) - 1)
+        diff = self.read_all('fact_diff', {'left': [ids[-1]], 'right': [ids[-1]]})[0]
+        self.assertTrue(diff['truncated'])
+        self.assertLess(len(diff['shared']), len(ids))
+        self.assertEqual(diff['shared_count'], len(ids))
+        self.assertNotIn('nextCursor', diff)
 
 
 if __name__ == '__main__':

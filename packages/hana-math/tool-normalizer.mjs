@@ -279,9 +279,7 @@ const READ_LIMIT_CLAMPS = Object.freeze({
   fact_search: Object.freeze({ limit: [1, 128] }),
   gm_search: Object.freeze({ limit_per_kind: [1, 128] }),
   gm_recent: Object.freeze({ limit: [1, 50] }),
-  graph_neighbors: Object.freeze({ depth: [1, 2] }),
   search_arxiv_theorems: Object.freeze({ num_results: [1, 100] }),
-  math_local_memory: Object.freeze({ limit: [1, 100] }),
   math_worker_context: Object.freeze({ maxSymbols: [1, 200] }),
   math_reference_read: Object.freeze({ limit: [1, 50], limitPerKind: [1, 25], depth: [1, 2] }),
 });
@@ -353,7 +351,14 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
     }
     if (key !== rawKey && Object.hasOwn(raw, key) && raw[key] !== undefined && raw[key] !== null) {
       // Explicit canonical key wins if both were supplied with equal values; keep both if conflicting so validator rejects.
-      if (JSON.stringify(raw[key]) !== JSON.stringify(rawVal)) out[rawKey] = rawVal;
+      if (rawVal != null && JSON.stringify(raw[key]) !== JSON.stringify(rawVal)) out[rawKey] = rawVal;
+      continue;
+    }
+    // Two different aliases must never silently overwrite each other. Optional
+    // null fillers from a strict schema yield to the one supplied value.
+    if (Object.hasOwn(out, key) && out[key] != null) {
+      if (rawVal == null || JSON.stringify(rawVal) === JSON.stringify(out[key])) continue;
+      out[rawKey] = rawVal;
       continue;
     }
     out[key] = rawVal;

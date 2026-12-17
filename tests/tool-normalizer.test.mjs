@@ -77,7 +77,7 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   // Read-only limits clamp gracefully instead of failing
   assert.equal(normalizeToolInput('fact_search', { query: 'Q', limit: 999 }).limit, 128);
   assert.equal(normalizeToolInput('search_arxiv_theorems', { query: 'Q', num_results: 500 }).num_results, 100);
-  assert.equal(normalizeToolInput('graph_neighbors', { anchorId: 'sg-01', depth: 5 }).depth, 2);
+  assert.equal(normalizeToolInput('graph_neighbors', { anchorId: 'sg-01', depth: 5 }).depth, 5);
   assert.equal(normalizeToolInput('math_reference_read', { action: 'fact_search', query: 'Q', limit: 200 }).limit, 50);
 
   // Security spoof keys are NEVER silently stripped

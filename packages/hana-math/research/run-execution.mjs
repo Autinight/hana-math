@@ -1035,8 +1035,12 @@ export function createResearchRunExecution({
           }
           return observe('local_memory_search', payload);
         }
-        fields(args, ['action', 'limit', 'offset'], ['action']);
+        fields(args, ['action', 'limit', 'offset', 'cursor'], ['action']);
         const payload = {};
+        if (args.cursor != null) {
+          check(typeof args.cursor === 'string' && args.limit == null && args.offset == null, 'INVALID_INPUT');
+          payload.cursor = args.cursor;
+        }
         if (args.limit !== undefined && args.limit !== null) {
           check(Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 100, 'INVALID_INPUT');
           payload.limit = args.limit;
@@ -1100,6 +1104,11 @@ export function createResearchRunExecution({
           }
           throw error;
         }
+      }
+      if (name === 'fact_closure' || name === 'fact_diff') {
+        check(binding.role === 'worker' && binding.workerId && r.meta.mode === 'project-worker'
+          && !binding.refinement && !r.meta.refinementScope, 'TOOL_NOT_ALLOWED');
+        return observe(name, args);
       }
       if (name === 'graph_neighbors') {
         check(binding.role === 'main' || binding.role === 'worker', 'ROLE_DENIED');

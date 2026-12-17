@@ -225,11 +225,21 @@ class Phase1MemoryTests(unittest.TestCase):
             'claim': 'huge entry',
             'evidence': 'X' * 40000,
         })['result']['id']
-        oversized = self.call('gm_get', {'id': huge_id})
-        self.assertFalse(oversized['ok'])
-        self.assertEqual(oversized['error']['code'], 'size_limit')
-        self.assertEqual(oversized['diagnostic']['reason'], 'response-bytes')
-        self.assertEqual(oversized['diagnostic']['limit'], mem.MODEL_TOOL_TEXT_BYTES)
+        for role, worker in [('main', None), ('worker', 'worker-2')]:
+            args = {'id': huge_id}
+            content = ''
+            while True:
+                page = self.call('gm_get', args, role=role, worker=worker)['result']
+                self.assertLessEqual(len(r.encoded(page)), mem.MODEL_TOOL_TEXT_BYTES)
+                self.assertFalse(page['complete'])
+                self.assertEqual(page['fragment']['field'], 'evidence')
+                self.assertEqual(page['fragment']['start'], len(content))
+                content += page['fragment']['text']
+                if not page['hasMore']:
+                    self.assertIsNone(page['nextCursor'])
+                    break
+                args['cursor'] = page['nextCursor']
+            self.assertEqual(content, 'X' * 40000)
 
         # Verifier cannot call gm_recent or gm_get
         self.assertEqual(self.call('gm_recent', role='verifier')['error']['code'], 'forbidden')
@@ -308,6 +318,104 @@ class Phase1MemoryTests(unittest.TestCase):
         # Role enforcement: main and verifier cannot call local_memory_search
         for role in ('main', 'verifier'):
             self.assertEqual(self.call('local_memory_search', {'query': 'note'}, role=role)['error']['code'], 'forbidden')
+
+    def test_global_memory_line_separators_version_and_cross_scope(self):
+        claim = 'before\u2028beginning\u2029end\ncondition'
+        evidence = '證明 "原文" \\Gamma\n' * 4200 + 'ONLY UNDER ASSUMPTION H'
+        note = self.call('gm_add', {'kind': 'example', 'claim': claim, 'evidence': evidence})['result']['id']
+        for op, args in [('gm_recent', {}), ('gm_search', {'query': 'condition'})]:
+            result = self.call(op, args)['result']
+            rows = result['entries'] if op == 'gm_recent' else [
+                hit['entry'] for hit in result['results_by_kind']['example']['results']]
+            self.assertEqual([(row['id'], row['claim_preview']) for row in rows], [(note, claim)])
+            self.assertNotIn('evidence', rows[0])
+        for ctx in ({'role': 'main', 'author': 'main'}, {'worker': 'worker-b'}):
+            part = self.call('gm_get', {'id': note}, **ctx)['result']
+            self.assertEqual(part['fragment']['fields']['claim'], claim)
+            body = ''
+            cursor = part['nextCursor']
+            while True:
+                self.assertLessEqual(len(r.encoded(part)), 32768)
+                self.assertEqual(part['fragment']['start'], len(body))
+                body += part['fragment']['text']
+                if not part['hasMore']:
+                    break
+                part = self.call('gm_get', {'id': note, 'cursor': part['nextCursor']}, **ctx)['result']
+            self.assertEqual(body, evidence)
+        for wrong in ({'worker': 'worker-c'}, {'role': 'verifier'}, {'project': 'project-b'}):
+            denied = self.call('gm_get', {'id': note, 'cursor': cursor}, **wrong)
+            self.assertFalse(denied['ok'])
+        self.assertFalse(self.call('local_memory_read', {'cursor': cursor}, worker='worker-b')['ok'])
+        file = self.shared / 'global_memory/example.jsonl'
+        file.write_text(file.read_text().replace('ONLY UNDER', 'EXCEPT UNDER'))
+        denied = self.call('gm_get', {'id': note, 'cursor': cursor}, worker='worker-b')
+        self.assertEqual(denied['error']['code'], 'invalid_cursor')
+        file.write_text(file.read_text() + '{broken\n')
+        self.assertFalse(self.call('gm_recent')['ok'])
+
+    def test_private_positions_offset_search_and_isolation(self):
+        for i in range(10):
+            self.assertTrue(self.call('local_memory_append', {'text': f'{i} ' + 'a' * 5000})['ok'])
+        first = self.call('local_memory_read', {'limit': 10})['result']
+        self.assertEqual(first['returned'], 6)
+        self.assertEqual(first['nextOffset'], 6)
+        second = self.call('local_memory_read', {'offset': first['nextOffset']})['result']
+        self.assertEqual([int(n['text'][0]) for n in second['entries'] + first['entries']], list(range(10)))
+        text = 'START\n' + 'Σ\\Gamma "text"\u2028\u2029' * 3000 + '\nconormal boundary\n' + '\\times ' * 9000 + 'END'
+        self.call('local_memory_append', {'text': 'conormal older'})
+        self.call('local_memory_append', {'text': text})
+        part = self.call('local_memory_read', {'limit': 10})['result']
+        self.assertTrue(part['has_more'])
+        self.assertTrue(part['hasMore'])
+        self.assertEqual(part['nextOffset'], 1)
+        self.assertTrue(part['fragment']['text'].startswith('START'))
+        self.call('local_memory_append', {'text': 'conormal newer'})
+        hits = self.call('local_memory_search', {'query': 'conormal'})['result']['results']
+        self.assertEqual(len(hits), 3)
+        long = next(row for row in hits if row.get('excerptOnly'))
+        self.assertIn('conormal boundary', long['matchExcerpt'])
+        self.assertNotIn('entry', long)
+        start = self.call('local_memory_read', {'cursor': long['startCursor']})['result']
+        self.assertTrue(start['fragment']['text'].startswith('START'))
+        self.assertEqual(start['version'], part['version'])
+        cursor = part['nextCursor']
+        for ctx in [{'worker': 'worker-b'}, {'worker': None}, {'project': 'project-b'}, {'role': 'main'}]:
+            self.assertFalse(self.call('local_memory_read', {'cursor': cursor}, **ctx)['ok'])
+        for bad in [{'offset': 0}, {'limit': 10}]:
+            self.assertFalse(self.call('local_memory_read', {**bad, 'cursor': cursor})['ok'])
+        self.assertFalse(self.call('gm_get', {'id': 'a' * 16, 'cursor': cursor})['ok'])
+        joined = ''
+        while True:
+            self.assertLessEqual(len(r.encoded(part)), 32768)
+            self.assertEqual(part['fragment']['start'], len(joined))
+            joined += part['fragment']['text']
+            if not part['hasMore']:
+                break
+            part = self.call('local_memory_read', {'cursor': part['nextCursor']}, run='run-next')['result']
+            self.assertEqual(part['version'], start['version'])
+            self.assertEqual(part['nextOffset'], 2)
+        self.assertEqual(joined, text)
+        file = self.shared.parent / 'workers/worker-1/local_memory/notes.jsonl'
+        file.write_text(file.read_text().replace('boundary', 'change'))
+        self.assertEqual(self.call('local_memory_read', {'cursor': cursor})['error']['code'], 'invalid_cursor')
+
+    def test_private_limits_and_json_budget_boundary(self):
+        for action, maximum in [('read', 100), ('search', 50)]:
+            op = 'local_memory_' + action
+            args = {} if action == 'read' else {'query': 'abc'}
+            self.assertTrue(self.call(op, args)['ok'])
+            for n in (None, 0, 50, 51, 100, 101):
+                self.assertEqual(self.call(op, {**args, 'limit': n})['ok'], n is None or 1 <= n <= maximum)
+            self.assertFalse(self.call(op, {**args, 'text': 'unused'})['ok'])
+        example = [{'record': {'text': ''}}]
+        capacity = 32768 - len(r.encoded(mem.paginate_local_notes(example)))
+        for n in (4000, capacity, capacity + 1, 40000):
+            example[0]['record']['text'] = 'x' * n
+            part = mem.paginate_local_notes(example)
+            self.assertLessEqual(len(r.encoded(part)), 32768)
+            self.assertEqual('fragment' in part, n > capacity)
+        example[0]['record']['text'] = '"' * 17000
+        self.assertTrue(mem.paginate_local_notes(example)['hasMore'])
 
     # 6. fact_submit with source_id auto-marks verified and folds from default gm_search/gm_recent
     def test_fact_submit_marks_source_id_verified_and_folds_by_default(self):

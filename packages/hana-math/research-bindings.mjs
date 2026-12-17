@@ -6,7 +6,7 @@ import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
 export const RESEARCH_ROLE_TOOLS = Object.freeze({
   main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']),
-  worker: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems']),
+  worker: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems']),
   verifier: Object.freeze(['search_arxiv_theorems']),
 });
 export const RESEARCH_IO_TOOLS = Object.freeze({
@@ -14,7 +14,9 @@ export const RESEARCH_IO_TOOLS = Object.freeze({
   worker: Object.freeze(['math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL, 'math_worker_handoff']),
   verifier: Object.freeze(['math_verification_report']),
 });
+const PROJECT_WORKER_READS = Object.freeze(['fact_closure', 'fact_diff']);
 export const REFINEMENT_STRIPPED_WORKER_TOOLS = Object.freeze([
+  ...PROJECT_WORKER_READS,
   'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read',
 ]);
 export const TIMED_MAIN_EXCLUDED_TOOLS = Object.freeze([
@@ -46,7 +48,8 @@ export function researchAppToolNames(role, { assign = true, refinement = false, 
   if (typeof role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, role)) fail('ROLE_INVALID', 'Unknown research role.');
   const stripped = refinement && role === 'worker'
     ? new Set(REFINEMENT_STRIPPED_WORKER_TOOLS)
-    : (timed && role === 'main' ? new Set(TIMED_MAIN_EXCLUDED_TOOLS) : null);
+    : timed && role === 'worker' ? new Set(PROJECT_WORKER_READS)
+      : (timed && role === 'main' ? new Set(TIMED_MAIN_EXCLUDED_TOOLS) : null);
   const roleTools = stripped
     ? RESEARCH_ROLE_TOOLS[role].filter((name) => !stripped.has(name))
     : RESEARCH_ROLE_TOOLS[role];
@@ -152,7 +155,8 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     if (!binding || !binding.active || isRunActive(binding.runId) !== true || binding.agentId !== session.agentId || binding.cwd !== session.cwd) {
       fail('CALLER_UNBOUND', 'Caller does not match a live backend research binding.');
     }
-    const allowed = researchAppToolNames(binding.role, { assign: true, refinement: binding.refinement === true });
+    const allowed = researchAppToolNames(binding.role, { assign: true, refinement: binding.refinement === true,
+      timed: binding.role === 'worker' && !binding.workerId });
     if (!allowed.includes(toolName)) fail('ROLE_DENIED', `The ${binding.role} role cannot call ${toolName}.`);
     const listed = await listAgents();
     if (listed?.ok === false || !Array.isArray(listed?.agents)) fail('AUTHORITY_UNAVAILABLE', 'Agent ownership could not be checked.');

@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from hana_math_engine.core.factgraph import parse_frontmatter, statement_of
 from hana_math_engine.core.schema import GLOBAL_KINDS
+from . import read_pages as _pages
 
 MODEL_GLOBAL_KINDS: Tuple[str, ...] = tuple(
     kind for kind in GLOBAL_KINDS if kind not in ('verification', 'plan')
@@ -32,7 +33,7 @@ MODEL_GLOBAL_KINDS: Tuple[str, ...] = tuple(
 MODEL_GLOBAL_KIND_SET = frozenset(MODEL_GLOBAL_KINDS)
 OVERWRITE_GLOBAL_KINDS = frozenset(('master_guidance', 'elaboration'))
 
-MODEL_TOOL_TEXT_BYTES = 32768
+MODEL_TOOL_TEXT_BYTES = _pages.MODEL_TOOL_TEXT_BYTES
 CLAIM_PREVIEW_BYTES = 300
 LINKS_PREVIEW_BYTES = 1024
 DEFAULT_GM_SEARCH_LIMIT = 10
@@ -283,16 +284,17 @@ def _read_jsonl_dicts(
         raw = read_file_bytes(path) if read_file_bytes is not None else path.read_bytes()
         text = raw.decode('utf-8')
     out: List[Dict[str, Any]] = []
-    for line in text.splitlines():
-        stripped = line.strip()
+    for line in text.split('\n'):
+        stripped = line.strip(' \t\r')
         if not stripped:
             continue
         try:
             obj = json.loads(stripped)
         except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
+            raise ValueError('cannot read a damaged shared memory record') from None
+        if not isinstance(obj, dict):
+            raise ValueError('cannot read a damaged shared memory record')
+        out.append(obj)
     return out
 
 
@@ -424,20 +426,6 @@ def gm_search(
         results_by_kind[kind] = {'count': len(ranked), 'results': ranked}
 
     result: Dict[str, Any] = {'query': query, 'results_by_kind': results_by_kind}
-    # Trim lowest-scoring tail items if an explicit huge limit_per_kind pushes over 32 KiB.
-    while _canonical_bytes(result) > MODEL_TOOL_TEXT_BYTES:
-        victim_kind = None
-        victim_score = None
-        for k, group in results_by_kind.items():
-            if group['results']:
-                tail_score = group['results'][-1]['score']
-                if victim_score is None or tail_score < victim_score:
-                    victim_score = tail_score
-                    victim_kind = k
-        if victim_kind is None:
-            break
-        results_by_kind[victim_kind]['results'].pop()
-        results_by_kind[victim_kind]['count'] = len(results_by_kind[victim_kind]['results'])
     return result
 
 
@@ -571,38 +559,69 @@ def fact_search(
     return {'query': query, 'results': ranked}
 
 
+def _note_key(note, subject):
+    # Physical append order plus original timestamp and record survive later appends.
+    return _pages.digest([subject, note])
+
+
 def paginate_local_notes(
     notes: List[Dict[str, Any]],
     *,
     limit: int = DEFAULT_LOCAL_READ_LIMIT,
     offset: int = 0,
+    cursor: Optional[str] = None,
+    subject=None,
 ) -> Dict[str, Any]:
-    """Return a paginated slice of local-memory note records (offset=0 is the newest window),
-    keeping chronological order within the returned page and respecting the 32 KiB tool budget."""
-    records = [note['record'] for note in notes if isinstance(note, dict) and isinstance(note.get('record'), dict)]
-    total = len(records)
+    """Browse newest windows in chronological order, or resume one specific note."""
+    valid = [note for note in notes if isinstance(note, dict) and isinstance(note.get('record'), dict)]
+    total = len(valid)
     end = max(0, total - offset)
     start = max(0, end - limit)
-    window = list(records[start:end])
-    has_more = start > 0
+    part = 0
+    if cursor is not None:
+        start, part = _pages.unpack(cursor, 'n')
+        if start >= total:
+            raise _pages.InvalidPosition()
+        _pages.check_position(cursor, 'n', _note_key(valid[start], subject), start, part)
+        end = start + 1
+        offset = total - end
 
-    def build() -> Dict[str, Any]:
+    def batch(entries, returned):
+        older = offset + returned < total
         return {
-            'entries': window,
-            'total': total,
-            'offset': offset,
-            'limit': limit,
-            'returned': len(window),
-            'has_more': has_more,
+            'entries': entries, 'total': total, 'offset': offset, 'limit': limit,
+            'returned': returned, 'has_more': older,
+            **({'nextOffset': offset + returned} if older else {}),
         }
 
-    result = build()
-    # Trim from the oldest end of the window if oversized, preserving newest notes.
-    while len(window) > 1 and _canonical_bytes(result) > MODEL_TOOL_TEXT_BYTES:
-        window.pop(0)
-        has_more = True
-        result = build()
-    return result
+    if not part:
+        window = [note['record'] for note in valid[start:end]]
+        while window:
+            result = batch(window, len(window))
+            if _pages.fits(result):
+                return result
+            window.pop(0)
+        if end == 0:
+            return batch([], 0)
+
+    index = end - 1
+    note = valid[index]
+    key = _note_key(note, subject)
+
+    def segment(fragment, rest):
+        return {
+            **batch([], 1), 'fragment': fragment, 'version': key, 'complete': False,
+            'hasMore': bool(rest), 'nextCursor': _pages.position('n', key, index, rest) if rest else None,
+        }
+    return _pages.fragment_page(note['record'], 'entries', index, part, segment, field='text')
+
+
+def _match_excerpt(text, query):
+    lowered = text.lower()
+    at = lowered.find(query.lower())
+    if at == -1:
+        at = next((i for term in tokenize(query) if (i := lowered.find(term)) != -1), 0)
+    return text[max(0, at - 60):at + 120]
 
 
 def search_local_notes(
@@ -610,35 +629,42 @@ def search_local_notes(
     query: str,
     *,
     limit: int = DEFAULT_LOCAL_SEARCH_LIMIT,
+    subject=None,
 ) -> Dict[str, Any]:
-    """BM25 search over a worker's own local_memory notes (value-only, Chinese + LaTeX aware)."""
-    valid_notes = [
-        note for note in notes
-        if isinstance(note, dict) and isinstance(note.get('record'), dict)
-    ]
-    docs = [tokenize(extract_local_text(note['record'])) for note in valid_notes]
-    scores = bm25_scores(query, docs)
-    indexed = list(enumerate(zip(valid_notes, scores)))
-    indexed.sort(key=lambda item: (-item[1][1], -item[0]))
-    ranked: List[Dict[str, Any]] = []
-    for _, (note, score) in indexed:
-        if score <= 0:
-            break
+    """Search this Worker's notes. Excerpts always point to the beginning of the record."""
+    valid = [note for note in notes if isinstance(note, dict) and isinstance(note.get('record'), dict)]
+    texts = [extract_local_text(note['record']) for note in valid]
+    scores = bm25_scores(query, [tokenize(text) for text in texts])
+    hits = sorted((i for i, score in enumerate(scores) if score > 0), key=lambda i: (-scores[i], -i))[:limit]
+    ranked = []
+    for i in hits:
+        note = valid[i]
         ranked.append({
-            'score': score,
-            'timestamp_utc': note.get('timestamp_utc') if isinstance(note.get('timestamp_utc'), str) else '',
+            'score': scores[i], 'timestamp_utc': note.get('timestamp_utc') or '',
             'entry': note['record'],
         })
-        if len(ranked) >= limit:
-            break
 
-    def build() -> Dict[str, Any]:
-        return {'query': query, 'count': len(ranked), 'results': ranked}
-
-    result = build()
-    while len(ranked) > 1 and _canonical_bytes(result) > MODEL_TOOL_TEXT_BYTES:
-        ranked.pop()
-        result = build()
+    result = {'query': query, 'count': len(ranked), 'results': ranked}
+    # Only convert large hits when the actual batch needs it. Every hit stays reachable.
+    for j in sorted(range(len(hits)), key=lambda j: -_canonical_bytes(ranked[j])):
+        if _pages.fits(result):
+            return result
+        i = hits[j]
+        row = ranked[j]
+        excerpt = {
+            'score': row['score'], 'timestamp_utc': row['timestamp_utc'], 'excerptOnly': True,
+            'matchExcerpt': _match_excerpt(texts[i], query),
+            'startCursor': _pages.position('n', _note_key(valid[i], subject), i, 0),
+        }
+        if _canonical_bytes(excerpt) < _canonical_bytes(row):
+            ranked[j] = excerpt
+    # Highly escaped excerpts may still overflow. Keep the position and the match.
+    while not _pages.fits(result):
+        longest = max(ranked, key=lambda row: _canonical_bytes(row.get('matchExcerpt', '')))
+        value = longest.get('matchExcerpt')
+        if not value or len(value) == 1:
+            raise ValueError('search results exceed this page. Choose a smaller limit')
+        longest['matchExcerpt'] = value[len(value)//4:len(value)*3//4]
     return result
 
 

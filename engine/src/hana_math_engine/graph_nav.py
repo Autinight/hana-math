@@ -1,15 +1,4 @@
-"""Phase 2C read-only flat DAG map & local neighborhood navigation.
-
-Provides two model-facing read views (Main + Worker only; Verifier isolated):
-- ``fact_graph_map``: compact flat DAG skeleton combining solid verified Facts,
-  dashed ``active`` subgoals (with active linked memory count), 1-line
-  ``abandoned`` tombstones, and Phase-3 ``delegated`` placeholders — never
-  returning proof/evidence bodies and strictly capped at 32 KiB.
-- ``graph_neighbors``: 1..2 hop neighborhood expansion from a ``subgoalId`` or
-  ``fact_id`` anchor across Fact predecessors, Subgoal dependencies, and
-  non-verification Global Memory links, hiding folded (``solved``/``abandoned``)
-  and ``verified`` entries by default, strictly capped at 32 KiB.
-"""
+"""Read visible graph data under the project lock. The dispatcher pages these values."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
@@ -25,8 +14,6 @@ from . import memory as _memory
 from . import subgoal as _subgoal
 from . import subproject as _subproject
 
-MAP_STATEMENT_PREVIEW_BYTES = 180
-NEIGHBOR_STATEMENT_PREVIEW_BYTES = 300
 ABANDONED_TOMBSTONE_BYTES = 200
 MAX_PRUNE_FACT_IDS = 64
 MAX_PREVIEW_HINTS = 16
@@ -110,40 +97,44 @@ def _load_active_facts(
     parsed: Dict[str, Dict[str, Any]] = {}
     for fid, raw in raw_by_id.items():
         meta = parse_frontmatter(raw)
-        raw_preds = meta.get('predecessors')
-        preds = [
-            p for p in (raw_preds if isinstance(raw_preds, list) else [])
-            if isinstance(p, str) and _FID_RE.fullmatch(p)
-            and (allowed_fact_ids is None or p in allowed_fact_ids)
-        ]
-        # Preserve order while deduplicating
-        preds = list(dict.fromkeys(preds))
+        raw_preds = meta['predecessors']
+        if not all(isinstance(p, str) and _FID_RE.fullmatch(p) for p in raw_preds):
+            raise GraphNavError('invalid_fact', f'cannot confirm direct predecessors for {fid}')
+        preds = list(dict.fromkeys(
+            p for p in raw_preds if allowed_fact_ids is None or p in allowed_fact_ids
+        ))
+        try:
+            parts = fact_sections(raw)
+        except ValueError as error:
+            raise GraphNavError('invalid_fact', f'{fid}: {error}') from None
         parsed[fid] = {
             'fact_id': fid,
             'author': _author_of(raw),
             'predecessors': preds,
-            'statement': statement_of(raw).strip(),
-            'proof_chars': len(fact_sections(raw)['proof']),
+            'statement': parts['statement'],
+            'proof_chars': len(parts['proof']),
+            'depth': 0,
         }
 
-    # Compute cycle-safe topological depth over active predecessors
-    depths: Dict[str, int] = {}
-    visiting: Set[str] = set()
-
-    def compute_depth(fid: str) -> int:
-        if fid in depths:
-            return depths[fid]
-        if fid in visiting:
-            return 0
-        visiting.add(fid)
-        active_preds = [p for p in parsed[fid]['predecessors'] if p in parsed]
-        d = 0 if not active_preds else 1 + max(compute_depth(p) for p in active_preds)
-        visiting.remove(fid)
-        depths[fid] = d
-        return d
-
-    for fid in parsed:
-        parsed[fid]['depth'] = compute_depth(fid)
+    # Iterative Kahn traversal also handles chains longer than Python's call stack.
+    pending = {}
+    children = defaultdict(list)
+    for fid, entry in parsed.items():
+        pending[fid] = 0
+        for pred in entry['predecessors']:
+            if pred in parsed:
+                pending[fid] += 1
+                children[pred].append(fid)
+    queue = deque(fid for fid in parsed if not pending[fid])
+    while queue:
+        fid = queue.popleft()
+        for child in children[fid]:
+            parsed[child]['depth'] = max(parsed[child]['depth'], parsed[fid]['depth'] + 1)
+            pending[child] -= 1
+            if not pending[child]:
+                queue.append(child)
+    if any(pending.values()):
+        raise GraphNavError('invalid_graph', 'cannot determine depth in a cyclic fact graph')
     return parsed
 
 
@@ -190,10 +181,10 @@ def _active_memory_counts(
 def fact_graph_map(
     root: Path,
     *,
+    mode: str = 'structure',
     include_solved_subgoals: bool = False,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
     allowed_fact_ids: Optional[Set[str]] = None,
     include_subgoals: bool = True,
 ) -> Dict[str, Any]:
@@ -217,17 +208,8 @@ def fact_graph_map(
     active_ids = {sg['subgoalId'] for sg in active_records}
     mem_counts = _active_memory_counts(memories, active_ids)
 
-    pinned_fact_ids: Set[str] = set()
-    for sg in active_records + delegated_records:
-        pinned_fact_ids.update(sg['dependsOnFactIds'])
-
     fact_nodes = [
-        {
-            'fact_id': f['fact_id'],
-            'predecessors': list(f['predecessors']),
-            'depth': f['depth'],
-            'statement_preview': _one_line(f['statement'], MAP_STATEMENT_PREVIEW_BYTES),
-        }
+        _summarize_fact_node(f, mode=mode)
         for f in sorted(facts_by_id.values(), key=lambda item: (item['depth'], item['fact_id']))
     ]
     active_nodes = [
@@ -274,71 +256,16 @@ def fact_graph_map(
         'delegatedSubgoals': len(delegated_nodes),
         'solvedSubgoals': len(solved_records),
     }
-    omitted = {
-        'facts': 0,
-        'activeSubgoals': 0,
-        'abandonedSubgoals': 0,
-        'delegatedSubgoals': 0,
-        'solvedSubgoals': 0,
+    return {
+        'mode': mode,
+        'facts': fact_nodes,
+        'activeSubgoals': active_nodes,
+        'abandonedSubgoals': abandoned_nodes,
+        'delegatedSubgoals': delegated_nodes,
+        'solvedSubgoals': solved_nodes,
+        'counts': total_counts,
+        'truncated': False,
     }
-
-    def build() -> Dict[str, Any]:
-        return {
-            'facts': fact_nodes,
-            'activeSubgoals': active_nodes,
-            'abandonedSubgoals': abandoned_nodes,
-            'delegatedSubgoals': delegated_nodes,
-            'solvedSubgoals': solved_nodes,
-            'counts': total_counts,
-            'truncated': any(omitted.values()),
-            'omitted': dict(omitted),
-        }
-
-    # Pre-sort droppable fact indices: drop unpinned shallowest facts first, keeping frontier & pinned facts.
-    fact_drop_order = sorted(
-        range(len(fact_nodes)),
-        key=lambda i: (fact_nodes[i]['fact_id'] in pinned_fact_ids, fact_nodes[i]['depth'], fact_nodes[i]['fact_id']),
-    )
-    dropped_fact_positions: Set[int] = set()
-    drop_cursor = 0
-
-    result = build()
-    if _memory._canonical_bytes(result) > max_bytes:
-        # 1. Trim optional solvedSubgoals first
-        while solved_nodes and _memory._canonical_bytes(result) > max_bytes:
-            solved_nodes.pop()
-            omitted['solvedSubgoals'] += 1
-            result = build()
-        # 2. Trim oldest abandoned tombstones next
-        while abandoned_nodes and _memory._canonical_bytes(result) > max_bytes:
-            abandoned_nodes.pop(0)
-            omitted['abandonedSubgoals'] += 1
-            result = build()
-        # 3. Trim lowest-priority (unpinned, shallowest) facts while keeping frontier & active-subgoal deps
-        if _memory._canonical_bytes(result) > max_bytes and fact_nodes:
-            # Remove in batches if huge, then fine-tune one by one
-            all_facts_orig = list(fact_nodes)
-            while drop_cursor < len(fact_drop_order) and _memory._canonical_bytes(result) > max_bytes:
-                remaining = len(fact_drop_order) - drop_cursor
-                over = _memory._canonical_bytes(result) - max_bytes
-                step = max(1, min(remaining, over // 120)) if over > 4096 else 1
-                for _ in range(step):
-                    dropped_fact_positions.add(fact_drop_order[drop_cursor])
-                    drop_cursor += 1
-                    omitted['facts'] += 1
-                fact_nodes[:] = [n for idx, n in enumerate(all_facts_orig) if idx not in dropped_fact_positions]
-                result = build()
-        # 4. Trim delegatedSubgoals then activeSubgoals if still over budget
-        while delegated_nodes and _memory._canonical_bytes(result) > max_bytes:
-            delegated_nodes.pop()
-            omitted['delegatedSubgoals'] += 1
-            result = build()
-        while active_nodes and _memory._canonical_bytes(result) > max_bytes:
-            active_nodes.pop()
-            omitted['activeSubgoals'] += 1
-            result = build()
-
-    return result
 
 
 def _summarize_subgoal_node(
@@ -367,12 +294,12 @@ def _summarize_subgoal_node(
     return item
 
 
-def _summarize_fact_node(f: Dict[str, Any], *, hop: Optional[int] = None) -> Dict[str, Any]:
+def _summarize_fact_node(f: Dict[str, Any], *, mode: str = 'full', hop: Optional[int] = None) -> Dict[str, Any]:
     item: Dict[str, Any] = {
         'fact_id': f['fact_id'],
         'predecessors': list(f['predecessors']),
         'depth': f['depth'],
-        'statement_preview': _one_line(f['statement'], NEIGHBOR_STATEMENT_PREVIEW_BYTES),
+        **({'statement': f['statement']} if mode == 'full' else {}),
     }
     if hop is not None:
         item = {'hop': hop, **item}
@@ -383,19 +310,23 @@ def graph_neighbors(
     root: Path,
     anchor_id: str,
     *,
+    view: str = 'all',
     depth: int = 1,
     include_folded: bool = False,
     include_verified: bool = False,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
     allowed_fact_ids: Optional[Set[str]] = None,
     include_subgoals: bool = True,
     include_memories: bool = True,
 ) -> Dict[str, Any]:
-    """Expand 1..2 hops of active neighborhood around a subgoalId or fact_id anchor."""
-    if type(depth) is not int or depth not in (1, 2):
-        raise GraphNavError('invalid_request', 'depth must be 1 or 2')
+    """Shortest distances in the requested view, retaining original edge directions."""
+    if type(depth) is not int or depth <= 0:
+        raise GraphNavError('invalid_request', 'depth must be a positive integer')
+    if view == 'notes' and not include_memories:
+        raise GraphNavError('refinement_memory_isolated', 'note links are unavailable in this view')
+    if view not in ('all', 'dependencies', 'dependents', 'notes'):
+        raise GraphNavError('invalid_request', 'unknown graph view')
 
     is_subgoal_anchor = _subgoal.is_valid_subgoal_id(anchor_id)
     is_fact_anchor = _FID_RE.fullmatch(anchor_id) is not None if isinstance(anchor_id, str) else False
@@ -436,7 +367,7 @@ def graph_neighbors(
         anchor_info = {
             'kind': 'subgoal',
             'id': anchor_id,
-            'node': _summarize_subgoal_node(anchor_sg, mem_counts),
+            'node': _summarize_subgoal_node(anchor_sg, mem_counts, hop=0),
         }
     else:
         if _is_fact_revoked(root, anchor_id, inventory=inventory):
@@ -448,7 +379,7 @@ def graph_neighbors(
         anchor_info = {
             'kind': 'fact',
             'id': anchor_id,
-            'node': _summarize_fact_node(anchor_fact),
+            'node': _summarize_fact_node(anchor_fact, hop=0),
         }
 
     # Visible node sets (folded subgoals/memories & verified memories excluded by default)
@@ -472,16 +403,23 @@ def graph_neighbors(
             continue
         visible_memories[eid] = entry
 
-    # Build directed typed edges & undirected adjacency over visible nodes only
+    # Build typed edges and view-specific adjacency over visible nodes only
     raw_edges: Set[Tuple[Tuple[str, str], Tuple[str, str], str]] = set()
     adj: Dict[Tuple[str, str], Set[Tuple[str, str]]] = defaultdict(set)
 
     def add_edge(src: Tuple[str, str], dst: Tuple[str, str], relation: str) -> None:
         if src == dst:
             return
+        note_link = src[0] == 'memory'
+        if view == 'notes' and not note_link:
+            return
+        if view in ('dependencies', 'dependents') and note_link:
+            return
         raw_edges.add((src, dst, relation))
-        adj[src].add(dst)
-        adj[dst].add(src)
+        if view in ('all', 'dependencies') or (view == 'notes' and dst[0] == 'memory'):
+            adj[src].add(dst)
+        if view in ('all', 'dependents', 'notes'):
+            adj[dst].add(src)
 
     # 1. Fact -> Fact predecessors
     for fid, f in facts_by_id.items():
@@ -530,7 +468,7 @@ def graph_neighbors(
             if isinstance(src_id, str) and src_id != eid and src_id in visible_memories:
                 add_edge(mkey, ('memory', src_id), 'memory_source')
 
-    # BFS up to depth (1 or 2)
+    # BFS stops when the visible component is exhausted
     dist: Dict[Tuple[str, str], int] = {anchor_key: 0}
     queue: deque = deque([anchor_key])
     while queue:
@@ -563,75 +501,19 @@ def graph_neighbors(
     fact_list.sort(key=lambda item: (item['hop'], item['fact_id']))
     subgoal_list.sort(key=lambda item: (item['hop'], item['subgoalId']))
     # Within each hop, newest memories first
-    hop1_mem = sorted([m for m in memory_list if m['hop'] == 1], key=lambda m: (m['timestamp_utc'], m['id']), reverse=True)
-    hop2_mem = sorted([m for m in memory_list if m['hop'] == 2], key=lambda m: (m['timestamp_utc'], m['id']), reverse=True)
-    memory_list = hop1_mem + hop2_mem
-
-    kept_keys: Set[Tuple[str, str]] = set(dist.keys())
-
-    def current_edges() -> List[Dict[str, str]]:
-        selected = [
-            {'from': src[1], 'to': dst[1], 'relation': rel}
-            for src, dst, rel in raw_edges
-            if src in kept_keys and dst in kept_keys
-        ]
-        selected.sort(key=lambda e: (e['relation'], e['from'], e['to']))
-        return selected
-
-    edge_list = current_edges()
-    total_counts = {
-        'facts': len(fact_list),
-        'subgoals': len(subgoal_list),
-        'memories': len(memory_list),
-        'edges': len(edge_list),
+    memory_list.sort(key=lambda m: (m['timestamp_utc'], m['id']), reverse=True)
+    memory_list.sort(key=lambda m: m['hop'])
+    edges = [
+        {'from': src[1], 'to': dst[1], 'relation': rel}
+        for src, dst, rel in raw_edges
+        if src in dist and dst in dist
+    ]
+    edges.sort(key=lambda e: (e['relation'], e['from'], e['to']))
+    groups = {'facts': fact_list, 'subgoals': subgoal_list, 'memories': memory_list, 'edges': edges}
+    return {
+        'anchor': anchor_info, 'depth': depth, 'view': view,
+        **groups, 'counts': {k: len(v) for k, v in groups.items()}, 'truncated': False,
     }
-    truncated = False
-
-    def build() -> Dict[str, Any]:
-        return {
-            'anchor': anchor_info,
-            'depth': depth,
-            'facts': fact_list,
-            'subgoals': subgoal_list,
-            'memories': memory_list,
-            'edges': edge_list,
-            'counts': total_counts,
-            'truncated': truncated,
-        }
-
-    result = build()
-    if _memory._canonical_bytes(result) > max_bytes:
-        truncated = True
-        # Trim hop-2 memories -> hop-2 subgoals/facts -> hop-1 memories -> hop-1 subgoals/facts
-        def drop_last(lst: List[Dict[str, Any]], kind: str, id_key: str, *, hop_filter: Optional[int] = None) -> bool:
-            for idx in range(len(lst) - 1, -1, -1):
-                if hop_filter is None or lst[idx]['hop'] == hop_filter:
-                    removed = lst.pop(idx)
-                    kept_keys.discard((kind, removed[id_key]))
-                    return True
-            return False
-
-        for target_hop in (2, 1):
-            while _memory._canonical_bytes(result) > max_bytes and drop_last(memory_list, 'memory', 'id', hop_filter=target_hop):
-                edge_list = current_edges()
-                result = build()
-            while _memory._canonical_bytes(result) > max_bytes and drop_last(subgoal_list, 'subgoal', 'subgoalId', hop_filter=target_hop):
-                edge_list = current_edges()
-                result = build()
-            while _memory._canonical_bytes(result) > max_bytes and drop_last(fact_list, 'fact', 'fact_id', hop_filter=target_hop):
-                edge_list = current_edges()
-                result = build()
-        while edge_list and _memory._canonical_bytes(result) > max_bytes:
-            edge_list.pop()
-            result = build()
-
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Main deterministic Fact Graph read tools (closure, diff, prune_preview,
-# frontier, pruned_search) — strictly read-only and capped at 32 KiB.
-# ---------------------------------------------------------------------------
 
 
 def _compute_closure_order(
@@ -649,46 +531,16 @@ def _compute_closure_order(
     stack: List[str] = list(ordered_roots)
     while stack:
         fid = stack.pop()
-        if fid in closure_set or fid not in active:
+        if fid in closure_set:
             continue
+        if fid not in active:
+            raise GraphNavError('incomplete_closure', 'a required premise is unavailable')
         closure_set.add(fid)
-        for pred in active[fid]['predecessors']:
-            if pred in active and pred not in closure_set:
-                stack.append(pred)
+        stack.extend(active[fid]['predecessors'])
 
-    # Induced subgraph depth & deterministic Kahn topological order
-    indeg: Dict[str, int] = {}
-    children: Dict[str, List[str]] = defaultdict(list)
-    for fid in closure_set:
-        preds = [p for p in active[fid]['predecessors'] if p in closure_set]
-        indeg[fid] = len(preds)
-        for p in preds:
-            children[p].append(fid)
-
-    sub_depth: Dict[str, int] = {}
-    ready = sorted(
-        [fid for fid, d in indeg.items() if d == 0],
-        key=lambda f: (active[f]['depth'], f),
-    )
-    topo: List[str] = []
-    while ready:
-        # Pop smallest (depth, fact_id) for deterministic order
-        fid = ready.pop(0)
-        topo.append(fid)
-        preds = [p for p in active[fid]['predecessors'] if p in sub_depth]
-        sub_depth[fid] = 0 if not preds else 1 + max(sub_depth[p] for p in preds)
-        for ch in children.get(fid, ()):
-            indeg[ch] -= 1
-            if indeg[ch] == 0:
-                ready.append(ch)
-                ready.sort(key=lambda f: (active[f]['depth'], f))
-
-    # Defensive fallback if an unexpected cycle ever exists
-    if len(topo) < len(closure_set):
-        for fid in sorted(closure_set - set(topo)):
-            topo.append(fid)
-            sub_depth.setdefault(fid, active[fid]['depth'])
-
+    # All ancestors are present. Their global DAG depths are the induced depths.
+    sub_depth = {fid: active[fid]['depth'] for fid in closure_set}
+    topo = sorted(closure_set, key=lambda f: (sub_depth[f], f))
     total_proof_chars = sum(active[fid]['proof_chars'] for fid in topo)
     return topo, sub_depth, total_proof_chars
 
@@ -697,9 +549,9 @@ def fact_closure(
     root: Path,
     fact_ids: Sequence[str],
     *,
+    mode: str = 'structure',
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
 ) -> Dict[str, Any]:
     """Return transitive predecessor closure of ``fact_ids`` in topological order."""
     ordered_roots = list(dict.fromkeys(fact_ids))
@@ -709,37 +561,12 @@ def fact_closure(
     topo, sub_depth, total_proof_chars = _compute_closure_order(active, ordered_roots)
     max_depth = max(sub_depth.values(), default=0)
 
-    nodes = [
-        {
-            'fact_id': fid,
-            'depth': sub_depth[fid],
-            'predecessors': [p for p in active[fid]['predecessors'] if p in sub_depth],
-            'statement': active[fid]['statement'],
-        }
-        for fid in topo
-    ]
-    truncated = False
-
-    def build(include_nodes: bool) -> Dict[str, Any]:
-        out: Dict[str, Any] = {
-            'roots': ordered_roots,
-            'closure': topo,
-            'size': len(topo),
-            'depth': max_depth,
-            'proof_chars': total_proof_chars,
-            'truncated': truncated,
-        }
-        if include_nodes:
-            out['nodes'] = nodes
-        return out
-
-    result = build(True)
-    if _memory._canonical_bytes(result) > max_bytes:
-        truncated = True
-        while nodes and _memory._canonical_bytes(build(True)) > max_bytes:
-            nodes.pop()
-        result = build(bool(nodes))
-    return result
+    return {
+        'mode': mode, 'roots': ordered_roots, 'closure': topo,
+        'size': len(topo), 'depth': max_depth, 'proof_chars': total_proof_chars,
+        'nodes': [_summarize_fact_node(active[fid], mode=mode) for fid in topo],
+        'truncated': False,
+    }
 
 
 def fact_diff(
@@ -954,7 +781,6 @@ def fact_frontier(
     limit: int = 64,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
 ) -> Dict[str, Any]:
     """Return maximal elements of the active Fact Graph (``out_degree == 0``)."""
     active = _load_active_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
@@ -1014,22 +840,10 @@ def fact_frontier(
     truncated = total_frontier > limit
     entries = entries[:limit]
 
-    def build() -> Dict[str, Any]:
-        return {
-            'total_active_facts': len(active),
-            'frontier_count': total_frontier,
-            'returned': len(entries),
-            'frontier': entries,
-            'truncated': truncated,
-        }
-
-    result = build()
-    if _memory._canonical_bytes(result) > max_bytes:
-        truncated = True
-        while entries and _memory._canonical_bytes(build()) > max_bytes:
-            entries.pop()
-        result = build()
-    return result
+    return {
+        'total_active_facts': len(active), 'frontier_count': total_frontier,
+        'returned': len(entries), 'frontier': entries, 'truncated': truncated,
+    }
 
 
 def _load_pruned_facts(
@@ -1122,7 +936,6 @@ def fact_pruned_search(
     fact_id: Optional[str] = None,
     inventory: Optional[Dict[Path, bytes]] = None,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
-    max_bytes: int = _memory.MODEL_TOOL_TEXT_BYTES,
 ) -> Dict[str, Any]:
     """Search archived pruned facts in ``_pruned/`` with provenance & restore needs."""
     pruned = _load_pruned_facts(root, inventory=inventory, read_file_bytes=read_file_bytes)
@@ -1155,17 +968,16 @@ def fact_pruned_search(
         ordered_needed: List[str] = []
         vis: Set[str] = set()
 
-        def dfs(node: str) -> None:
-            if node in vis:
-                return
-            vis.add(node)
-            for p in pruned[node]['predecessors']:
-                if p in needed:
-                    dfs(p)
-            ordered_needed.append(node)
-
         for n in sorted(needed):
-            dfs(n)
+            stack = [(n, False)]
+            while stack:
+                node, expanded = stack.pop()
+                if expanded:
+                    ordered_needed.append(node)
+                elif node not in vis:
+                    vis.add(node)
+                    stack.append((node, True))
+                    stack.extend((p, False) for p in reversed(pruned[node]['predecessors']) if p in needed)
         return ordered_needed, sorted(blocked)
 
     q = (query or '').strip()
@@ -1238,19 +1050,7 @@ def fact_pruned_search(
 
     truncated = False
 
-    def build() -> Dict[str, Any]:
-        return {
-            'query': q,
-            'total_pruned': len(pruned),
-            'returned': len(results),
-            'results': results,
-            'truncated': truncated,
-        }
-
-    out = build()
-    if _memory._canonical_bytes(out) > max_bytes:
-        truncated = True
-        while results and _memory._canonical_bytes(build()) > max_bytes:
-            results.pop()
-        out = build()
-    return out
+    return {
+        'query': q, 'total_pruned': len(pruned), 'returned': len(results),
+        'results': results, 'truncated': truncated,
+    }

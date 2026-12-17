@@ -74,7 +74,7 @@ test('backend worker on a Windows drive retains exact Host cwd and cannot use an
 
 const expectedRoles = {
   main: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems'],
-  worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems'],
+  worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems'],
   verifier: ['search_arxiv_theorems'],
 };
 const expectedIO = { main: ['math_assign'], worker: ['math_local_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'], verifier: ['math_verification_report'] };
@@ -101,7 +101,7 @@ for (const role of Object.keys(expectedRoles)) test(`${role} exact public tool t
   assert.deepEqual(researchToolNames(role), ['read', 'web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role]]);
   assert.deepEqual(researchToolNames(role, { assign: false }),
     ['read', 'web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role].filter((name) => name !== 'math_assign')]);
-  const f = fixture(role);
+  const f = fixture(role, role === 'worker' ? 'worker-1' : undefined);
   const allowed = [...expectedRoles[role], ...expectedIO[role]];
   for (const name of allowed) assert.equal((await f.authorize(name)).role, role);
   const all = new Set([...Object.values(expectedRoles).flat(), ...Object.values(expectedIO).flat(),
@@ -347,4 +347,18 @@ test('bound hot-path authorization skips session:list and coalesces concurrent a
   assert.equal(agentCalls, 1);
   assert.equal(f.service.hasActivePath(f.binding.sessionPath), true);
   assert.equal(f.service.hasActivePath('/fixture/other.jsonl'), false);
+});
+
+test('only a bound ordinary project Worker gains closure and route comparison', async () => {
+  const unbound = fixture('worker'), project = fixture('worker', 'worker-1');
+
+  for (const op of ['fact_closure', 'fact_diff']) {
+    assert.ok(researchToolNames('worker').includes(op));
+    for (const options of [{ timed: true }, { refinement: true }]) assert.ok(!researchToolNames('worker', options).includes(op));
+    assert.ok(!researchToolNames('verifier').includes(op));
+    await assert.rejects(unbound.authorize(op), hasCode('ROLE_DENIED'));
+    assert.equal((await project.authorize(op)).workerId, 'worker-1');
+  }
+  for (const op of ['fact_prune_preview', 'fact_prune', 'fact_frontier', 'fact_unprune', 'fact_pruned_search', 'fact_revoke'])
+    await assert.rejects(project.authorize(op), hasCode('ROLE_DENIED'));
 });

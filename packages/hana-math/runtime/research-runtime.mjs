@@ -216,7 +216,7 @@ export function projectWorkerResultOptions(binding, operation) {
   projectWorkerResultCalls.set(options, { binding, operation });
   return options;
 }
-const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
+const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
 export function projectExchangeOptions(signal, refinementScope = null) {
   const options = Object.freeze({ signal });
   projectExchangeCalls.add(options);

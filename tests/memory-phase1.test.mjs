@@ -11,6 +11,7 @@ import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { RESEARCH_ROLE_TOOLS, researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { normalizeProjectCoreArguments } from '../packages/hana-math/project-core-access.mjs';
 import { ensureProjectMainGoalTools, readProjectMainRecoveryReadiness } from '../packages/hana-math/project-main-session.mjs';
+import { workerObservationMatches } from '../packages/hana-math/research/primitives.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 
 const executeFile = promisify(execFile);
@@ -105,13 +106,20 @@ test('Phase 1 tool schemas, validation, routing, and 32 KiB gm_get guardrail', a
 
   // math_local_memory supports paginated read and search
   const fWorker = await toolsFixture(t, { nativeProjects: false });
-  assert.equal((await fWorker.execute('math_local_memory', { action: 'read', limit: 25, offset: 5, query: 'progress', text: 'progress' })).isError, false);
+  assert.equal((await fWorker.execute('math_local_memory', { action: 'read', limit: 25, offset: 5 })).isError, false);
   assert.deepEqual(fWorker.calls.at(-1), { method: 'math_local_memory', args: { action: 'read', limit: 25, offset: 5 }, context: CTX });
-  assert.equal((await fWorker.execute('math_local_memory', { action: 'search', query: '筛法 \\zeta', limit: 10, text: 'unused', offset: 0 })).isError, false);
+  assert.equal((await fWorker.execute('math_local_memory', { action: 'search', query: '筛法 \\zeta', limit: 10 })).isError, false);
   assert.deepEqual(fWorker.calls.at(-1), { method: 'math_local_memory', args: { action: 'search', query: '筛法 \\zeta', limit: 10 }, context: CTX });
-  assert.equal((await fWorker.execute('math_local_memory', { action: 'read', limit: 101 })).isError, false);
-  assert.deepEqual(fWorker.calls.at(-1).args, { action: 'read', limit: 100 });
+  for (const action of ['read', 'search']) for (const limit of [undefined, null, 0, 50, 51, 100, 101]) {
+    const result = await fWorker.execute('math_local_memory', { action, ...(action === 'search' ? { query: 'x' } : {}),
+      ...(limit === undefined ? {} : { limit }) });
+    assert.equal(result.isError, limit != null && (limit < 1 || limit > (action === 'read' ? 100 : 50)));
+    if (!result.isError) assert.equal(fWorker.calls.at(-1).args.limit, limit ?? undefined);
+  }
   for (const bad of [
+    { action: 'read', query: 'progress' }, { action: 'search', query: 'ok', text: 'unused' },
+    { action: 'append', text: 'ok', offset: 0 },
+    { action: 'read', cursor: 'n1_0_' + 'a'.repeat(64), limit: 20 },
     { action: 'read', limit: 0 },
     { action: 'read', offset: -1 },
     { action: 'read', path: 'foreign' },
@@ -144,7 +152,7 @@ test('Phase 1 preserves recovery readiness for legacy Main sessions and upgrades
   const model = { provider: 'fixture-provider', id: 'fixture-model' };
   const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
   const legacyApp = ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'];
-  const currentApp = ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'];
+  const currentApp = [...researchAppToolNames('main'), 'math_project_main', 'math_goal_main'];
   const legacyRequested = [...builtins, ...legacyApp];
   const currentRequested = [...builtins, ...currentApp];
   let liveTools = [...legacyRequested];
@@ -323,4 +331,98 @@ test('Phase 1 end-to-end through Node research-runtime -> real Python Core resea
   const incRecent = await bridge.call(mainBinding, 'gm_recent', { subgoal: 'sg-demo', include_verified: true });
   assert.equal(incRecent.entries.length, 1);
   assert.equal(incRecent.entries[0].status, 'verified');
+
+  // Exercise actual App schemas, Core dispatch, readback validation and serialized tool text.
+  const bridgeTools = new Map();
+  let reader = w1Binding;
+  const api = await registerMathResearch({ dataDir,
+    tools: { async register(tool) { bridgeTools.set(tool.name, tool); return () => {}; } },
+  }, {
+    ...Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection']
+      .map(name => [name, () => assert.fail('unexpected ' + name)])),
+    async invoke(name, input) {
+      const { action, ...rest } = input;
+      const op = name === 'math_local_memory' ? 'local_memory_' + action : name;
+      const result = await bridge.call(reader, op, rest);
+      if (reader.role === 'worker' && op !== 'local_memory_append') {
+        assert.ok(workerObservationMatches(op, rest, result), op);
+        assert.equal(workerObservationMatches(op, rest, { ...result, unrelated: 'field' }), false);
+      }
+      return result;
+    },
+  });
+  t.after(() => api.dispose());
+  const read = async (name, args) => {
+    const result = await bridgeTools.get(name).execute({ context: CTX, ...args });
+    const payload = result.content[0].text;
+    assert.ok(Buffer.byteLength(payload) <= 32768, name);
+    assert.equal(result.isError, false, payload.slice(0, 300));
+    assert.deepEqual(JSON.parse(payload), result.details);
+    return result.details;
+  };
+  const collect = async (name, args) => {
+    const pages = [];
+    let cursor = null;
+    do {
+      const value = await read(name, name === 'math_local_memory' && cursor ? { action: 'read', cursor } : { ...args, cursor });
+      assert.equal(value.complete, false);
+      assert.equal(value.hasMore, value.nextCursor !== null);
+      if (pages.length) assert.equal(value.version, pages[0].version);
+      pages.push(value);
+      cursor = value.nextCursor;
+    } while (cursor);
+    return pages;
+  };
+  const long = 'START\n' + '"Σ\\Gamma 中文"\n'.repeat(1800) + 'condition H\u2028and K\u2029' + 'a'.repeat(40000) + 'END';
+  const id = (await bridge.call(w1Binding, 'gm_add', { kind: 'proof_attempt', claim: 'claim', evidence: long })).id;
+  for (reader of [mainBinding, w2Binding]) {
+    const pages = await collect('gm_get', { id });
+    assert.equal(pages[0].fragment.fields.claim, 'claim');
+    assert.equal(pages.map(p => p.fragment.text).join(''), long);
+  }
+  reader = w1Binding;
+  await read('math_local_memory', { action: 'append', text: long });
+  const hits = await read('math_local_memory', { action: 'search', query: 'condition' });
+  assert.ok(hits.results[0].excerptOnly);
+  assert.match(hits.results[0].matchExcerpt, /condition H/);
+  const pages = await collect('math_local_memory', { action: 'read', limit: 10 });
+  assert.equal(pages[0].nextOffset, 1);
+  assert.equal(pages.map(p => p.fragment.text).join(''), long);
+  const startCursor = hits.results[0].startCursor;
+  await read('math_local_memory', { action: 'append', text: 'next round' });
+  const resumed = await read('math_local_memory', { action: 'read', cursor: startCursor });
+  assert.equal(resumed.version, pages[0].version);
+  assert.ok(resumed.fragment.text.startsWith('START'));
+  reader = w2Binding;
+  const denied = await bridgeTools.get('math_local_memory').execute({ action: 'read', cursor: startCursor, context: CTX });
+  assert.equal(denied.isError, true);
+  assert.doesNotMatch(denied.content[0].text, /condition H/);
+
+  const facts = path.join(dataDir, 'context/projects/project-p1/shared/fact_graph/facts');
+  const originals = new Map();
+  for (let i = 0; i < 10; i++) {
+    const fid = i.toString(16).padStart(16, '0');
+    const body = 'conormal ' + 'a'.repeat(3240) + '\n## Hypotheses\ncondition ' + i;
+    originals.set(fid, body);
+    await fs.writeFile(path.join(facts, fid + '.md'), '---\nfact_id: ' + fid + '\npredecessors: []\n---\n\n## statement\n' + body + '\n\n## proof\nPRIVATE_PROOF_' + fid + '\n');
+  }
+  const found = await collect('fact_search', { query: 'conormal', limit: 10 });
+  assert.equal(found.flatMap(p => p.results).length, 10);
+  assert.deepEqual(new Map(found.flatMap(p => p.results).map(r => [r.fact_id, r.statement])), originals);
+  const roots = [...originals.keys()];
+  const structure = await read('fact_closure', { fact_ids: roots });
+  assert.deepEqual(structure.closure, roots);
+  assert.ok(structure.nodes.every(n => !('statement' in n) && !('statement_preview' in n)));
+  const complete = await collect('fact_closure', { fact_ids: roots, mode: 'full' });
+  assert.deepEqual(complete.flatMap(p => p.closure), roots);
+  assert.deepEqual(complete.flatMap(p => p.nodes.map(n => n.statement)), [...originals.values()]);
+  const comparison = await read('fact_diff', { left: roots, right: roots.slice(1) });
+  assert.deepEqual(comparison.left_only, [roots[0]]);
+  const maps = await collect('fact_graph_map', { mode: 'full' });
+  assert.equal(maps.flatMap(p => p.facts).length, 11);
+  assert.doesNotMatch(JSON.stringify(maps), /PRIVATE_PROOF/);
+  const near = await read('graph_neighbors', { anchorId: roots[0], view: 'dependencies', depth: 3000 });
+  assert.equal(near.anchor.node.hop, 0);
+  assert.equal(near.anchor.node.statement, originals.get(roots[0]));
+  assert.deepEqual(near.facts, []);
 });

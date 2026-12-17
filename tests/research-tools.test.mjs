@@ -183,7 +183,7 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   const description = f.tools.get('math_research').description;
   for (const word of ['user authorization', '900', '3 worker', 'saved roles', 'without restarting', 'pending/finished']) assert.ok(description.includes(word));
   const memory = f.tools.get('math_local_memory').description;
-  assert.match(memory, /persists across runs/); assert.match(memory, /legacy research memory is private to one run/);
+  assert.match(memory, /persistent project.*across runs/); assert.match(memory, /private working notes/);
   assert.doesNotMatch(memory, /for this run/);
   const submission = f.tools.get('fact_submit');
   assert.match(submission.description, /only way to write a fact/);
@@ -524,16 +524,15 @@ test('nullable/default fields accept null cleanly on optional fields while rejec
     ['fact_submit', { ...valid.fact_submit, external_refs: ['citation'] }],
     ['fact_submit', { ...valid.fact_submit, predecessors: [PRED.toUpperCase()] }],
     ['search_arxiv_theorems', { query: 'fixture', num_results: 0 }],
-    ['math_local_memory', { action: 'append' }],
+    ['math_local_memory', { action: 'append' }], ['math_local_memory', { action: 'read', text: '' }],
   ]) assert.equal((await f.execute(name, input)).isError, true, `${name}: ${JSON.stringify(input)}`);
   assert.equal(f.calls.length, 0);
-  // Optional fields accept null cleanly, duplicate predecessors deduplicate, and read ignores empty text
+  // Optional fields accept null cleanly, duplicate predecessors deduplicate, and read accepts null placeholders
   for (const [name, input] of [
     ['gm_add', { ...valid.gm_add, evidence: null }],
     ['gm_search', { query: '', limit_per_kind: null }],
     ['fact_submit', { ...valid.fact_submit, intuition: null, predecessors: [PRED, PRED] }],
     ['search_arxiv_theorems', { query: 'fixture', num_results: null }],
-    ['math_local_memory', { action: 'read', text: '' }],
     ['math_local_memory', { action: 'read', text: null }],
   ]) assert.equal((await f.execute(name, input)).isError, false, `${name}: ${JSON.stringify(input)}`);
   for (const kind of f.tools.get('gm_add').parameters.properties.kind.enum) assert.equal((await f.execute('gm_add', { kind, claim: 'fixture', evidence: 'fixture evidence' })).isError, false);
@@ -640,7 +639,7 @@ test('worker input validation errors return actionable static hints without leak
     ['fact_submit', { ...valid.fact_submit, external_refs: ['arXiv:2301.00001'] }, /array of plain JSON objects/i],
     ['fact_get', { fact_id: 'bad' }, /16-character lowercase hex/i],
     ['math_worker_context', { section: 'glossary', symbol: ' ' }, /math_worker_context/i],
-    ['math_local_memory', { action: 'read', workerId: 'unexpected' }, /action:"read"/i],
+    ['math_local_memory', { action: 'read', workerId: 'unexpected' }, /read.*cursor.*search.*append/i],
   ];
   for (const [tool, input, pattern] of cases) {
     const reply = await f.execute(tool, input);
@@ -1524,7 +1523,7 @@ test('research mode is optional at creation and only math_project can route an e
 
 test('Main can discover tip-first pruning and dependency-safe restoration from tool descriptions', async t => {
   const { tools } = await fixture(t, { nativeProjects: true });
-  assert.match(tools.get('fact_frontier').description, /tips.*Send pruning candidates to fact_prune_preview\./);
+  assert.match(tools.get('fact_frontier').description, /active Facts.*uses directly.*statements.*closure size/);
   assert.doesNotMatch(tools.get('fact_frontier').description, /obsolete/i);
   assert.match(tools.get('fact_prune_preview').description, /tips.*prunable.*shared_boundary.*affected_subgoals.*advisory.*downstream candidates in review_tips/);
   assert.match(formatToolUiSummary('fact_prune_preview', {}, { count: 65, blocked_by_dependents: [{}], blocked_seeds: [FID], requires_batching: true, truncated: true }),

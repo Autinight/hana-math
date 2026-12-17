@@ -200,7 +200,20 @@ function glossary(value, fieldName = 'glossary') {
 const optional = (input, key, validate) => { if (Object.hasOwn(input, key)) validate(input[key]); };
 const nullable = (validate) => (value) => { if (value !== null) validate(value); };
 const pageOptions = input => Object.fromEntries(['cursor', 'limit'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
+const corePagedReads = new Set(['gm_search', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors',
+  'fact_closure', 'fact_frontier', 'fact_pruned_search']);
+const graphViews = ['all', 'dependencies', 'dependents', 'notes'];
+const graphModes = ['structure', 'full'];
 function validate(name, input, projects = false) {
+  if (corePagedReads.has(name)) {
+    if (input.cursor === null) delete input.cursor;
+    optional(input, 'cursor', value => check(typeof value === 'string' && /^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(value),
+      'RESEARCH_TOOL_INVALID_INPUT', 'Use the returned cursor with the same query or omit it to start again.'));
+  }
+  if (name === 'fact_graph_map' || name === 'fact_closure') {
+    if (input.mode === null) delete input.mode;
+    optional(input, 'mode', v => check(graphModes.includes(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Choose structure or full.'));
+  }
   if (name === 'math_research') {
     const actions = { run: ['problem', 'operatorProfile', 'workerTask', 'timeoutSeconds'], status: readAction('runId'), result: readAction('runId', 'factId', 'cursor', 'limit'), stop: ['runId'], setup_status: readAction('runId'), set_tool_mode: ['runId', 'role', 'toolMode'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
@@ -520,7 +533,7 @@ function validate(name, input, projects = false) {
     const searchHint = name === 'gm_search'
       ? `Invalid gm_search input: allowed fields are query (required string <=4096 bytes), kinds (optional array of ${KINDS.join(', ')} or null; verification is audit-only and excluded), limit_per_kind (optional integer 1..128 or null), include_verified (optional boolean or null), include_folded (optional boolean or null).`
       : 'Invalid fact_search input: allowed fields are query (required string <=4096 bytes), limit (optional integer 1..128 or null).';
-    fields(input, name === 'gm_search' ? ['query', limit, 'kinds', 'include_verified', 'include_folded'] : ['query', limit], ['query'], searchHint);
+    fields(input, name === 'gm_search' ? ['query', limit, 'kinds', 'include_verified', 'include_folded', 'cursor'] : ['query', limit, 'cursor'], ['query'], searchHint);
     string(input.query, SMALL, false, searchHint);
     if (input[limit] === null) delete input[limit];
     optional(input, limit, (v) => integer(v, 1, ITEMS, searchHint));
@@ -548,19 +561,22 @@ function validate(name, input, projects = false) {
     if (input.include_folded === null) delete input.include_folded;
     optional(input, 'include_folded', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', recentHint));
   } else if (name === 'gm_get') {
-    const gmGetHint = 'Invalid gm_get input: provide only {id} as a 16-character lowercase hex global-memory ID.';
-    fields(input, ['id'], ['id'], gmGetHint); fid(input.id, gmGetHint);
+    const gmGetHint = 'Invalid gm_get input: provide a 16-character lowercase hex id and optionally its continuation cursor.';
+    fields(input, ['id', 'cursor'], ['id'], gmGetHint); fid(input.id, gmGetHint);
   } else if (name === 'fact_graph_map') {
-    const mapHint = 'Invalid fact_graph_map input: only optional include_solved_subgoals (boolean or null) is accepted.';
-    fields(input, ['include_solved_subgoals'], [], mapHint);
+    const mapHint = 'Invalid fact_graph_map input: choose structure or full, an optional cursor and a boolean include_solved_subgoals.';
+    fields(input, ['include_solved_subgoals', 'mode', 'cursor'], [], mapHint);
     if (input.include_solved_subgoals === null) delete input.include_solved_subgoals;
     optional(input, 'include_solved_subgoals', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', mapHint));
   } else if (name === 'graph_neighbors') {
-    const navHint = 'Invalid graph_neighbors input: anchorId (required sg-* subgoalId or 16-hex fact_id), optional depth (1 or 2), include_folded (boolean), include_verified (boolean).';
-    fields(input, ['anchorId', 'depth', 'include_folded', 'include_verified'], ['anchorId'], navHint);
+    const navHint = 'Invalid graph_neighbors input: anchorId (required sg-* subgoalId or 16-hex fact_id), optional view, cursor, depth (positive integer), include_folded (boolean), include_verified (boolean).';
+    fields(input, ['anchorId', 'depth', 'include_folded', 'include_verified', 'view', 'cursor'], ['anchorId'], navHint);
+    if (input.view === null) delete input.view;
+    optional(input, 'view', v => check(graphViews.includes(v), 'RESEARCH_TOOL_INVALID_INPUT',
+      'Choose all, dependencies, dependents or notes.'));
     check(typeof input.anchorId === 'string' && ANCHOR_ID.test(input.anchorId), 'RESEARCH_TOOL_INVALID_INPUT', navHint);
     if (input.depth === null) delete input.depth;
-    optional(input, 'depth', (v) => check(Number.isInteger(v) && (v === 1 || v === 2), 'RESEARCH_TOOL_INVALID_INPUT', navHint));
+    optional(input, 'depth', (v) => check(Number.isSafeInteger(v) && v > 0, 'RESEARCH_TOOL_INVALID_INPUT', navHint));
     if (input.include_folded === null) delete input.include_folded;
     optional(input, 'include_folded', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', navHint));
     if (input.include_verified === null) delete input.include_verified;
@@ -727,7 +743,7 @@ function validate(name, input, projects = false) {
     input.fact_ids.forEach((id) => fid(id));
     string(input.reason, SMALL, true);
   } else if (name === 'fact_closure' || name === 'fact_prune_preview') {
-    fields(input, ['fact_ids'], ['fact_ids']);
+    fields(input, name === 'fact_closure' ? ['fact_ids', 'mode', 'cursor'] : ['fact_ids'], ['fact_ids']);
     check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
     input.fact_ids.forEach((id) => fid(id));
     check(new Set(input.fact_ids).size === input.fact_ids.length, 'RESEARCH_TOOL_INVALID_INPUT');
@@ -739,11 +755,11 @@ function validate(name, input, projects = false) {
       check(new Set(input[side]).size === input[side].length, 'RESEARCH_TOOL_INVALID_INPUT');
     }
   } else if (name === 'fact_frontier') {
-    fields(input, ['limit'], []);
+    fields(input, ['limit', 'cursor'], []);
     if (input.limit === null) delete input.limit;
     optional(input, 'limit', (v) => integer(v, 1, 128));
   } else if (name === 'fact_pruned_search') {
-    fields(input, ['query', 'limit', 'fact_id'], []);
+    fields(input, ['query', 'limit', 'fact_id', 'cursor'], []);
     if (input.fact_id === null) delete input.fact_id;
     if (input.fact_id !== undefined) {
       fid(input.fact_id);
@@ -774,23 +790,24 @@ function validate(name, input, projects = false) {
       delete input.subgoalId;
     }
   } else if (name === 'math_local_memory') {
-    const memHint = 'Invalid math_local_memory input: use {action:"read", limit?, offset?} with no text field, {action:"append", text:"..."} with non-empty string text, or {action:"search", query:"...", limit?}.';
+    const memHint = 'Use read with a limit of 1–100 and an offset, or a cursor alone. Use search with a query and a limit of 1–50. Use append with text.';
     check(['read', 'append', 'search'].includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', memHint);
+    for (const key of ['offset', 'text', 'query', 'cursor', 'limit']) if (input[key] === null) delete input[key];
     if (input.action === 'read') {
-      delete input.text; delete input.query;
-      if (input.limit === null) delete input.limit;
-      if (input.offset === null) delete input.offset;
-      fields(input, ['action', 'limit', 'offset'], ['action'], memHint);
-      optional(input, 'limit', (v) => integer(v, 1, 100, memHint));
-      optional(input, 'offset', (v) => integer(v, 0, Number.MAX_SAFE_INTEGER, memHint));
+      if (input.cursor !== undefined) {
+        fields(input, ['action', 'cursor'], ['action', 'cursor'], memHint);
+        check(typeof input.cursor === 'string' && /^n[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(input.cursor),
+          'RESEARCH_TOOL_INVALID_INPUT', memHint);
+      } else {
+        fields(input, ['action', 'limit', 'offset'], ['action'], memHint);
+        optional(input, 'limit', (v) => integer(v, 1, 100, memHint));
+        optional(input, 'offset', (v) => integer(v, 0, Number.MAX_SAFE_INTEGER, memHint));
+      }
     } else if (input.action === 'search') {
-      delete input.text; delete input.offset;
-      if (input.limit === null) delete input.limit;
       fields(input, ['action', 'query', 'limit'], ['action', 'query'], memHint);
       string(input.query, SMALL, true, memHint);
       optional(input, 'limit', (v) => integer(v, 1, 50, memHint));
     } else {
-      delete input.query; delete input.limit; delete input.offset;
       fields(input, ['action', 'text'], ['action', 'text'], memHint);
       string(input.text, TEXT, true, memHint);
     }
@@ -860,15 +877,17 @@ const anchorIdSchema = { type: 'string', pattern: ANCHOR_ID.source, description:
 const subgoalStatusSchema = { type: 'string', enum: SUBGOAL_STATUSES };
 const factIdListSchema = list(fidSchema);
 const subgoalIdListSchema = list(sgIdSchema);
+const coreCursor = { type: ['string', 'null'], pattern: '^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$' };
+const graphMode = { type: ['string', 'null'], enum: [...graphModes, null] };
 const schemas = {
   math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
   gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...nil(str()), description: 'Proof or construction text (string or null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
   [WORKER_CONTEXT_TOOL]: obj({ section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
-  gm_search: obj({ query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: nil(int(1, ITEMS)), include_verified: { type: ['boolean', 'null'], description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
+  gm_search: obj({ cursor: coreCursor, query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: nil(int(1, ITEMS)), include_verified: { type: ['boolean', 'null'], description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
   gm_recent: obj({ limit: nil(int(1, 50)), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: ['boolean', 'null'], description: 'Include entries already marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, []),
-  gm_get: obj({ id: { ...fidSchema, minLength: 16, maxLength: 16 } }),
-  fact_graph_map: obj({ include_solved_subgoals: { type: ['boolean', 'null'], description: 'Also include compact solved-subgoal summaries (default false).' } }, []),
-  graph_neighbors: obj({ anchorId: anchorIdSchema, depth: { ...nil({ type: 'integer', enum: [1, 2] }), description: 'Neighborhood hop radius (1 or 2, default 1).' }, include_folded: { type: ['boolean', 'null'], description: 'Include solved/abandoned subgoals and their folded local memories (default false).' }, include_verified: { type: ['boolean', 'null'], description: 'Include global-memory entries already marked verified (default false).' } }, ['anchorId']),
+  gm_get: obj({ cursor: coreCursor, id: { ...fidSchema, minLength: 16, maxLength: 16 } }, ['id']),
+  fact_graph_map: obj({ cursor: coreCursor, mode: graphMode, include_solved_subgoals: { type: ['boolean', 'null'], description: 'Also include compact solved-subgoal summaries (default false).' } }, []),
+  graph_neighbors: obj({ cursor: coreCursor, anchorId: anchorIdSchema, view: { type: ['string', 'null'], enum: [...graphViews, null] }, depth: { type: ['integer', 'null'], minimum: 1, description: 'Maximum number of hops from the starting point. Defaults to 1.' }, include_folded: { type: ['boolean', 'null'], description: 'Include solved/abandoned subgoals and their folded local memories (default false).' }, include_verified: { type: ['boolean', 'null'], description: 'Include global-memory entries already marked verified (default false).' } }, ['anchorId']),
   math_subgoal_read: obj({
     action: { type: 'string', enum: ['list', 'get'], description: 'Read-only subgoal action: list or get.' },
     subgoalId: nil(sgIdSchema),
@@ -906,7 +925,7 @@ const schemas = {
   fact_submit: obj({ statement: str(TEXT, true), proof: { ...str(TEXT, true), description: 'Complete proof text. Include every external citation needed by the verifier with precise theorem, hypotheses and source locator.' }, predecessors: nil(list(fidSchema)), glossary_introduces: glossarySchema, intuition: nil(str()),
     source_id: { ...nil(str(SMALL)), description: 'Optional global memory finding ID being promoted (not an arXiv ID).' },
     external_refs: { ...nil(list(dictionary)), description: 'Optional mutable bibliography metadata (excluded from fact_id). Illustrative entry only: {"key":"HL26","authors":["Han","Liu"],"title":"...","arxiv":"2603.03817","year":2026,"cited_for":"Theorem 1.2"}. Also cite in proof text; metadata is not supplied to the verifier.' } }, ['statement', 'proof']),
-  fact_search: obj({ query: str(SMALL), limit: nil(int(1, ITEMS)) }, ['query']),
+  fact_search: obj({ cursor: coreCursor, query: str(SMALL), limit: nil(int(1, ITEMS)) }, ['query']),
   fact_get: obj({
     fact_id: { ...fidSchema, minLength: 16, maxLength: 16 },
     cursor: { ...nil({ type: 'string', pattern: FACT_GET_CURSOR.source }),
@@ -915,16 +934,17 @@ const schemas = {
   fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
   fact_prune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true), replaced_by: nil({ type: 'array', maxItems: 32, items: fidSchema }) }, ['fact_ids', 'reason']),
   fact_unprune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true) }, ['fact_ids', 'reason']),
-  fact_closure: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
+  fact_closure: obj({ cursor: coreCursor, mode: graphMode, fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
   fact_diff: obj({ left: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, right: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['left', 'right']),
   fact_prune_preview: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
-  fact_frontier: obj({ limit: nil(int(1, 128)) }, []),
-  fact_pruned_search: obj({ fact_id: nil(fidSchema), query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
+  fact_frontier: obj({ cursor: coreCursor, limit: nil(int(1, 128)) }, []),
+  fact_pruned_search: obj({ cursor: coreCursor, fact_id: nil(fidSchema), query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
   search_arxiv_theorems: obj({ query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_assign: obj({ task: str(128 * 1024, true) }),
   math_local_memory: obj({ action: { type: 'string', enum: ['read', 'append', 'search'], description: 'Use only the fields for the selected action.' },
     text: { type: ['string', 'null'], maxLength: TEXT }, query: { type: ['string', 'null'], maxLength: SMALL },
-    limit: { ...int(0, 100), type: ['integer', 'null'] }, offset: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] } }, ['action']),
+    cursor: { type: ['string', 'null'], pattern: '^n[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$' },
+    limit: { ...int(1, 100), type: ['integer', 'null'], description: 'Number of notes requested. For read use 1–100, default 20. For search use 1–50, default 10.' }, offset: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] } }, ['action']),
   math_worker_handoff: obj({
     status: { type: 'string', enum: HANDOFF_STATUSES, description: 'completed (subgoal proved with verified fact_ids), blocked (dead end / obstruction), or needs_split (subgoal oversized).' },
     summary: { ...str(SMALL, true), description: '1-3 sentence concise handoff note for Main.' },
@@ -1204,29 +1224,29 @@ const descriptions = {
   math_project: 'Manage projects from any external Hana assistant session. Main: math_project_main + math_goal_main. Check role_status & operator_read. create(operatorProfile) starts unless startGoal:false. Only Main may call math_assign, math_project worker_models, or math_project start. No timeoutSeconds: no total timeout; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels, enabledWorkerIds), attach/detach_reference, dashboard_follow/dashboard_unfollow (local Σ across restarts, not Preview), dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query,limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: inspect or apply to stopped-generation runIds only. Do not abort active work or overwrite unresolved outcomes.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
   [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
-  gm_search: 'Bound main, refiner (read-only), and research worker only. BM25 search over shared global memory (compact summaries without evidence; call gm_get({id}) for full text). Excludes verification logs; hides verified/folded entries unless include_verified/include_folded is true.',
+  gm_search: "Find shared notes by subject. Matches are grouped by kind and include previews and note IDs. Read the evidence with gm_get.",
   gm_recent: 'Bound main, refiner (read-only), and research worker only. List recent global-memory summaries newest-first (limit default 20 max 50; filters: kinds, author, subgoal, before_id, include_verified, include_folded). Call gm_get({id}) for full text.',
-  gm_get: 'Bound main, refiner (read-only), and research worker only. Read one full global-memory entry (<=32 KiB) by 16-hex id. Never exposes verification logs.',
-  fact_graph_map: 'Read-only DAG minimap: verified facts (fact_id, predecessors, depth, preview), active subgoals, and abandoned tombstones (<=32 KiB).',
-  graph_neighbors: 'Read-only 1-2 hop active neighborhood around anchorId (sg-* or 16-hex fact_id) across Fact predecessors, Subgoal deps, and global-memory links (<=32 KiB).',
+  gm_get: "Read a shared note by ID, including its claim, evidence, links and status. A long entry starts on the first response.",
+  fact_graph_map: "Map visible Facts and subgoals, including isolated nodes. The default map shows structure only. Request full for the same graph with complete Fact statements.",
+  graph_neighbors: "Explore the neighborhood of a Fact or subgoal. Select a direction or follow linked notes. Fact entries include their statements, direct premises, depth and distance from the starting point.",
   math_subgoal_read: 'Read-only subgoal inspection: list ({action:"list", status?}) or get ({action:"get", subgoalId:"sg-..."}).',
   math_subgoal: 'Bound main only. Track mathematical objectives in a flat DAG (dependsOnFactIds/dependsOnSubgoalIds; no parentSubgoalId): create, update, solve (1..64 verified factIds), abandon, reopen, list, get. Solve and abandon fold linked memories; reopen restores them. Persistent projects only (not available in bounded timed math_research runs; depth 0 parent, max 3 active including preparing and paused; one-time notice above 24 total): delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge (encapsulated|closure), subproject_abort (reclaim|abandon).',
   [REFERENCE_READ_TOOL]: 'Read-only inspection of mounted reference Hana Math projects (invisible to verifier). Actions: list, docs, fact_graph_map, fact_search, fact_get, graph_neighbors, gm_recent, gm_search, gm_get. Accepts projectId or mounted label (omit when only 1 is mounted). Never cite reference fact_ids as predecessors in fact_submit.',
   [EXPLORE_TOOL]: 'Bound main only. Background dispatcher for the full-vision read-only explorer role (zero write authority). Actions: spawn ({task, label?, subgoalId?, model?, thinkingLevel?, timeoutSeconds?}), reply ({exploreId, task}), status, result, stop, list. Delivers asynchronously on next turn; speculative advice only.',
   fact_submit: 'Bound worker only. The only way to write a fact: runs verifier and inserts IFF accepted. Metadata (glossary_introduces, external_refs) is NOT sent to verifier—define new symbols and citations inside statement/proof. Cite the returned fact_id downstream; on reject, feedback saves to math_local_memory (not global memory). After `pending`, end this turn and wait for verifier feedback.',
-  fact_search: 'BM25 search over verified facts in this project. Returns ranked {fact_id, score, statement}.',
+  fact_search: "Search verified Facts by mathematical terms. Results rank matching IDs and statements. Use fact_get to inspect a proof.",
   fact_get: 'Read a verified current project fact including the proof. Use cursor for >32 KiB.',
   fact_revoke: 'Bound main only. Cascade-revoke a wrong fact and all dependents. Destructive.',
   fact_prune: 'Main only. Archive explicit fact_ids. Include all active dependents. Use <=64 per batch, downstream first. replaced_by migrates subgoals.',
   fact_unprune: 'Main only. Check restore_requires via fact_pruned_search. Restore explicit IDs (<=64), predecessors first.',
-  fact_closure: 'Bound main only. Read-only transitive predecessor closure of fact_ids in topological order (size, depth, proof_chars).',
-  fact_diff: 'Bound main only. Read-only closure comparison between left and right routes (shared, unique, depth, proof_chars).',
+  fact_closure: "Trace one or more conclusions through all recorded premises. Each Fact appears once, premises first. The default is structure; full adds complete statements.",
+  fact_diff: "Compare the recorded dependencies of two proof routes. Returns shared and route-specific Fact IDs, including indirect premises, and counts for each set.",
   fact_prune_preview: 'Main only. Preview one or more non-seed tips. Select IDs from prunable for fact_prune; keep shared_boundary. affected_subgoals is advisory. Assess downstream candidates in review_tips.',
-  fact_frontier: 'Main only. List active DAG tips, depth, closure_size and subgoals. Send pruning candidates to fact_prune_preview.',
-  fact_pruned_search: 'Bound main only. Read-only search over _pruned/ archive (statement, reason, replaced_by, restore_requires).',
+  fact_frontier: "Find active Facts that no other active Fact uses directly. Returns statements, dependency depth, closure size, seed status and related subgoals.",
+  fact_pruned_search: "Find archived Facts by ID or topic. Inspect the original statements, pruning reasons, replacements and prerequisites for restoration without changing the active graph.",
   search_arxiv_theorems: 'Semantic search over arXiv theorem statements (Matlas). Returns verbatim statements with arxiv_id and theorem_id. Literature leads only, not full-source verification.',
   math_assign: 'Bound main only. Assign a task to a worker (multi-worker projects require workerId, else PROJECT_WORKER_REQUIRED). Optional subgoalId binds/unbinds worker; optional model/thinkingLevel/displayTitle configure pending dispatch. Does not start research.',
-  math_local_memory: 'Bound worker only. Private notes (project worker memory persists across runs and records rejected fact_submit feedback; legacy research memory is private to one run): read ({limit?, offset?}), search ({query, limit?}), append ({text}).',
+  math_local_memory: "Keep private working notes or find an earlier argument. In a persistent project your notes stay with you across runs.",
   math_worker_handoff: 'Bound worker only. Cleanly finish this worker run and notify coordinator (Main or Refiner) immediately once your assigned target is proved (status:"completed", required verified fact_ids), blocked (status:"blocked"), or oversized (status:"needs_split"). End your turn right after; do not call while fact_submit is pending.',
   math_verification_report: 'Bound verifier only. correct: empty issues and repair_hints; wrong: both nonempty. Per-issue reason: incorrect, incomplete, unresolved (not refuted) or null. No path or id.',
 };
@@ -1745,9 +1765,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       }
       // Do not turn queued/pending, a wrong verdict or finished into accepted:true.
       const response = reply(value);
-      if (name === 'fact_get' || name === 'gm_get' || name === WORKER_CONTEXT_TOOL
-        || name === 'fact_graph_map' || name === 'graph_neighbors'
-        || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search'
+      if (corePagedReads.has(name) || name === 'math_local_memory' || name === 'fact_get' || name === WORKER_CONTEXT_TOOL
+        || name === 'fact_diff' || name === 'fact_prune_preview'
         || name === 'math_subgoal_read'
         || (name === 'math_subgoal' && (input.action === 'get' || input.action === 'list'))) {
         check(Buffer.byteLength(response.content[0].text) <= MODEL_TOOL_TEXT_BYTES,

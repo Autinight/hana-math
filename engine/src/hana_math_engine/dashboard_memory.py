@@ -60,7 +60,7 @@ def _rows(inventory, kind):
     except UnicodeError:
         raise ValueError('invalid UTF-8 in shared channel') from None
     # Same skip rules as Danus; no status-folding and no BM25.
-    for line in text.splitlines():
+    for line in text.split('\n'):
         try:
             row = json.loads(line.strip())
         except json.JSONDecodeError:
@@ -129,7 +129,7 @@ def _status_map(inventory):
     except UnicodeError:
         raise ValueError('invalid UTF-8 in shared status log') from None
     latest = {}
-    for line in text.splitlines():
+    for line in text.split('\n'):
         try:
             row = json.loads(line.strip())
         except json.JSONDecodeError:

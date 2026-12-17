@@ -46,6 +46,7 @@ from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine.core.local_memory import LocalMemory
 from hana_math_engine.core.schema import compute_fact_id
 from .service import CoreService
+from . import read_pages as _pages
 from .vendor.verify_prechecks import run_prechecks
 
 if sys.platform == 'win32':
@@ -773,7 +774,18 @@ def report(value):
             'invalid_report', 'verdict/report contradiction')
 
 
-def validate_operation(op, args, role):
+def validate_operation(op, args, role, *, project_worker=False):
+    if op in _pages.GROUPS or op == 'local_memory_read':
+        cursor = args.get('cursor')
+        if cursor is not None:
+            _pages.unpack(cursor, 'n' if op == 'local_memory_read' else 'p')
+            if op == 'local_memory_read':
+                require(args.get('offset') is None and args.get('limit') is None,
+                        message='use cursor alone to continue one note')
+        args = {k: v for k, v in args.items() if k != 'cursor'}
+    if op in ('fact_graph_map', 'fact_closure') and args.get('mode') is not None:
+        require(args['mode'] in ('structure', 'full'), message='mode must be structure or full')
+
     if op == 'worker_context':
         require(role == 'worker', 'forbidden', 'worker-only operation')
         from .worker_context import validate_selection
@@ -816,6 +828,8 @@ def validate_operation(op, args, role):
         return
     if op in ('prepare_submission', 'fact_submit', 'local_memory_append', 'local_memory_read', 'local_memory_search'):
         require(role == 'worker', 'forbidden', 'worker-only operation')
+    elif op in ('fact_closure', 'fact_diff') and role == 'worker':
+        require(project_worker, 'forbidden', 'bound project Worker required')
     elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in SEED_MUTATIONS or op in PROOF_ARTIFACT_READS or op in MAIN_GRAPH_READS:
         require(role == 'main', 'forbidden', 'project-main-only operation')
     elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS, *SEED_READS):
@@ -1066,21 +1080,24 @@ def validate_operation(op, args, role):
                     and all(matches(FID, k) and matches(SHA, v) for k, v in args['factDigests'].items()),
                     message='factDigests must map 16hex factIds to 64hex sha256 digests')
     elif op == 'fact_graph_map':
-        fields(args, {'include_solved_subgoals'})
+        fields(args, {'include_solved_subgoals', 'mode'})
         if 'include_solved_subgoals' in args and args['include_solved_subgoals'] is not None:
             require(type(args['include_solved_subgoals']) is bool)
     elif op == 'graph_neighbors':
-        fields(args, {'anchorId', 'depth', 'include_folded', 'include_verified'}, {'anchorId'})
+        fields(args, {'anchorId', 'depth', 'view', 'include_folded', 'include_verified'}, {'anchorId'})
+        if args.get('view') is not None:
+            require(args['view'] in ('all', 'dependencies', 'dependents', 'notes'),
+                    message='view must be all, dependencies, dependents or notes')
         require(_subgoal.is_valid_subgoal_id(args['anchorId']) or matches(FID, args['anchorId']),
                 message='anchorId must be a valid subgoalId (sg-*) or 16hex fact_id')
         if 'depth' in args and args['depth'] is not None:
-            require(type(args['depth']) is int and args['depth'] in (1, 2), message='depth must be 1 or 2')
+            require(type(args['depth']) is int and args['depth'] > 0, message='depth must be a positive integer')
         if 'include_folded' in args and args['include_folded'] is not None:
             require(type(args['include_folded']) is bool)
         if 'include_verified' in args and args['include_verified'] is not None:
             require(type(args['include_verified']) is bool)
     elif op == 'fact_closure' or op == 'fact_prune_preview':
-        fields(args, {'fact_ids'}, {'fact_ids'})
+        fields(args, {'fact_ids', 'mode'} if op == 'fact_closure' else {'fact_ids'}, {'fact_ids'})
         fids = args['fact_ids']
         require(isinstance(fids, list) and 1 <= len(fids) <= 64
                 and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
@@ -1213,12 +1230,21 @@ def _local_windows(private, request):
             continue
         if isinstance(item, dict) and isinstance(item.get('record'), dict):
             notes.append(item)
-    if op == 'local_memory_search':
-        limit = args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_SEARCH_LIMIT
-        return _memory.search_local_notes(notes, args['query'], limit=limit)
-    limit = (args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_READ_LIMIT) if op == 'local_memory_read' else _memory.DEFAULT_LOCAL_READ_LIMIT
-    offset = (args.get('offset') if args.get('offset') is not None else 0) if op == 'local_memory_read' else 0
-    return _memory.paginate_local_notes(notes, limit=limit, offset=offset)
+    return _local_results(notes, request)
+
+
+def _local_results(notes, request):
+    args = request['arguments']
+    subject = _pages.binding(request)
+    if request['operation'] == 'local_memory_search':
+        return _memory.search_local_notes(
+            notes, args['query'], limit=args.get('limit') or _memory.DEFAULT_LOCAL_SEARCH_LIMIT,
+            subject=subject,
+        )
+    return _memory.paginate_local_notes(
+        notes, limit=args.get('limit') or _memory.DEFAULT_LOCAL_READ_LIMIT,
+        offset=args.get('offset') or 0, cursor=args.get('cursor'), subject=subject,
+    )
 
 
 def _record_wrong_verification_locally(private, request, result, pins):
@@ -1378,12 +1404,7 @@ def execute(root, private, request, *, _inventory=None):
             memory.append('notes', local_record(request))
         check_local_files(private)
         notes = memory.read('notes')
-        if op == 'local_memory_search':
-            limit = args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_SEARCH_LIMIT
-            return _memory.search_local_notes(notes, args['query'], limit=limit)
-        limit = (args.get('limit') if args.get('limit') is not None else _memory.DEFAULT_LOCAL_READ_LIMIT) if op == 'local_memory_read' else _memory.DEFAULT_LOCAL_READ_LIMIT
-        offset = (args.get('offset') if args.get('offset') is not None else 0) if op == 'local_memory_read' else 0
-        return _memory.paginate_local_notes(notes, limit=limit, offset=offset)
+        return _local_results(notes, request)
     if op == 'gm_search':
         limit = args.get('limit_per_kind') if args.get('limit_per_kind') is not None else _memory.DEFAULT_GM_SEARCH_LIMIT
         include_folded = bool(args.get('include_folded', False))
@@ -1428,10 +1449,6 @@ def execute(root, private, request, *, _inventory=None):
     if op == 'gm_get':
         found = _memory.gm_get(root, args['id'], inventory=_inventory, read_file_bytes=read_bytes)
         require(found is not None, 'not_found', 'global memory entry not found')
-        size = len(encoded(found))
-        require(size <= _memory.MODEL_TOOL_TEXT_BYTES, 'size_limit',
-                'global memory entry exceeds 32 KiB tool text limit',
-                diagnostic=refusal_diagnostic('response-bytes', size, False, _memory.MODEL_TOOL_TEXT_BYTES, 0))
         return found
     if op == 'fact_search':
         ids = []
@@ -1484,6 +1501,7 @@ def execute(root, private, request, *, _inventory=None):
         try:
             return _graph_nav.fact_graph_map(
                 root,
+                mode=args.get('mode') or 'structure',
                 include_solved_subgoals=bool(args.get('include_solved_subgoals', False)),
                 inventory=_inventory,
                 read_file_bytes=read_bytes,
@@ -1499,6 +1517,7 @@ def execute(root, private, request, *, _inventory=None):
                 root,
                 args['anchorId'],
                 depth=depth,
+                view=args.get('view') or 'all',
                 include_folded=bool(args.get('include_folded', False)),
                 include_verified=bool(args.get('include_verified', False)),
                 inventory=_inventory,
@@ -1514,6 +1533,7 @@ def execute(root, private, request, *, _inventory=None):
             return _graph_nav.fact_closure(
                 root,
                 args['fact_ids'],
+                mode=args.get('mode') or 'structure',
                 inventory=_inventory,
                 read_file_bytes=read_bytes,
             )
@@ -1815,7 +1835,8 @@ def dispatch(data_dir, request):
                     'refinement_subgoal_isolated',
                     'original project subgoals are isolated during proof refinement',
                 )
-        validate_operation(op, request['arguments'], ctx['role'])
+        validate_operation(op, request['arguments'], ctx['role'],
+                           project_worker='workerId' in ctx and refinement_scope is None)
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
         digest_batch = op == 'fact_digest_batch'
         worker_context = op == 'worker_context'
@@ -1984,6 +2005,8 @@ def dispatch(data_dir, request):
             result = read_worker_context(root, request['arguments'])
         else:
             result = execute(root, private, request, _inventory=shared_files)
+        if op in _pages.GROUPS:
+            result = _pages.paginate(request, result, shared_files)
         if terminal:
             # Use the same in-memory bytes as the selected result, before unlocking.
             from .dashboard_memory import inventory_revision
@@ -2006,6 +2029,8 @@ def dispatch(data_dir, request):
         return response
     except Exception as error:
         context_read = isinstance(request, dict) and request.get('operation') == 'worker_context'
+        if isinstance(error, _pages.InvalidPosition):
+            error = Rejected('invalid_cursor', str(error))
         if _win and isinstance(error, _win.UnsafePath):
             error = Rejected('unsafe_path', 'unsafe worker context path' if context_read else str(error))
         code = error.code if isinstance(error, Rejected) else 'io_error' if isinstance(error, OSError) else 'invalid_request' if isinstance(error, (ValueError, TypeError)) else 'internal_error'

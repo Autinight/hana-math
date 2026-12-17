@@ -1,3 +1,4 @@
+import { readPage, graphResultMatches, notePosition } from './read-result.mjs';
 import { factSections } from '../fact-sections.mjs';
 import { isProxy } from 'node:util/types';
 import { runtimeDiagnostics } from '../runtime/research-runtime.mjs';
@@ -23,7 +24,7 @@ export const CONTROL_MS = 10000;
 export const WORKER_READ_CALL_MS = 25000;
 export const WORKER_READ_ONLY_OPS = new Set([
   'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get',
-  'fact_graph_map', 'graph_neighbors', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE,
+  'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE,
 ]);
 const MAX_JSON = 1 << 20;
 export const ACTIVE = new Set(['queued', 'running']);
@@ -40,7 +41,7 @@ export const SHARED_MUTATIONS = new Set([
 export const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
 export const WORKER_OBSERVATIONS = new Set([
   'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map',
-  'graph_neighbors', 'subgoal_list', 'subgoal_get', 'local_memory_read', 'local_memory_search',
+  'graph_neighbors', 'fact_closure', 'fact_diff', 'subgoal_list', 'subgoal_get', 'local_memory_read', 'local_memory_search',
 ]);
 export const WORKER_SKILL_READ_GUIDANCE = 'To use a skill listed for this round, pass only the exact <location> from its entry as the `path` argument to native `read`; if the skill is unlisted or the read fails, skip it and continue your research.';
 const SEARCH_KINDS = [
@@ -127,23 +128,35 @@ const gmSummaryMatches = (entry, expectedKind = null) => exactKeys(entry, ['id',
   && object(entry.links) && typeof entry.claim_preview === 'string';
 
 // Pure eligibility checks on the exact trusted Core result, not on a tool DTO.
-export function workerObservationMatches(operation, args, value) {
+export function workerObservationMatches(operation, args, raw) {
+  const page = readPage(operation, args, raw);
+  if (!page) return false;
+  const { data: value, fragment } = page;
   if (operation === 'local_memory_read') {
     // Python deliberately preserves arbitrary upstream note.record objects.
-    return exactKeys(value, ['entries', 'total', 'offset', 'limit', 'returned', 'has_more'])
+    return exactKeys(value, ['entries', 'total', 'offset', 'limit', 'returned', 'has_more', ...(value.has_more ? ['nextOffset'] : [])])
+      && (!value.has_more || value.nextOffset === value.offset + value.returned)
+      && value.has_more === (value.total > value.offset + value.returned)
+      && (args.cursor != null || value.offset === (args.offset ?? 0))
+      && value.limit === (args.limit ?? 20)
       && Array.isArray(value.entries) && value.entries.every(object)
       && Number.isInteger(value.total) && value.total >= 0
       && Number.isInteger(value.offset) && value.offset >= 0
       && Number.isInteger(value.limit) && value.limit >= 1
-      && Number.isInteger(value.returned) && value.returned === value.entries.length && value.returned <= value.limit
+      && Number.isInteger(value.returned) && value.returned === (fragment ? 1 : value.entries.length) && value.returned <= value.limit
+      && (!fragment || !value.entries.length && fragment.index === value.total - value.offset - 1)
       && typeof value.has_more === 'boolean';
   }
   if (operation === 'local_memory_search') {
     return typeof args.query === 'string' && value?.query === args.query
       && exactKeys(value, ['query', 'count', 'results']) && Array.isArray(value.results)
       && value.count === value.results.length && value.count <= (args.limit ?? 10)
-      && value.results.every((row) => exactKeys(row, ['score', 'timestamp_utc', 'entry'])
-        && positiveScore(row.score) && typeof row.timestamp_utc === 'string' && object(row.entry));
+      && value.results.every(row => object(row) && positiveScore(row.score) && typeof row.timestamp_utc === 'string'
+        && (row.excerptOnly === true
+          ? exactKeys(row, ['score', 'timestamp_utc', 'matchExcerpt', 'excerptOnly', 'startCursor'])
+            && typeof row.matchExcerpt === 'string' && !!row.matchExcerpt && notePosition(row.startCursor)
+            && row.startCursor.split('_')[1] === '0'
+          : exactKeys(row, ['score', 'timestamp_utc', 'entry']) && object(row.entry)));
   }
   if (operation === 'gm_recent') {
     if (!exactKeys(value, ['entries', 'total', 'returned', 'has_more', 'next_before_id'])) return false;
@@ -153,6 +166,7 @@ export function workerObservationMatches(operation, args, value) {
     return value.entries.every((entry) => gmSummaryMatches(entry));
   }
   if (operation === 'gm_get') {
+    if (fragment) return exactKeys(value, []);
     if (!exactKeys(value, ['entry']) || !object(value.entry)) return false;
     const e = value.entry;
     return exactKeys(e, ['id', 'kind', 'author', 'timestamp_utc', 'claim', 'evidence', 'verifiable', 'status', 'fact_id', 'links', 'glossary'])
@@ -162,24 +176,8 @@ export function workerObservationMatches(operation, args, value) {
       && typeof e.verifiable === 'boolean' && typeof e.status === 'string'
       && (e.fact_id === null || matchesId(FID, e.fact_id)) && object(e.links) && object(e.glossary);
   }
-  if (operation === 'fact_graph_map') {
-    if (!exactKeys(value, ['facts', 'activeSubgoals', 'abandonedSubgoals', 'delegatedSubgoals', 'solvedSubgoals', 'counts', 'truncated', 'omitted'])) return false;
-    const countKeys = ['facts', 'activeSubgoals', 'abandonedSubgoals', 'delegatedSubgoals', 'solvedSubgoals'];
-    return countKeys.every((k) => Array.isArray(value[k]) && value[k].every(object))
-      && exactKeys(value.counts, countKeys) && countKeys.every((k) => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
-      && exactKeys(value.omitted, countKeys) && countKeys.every((k) => Number.isInteger(value.omitted[k]) && value.omitted[k] >= 0)
-      && typeof value.truncated === 'boolean';
-  }
-  if (operation === 'graph_neighbors') {
-    if (!exactKeys(value, ['anchor', 'depth', 'facts', 'subgoals', 'memories', 'edges', 'counts', 'truncated'])) return false;
-    const countKeys = ['facts', 'subgoals', 'memories', 'edges'];
-    return exactKeys(value.anchor, ['kind', 'id', 'node'])
-      && ['subgoal', 'fact'].includes(value.anchor.kind) && value.anchor.id === args.anchorId && object(value.anchor.node)
-      && Number.isInteger(value.depth) && [1, 2].includes(value.depth) && value.depth === (args.depth ?? 1)
-      && countKeys.every((k) => Array.isArray(value[k]) && value[k].every(object))
-      && exactKeys(value.counts, countKeys) && countKeys.every((k) => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
-      && typeof value.truncated === 'boolean';
-  }
+  if (['fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff'].includes(operation))
+    return graphResultMatches(operation, args, page);
   if (operation === 'subgoal_list') {
     if (!exactKeys(value, ['subgoals', 'counts', 'truncated'])) return false;
     const countKeys = ['active', 'solved', 'abandoned', 'delegated', 'total'];
