@@ -89,6 +89,26 @@ test('C02–09 name check and save linearize across services, stale edits and re
   await assert.rejects(f.pool.roster('missing'), { code: 'POOL_ROSTER_REQUIRED' });
 });
 
+test('A06 settings can retain a model offline and cannot transfer a selection to a reused name', async t => {
+  const f = await fixture(t);
+  const first = await f.add('Iris');
+  await f.grant('one', ['Iris']);
+  await f.grant('two', []);
+  const saved = (await f.pool.roster('one', { operator: true })).researchers[0];
+  assert.equal(saved.profileId, first.profileId);
+  assert.equal((await f.pool.roster('one')).researchers[0].profileId, undefined);
+  await f.edit(first, { romanName: 'Lina' });
+  await f.add('Iris');
+  f.sdk.models.listAvailable = async () => { throw new Error('offline'); };
+  const { models, people } = await f.pool.settings();
+  assert.equal(models, null);
+  await f.edit(people.find(p => p.profileId === first.profileId), { displayName: '小林' });
+  await assert.rejects(f.pool.authorize({ projectId: 'two', researchers: ['Iris'], capacity: 4,
+    profileIds: [saved.profileId], expectedRevision: 1 }, operator), { code: 'POOL_CONFLICT' });
+  assert.deepEqual((await f.pool.roster('two')).researchers, []);
+  assert.equal((await f.pool.roster('one')).researchers[0].romanName, 'Lina');
+});
+
 test('X02 selection never expands from a parent change, omissions, suspended ancestor or name reuse', async t => {
   const f = await fixture(t);
   await f.add('Iris'); await f.add('Rowan');
@@ -105,6 +125,9 @@ test('X02 selection never expands from a parent change, omissions, suspended anc
   assert.equal((await f.pool.roster('b')).researchers.length, 1);
   assert.equal((await f.pool.roster('d')).researchers[0].status, 'suspended');
   assert.equal((await f.pool.roster('d')).capacity, 5);
+  const inherited = (await f.pool.roster('d', { operator: true })).researchers[0];
+  assert.equal(inherited.locallySuspended, false);
+  assert.equal(inherited.status, 'suspended');
   await f.grant('a', ['Rowan'], 5, 2);
   await f.grant('a', ['Iris', 'Rowan'], 5, 3);
   for (const pid of ['b', 'c', 'd']) assert.deepEqual((await f.pool.roster(pid)).researchers, []);

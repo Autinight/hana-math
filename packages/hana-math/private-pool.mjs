@@ -178,14 +178,19 @@ export function createPrivatePool(sdk) {
   }
 
   async function settings() {
-    return transaction(async ({ index, load }) => ({
-      template: defaults, writing: template.writing, standards: template.standards,
-      people: await Promise.all(Object.keys(index.people).map(id => load(id))),
-      suspended: index.suspended,
-      models: (await models()).map(({ provider, id, name, thinkingLevels = [], customThinkingLevels = [], reasoning }) => ({
-        provider, id, name: name ?? id, reasoning, thinkingLevels: [...new Set([...thinkingLevels, ...customThinkingLevels])],
+    const [profiles, catalog] = await Promise.all([
+      transaction(async ({ index, load }) => ({
+        people: await Promise.all(Object.keys(index.people).map(id => load(id))),
+        suspended: index.suspended,
       })),
-    }));
+      models().catch(() => null),
+    ]);
+    return {
+      template: defaults, writing: template.writing, standards: template.standards, ...profiles,
+      models: catalog?.map(({ provider, id, name, thinkingLevels = [], customThinkingLevels = [], reasoning }) => ({
+        provider, id, name: name ?? id, reasoning, thinkingLevels: [...new Set([...thinkingLevels, ...customThinkingLevels])],
+      })) ?? null,
+    };
   }
 
   function saveProfile(input, authority) {
@@ -234,18 +239,22 @@ export function createPrivatePool(sdk) {
     return { grant, rows, ...balance(index, grant.root) };
   }
 
-  async function roster(projectId, { validate = false } = {}) {
+  async function roster(projectId, { validate = false, operator = false } = {}) {
     return transaction(async ({ index }) => {
       const { grant, rows, capacity, remaining } = await team(index, contextId(projectId), validate);
-      return { revision: grant.revision, capacity, remaining, researchers: rows.map(publicResearcher) };
+      const researchers = rows.map((row, i) => operator
+        ? { ...publicResearcher(row), profileId: row.profileId, locallySuspended: !grant.members[i].accepting }
+        : publicResearcher(row));
+      return { revision: grant.revision, capacity, remaining, researchers };
     });
   }
 
   function authorize(input, authority) {
-    keys(input, ['projectId', 'researchers', 'capacity', 'expectedRevision', 'suspended']);
-    const { projectId, researchers, capacity, expectedRevision, suspended = [] } = structuredClone(input);
+    keys(input, ['projectId', 'researchers', 'capacity', 'expectedRevision', 'suspended', ...(authority?.actor === 'operator' ? ['profileIds'] : [])]);
+    const { projectId, researchers, capacity, expectedRevision, suspended = [], profileIds } = structuredClone(input);
     contextId(projectId);
     requirePool(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
+    if (profileIds !== undefined) requirePool(Array.isArray(profileIds) && profileIds.length === researchers.length);
     requirePool(Array.isArray(suspended) && unique(suspended) && suspended.every(n => researchers.includes(n)));
     requirePool(authority && ['operator', 'director', 'delegate'].includes(authority.actor)
       && typeof authority.guard === 'function' && typeof authority.recheck === 'function', 'POOL_ACCESS_DENIED');
@@ -260,10 +269,11 @@ export function createPrivatePool(sdk) {
       requirePool(root && (!parent || capacity === undefined || capacity === index.grants[root].capacity), 'POOL_CAPACITY_SHARED');
       const points = parent ? index.grants[root].capacity : capacity;
       requirePool(positive(points), 'POOL_INVALID_CAPACITY');
-      const members = researchers.map(name => {
+      const members = researchers.map((name, i) => {
         const matches = Object.entries(index.people).filter(([, p]) => p.romanName === name);
         requirePool(matches.length === 1, 'POOL_NAME_UNAVAILABLE');
         const [id, profile] = matches[0];
+        if (profileIds) requirePool(profileIds[i] === id, 'POOL_CONFLICT');
         if (parent) requirePool(index.grants[parent].members.some(p => p.id === id), 'POOL_NAME_UNAVAILABLE');
         const previous = prior?.members.find(m => m.id === id);
         return { id, revision: profile.revision, accepting: !suspended.includes(name),

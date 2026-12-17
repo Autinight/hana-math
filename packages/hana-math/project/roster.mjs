@@ -46,7 +46,7 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
   }
   async function readRoster(p, ui = false) {
     const { projectId, parentProjectId } = p.meta;
-    const roster = await pool.roster(projectId).catch(error => {
+    const roster = await pool.roster(projectId, { operator: ui }).catch(error => {
       if (error.code !== 'POOL_ROSTER_REQUIRED') throw error;
       return { revision: 0, authorized: false, researchers: null };
     });

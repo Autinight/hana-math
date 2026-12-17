@@ -315,7 +315,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     cancelQueuedCalls,
   } = coreQueue;
   dashboard = createProjectWorkspaceDashboard({
-    sdk,
+    sdk, pool,
     store,
     dataDir,
     research,
