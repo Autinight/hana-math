@@ -2,7 +2,7 @@
 
 [文案目录](README.md) · [私有研究员池](../design/private-worker-pool.md) · [身份与权限](../design/context-delivery.md#项目授权) · [验收 C01–C11](../checklist.md#c-私有研究员和项目授权)
 
-当前使用 **App 层逻辑私有池**，研究员在真实的 App 私有会话中工作。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
+源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，实测范围见 [H01–H06](../checklist.md#h-宿主与隔离验收)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
 
 成员设置和 Austin 的授权经设置页 `/settings/researchers`。Director 通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
@@ -47,7 +47,7 @@ Use your existing project permissions. You cannot add researchers to a private r
 | 授权读取 | 项目 | Select the project whose saved authorization you need to inspect. |
 | 停接新任务 | 人员列表 | Specify the affected researchers by their current authorized Roman names. |
 
-给团队的个人简介取[团队简介](roles.md#团队简介)。可组合的内置 Worker 身份和工作规范见[角色卡](roles.md)。成员配置修改和授权更新均核对可信版本，不能要求模型提供后台稳定身份、模型参数、凭证或自己拼接版本令牌。若管理接口最终需带回版本值，单独用下句说明，不能让 Main 从历史消息推断版本。
+给团队的个人简介取[团队简介](roles.md#团队简介)。可组合的内置 Worker 身份和工作规范见[角色卡](roles.md)。成员配置修改和授权更新均核对可信版本，不能要求模型提供后台稳定身份、模型参数、凭证或自己拼接版本令牌。管理入口用下句说明预期版本。Main 从当前状态取操作凭据，不能从历史消息推断版本。
 
 | 位置 | 参数 | 英文 |
 |---|---|---|

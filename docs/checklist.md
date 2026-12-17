@@ -1,6 +1,8 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **157 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**本地交付 · 2026-12-17。** 已核对 **159 / 167**。待验 8 项为 T59、H01–H06、J05。见[验收记录](#验收记录)。
+
+原有 57 个逐工具条目按编号保留，新增入口在同号下或 T58 查找。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果。设计确认、旧版复现、离线原型通过都不能代勾。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -22,80 +24,92 @@
 
 ## 验收记录
 
-勾选只覆盖对应条目。下表的部分结果保留空框，验收后就地更新。软件回归均用合成数据，宿主能力另列 H。测试名可在 `tests/` 或 `engine/tests/` 按文件名或用例关键词定位。提交号对应实现，后续联调结果记在 J。
+从表首查看交付、回退、全量回归和未验项。按[原讨论编号](#原讨论编号反查)、[逐角色交接](prompts/checks.md#逐角色交接检查)或[旧工具与新增入口](prompts/catalog.md)找到任务号，再查表中的提交、路径与测试名。[入口迁移](prompts/roster.md#接入位置与互斥选择)说明新旧模式各选哪些工具。
+
+软件回归使用合成数据。各组用例有重叠，总数以 J04 为准。[基线对照](#a03-与-j04-的回归对照)列出失败、取消、替换与压力测试。测试名可在 `tests/` 或 `engine/tests/` 中查找。本机原始回执放在 `dist/refactor-20261217/`，未入库。
 
 | 任务号 | 改动路径或提交 | 测试名和结果 | 未验边界及待办 |
 |---|---|---|---|
+| J08 · 本地交付 | `main` 自 `7432ac4` 起。Git 清单 1.0.49，工作树 1.0.50，沿用原版本。两份候选的生产源码自 `06b1d5f` 后未改 | 已修改 App、Core、研究和论文权限、界面、测试、文案与文档。已验证范围见 J01–J07。打包仅生成本地核验用候选和临时 ZIP，未制作发布包。未安装、未部署、未生效、未发布、未推送。接手时 24 个已跟踪改动和 4 个未跟踪文件保留在工作树，未纳入本轮提交。清单在本机按 `docs/archive/2026-12-17/docs/checklist.md` 归档，保留本页续记待验项 | X01–X04 已执行。X05 记录分支指导可见性差异并后置。X06–X07 未启用 Hook。X08 的长稿、研究视野自然使用、桌面 HTML 预览和线上拦截成因未验。实际切换前须补 H、T59 和 J05 |
+| J08 · 风险与回退 | [迁移边界](#j-联调与交付)中的 J06、[决策边界](#x-已定规则与实施边界)和本表 H01–H06 | 未部署，现用数据无需回退。旧参考资料的续页位置需重新起读。如需查回旧版，在单独目录取 `7432ac4`，接手前的本地改动另行保留。若将来发生越权、错版、漏审或重复送达，先停准入、对账并结清。保全 v2 的项目、配置、作者、Goal、运行、预占、线程和回执，配对还原旧版本与切换前数据副本 | 未结算不换执行器。旧版不得读写新记录，禁止自动重放或启动旧委托。真实私有会话的收件、权限、停止和重启尚无完整证据 |
+| J04 · 全量 | `4cb2902` 和保留原有改动的工作树。两份独立副本均用 1.6.60-beta 官方 SDK、Node 26.13.1、Python 3.12.14。命令见[验证命令](#验证命令) | `npm test -- --test-timeout=120000` 各加载 170 个文件。仅 Git 源码 3,652/3,652，工作树 3,655/3,655。均无失败、取消、超时或跳过。Core 分别为 249 项中 242 通过、251 项中 244 通过，均无失败。本地日志为 `source-final.pass5`、`work-final.pass5` 和同名前缀的 `.core` 文件 | 两份 Core 各跳过同样 7 项。`test_windows_io` 六项需 Windows API 和 NTFS，`test_dashboard_memory` 一项缺 `HANA_TEST_DANUS_REPO`。未在 Windows 实机运行。H、T59、J05 分开验收 |
+| J04 · 两份输入 | `dashboard-phase2e`、`dashboard-snapshot`、`project-succession-phase4`、`test_closure_seeds_phase1b` | 工作树多出三个 Node 用例和两个 Core 用例，来自接手前的继承图、来源、署名和嵌套层级改动。`worker-handoff-and-events` 和 `paper-studio-roles` 分别保留原有动作和角色写法，`panel` 另逐名核对五个研究角色。两份的 App、Core、测试、脚本和包元数据已按各自版本逐文件比对 | 本机原 SDK 保持不变。另在 `3458a40` 时点沿用本机原 SDK 运行，`checkout.pass4` 为 3,655/3,655，后续仅改测试夹具和文档。仅隔离副本使用匹配 SDK。两次结果不累加 |
+| H01–H06 | 官方 `validate-app.mjs`、`app-validation-smoke.mjs` 与匹配的 `hana-app-sdk.tgz`，Hana Server 1.6.60-beta | 最终两份本地副本均通过后端加载和六页握手。另在一次性副本运行最小 SDK 探针。`tasks.list` 可用。`role:list`、`agent:list`、`agent:create-from-role`、`session:list` 均无处理器。使用生产 `coreTaskReceipt` 的独立合成任务探针在 `tasks.create` 被 `app/tasks.manage` 权限拒绝，未产生实际任务 | 官方 `APPS.md` 第 200–202 行说明临时引擎的能力边界。本机探针回执见 `h01b/probe.json`、`task-probe/probe.json`。未提供完整隔离 Builder。H01 选择与首发、H02 姓名解析及收件人、H03–04 真实任务绑定、H05 在途与停止、H06 双路送达均未在完整宿主验收。未修改权限或安装实例 |
+| G11–G12、T59 本地部分 | [工具、动作与用例](prompts/catalog.md)、[参数与回执](prompts/README.md#工具表怎么用)、[五类错误](prompts/receipts.md#五类错误) | `contract-budget-and-hygiene`、`flat-action-fields`、`tool-normalizer`、`phase3-ownership-and-tool-matrix`、`Wave 1D` 及 T 表各服务。按工具实调权限、普通和严格填空、兼容别名、缺项及矛盾字段、版本、可重读与副作用。357 组参数及其反例均再经官方校验。一线提示按调用角色给出可执行入口 | 注册、参数和回执是本地证据。T59 的最终名称、原生工具及模型可见范围仍待真实隔离会话 |
+| J05 · 后端、页面与候选清单 | `06b1d5f` 与同一时点工作树，`validate-app.mjs`、`app-validation-smoke.mjs`、`scripts/check-package.py` | 官方 SDK 的后端及 UI 均来自同版 `hana-app-sdk.tgz`，使用隔离目录。两份候选均通过静态检查、后端装载、研究看板、论文工作室、研究视野、快照、实时预览、设置六页 HTTP 200、渲染及握手。临时 ZIP 逐文件核对。1.0.49 含 997 个清单文件，其中比对源码 465 个。1.0.50 分别为 998 与 466，均零差异。两份候选随包 Python 3.12.14 以 `-I -S -B` 调用诊断和研究入口，五项检查通过，跨运行两页读回 46,064 字节笔记，另一研究员无此记录 | 复用本机已核对清单的 macOS arm64 依赖。`host-git/verification.json`、`host-work/verification.json` 保留清单摘要和核对结果。静态检查提示动态依赖未穷尽。临时 ZIP 和构建副本已清除。文档读取见 J05 界面与文件，实际权限、消息、执行和停止见 H |
+| J05 · 界面与文件 | `tests/preview-server.mjs`、`tests/visual-smoke.cjs`、`ui/dashboard/boot.js`，同版 SDK 和 Electron 45.2.1 | 修复旧预览脚本内嵌模板语法后，`npm run test:visual` 通过 31 项，见 `visual-git2.log`。官方临时 Host 对合成快照和示例实时文件均完成绑定、状态上报及撤销后拒绝。实时文件初始状态无错误。快照走到 `hana.document.read` 时返回 `MATH_SNAPSHOT_UNREADABLE`。另在隔离 Electron 中提供合成文件，同版 SDK 实际显示 2 个 Fact、1 条边，错误文档报 `MATH_SNAPSHOT_INVALID` | 同版官方 `app-validation-smoke.mjs` 第 127–144 行只处理文档绑定、上下文与状态，未提供读取。快照真实宿主渲染、实时绑定具体项目仍未验收 |
+| J05 · 独立证据 | `paper-compile-service`、`paper-studio-integration`、`research-integration`、`test_memory_phase1` | 使用 TeX Live 2026 本机 pdfTeX 1.40.29 对合成稿件实际编译，正确稿得到 PDF，错误稿取得诊断。引文账本、来源变更、复核、退稿、固定版本、核验决议与 Fact 登记按各自软件用例检查。离线 Pi 请求和现有可选原型分开运行，后者 10/10，模拟 3 个请求，历史中无投影副本 | 未请求在线模型、未对真实数学稿件作结论、未查外部引文。未启用 Hook。没有用编译结果代替这些证据 |
 | A01–A02 | `main` 接手于 `7432ac4`，比远端多 1 个提交 | 已读仓库及 Skill。检出清单 1.0.49，工作树 1.0.50。Host 及官方 SDK 1.6.60-beta，Node 26.13.1，Python 3.12.14。接手时 24 个已跟踪改动、4 个未跟踪文件，逐文件保留 | 不据此推断安装版。官方临时包验证见 H |
 | A03 | `7432ac4` 与接手工作树，`prompts/checks.md` 的注册器盘点 | 57 工具、200 动作、645 参数键、257 个正反样本。同版 Host 参数检查 33 个研究工具通过。Node 3516 项，3468 通过、45 失败、3 超时取消。Python 241 项，234 通过、7 跳过 | 失败分组见下文。角色可见性和最终请求分开核对 T、H |
 | A04–A05 | 接手时已有 A04，`c4bc7a0` | `project-concurrent-delivery` 复现工具缺项和未确认调度。修复工具列表与 enabled、intervalMs，含 `core-runtime` 34/34 通过 | 原有角色和旧项目夹具继续保留 |
-| B11–B12、B14 | `80024e1`，`core/factgraph.py`、`fact-sections.mjs` | `test_original_sections_and_archive_are_lossless_and_read_only` 旧查询为 31/31/31 字节，原文 82。修复后 82、369、中文 TeX、307 字节理由及 38 字节证明逐字相等。只读前后文件不变，拒绝撤销、重复保留标题、未授权读取和归档前件 | 事件交付另验 F02 |
-| B13、B15 | `80024e1`、`e56452f`、`7cdf0cd` | `fact-sections`、`horizons-sources`、`paper-source-reader`、`long fact_get` 等 12 项通过。叙述、按号精炼、原文发现、子题预览已对照 | 待完成通知、超页正文和跨入口固定快照的端到端核对 |
+| A06 | 反例 `fb2dabc`，`private-pool.mjs`、`project/private-dispatch.mjs`、`research/directions.mjs`、`worker-selection.mjs` | 原先无关模型离线让 Iris 未启动，改显示名让授权版 1 升到 2，更新 A 使 B 报 SUBGOAL_NOT_ACTIVE。改后原输入均通过。目标模型缺失或重复仍拒绝，B 改题或关闭则仅拒改派，A 可交卷。扩展验证撤权、启动中改显示名、无关目录异常。人员与会话 445/445，派工和真实 Core 联调 69/69 | 资料编辑冲突仍按资料版本拦截，授权冲突改用真实授权更新验证。同类问题见后续 A06 各行 |
+| A06 纠偏 | `fb2dabc` → `b84ec31`，`fb9af2d` → `main-delivery.mjs` | 派工只核目标，改派只认目标内容，显示名与授权分开。派工、停止与改派定向回归 445 项和 Core 联调 69 项通过。拒收审查后仍可送达独立 Fact，调度 187 项通过 | 子项目、精炼、读取及恢复分别见 X02、T33、G13 与 `project-service` 的 `D04` 回归 |
+| A03、J04 运行夹具 | `c4bc7a0`、`tests/helpers/research-runtime-package-fixture.mjs`、`runtime-python-rejection` | 复现缺失旧 Python 模块和隔离包缺失 read-pages 后，修正导入与包内依赖。`core-runtime`、`runtime-python-rejection`、`managed-read-owner`、`research-runtime-permission`、`research-runtime-default-root` 79/79，真实 CPython 及受限 Node 均通过 | 未扩大生产文件系统授权。Windows 的测试替身不能代替真机 |
+| A06、T01 恢复 | `project/worker-slots.mjs`、`private-pool.mjs`、`project-recheck` | 复现三种等值对象替换误拒和私有人员定向恢复缺口。核对真实权限、稳定身份、目标运行与唯一归属。恢复、批量对账、核验读取、授权、停止及实际 Worker 联调 480/480，定向复验 27/27。Iris 和 Rowan 并发只停 Iris | 恢复不会根据旧罗马名反推身份。当前成员和不可确认的历史归属分别处理 |
+| A07、T09、T20 | `research/verification.mjs`、`research/handoff.mjs`、`research-service`、`research-integration`、`worker-handoff-and-events` | `cold verifiers`、`sole verdict authority`、`B2 bounded handoff`、`F01 F02 F04 F09` 等通过。对照拒绝后重交、前件快照变化、判定和末句冲突、Core 拒写与写后读回。待审和无有效编号不能完成。阻塞与拆题保留摘要，限时交给总结、普通交给 Main、分支交给协调者 | 合成会话和真实 Core。未请求模型，未做形式化证明 |
+| A06、G12 恢复和回执 | `project/access.mjs`、`project/main-handoff.mjs`、`project/private-dispatch.mjs`、`error-catalog.mjs`、`37df255` | `project-service` 的 `D04` 原用例要求失效的旧 Worker 模型阻止 Main 恢复。复现 blocked 后改验 Main 可恢复、委托原样保存、实际启动才拒绝、没有重复运行。其余八种恢复阻断均保留。按 Main 真实身份、工具和在途工作校验，不绑定整个项目。项目和权限等 1,550/1,550。私池错误归回五类，恢复建议指向可用操作，定向 198/198 | 首次启用团队仍按 C07 核实明确授权的配置。暂停与撤权保留真实代次约束 |
+| B11–B12、B14 | `80024e1`，`core/factgraph.py`、`fact-sections.mjs` | `test_original_sections_and_archive_are_lossless_and_read_only` 旧查询为 31/31/31 字节，原文 82。修复后 82、369、中文 TeX、307 字节理由及 38 字节证明逐字相等。只读前后文件不变，拒绝撤销、重复保留标题、未授权读取和归档前件 | 事件交付见 F02 |
+| B13、B15 | `80024e1`、`e56452f`、`7cdf0cd` | `fact-sections`、`horizons-sources`、`paper-source-reader`、`long fact_get` 等 12 项通过。叙述、按号精炼、原文发现、子题预览已对照 | 通知和超页对照见 B13、B15 读取和 B15 消费者两行 |
 | B21–B24 | `49fc8e3`，`research/handoff.mjs`、`research/run-execution.mjs` | `research-service` 的 B2 与 `handoff-commit` 共 14/14。旧 blocked 已回成功却开 3 轮且总结无摘要。现首轮三种交卷均只开 1 轮，次轮交卷开 2 轮，无交卷开 3 轮，正常仅 1 次总结。重复、失效、未决、停机、超时、落盘与清理失败均覆盖 | 限时流程。持久项目新事件单验 F |
 | B31–B32 | `525d3ba`，`paper-studio/` | `paper-studio-*.test.mjs` 88/88。`paper-studio-tools` 覆盖主编写入与补丁、独立记录归属、冻结、跨行与注释标记、内外交付路径 | 扫描与交付资格独立于 TeX 编译和模型判断 |
+| B31–32、T34–T42 | `1151f37`、`paper-studio/`、`profile-service.mjs` | `paper-*`、`phase3-ownership*`、`project-entry`、`profile*`、`agent-ergonomics-wave1/2`、`complete-read-pages`、`skill-contract`、精炼和权限组合 632/632。五种文件声明与执行权限一致，盲读、单独指定文件、并行写入、诊断专写、版本冻结、独立审查、引文账本、编译及交付均核对。旧文件禁用配置仍生效，按实际派工检查必需工具 | 本机 pdflatex 使用合成稿件。盲读边界覆盖可识别结构、文件与标识，无法识别所有自然语言暗示。未调用真实模型或进行外部引文核验 |
+| B13、B15 · 读取 | `test_research`、`test_graph_nav_phase2c`、`project-references`、`complete-read-pages` | 369 字节无内部标题命题、307 字节理由、中文 TeX、超页归档逐字比对。50,095 字节命题的通知保留原文，读取两页。参考项目 57,545 字节 Markdown 读三页，57,302 字节命题在搜索和邻域各五页，撤挂拒绝。撤销优先、恢复、派生基座和精炼过滤通过。合并后 Python 251 项，244 通过，7 项按环境跳过，Node 511/511 | 合成数据及真实 Core，未发真实会话 |
+| B15 · 消费者 | `proof-refinement-2a`、`proof-refinement-e2e-integration`、`horizons-sources`、`project-service`、`fact-sections`、`test_subproject_phase3a` | 普通与固定来源骨架、叙述保留 82 字节命题。四份大证明与根证明在闭包逐字保留。活动与剪枝均检索到标题后关键词，证明独有词不命中。自动结题区分歧义、自写保留缩进，精炼按号登记命题 82、证明 38 字节。子题预览标识和按号引用通过。72 条记录只推荐一个真实终端，换版不返回误判候选。公开 inspect_source 的 35,850 字节原回复改为 32,509 和 14,562 字节，同版拼回 32 项及其编号 | 预览只用于目录。未评价模型推理 |
 | C01–C02 | `047cd3e`，`private-pool.mjs`、`ui/assets/researchers.mjs` | `private-pool` 覆盖空池、模板和配置复制、同显示名、重复罗马名、两服务并发抢名、超过七人、配置损坏和账本丢失。`private-project` 与新旧项目回归共 887/887 | 仅 App 身份与设置。真实实例单验 H |
 | C03–C11、X01–X02 | `e4c30b2`、`047cd3e`、`b84ec31`、`12c76e8`，`private-pool`、`private-project`、`main-goal-worker-integration` | 十份角色卡与十一份 Skill 同步。人员、恢复和派工等集成组 1,623/1,623。并发同名只有一人成功，显示名相同可共存。跨项目同名、名称复用、与宿主 ID 撞名均按稳定身份核对。延后建项与明确空名单分开。Director 首发前落实授权，Main、旧创建者和普通助手不能提权。只换模型、显示名不重发介绍，撤权、换任和分支重验 | 交接、升级与书写证据见 C10–C11。Host 中 ID 与姓名的解析顺序单列 H02 |
-| G16–G17、G37 | `80024e1`、`7cdf0cd`，`read-pages.mjs` | `complete-read-pages`、`worker-context`、`research-tools`、`project-references` 和论文等 213 项通过。`memory-phase1` 另核对真实 Core。长文首调有正文，换版、撤挂、撤销拒绝，空、部分与不可用分开 | 单条传输验证见 G14–G15 |
-| G21–G28、X03 | `e56452f`，`graph_nav.py`、`read_pages.py`、`research/read-result.mjs` | `test_graph_nav_phase2c`、`test_memory_phase1` 18/18，App 图和权限相关 886/886。覆盖 A–E 双根、α 笔记、孤点、深链、稠密图、超页、换版、只读、限时与分支拒绝。默认 structure 与直接 full 逐边对照，diff 保留原组计数 | ㉘ 已撤回，没有新增三组分页 |
-| G31–G36 | `e56452f`，`memory.py`、`test_memory_phase1`、`memory-phase1` | 公共记录跨 Main 和 Worker 逐页比对，私人 offset 按实际条数，节选与正文凭据分开。U+2028/U+2029、坏行和版本漂移已验。read/search 的缺省、空值及 0、50、51、100、101 通过。同版 Host 38 个研究声明通过，非空无关参数按层拒绝 | G33–G34 继续核对新人员撤权和原生读取边界 |
-| H01–H06 | 官方 `validate-app.mjs`、`app-validation-smoke.mjs` 与匹配的 `hana-app-sdk.tgz`，Hana Server 1.6.60-beta | 阶段包隔离后端和 6 页握手通过。另在一次性副本运行最小 SDK 探针。`tasks.list` 可用。`role:list`、`agent:list`、`agent:create-from-role`、`session:list` 均无处理器。使用生产 `coreTaskReceipt` 的独立合成任务探针在 `tasks.create` 被 `app/tasks.manage` 权限拒绝，未产生实际任务 | 官方通用验证器的临时引擎缺少 Agent、会话及任务管理授权。本环境未提供 Builder。H01 选择与首发、H02 姓名解析及收件人、H03–04 真实任务绑定、H05 在途与停止、H06 双路送达均未在完整宿主验收。未修改权限或安装实例 |
-| X06–X08 | `manifest.json` 与本轮 Git 差异 | 未启用 Hook 或请求尾注。保留诊断入口。未安装、部署、推送、调用真实模型或对外沟通 | 仅核对范围。真实模型、Windows 和桌面预览均未验收 |
-| D11–D14、D21–D24 | `project/private-dispatch.mjs`、`private-pool.mjs`、`research/assignment.mjs` | `private-dispatch` 6/6，`main-goal-worker-integration` 的 D11、D14 场景通过。验证同键重放、异参、同文新派、点数争用、拒绝后释放不复活、迟到运行与已知未启动。宿主没有保证稳定调用 ID，按状态返回的决策版本记账，不存 callToken | 继续核对父子、精炼、跨进程中断与结算恢复。H 单列真实宿主 |
-| D31–D44 | `research/directions.mjs`、`project/private-dispatch.mjs`、`team-tools.mjs` | `main-goal-worker-integration` 的 D31、D32、D33 通过。A→B→A 一次运行、三会话、三版本，旧会话交卷和旧停止拒绝。核验期间改派仍按 A 登记，B 的默认、跨题和显式空链接分别正确。普通指导保持原会话、文件身份、版本、额度及停止版本。34 项定向和 318 项服务回归通过 | 继续验证中断恢复、停止结算界面及撤权交错 |
+| C03、D44、J07 看板 | `workspace-dashboard.mjs`、`workspace-snapshot-archive.mjs`、`ui/dashboard`、`ui/assets/researchers.mjs` | 旧授权表单不能把权限交给复用名字的新人，离线编辑不依赖模型目录，父级停接与本地停接分开。看板读取预占成本、核验、请求、送达和结清。`dashboard-*`、`ui`、`workspace-*` 和 `private-*` 回归 258/258，Electron 隔离夹具核对宽窄布局与明暗主题 | 未安装。官方校验与文件预览见 J05，在途核验交错见 D32、H05 |
+| C11、J04 工作区 | `operator-interview.mjs`、`project-service.mjs`、`research/run-execution.mjs` | 首次集成快照 3622 项，3606 通过、16 失败、无取消和跳过。修正偏好文本和通信字段、工作区占位、未受领的精炼任务号、旧工具说明及会话工具列表、过长夹具路径。相关 `operator-interview`、`project-operator`、`report-readout-contract`、`research-integration`、`session-naming` 等 274/274 | 运行中已存任务保留原有格式。最终全量结果另列。 |
+| C05、J06 | `project-workers`、`main-control-service`、`research/run-store`、`private-results`、`main-events` | `7432ac4` → 新 → 旧 → 再升级合成演练。旧版曾能读新运行、改写新 Goal，分记录写 v2 后均拒绝且哈希不变。先停准入、核验结清，核对历史待启动未自启、同键一次、Main 线程、作者、笔记、配置、点数账与回执。错版只影响原答卷。八人授权一额度，第八位 Iris 开工，Dawn 被拒。未知旧身份给原因且其他项目可用。主线重跑三组演练和 1,623 项回归均通过 | 隔离副本、匹配 SDK、合成 Host、真实 Core。未修改安装实例。回退保留 v2 项目、Goal、运行及账目，只在匹配版本恢复，禁止改成 v1 |
+| C10–C11、E07、T58 | `material-read.mjs`、`verification-report.mjs`、`research-integration`、`research-service`、`private-pool`、`main-goal-worker-integration` | 限时规划可读本人建议，总结轮拒绝。`unresolved reports retain` 核对主线与分支提示和存档。`E07 a long review` 核对主线逐页重组、更换来源拒绝和受阻交卷。`controlled-repair` 核对同会话重提。分支连续实测另列。新建、复制、模板同步分查，十份换稿前原文及单字段定制共 30 个旧实例、60 个字段分别升级或保留，十张工作规范 W 各一次。合成 TeX 的单符号、行内和独立公式经委托、私人笔记、命题、证明、核验往返、重开及交卷逐字保留 | 验证装配与传输。未请求真实模型，未验证模型的写作表现 |
+| D11–D14、D21–D24 | `project/private-dispatch.mjs`、`private-pool.mjs`、`research/assignment.mjs` | `private-dispatch` 6/6，`main-goal-worker-integration` 的 D11、D14 场景通过。验证同键重放、异参、同文新派、点数争用、拒绝后释放不复活、迟到运行与已知未启动。宿主没有保证稳定调用 ID，按状态返回的决策版本记账，不存 callToken | 父子与精炼见 X02。中断与结算见 J01–J02。H 单列真实宿主 |
+| D31–D33、D41–D44 | `research/directions.mjs`、`project/private-dispatch.mjs`、`team-tools.mjs` | `main-goal-worker-integration` 的 D31、D32、D33 通过。A→B→A 一次运行、三会话、三版本，旧会话交卷和旧停止拒绝。核验期间改派仍按 A 登记，B 的默认、跨题和显式空链接分别正确。普通指导保持原会话、文件身份、版本、额度及停止版本。34 项定向和 318 项服务回归通过 | 中断、撤权见 J01–J02。设置与看板见 J07，真实停止见 H05 |
+| D21、X02 精炼 | `99158bf` → `3ba85b2`，`refiner-orchestration` | 独立并发和点数各自不足、共同不足、释放和拒绝重放均验证，私有与旧精炼回归 124/124。另测明确拒绝退还全部 3 点，任务不残留运行。父子项目在 `10f4183`、`730fb10` 验证，定向 Core 7 项及跨层 8 项通过 | 声明、回执和职责边界见 T33、T48，主线指导继承按 X05 后置 |
+| D14、D22–23、D33、D44、J01 | `project/private-dispatch`、`research/directions`、`main-goal-worker-integration`、`private-dispatch` | 集成组 1,428/1,428。J01 空池四人连续余额 4→3→2→2→3→0→1→4，原拒绝不复活，全停后 Goal 活跃。独立进程断在派工调用前归还预占、断在调用后未确认保留占用，均未重发。父子同账、交卷一次、A→B→A、指导改题与停止、换任、核验、写入未决交错均通过。核对申请、送达、清理和重启后原请求结算，普通 Fact 无余额提示 | 真实处理器及 Python Core，合成宿主与模型回执。界面及正式宿主另验 H |
 | E01–E03 | `a57ea2a`、`research/assignment.mjs`、`helpers/pi-requests.mjs` | `main-goal-worker-integration` 的 D14/E02 在同长换字、换文件、换回执、撤权、选具漂移、双实例时均拒发。128 KiB 多字节任务首发全文，工具按 32 KiB 分页拼回，超 1 字节拒绝。官方 Pi 送入离线 streamFn 的 557 字符同题副本，旧版第 2 次、新版第 1 次首次完整 | App 发给合成 SDK 和本地 Pi 请求。没有在线推理或已安装实例，真实权限见 H |
-| E04–E06 | `research/{run-execution,verification}.mjs`、`verification-report.mjs` | `E04 E05 E06 same assignment` 直取、空搜再查、从定义自证均通过真实 Core，分别核对原文和实际前件。`research-service`、`research-integration` 覆盖冷审、报告权威、预检、同时送审、撤销、写入故障和正式回读。`test_predecessors_missing_duplicates_changed_and_revoked` 核对漂移 | 合成核验，未评价模型数学能力或查外部文献。事件另验 F02 |
+| E04–E06 | `research/{run-execution,verification}.mjs`、`verification-report.mjs` | `E04 E05 E06 same assignment` 直取、空搜再查、从定义自证均通过真实 Core，分别核对原文和实际前件。`research-service`、`research-integration` 覆盖冷审、报告权威、预检、同时送审、撤销、写入故障和正式回读。`test_predecessors_missing_duplicates_changed_and_revoked` 核对漂移 | 合成核验，未评价模型数学能力或查外部文献。事件见 F02 |
 | E07、X04 | `verification-report.mjs`、`worker-context.mjs`、`memory.py` | 先复现无分类仅得建议。式 (3) 缺省、null、incomplete、混合分类原档与同会话、换轮反馈均按原文核对，0 入图。超过 512 KiB 的报告逐页回拼，错人、错候选和同长改写被拒。相关 Node 联调 854/854，`test_memory_phase1` 11/11 | 同一题版有效期间读回。私记超限显式提示，不能替代报告 |
+| E07 · 分支连续实测 | `b02c54f` 的 `proof-refinement-e2e-integration`，在 `Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1)` 上做一次性变体。本机 `dist/refactor-20261217` 的 `reviews/branch-feedback.patch` 和 `branch-feedback` 保留输入差异与回执 | 首次退稿放入 A、B 两段各 256 KiB 的缺口。原研究员在同一会话用注册的 `math_branch_context` 读回 17 页，含说明共 524,599 个字符、524,607 字节，最大单页序列化文本为 32,768 字节。逐项核对偏移、版本、两段缺口和修复提示。修正重提，分支核验先错后对，仅登记一个 Fact，交卷完成，Refiner 收到，Main 唤醒 0 次 | 真实 App 服务和 Python Core，合成宿主、退稿与核验结论。原 Goal、主线笔记与规范证明不变。一次性变体未计入常规回归 |
 | F05 | `main-control-service.test.mjs`、`main-control-service.mjs` | 先加 `F05 F13`，旧调度在正常回复后发 2 次，修复后只 1 次。新 Fact 接续，重启后欠审与额度均保留。旧模式继续单验 | 自然结束不占事件预算 |
 | F01–F04 | `main-delivery.mjs`、`main-events.mjs`、`project/private-results.mjs`、`research/verification.mjs` | `F01 F02 F04 F09` 真实 Core 先送 16 位完整编号和登记命题，结清后才送交卷和余额，原文逐页一致。`F02 F04` 测三态、同前缀编号、139/140/141、240/241、4095/4096/4097 和多字节串。只在 run 留摘要正文。首拍、模式切换及名单变化按需通知 | Host 受理和已处理分开。角色实际可见性单验 H |
-| F06–F10 | `main-events.mjs`、`main-delivery.mjs`、`main-control-service.test.mjs` | `F02 F06 F07` 等，忙闲及收尾各 25 份独立受理，重复去重。已验 A/B 交错、拒绝、不明、在途崩溃、模型异常和暂停。仅完全匹配的 delivered 终态可抑制提醒，生产根任务没有完整正文，不抑制 | 换任联调和 H06 宿主回执仍须单列 |
-| F11–F13 | `main-control-service.test.mjs`、`main-goal-worker-integration.test.mjs` | 12:17 到事件，12:30 控制，16:00 双到期，单项确认独立。耗尽事件预算仍到期，停止后不再唤醒。新旧调度和项目联调 833/833 | 无 Hook。压缩、换任和历史恢复综合验证留在 J |
-| A06 | 反例 `fb2dabc`，`private-pool.mjs`、`project/private-dispatch.mjs`、`research/directions.mjs`、`worker-selection.mjs` | 原先无关模型离线让 Iris 未启动，改显示名让授权版 1 升到 2，更新 A 使 B 报 SUBGOAL_NOT_ACTIVE。改后原输入均通过。目标模型缺失或重复仍拒绝，B 改题或关闭则仅拒改派，A 可交卷。扩展验证撤权、启动中改显示名、无关目录异常。人员与会话 445/445，派工和真实 Core 联调 69/69 | 资料编辑冲突仍按资料版本拦截，授权冲突改用真实授权更新验证。其他入口随施工检查 |
-| A06 纠偏 | `fb2dabc` → `b84ec31`，`fb9af2d` → `main-delivery.mjs` | 派工只核目标，改派只认目标内容，显示名与授权分开。派工、停止与改派定向回归 445 项和 Core 联调 69 项通过。拒收审查后仍可送达独立 Fact，调度 187 项通过 | 继续审查子项目、精炼、读取及恢复的依赖 |
-| X02、D12、D21–D23、T11 | `project/subprojects.mjs`、`project-main-session.mjs`、`private-pool.mjs` | `main-goal-worker-integration` X02 D21 先复现显式子集拒绝，父子并发争最后一点仅一方获准。零余额显式空名单可启动，重读仍为零。撤权再增员不自动恢复子权限，跨题任务不可见。旧槽位、领取、重复提交和调度等合计 653/653 通过 | 精炼和运行中断的完整对账另验。合成 SDK，未在实际宿主发送 |
-| C03、D44、J07 看板 | `workspace-dashboard.mjs`、`workspace-snapshot-archive.mjs`、`ui/dashboard`、`ui/assets/researchers.mjs` | 旧授权表单不能把权限交给复用名字的新人，离线编辑不依赖模型目录，父级停接与本地停接分开。看板读取预占成本、核验、请求、送达和结清。`dashboard-*`、`ui`、`workspace-*` 和 `private-*` 回归 258/258，Electron 隔离夹具核对宽窄布局与明暗主题 | 未安装。官方校验、独立 Host 和在途核验交错另验 |
-| B31–32、T34–T42 | `1151f37`、`paper-studio/`、`profile-service.mjs` | `paper-*`、`phase3-ownership*`、`project-entry`、`profile*`、`agent-ergonomics-wave1/2`、`complete-read-pages`、`skill-contract`、精炼和权限组合 632/632。五种文件声明与执行权限一致，盲读、单独指定文件、并行写入、诊断专写、版本冻结、独立审查、引文账本、编译及交付均核对。旧文件禁用配置仍生效，按实际派工检查必需工具 | 本机 pdflatex 使用合成稿件。盲读边界覆盖可识别结构、文件与标识，无法识别所有自然语言暗示。未调用真实模型或进行外部引文核验 |
-| D21、X02 精炼 | `99158bf` → `3ba85b2`，`refiner-orchestration` | 独立并发和点数各自不足、共同不足、释放和拒绝重放均验证，私有与旧精炼回归 124/124。另测明确拒绝退还全部 3 点，任务不残留运行。父子项目在 `10f4183`、`730fb10` 验证，定向 Core 7 项及跨层 8 项通过 | T33 的角色声明和 Q1–Q4 继续验收 |
-| G34、T58 材料 | `material-read.mjs`、`research-bindings.mjs`、`research/verification.mjs`、`verification-read-evidence.mjs` | 移除研究和论文原生 read。绑定允许的材料、随包方法、直接前件、覆盖三证据分开，核验读回比对原文摘要。`test_memory_phase1` 11/11。联合 Node 回归 1735 项，首轮仅两条旧清单失败，按新注册和 Reader 指定诊断路径校正后两文件 16/16 | 不接收任意用户 Skill 路径。H 仍缺真实会话验证，G33 继续验证撤权与混用游标 |
+| F06–F10 | `main-events.mjs`、`main-delivery.mjs`、`main-control-service.test.mjs` | `F02 F06 F07` 等，忙闲及收尾各 25 份独立受理，重复去重。已验 A/B 交错、拒绝、不明、在途崩溃、模型异常和暂停。仅完全匹配的 delivered 终态可抑制提醒，生产根任务没有完整正文，不抑制 | 换任联调见 J02，宿主双路回执见 H06 |
+| F11–F13 | `main-control-service.test.mjs`、`main-goal-worker-integration.test.mjs` | 12:17 到事件，12:30 控制，16:00 双到期，单项确认独立。耗尽事件预算仍到期，停止后不再唤醒。新旧调度和项目联调 833/833 | 无 Hook。压缩、换任和历史恢复见 J02、J06 |
 | F08、F10、F13 | `main-delivery.mjs`、`main-events.mjs`、`project/private-results.mjs`、`project/roster.mjs` | 换任时交接未结清委托，旧回执损坏保留证据且不重发，撤权扣留不阻断到期审查。结项只确认已引用的 Fact。`main-control-service`、`main-goal-worker-integration` 和精炼等组合回归 839/839 | 压缩、宿主受理及乱序使用合成事件，未安装验证 |
-| X05、T33 文案 | `b7d3e40` | Q1–Q4 取受权计划及实际任务。`proof-refinement-e2e-integration` 以实际 Core 核对禁用前件只有编号、末尾条件及不唤醒主线。Q1 旧提案字样更新后 5 个受影响情境通过 | 模型及真实交付另验，T33 角色参数拆分继续 |
+| F10、F13、G12、T02、T11 | `main-goal-worker-integration` 的 `D11 D41 C08`、`F10 F13 a failed Main turn`，`project/private-dispatch.mjs`、`research-tools.mjs` | 先复现两例失败。重启后 Main 直接查询也能取回已受理的交卷，读取不启动 Goal、未唤醒 Main。新旧入口按自己的声明检验，漏任务、指导、凭据或子目标事实给出当前角色可用的字段。严格填空与普通调用、启动和停止对照共 696/696 通过 | 只加载所查项目。正式结果损坏时报未确认，未验真实会话重启 |
+| G16–G17、G37 | `80024e1`、`7cdf0cd`，`read-pages.mjs` | `complete-read-pages`、`worker-context`、`research-tools`、`project-references` 和论文等 213 项通过。`memory-phase1` 另核对真实 Core。长文首调有正文，换版、撤挂、撤销拒绝，空、部分与不可用分开 | 单条传输验证见 G14–G15 |
+| G21–G28、X03 | `e56452f`，`graph_nav.py`、`read_pages.py`、`research/read-result.mjs` | `test_graph_nav_phase2c`、`test_memory_phase1` 18/18，App 图和权限相关 886/886。覆盖 A–E 双根、α 笔记、孤点、深链、稠密图、超页、换版、只读、限时与分支拒绝。默认 structure 与直接 full 逐边对照，diff 保留原组计数 | ㉘ 已撤回，没有新增三组分页 |
+| G31–G36 | `e56452f`，`memory.py`、`test_memory_phase1`、`memory-phase1` | 公共记录跨 Main 和 Worker 逐页比对，私人 offset 按实际条数，节选与正文凭据分开。U+2028/U+2029、坏行和版本漂移已验。read/search 的缺省、空值及 0、50、51、100、101 通过。同版 Host 38 个研究声明通过，非空无关参数按层拒绝 | 撤权、材料与原生读取边界见 G33–G34 |
+| G34、T58 材料 | `material-read.mjs`、`research-bindings.mjs`、`research/verification.mjs`、`verification-read-evidence.mjs` | 移除研究和论文原生 read。绑定允许的材料、随包方法、直接前件、覆盖三证据分开，核验读回比对原文摘要。`test_memory_phase1` 11/11。联合 Node 回归 1735 项，首轮仅两条旧清单失败，按新注册和 Reader 指定诊断路径校正后两文件 16/16 | 不接收任意用户 Skill 路径。H 仍缺真实会话验证，撤权与混用游标见 G33 |
+| G11、T58 文案装配 | `scripts/sync-prompt-library.mjs`、`tool-text.mjs`、`scripts/check-model-tool-arguments.mjs` | 按实际路径和本入口枚举投递 A、B。研究、管理、精炼、项目与视野组合 545/545，`contract-budget-and-hygiene` 6/6。同版 Host 校验器 42 个研究入口、8 个越界样本拒绝。共享的旧/新 Fact ID 逐路径取稿。注册副本的修改不影响内部校验 | 这是本阶段的数量。完整动作和新增入口见最终目录。未安装到宿主 |
+| G33、T07–08 | `research/run-execution`、`test_memory_phase1`、`memory-phase1`、`main-goal-worker-integration` | `test_private_positions_offset_search_and_isolation` 验证短命中全文、长文节选从头读、追加仍读原篇、错域和换版拒绝。G33 同一条 40,000 字符笔记从原委托逐页拼回，读期间撤权原先仍返回末页，修复后拒绝交付。TASK、超长指导、审查原文、词表单符号及改题通过。联合组 991 项通过，另 1 项旧子目标夹具移至绑定 Main 启动后该文件 4/4 | 未读 Hana 管理的真实笔记。分支指导的历史差异另记 X05 |
+| G14、T43–T48 长回执 | `workflow-tools.mjs`、`read-pages.mjs`、`refiner-orchestration`、`agent-ergonomics-wave2`、`skill-contract` | 先复现提取已提交而全文回执超过 32 KiB。按 `nextRead` 取同版根证明，多字节、反斜线、引号和中尾条件逐字重组，跨身份、改详情、游标重放写入均拒绝，仅一份版本。列表保留整项，动态有效性每页重算。T47 十三个业务键加一个只读游标。两处 Skill 样本从源稿同步。集成 508/508 | 动态有效性时间只随整条记录返回。分页比较结论、证据与正文，忽略本次重新检查的时间 |
+| G11、T58–T59 注册与样例 | [逐项目录](prompts/catalog.md)、[调用样本](prompts/calls.md)、[角色选择](prompts/roster.md#接入位置与互斥选择)、[复查命令](prompts/checks.md#从工作树复查) | 注册器按现行私有池取 T54。预览能力齐全时共 80 个 App 注册名，含 284 个动作。357 组原始参数逐条通过 App 和同版官方参数校验，实值不变。各加未知顶层键均被两层拒绝。T01–T48 和 T58 的 71 个注册说明共 9,134 字节，旧 48 个共 11,218，预算仍为 11,200。十个角色、十一份 Skill 及路径和英文参数通过 | 仅计各自的注册说明，模型单次可见集更小。T59 真实会话改名、可见性与投递仍取决于 H01–H03 |
+| G14、T01、T58 等列表 | `research-tools.mjs`、`team-tools.mjs`、`main-goal-worker-integration`、`research-tools` | 实测长项目状态、诊断与人员授权按当前调用人续页，列表保留整项，人员变化后不混拼。集成 445/445、52/52。`math_staffing read` 新增可选 `cursor`。官方参数校验与 App 同步验证 357 组有效输入与 357 组多余字段拒绝，80 工具、284 动作、909 参数键 | 宿主处理后文本见 G15 |
+| G14–G15 | `memory-phase1` 的 `Phase 1 end-to-end`、`test_private_limits_and_json_budget_boundary`，1.6.60-beta 默认 L1 单条文本处理 | 用 Node 经 App 读回真实 Python Core 合成笔记，再离线运行同版 Host 的 L1 函数，34 份序列化文本不变。正文 4,000 字节得 4,171，32,597 恰好 32,768，多一字节分 32,768 和 692。40,000 分 32,768 和 8,094。含密集引号的 18,000 分 32,768 和 4,056。中段、末尾条件、搜索续读和逐字重组通过。未分页对照仅剩 26,266 字节，漏掉中段 | 只验证该版处理函数。独立会话的最终请求需 H 验证。保留原写入限额与权限 |
+| G13、T13、A06 复核 | `project-references.mjs`、`project-references` 的 `normalizes aliases, resumes by full ID`、`D11 D41 C08`、`E04 E05 E06` | 从实际 App 验 `L²/L¹` 和大小写唯一标签、缺省单挂载、多挂载、重名、完整 ID 优先。查资料只访问选中的原项目，改标签或备注后可按原 ID 继续。撤挂、重挂或权限失效不能续。九动作及服务联合回归 886/886。绑定 Main 无需重复本项目。短号仅供标明可缩写的记录使用，Fact、笔记键和 Goal 审查代次按实际凭据核对 | 旧版参考资料游标须从头重读。不迁移历史文件 |
 | T33 | `research-tools.mjs`、`refiner-session.mjs`、`refinement-orchestration.mjs` | 公开管理者 10 动作 26 个顶层键。旧 Refiner 和私有池 Refiner 各 13 动作，只有旧入口有槽位和模型覆盖。新入口从可信会话取项目。正式注册器、固定证明、独立分支、Main 禁权、严格 Schema 与 Skill 相关回归 238/238 | 通用文案及超长回执验收见 G。精炼原有指导差异见 X05 |
 | T49–T54 | `954e637`，`horizons/`、`project/access.mjs`、`project/succession.mjs` | `horizons-*`、`permission-writes`、`private-project` 180/180。T54 另入换代联调 378/378。视野长回复续读、来源授权、首写与同署名重放分开，回信和实际送达分开，固定版本派生与名单复核后独立启动 | 合成 Director 和 Host，正式安装、真实消息与模型未验 |
 | T55–T57 | `math-context-tool`、`settings-tools`、`dashboard-view`、`paper-compile-service` | `context-probe`、`context-service`、`math-context-tool`、`tool-metrics`、`panel`、`settings-tools`、`dashboard-live-view`、`project-entry`、`paper-compile-service` 共 174/174。按来源区分诊断，未授权不建探针，角色局部故障不阻塞其他设置。预览能力四种组合、跨页解绑拒绝、设置读取失败与指定路径独立。本机 pdflatex 成功及错误稿均核验 | 授权询问和预览协议使用合成 SDK。未调用真实模型，未安装到宿主 |
-| G11、T58 文案装配 | `scripts/sync-prompt-library.mjs`、`tool-text.mjs`、`scripts/check-model-tool-arguments.mjs` | 按实际路径和本入口枚举投递 A、B。研究、管理、精炼、项目与视野组合 545/545，`contract-budget-and-hygiene` 6/6。同版 Host 校验器 42 个研究入口、8 个越界样本拒绝。共享的旧/新 Fact ID 逐路径取稿。注册副本的修改不影响内部校验 | 这是本阶段的数量。完整动作和新增入口见最终目录。未安装到宿主 |
-| T43–T48、G13 | `workflow-tools.mjs`、`project/succession.mjs`、`project-service.mjs` | `agent-ergonomics-wave2`、`project-succession-phase2–4`、`proof-artifact*`、`proof-refinement-*`、`refiner-orchestration`、`revocation-precedence-phase0`、`horizons-project-bridge` 等 378/378。跨项目按完整项目号，未授权不能预读证明，绑定的 Refiner 可传空项目号。规范版、固定版、审核与批准独立；换代接续原题，派生另立题目与授权；已退代回执不指示启动 | T46 不接收名单，私有项目须先建项再独立授权启动。覆盖核验用合成回执，非真实数学复审 |
-| A03、J04 运行夹具 | `c4bc7a0`、`tests/helpers/research-runtime-package-fixture.mjs`、`runtime-python-rejection` | 复现缺失旧 Python 模块和隔离包缺失 read-pages 后，修正导入与包内依赖。`core-runtime`、`runtime-python-rejection`、`managed-read-owner`、`research-runtime-permission`、`research-runtime-default-root` 79/79，真实 CPython 及受限 Node 均通过 | 没有增加文件系统授权。Windows 的测试替身不能代替真机 |
-| C11、J04 工作区 | `operator-interview.mjs`、`project-service.mjs`、`research/run-execution.mjs` | 首次集成快照 3622 项，3606 通过、16 失败、无取消和跳过。修正偏好文本和通信字段、工作区占位、未受领的精炼任务号、旧工具说明及会话工具列表、过长夹具路径。相关 `operator-interview`、`project-operator`、`report-readout-contract`、`research-integration`、`session-naming` 等 274/274 | 运行中已存任务保留原有格式。最终全量结果另列。 |
-| A06、T01 恢复 | `project/worker-slots.mjs`、`private-pool.mjs`、`project-recheck` | 复现三种等值对象替换误拒和私有人员定向恢复缺口。核对真实权限、稳定身份、目标运行与唯一归属。恢复、批量对账、核验读取、授权、停止及实际 Worker 联调 480/480，定向复验 27/27。Iris 和 Rowan 并发只停 Iris | 恢复不会根据旧罗马名反推身份。当前成员和不可确认的历史归属分别处理 |
+| T43–T48、G13 | `workflow-tools.mjs`、`project/succession.mjs`、`project-service.mjs` | `agent-ergonomics-wave2`、`project-succession-phase2–4`、`proof-artifact*`、`proof-refinement-*`、`refiner-orchestration`、`revocation-precedence-phase0`、`horizons-project-bridge` 等 378/378。跨项目按完整项目号，未授权不能预读证明，绑定的 Refiner 可传空项目号。规范版、固定版、审核与批准独立。换代接续原题，派生另立题目与授权。已退代回执不指示启动 | T46 不接收名单，私有项目须先建项再独立授权启动。覆盖核验用合成回执，非真实数学复审 |
 | T14–T15、C08 | `explorer-service`、`literature-service`、`project-references` | Explorer、文献与项目集成组 916/916。只读会话、六动作、追问失败后的旧轮次归属、超页继续读取、禁止覆盖思考强度、空结果与网络故障逐项通过。官方参数通道 42 项通过 | 合成会话与索引，未联网查证 |
-| B13、B15 · 读取 | `test_research`、`test_graph_nav_phase2c`、`project-references`、`complete-read-pages` | 369 字节无内部标题命题、307 字节理由、中文 TeX、超页归档逐字比对。50,095 字节命题的通知保留原文，读取两页。参考项目 57,545 字节 Markdown 读三页，57,302 字节命题在搜索和邻域各五页，撤挂拒绝。撤销优先、恢复、派生基座和精炼过滤通过。合并后 Python 251 项，244 通过，7 项按环境跳过，Node 511/511 | 合成数据及真实 Core，未发真实会话 |
-| B15 · 消费者 | `proof-refinement-2a`、`proof-refinement-e2e-integration`、`horizons-sources`、`project-service`、`fact-sections`、`test_subproject_phase3a` | 普通与固定来源骨架、叙述保留 82 字节命题。四份大证明与根证明在闭包逐字保留。活动与剪枝均检索到标题后关键词，证明独有词不命中。自动结题区分歧义、自写保留缩进，精炼按号登记命题 82、证明 38 字节。子题预览标识和按号引用通过。72 条记录只推荐一个真实终端，换版不返回误判候选。公开 inspect_source 的 35,850 字节原回复改为 32,509 和 14,562 字节，同版拼回 32 项及其编号 | 预览只用于目录。未评价模型推理 |
-| D14、D22–23、D33、D44、J01 | `project/private-dispatch`、`research/directions`、`main-goal-worker-integration`、`private-dispatch` | 集成组 1,428/1,428。J01 空池四人连续余额 4→3→2→2→3→0→1→4，原拒绝不复活，全停后 Goal 活跃。独立进程断在派工调用前归还预占、断在调用后未确认保留占用，均未重发。父子同账、交卷一次、A→B→A、指导改题与停止、换任、核验、写入未决交错均通过。核对申请、送达、清理和重启后原请求结算，普通 Fact 无余额提示 | 真实处理器及 Python Core，合成宿主与模型回执。界面及正式宿主另验 H |
 | T03–T04 | `research-tools`、`tool-normalizer`、`check-model-tool-arguments` | 外部只注册五项管理操作，完整合法 wait 在官方参数层拒绝，直调四项 Main 动作也拒绝。旧 Main 八项、私池六项，对照真实绑定、双 Beat、精确时间、换任代次、预算、旧等待及回执。注册与 Goal 集成组 894/894，官方参数检查通过 | 兼容动作移到受绑定的 math_goal_main 覆盖，保留参数与副作用断言。合成 Host |
 | T01–T02、A06 | `research-tools`、`worker-slots`、`project-service`、`project-entry` | 外部按名停止、复核，必填项目。旧槽位配置、单停、复核在 math_legacy_workers，旧 Main 六控制与四项视野、新 Main 用 spawn/steer/stop 保留四项视野。doctor 只查可见姓名。项目、偏好、引用、报告、修复、快照、交付、换任、旧槽位和注册组合 1,030/1,030。官方参数 43 项注册通过。建项 workers 的范围检查移至旧槽位配置，双人夹具改为实调配置后派工 | 仅 App 注册及合成 Host，不代表真实 Host 已授予能力 |
-| G33、T07–08 | `research/run-execution`、`test_memory_phase1`、`memory-phase1`、`main-goal-worker-integration` | `test_private_positions_offset_search_and_isolation` 验证短命中全文、长文节选从头读、追加仍读原篇、错域和换版拒绝。G33 同一条 40,000 字符笔记从原委托逐页拼回，读期间撤权原先仍返回末页，修复后拒绝交付。TASK、超长指导、审查原文、词表单符号及改题通过。联合组 991 项通过，另 1 项旧子目标夹具移至绑定 Main 启动后该文件 4/4 | 未读 Hana 管理的真实笔记。分支指导的历史差异另记 X05 |
-| C05、J06 | `project-workers`、`main-control-service`、`research/run-store`、`private-results`、`main-events` | `7432ac4` → 新 → 旧 → 再升级合成演练。旧版曾能读新运行、改写新 Goal，分记录写 v2 后均拒绝且哈希不变。先停准入、核验结清，核对历史待启动未自启、同键一次、Main 线程、作者、笔记、配置、点数账与回执。错版只影响原答卷。八人授权一额度，第八位 Iris 开工，Dawn 被拒。未知旧身份给原因且其他项目可用。主线重跑三组演练和 1,623 项回归均通过 | 隔离副本、匹配 SDK、合成 Host、真实 Core。未修改安装实例。回退保留 v2 项目、Goal、运行及账目，只在匹配版本恢复，禁止改成 v1 |
 | T33、X05 | `project/refinement-orchestration`、`refinement/{scope,store}`、`read-pages` | `T33 branch selection` 同项目双分支实证查询、空命中、选列、任务归属、跨分支导入无写入、变更后身份和超页 L3 只计一次。保存长计划后按号读回，L4 超 40,000 字符的命题逐字拼回。`X02 refinement`、`proof-refinement-*`、`refiner-orchestration`、`agent-ergonomics-wave2`、`paper-*` 721/721，含七路径目录游标、传递前件、审核快照、恢复、固定来源和资源结算 | 合成数据。同条主线指导在分支 Core gm_get 返回 refinement_memory_isolated，worker_context(guidance) 仍可见。按 X05 后置指导继承决策，不改变分支审核或发布权 |
-| A07、T09、T20 | `research/verification.mjs`、`research/handoff.mjs`、`research-service`、`research-integration`、`worker-handoff-and-events` | `cold verifiers`、`sole verdict authority`、`B2 bounded handoff`、`F01 F02 F04 F09` 等通过。对照拒绝后重交、前件快照变化、判定和末句冲突、Core 拒写与写后读回。待审和无有效编号不能完成。阻塞与拆题保留摘要，限时交给总结、普通交给 Main、分支交给协调者 | 合成会话和真实 Core。未请求模型，未做形式化证明 |
 | T16–T19、T21–T24 | `test_memory_phase1`、`test_graph_nav_phase2c`、`test_fact_page`、`memory-phase1`、`test_subgoal_phase2a` | Core 九组 112/112。作者及目标关联、核验日志隔离、正文和索引分离、覆盖与折叠、检索排序、完整 ID、首调与继续、图边及方向半径见 B11–B15、G21–G26、G31–G37。按角色拒绝错域，换版不能拼接 | 参考挂载的读取另见 T13 |
 | T25–T32 | `test_main_graph_tools`、`test_fact_prune`、`test_revocation_precedence`、`test_subproject_phase3a`、`phase3-ownership-and-tool-matrix` | 同一组 112 项及 App 的 `Main fact runtime registration`、`revocation beats pruned` 通过。核对末端和闭包统计、双路线对照、可剪后缀及共享边界、基座只读、目标重开、替代和恢复顺序。按号取归档原文不恢复，撤销优先于副本 | 差异只比较两组。已撤回的三组分页未加回 |
 | T05–T06、T10–T12 | `research-bindings`、`project-main-session`、`research/run-execution`、`research/verification`、`subproject-phase3` | 旧 Main 保留派题与启动，普通新模式仅 spawn/steer，限时规划用 `math_timed_assign`，总结拒绝再派。B2 三种交卷、同源控制与结果附件通过。普通和覆盖核验用独立声明，报告的作者、候选和问题分类按 B3 验证。父题 14 动作，子题及限时 7 个本地动作，仅获权读者有 list/get。旧子题先复现委派可见，修复后本地创建与拒绝孙级均通过。跨组 1,618/1,618，官方参数层 52 个研究声明通过 | 原有项目按已保存的会话兼容，重新选择时收窄。宿主实际下发仍需 H |
 | T13、G37 | `project-references`、`reference-read`、`research-tools`、`main-goal-worker-integration` | 参考读取九动作按挂载范围路由。单一挂载、重名和完整 ID、撤挂、空目录、部分和失败、长文中段条件与跨项目续读均与 G37、T14–T15 交叉验证 | 合成来源，未接触用户研究工作区 |
-| A06、G12 恢复和回执 | `project/access.mjs`、`project/main-handoff.mjs`、`project/private-dispatch.mjs`、`error-catalog.mjs`、`37df255` | D04 原回归要求失效的旧 Worker 模型阻止 Main 恢复。复现 blocked 后改验 Main 可恢复、委托原样保存、实际启动才拒绝、没有重复运行。其余八种恢复阻断均保留。按 Main 真实身份、工具和在途工作校验，不绑定整个项目。项目和权限等 1,550/1,550。私池错误归回五类，恢复建议指向可用操作，定向 198/198 | 首次启用团队仍按 C07 核实明确授权的配置。暂停与撤权保留真实代次约束 |
-| G14、T43–T48 长回执 | `workflow-tools.mjs`、`read-pages.mjs`、`refiner-orchestration`、`agent-ergonomics-wave2`、`skill-contract` | 先复现提取已提交而全文回执超过 32 KiB。按 `nextRead` 取同版根证明，多字节、反斜线、引号和中尾条件逐字重组，跨身份、改详情、游标重放写入均拒绝，仅一份版本。列表保留整项，动态有效性每页重算。T47 十三个业务键加一个只读游标。两处 Skill 样本从源稿同步。集成 508/508 | 动态有效性时间只随整条记录返回。分页比较结论、证据与正文，忽略本次重新检查的时间 |
-| G11、T58–T59 注册与样例 | [逐项目录](prompts/catalog.md)、[调用样本](prompts/calls.md)、[角色选择](prompts/roster.md#接入位置与互斥选择)、[复查命令](prompts/checks.md#从工作树复查) | 注册器按现行私有池取 T54。预览能力齐全时共 80 个 App 注册名，含 284 个动作。357 组原始参数逐条通过 App 和同版官方参数校验，实值不变。各加未知顶层键均被两层拒绝。T01–T48 的 71 个注册说明共 9,134 字节，旧 48 个共 11,218，预算仍为 11,200。十个角色、十一份 Skill 及路径和英文参数通过 | 仅计各自的注册说明，模型单次可见集更小。T59 真实会话改名、可见性与投递仍取决于 H01–H03 |
-| G14、T01、T58 等列表 | `research-tools.mjs`、`team-tools.mjs`、`main-goal-worker-integration`、`research-tools` | 实测长项目状态、诊断与人员授权按当前调用人续页，列表保留整项，人员变化后不混拼。集成 445/445、52/52。`math_staffing read` 新增可选 `cursor`。官方参数校验与 App 同步验证 357 组有效输入与 357 组多余字段拒绝，80 工具、284 动作、909 参数键 | 宿主处理后文本见 G15 |
-| C10–C11、E07、T58 | `material-read.mjs`、`verification-report.mjs`、`research-integration`、`research-service`、`private-pool`、`main-goal-worker-integration` | 限时规划可读本人建议，总结轮拒绝。长退稿按分支自己的工具续读，实测 524,573 字符、17 页，修复后重提并交卷。相关回归 937/937。新建、复制、模板同步分查，十份换稿前原文及单字段定制共 30 个旧实例、60 个字段分别升级或保留，十张工作规范 W 各一次。合成 TeX 的单符号、行内和独立公式经委托、私人笔记、命题、证明、核验往返、重开及交卷逐字保留 | 验证装配与传输。未请求真实模型，未验证模型的写作表现 |
-| G14–G15 | `memory-phase1` 的 `Phase 1 end-to-end`、`test_private_limits_and_json_budget_boundary`，1.6.60-beta 默认 L1 单条文本处理 | 用 Node 经 App 读回真实 Python Core 合成笔记，再离线运行同版 Host 的 L1 函数，34 份序列化文本不变。正文 4,000 字节得 4,171，32,597 恰好 32,768，多一字节分 32,768 和 692。40,000 分 32,768 和 8,094。含密集引号的 18,000 分 32,768 和 4,056。中段、末尾条件、搜索续读和逐字重组通过。未分页对照仅剩 26,266 字节，漏掉中段 | 只验证该版处理函数。独立会话的最终请求需 H；保留原写入限额与权限 |
-| J07 | [使用说明](../packages/hana-math/README.md)、[架构索引](README.md#当前实现)、[路线图](roadmap.md)、[文案入口](prompts/inventory.md)、[工具目录](prompts/catalog.md) | 已对照新旧入口、权限、设置、看板、停止和换任。`sync-prompt-library --check`、`check-docs`、`dashboard-follow-tools` 通过。历史模板按字段升级，完整或局部定制保留。配套 SDK 的工作树回归 3,652/3,652 | 未改已安装实例。实际升级与投递仍须有能力的隔离宿主 |
-| F10、F13、G12、T02、T11 | `main-goal-worker-integration` 的 `D11 D41 C08`、`F10 F13 a failed Main turn`，`project/private-dispatch.mjs`、`research-tools.mjs` | 先复现两例失败。重启后 Main 直接查询也能取回已受理的交卷，读取不启动 Goal、未唤醒 Main。新旧入口按自己的声明检验，漏任务、指导、凭据或子目标事实给出当前角色可用的字段。严格填空与普通调用、启动和停止对照共 696/696 通过 | 只加载所查项目。正式结果损坏时报未确认，未验真实会话重启 |
-| J05 · 界面与文件 | `tests/preview-server.mjs`、`tests/visual-smoke.cjs`、`ui/dashboard/boot.js`，同版 SDK 和 Electron 45.2.1 | 修复旧预览脚本内嵌模板语法后，`npm run test:visual` 通过 31 项。官方临时 Host 对合成快照和示例实时文件均完成绑定、状态上报及撤销后拒绝。实时文件初始状态无错误。快照走到 `hana.document.read` 时返回 `MATH_SNAPSHOT_UNREADABLE`。在隔离 Electron 中只用合成文档供给，同版 SDK 实际显示 2 个 Fact、1 条边，错误文档报 `MATH_SNAPSHOT_INVALID` | 同版官方冒烟父页只处理文档上下文与状态，未提供读取。快照真实宿主渲染、实时绑定具体项目仍未验收 |
-| J02、C03、F08、F10、F12–F13 | `main-delivery.mjs`、`project/private-results.mjs`、`main-control-service`、`main-goal-worker-integration` | `E04 E05 E06 same assignment` 对照既有依据、检索、从定义推导，结合 J01、D31–D44 的指导、改派、停止、成功和失败结果。`F08 a failed recipient check` 核对明确未发送可恢复；`F12 acknowledge during final recipient check` 在交卷与双 Beat 交叉时只带未确认项，不发空提醒。`F10 F13 replacement Main` 改罗马名保留归属，撤权后再授权不复活旧凭据。含压缩、换任、重启与离线 Pi 的联合回归 553/553，无跳过 | 进程故障注入见 D14、D22–23、D33、D44、J01。英文章节和退稿均为合成样本，未调用真实模型。已送出而回执不明仍按原请求对账 |
-| G13、T13、A06 复核 | `project-references.mjs`、`project-references` 的 `normalizes aliases, resumes by full ID`、`D11 D41 C08`、`E04 E05 E06` | 从实际 App 验 `L²/L¹` 和大小写唯一标签、缺省单挂载、多挂载、重名、完整 ID 优先。查资料只访问选中的原项目，改标签或备注后可按原 ID 继续；撤挂、重挂或权限失效不能续。九动作及服务联合回归 886/886。绑定 Main 无需重复本项目。短号仅供标明可缩写的记录使用，Fact、笔记键和 Goal 审查代次按实际凭据核对 | 旧版参考资料游标须从头重读。不迁移历史文件 |
 | T33、T48、G12 权限复验 | `proof-refinement-e2e-integration`、`refiner-orchestration`、`refinement/primitives.mjs`、`error-catalog.mjs` | 原用例允许 Refiner 直接放弃。现由同一终态集合约束两个 Refiner 入口。公开工具与服务均拒绝自行放弃或发布。改由外部确认放弃，主线与规范证明不变。另一任务仍在时分支保持开放。并发拒绝后按给出的本角色工具重新读取，不含另一分支任务号。实测精炼、接续、工具与角色 260/260。官方参数核对 52 个注册通过 | 保留内部已确认的状态转换。正式远程决定未执行。受限导出测试只补共享规则与其依赖两个源文件的读取范围 |
-| G11–G12、T59 本地部分 | [工具、动作与用例](prompts/catalog.md)、[参数与回执](prompts/README.md#工具表怎么用)、[五类错误](prompts/receipts.md#五类错误) | `contract-budget-and-hygiene`、`flat-action-fields`、`tool-normalizer`、`phase3-ownership-and-tool-matrix`、`Wave 1D` 及 T 表各服务。按工具实调权限、普通和严格填空、兼容别名、缺项及矛盾字段、版本、可重读与副作用。357 组参数及其反例均再经官方校验。一线提示按调用角色给出可执行入口 | 注册、参数和回执是本地证据。T59 的最终名称、原生工具及模型可见范围仍待真实隔离会话 |
+| X06–X08 | `manifest.json` 与本轮 Git 差异 | 未启用 Hook 或请求尾注。保留诊断入口。未安装、部署、推送、调用真实模型或对外沟通 | 仅核对范围。真实模型、Windows 和桌面预览均未验收 |
+| X02、D12、D21–D23、T11 | `project/subprojects.mjs`、`project-main-session.mjs`、`private-pool.mjs` | `main-goal-worker-integration` X02 D21 先复现显式子集拒绝，父子并发争最后一点仅一方获准。零余额显式空名单可启动，重读仍为零。撤权再增员不自动恢复子权限，跨题任务不可见。旧槽位、领取、重复提交和调度等合计 653/653 通过 | 精炼与运行中断见 D21、X02 和 J01。合成 SDK，未在实际宿主发送 |
+| X05、T33 文案 | `b7d3e40` | Q1–Q4 取受权计划及实际任务。`proof-refinement-e2e-integration` 以实际 Core 核对禁用前件只有编号、末尾条件及不唤醒主线。Q1 旧提案字样更新后 5 个受影响情境通过 | 角色参数拆分见 T33。未运行真实模型 |
+| J07 | [使用说明](../packages/hana-math/README.md)、[架构索引](README.md#当前实现)、[路线图](roadmap.md)、[文案入口](prompts/inventory.md)、[工具目录](prompts/catalog.md) | 已对照新旧入口、权限、设置、看板、停止和换任。`sync-prompt-library --check`、`check-docs`、`dashboard-follow-tools` 通过。历史模板按字段升级，完整或局部定制保留。本阶段配套 SDK 的工作树回归 3,652/3,652。最终全量见 J04 | 未改已安装实例。实际升级与投递仍须有能力的隔离宿主 |
+| J02、C03、F08、F10、F12–F13 | `main-delivery.mjs`、`project/private-results.mjs`、`main-control-service`、`main-goal-worker-integration` | `E04 E05 E06 same assignment` 对照既有依据、检索、从定义推导，结合 J01、D31–D33、D41–D44 的指导、改派、停止、成功和失败结果。`F08 a failed recipient check` 核对明确未发送可恢复。`F12 acknowledge during final recipient check` 在交卷与双 Beat 交叉时只带未确认项，不发空提醒。`F10 F13 replacement Main` 改罗马名保留归属，撤权后再授权不复活旧凭据。含压缩、换任、重启与离线 Pi 的联合回归 553/553，无跳过 | 进程故障注入见 D14、D22–23、D33、D44、J01。委托、成果和退稿均为合成样本，未调用真实模型。已送出而回执不明仍按原请求对账 |
 | J03 | [逐角色交接表](prompts/checks.md#逐角色交接检查)末列与[验收矩阵](design/worker-validation.md#实施前的验收清单)，B、C、D、E、F、G、T 各行 | 16 组角色和阶段按对应测试名核对。B11–15 跨模块同源，J01–02 串联派工、核验与交接，G14–37 验证图与笔记，T13、T33–48 复查参考、定稿及分支。`syncRolePrompts`、`getRoleModel`、`D04 A06 Main recovery`、`J06` 覆盖定制、旧模型、迁移、回退与原始签名。设置及身份相关 187/187 | 无读取、迁移或改写现用研究数据。H 和 T59 的宿主问题单列 |
 | J04 · 基线和布局 | [失败、取消与替代用例](#a03-与-j04-的回归对照)、`dashboard-layout.cjs`、`horizons-ui-layout.cjs` | 实际 Electron 布局首次点击移动中的节点未展开长证明。保留真实鼠标事件与正文、滚动、图表尺寸断言，连续帧同一像素时才选点。研究看板、论文工作室的 1200×800 与 390×780 明暗主题通过，视野布局通过 | 软件夹具中的点击与渲染。未绑定真实工作区 |
-| J04 · 迟到回执 | `research-runtime-lifecycle` 的 `a late old get receipt`、`research-runtime` 的 `timeout and host cancellation` | 工作树第一次最终复验前者在 120 秒取消，原 SDK 目录复验后者断言 0≠1。35/40 毫秒的测试计时包含真实文件准备。给首个文件定位增加合成 65 毫秒延迟，复现尚未进入 get 即超时。沿用 Node 测试时钟，在目标 start、watch、get 进入后才推进，8 个相邻场景同一延迟均通过，两文件 106/106 | 未改生产代码、超时阈值或清理断言。整套复验见 J04 |
+| J04 · 迟到回执 | `research-runtime-lifecycle` 的 `a late old get receipt`、`research-runtime` 的 `timeout and host cancellation` | 工作树首次复验中前者在 120 秒取消，用本机原 SDK 复验时后者出现 0≠1。35/40 毫秒的测试计时包含真实文件准备。给首个文件定位增加合成 65 毫秒延迟，复现尚未进入 get 即超时。沿用 Node 测试时钟，在目标 start、watch、get 进入后才推进，8 个相邻场景同一延迟均通过，两文件 106/106 | 未改生产代码、超时阈值或清理断言。整套复验见 J04 |
+| J04 · 改派结算 | `b02c54f`，`main-goal-worker-integration` 的 `D32 D33 candidate review` | 仅 Git 文件第二轮回归中，改 A 后 B 的第 2 版、笔记和交卷均正确。根任务完成时余额仍为 1，清理结清后才恢复为 2。用现有等待断言检查最终余额，修改 A、修改 B、放弃 B 三例均通过 | 保留原版本、归属和余额断言。未改生产结算条件，仍按 D23 计入在途占用 |
+| J04 · 并发额度 | `3458a40`，`research-runtime-lifecycle` 的 `App-wide concurrency semaphore` | 原 SDK 的工作树复验中，六次请求只观测到两路重叠。每两次错开 70 毫秒可复现。现按第三路到位后再观察 15 毫秒。相同错开输入通过，临时把上限改为六会捕获第四路，改为二则超时。恢复上限三后该文件 76/76 | 保留六次全部完成、峰值三、最终归零三项断言。只改测试中模拟运行的结束时机，未动生产并发上限 |
+| J04 · 清理期限 | `4cb2902`，`research-runtime`、`research-runtime-lifecycle` 和 `rejection-fixture`。对照 `work-final.pass4`、`marker-all-red`、`refusal-marker-red` 与 `marker-green`、`refusal-marker-green` | 第 4 次工作树回归中，`fixed isolated command` 和 `Windows x64 fixes` 均在 `cleanup-marker` 超时。给打开 `.complete` 加 65 毫秒延迟，重现这两项、四个标记创建与关闭用例和一项拒绝回执用例失败。只在刻意挂起的场景注入短清理期限，同样七项均通过。运行时两文件 106/106。加上 `runtime-rejection`、`research-service` 一并复验 620/620，见 `cleanup-complete`。清理失败、迟到回执和持有预占的断言全保留 | 正常磁盘操作沿用生产默认值。刻意测试超时的短期限保留。生产清理逻辑未改。未启动真实模型或在 Windows 实机运行 |
 
 ## A 开工基线
 
@@ -387,15 +401,15 @@ X01–X04 已由 Austin 确认，须按对应实现与验收证据勾选。X05�
 - [x] **J01** 跑一个连续合成项目。新池空；授权 Talent=3、Iris=1、Rowan=1、Sage=1，Capacity=4。Iris 开工余 3，Rowan 开工余 2。指导 Iris、改派 Rowan 后仍余 2。Talent 请求 3 点被拒，Iris 登记 Fact 不还点，结清后余 3，旧请求不复活。Main 给 Talent 新题后余 0，单停 Rowan 结清后余 1，再全部结清后余 4。逐步比对真实回执。
 - [x] **J02** 用合成对照覆盖直接复用既有引理、额外假设不可用、无关检索可省、核验退回与修复、成功事实和失败交卷。串联指导、换题、停止、迟到回执、同刻双 Beat、压缩、Main 换任、断电式重启和撤权。每个故障点都核对任务、笔记、前件、作者、预算和义务，没有交叉归属。崩溃故障在隔离进程内注入，不对现用环境做中断试验。
 - [x] **J03** 将[逐角色交接检查](prompts/checks.md#逐角色交接检查)与[验收矩阵](design/worker-validation.md#实施前的验收清单)对照，标明各项要求的测试名和实际结果；同一用例可覆盖多项。验证新旧模式并存、普通/限时/精炼/Verifier/Explorer/论文权限不串；校验公共、私人、归档、参考及证明版本读写。复核旧自定义角色、已保存模型和历史项目，不改既有事实文件、签名与快照。
-- [ ] **J04** 用配套 Node、SDK、Python 跑定向和全量回归。对照 A03，按文件、用例和首因区分新增失败、旧失败、取消、跳过和超时。测试范围有变化时，按[测试取舍](development.md#重构与测试取舍)指出替代用例或退役理由。新增失败和关键覆盖缺失须修复或明示阻塞。单列压力测试结果、未跑范围及缺少真实环境的未验项，不以局部通过冒充全量。
+- [x] **J04** 用配套 Node、SDK、Python 跑定向和全量回归。对照 A03，按文件、用例和首因区分新增失败、旧失败、取消、跳过和超时。测试范围有变化时，按[测试取舍](development.md#重构与测试取舍)指出替代用例或退役理由。新增失败和关键覆盖缺失须修复或明示阻塞。单列压力测试结果、未跑范围及缺少真实环境的未验项，不以局部通过冒充全量。
 - [ ] **J05** 用官方校验器及隔离 Host 验后端、研究看板、论文工作室、研究视野、快照预览、实时预览、设置六个页面的加载与 SDK 握手。另测角色权限、消息投递、预览和停止，不能以页面握手替代。包清单与源码一致性、真实模型、数学核验、引文、TeX 编译各自取证。
 - [x] **J06** 在隔离副本演练迁移和回退：先停新准入、结清在途、保配置快照与原作者、线程、账目和回执。同一运行不换执行器；历史已派未启任务不得自动开工。旧项目沿受支持的路径运行，兼容转换集中在版本或入口边界。新路径验收并确认回退可行后，清除已无调用者和兼容义务的旧分支。不兼容版本拒绝读取新记录，不降级到未授权入口。遇错版、越权、异常重复投递或漏审即停止切换，保全已成功的写入，按依赖逆序回退。
 - [x] **J07** 更新实际代码入口、角色模板、工具目录、英文说明、Skill 示例、可见权限、设置与看板、错误目录、测试、文档与路线图。用[文案入口清单](prompts/inventory.md#常驻可选与当次文本)反查旧注入点，核对仓库正文与实际投递。检查已装实例的迁移策略，不能用直接修改 Hana 管理文件实现。确认文档与运行结果一致后才改写“已实现”状态。
-- [ ] **J08** 汇总一份交付表：改动及工作树版本、每个任务号的证据、①–㉚状态、每个旧工具去向及新增工具、剩余决定和 Host 阻塞、未验项、风险和回退方法。分别写明已修改、已验证、已打包、已安装、已生效；未经授权停在本地交付。完成并保留证据后按仓库惯例归档施工单，不把新版本流水写回首页。
+- [x] **J08** 汇总一份交付表：改动及工作树版本、每个任务号的证据、①–㉚状态、每个旧工具去向及新增工具、剩余决定和 Host 阻塞、未验项、风险和回退方法。分别写明已修改、已验证、已打包、已安装、已生效；未经授权停在本地交付。完成并保留证据后按仓库惯例归档施工单，不把新版本流水写回首页。
 
 ## 验证命令
 
-以下为交给实施者的入口，不是已经执行的结果。仓库根目录执行，先按 [开发说明](development.md) 准备匹配 SDK、Node 26 和 Python 3.12。先导出 `HANA_SERVER_ROOT` 指向本次实际使用的 Hana Server 发行目录。定向调用不会自动选择 Node 26；若配套发行包不含 Node 26，另用经过核对的 Node 26 运行回归，并分开记录宿主验证环境。旧原型如未随检出提供，记录缺项，不能代替生产回归。
+以下命令用于复验，执行结果见[验收记录](#验收记录)。在仓库根目录按 [开发说明](development.md) 准备匹配 SDK、Node 26 和 Python 3.12。先导出 `HANA_SERVER_ROOT` 指向本次实际使用的 Hana Server 发行目录。定向调用不会自动选择 Node 26。若配套发行包不含 Node 26，另用经过核对的 Node 26 运行回归，并分开记录宿主验证环境。旧原型如未随检出提供，记录缺项，不能代替生产回归。
 
 ```sh
 git status --short --branch
@@ -440,40 +454,40 @@ git diff --check
 
 ## 原讨论编号反查
 
-原号仅用于追踪决定，**按 A 至 J 执行，不按原号排工**。表中的任务号指向上文复选框；⑳ 要实施；㉘ 只核对未误实施。可与[原方案](design/private-worker-pool.md#按原编号查找)逐行比对。
+原号仅用于追踪决定，**按右栏任务号反查证据**。本地通过指软件与离线验收。真实宿主的空缺在状态栏列出。可与[原方案](design/private-worker-pool.md#按原编号查找)逐行比对。
 
-| 原号 | 约定或处置 | 施工及验收任务 |
-|---|---|---|
-| ① | 只去当前项目冗余前缀 | E01、G13 |
-| ② | 完整委托首请求可见，保留任务文件 | D13、E01–E03 |
-| ③ | Fact 及交卷完整编号 | F02、F04、G13 |
-| ④ | 真实委托版本、笔记和交卷归属 | D31–D33、J02 |
-| ⑤ | 新模式一次派工与在途指导 | D11–D14、D31、T02、T05 |
-| ⑥ | 去掉普通提醒的剪枝教程 | F02–F03 |
-| ⑦ | 自然休息，不强制等待或续跑 | F05、F11–F13、T03–T04 |
-| ⑧ | 及时投递、不合并丢报、不重复处理 | F06–F10、H06 |
-| ⑨ | 两种姓名、身份隔离及后端选模 | C01–C09、H02 |
-| ⑩ | 只通知已登记的完整命题 | B12–B15、F02 |
-| ⑪ | 身份、操作规范和动态名单各司其职 | C10–C11、F01 |
-| ⑫ | 普通事件按需处理，保留双 Beat | F01–F03、F11–F13 |
-| ⑬ | 预占和实际结清报告余额 | D21–D23、J01 |
-| ⑭ | 不足立即拒绝，额度恢复不重放 | D24、J01 |
-| ⑮ | 点名停止或明确全停 | D41、D44 |
-| ⑯ | 迟到停止不影响替代委托 | D42–D44 |
-| ⑰ | 三态交卷摘要完整保留 | F04、T09 |
-| ⑱ | 研究员按需检索并核对依据 | E04–E06 |
-| ⑲ | 全工具逐项重写、英文说明和权限 | A06、C11、G11–G16、T01–T59 |
-| ⑳ | 长证明首调直接返回第一页，保留显式起页 | G17、T21、X03 |
-| ㉑ | 邻域方向、笔记、任意正深度 | G21–G22、G25、G28 |
-| ㉒ | 全图结构与完整命题 | G23、G25 |
-| ㉓ | 多根闭包、全部前件、拓扑顺序 | G24–G25、G28 |
-| ㉔ | 普通项目 Worker 只读查闭包 | G26、G28、T26 |
-| ㉕ | 普通项目 Worker 只读比较路线 | G26–G28、T27 |
-| ㉖ | 公共笔记短文直返、长文完整读回 | G14–G15、G31、G34–G35 |
-| ㉗ | 私人笔记跨条浏览与单篇续读 | G32–G34、G36 |
-| ㉘ | **撤回**：不实施三组差集独立分页 | G27、T27、X03 |
-| ㉙ | **先修**：标题后的假设、证明正文与固定字节截断 | B11–B15、T22–T25、T30、T33、T35、T52 |
-| ㉚ | **先修**：限时交卷即结束后续轮次并总结 | B21–B24、T06、T09 |
+| 原号 | 约定或处置 | 施工及验收任务 | 验收状态 |
+|---|---|---|---|
+| ① | 只去当前项目冗余前缀 | E01、G13 | 本地通过 |
+| ② | 完整委托首请求可见，保留任务文件 | D13、E01–E03 | 离线首份请求通过，待 H03 |
+| ③ | Fact 及交卷完整编号 | F02、F04、G13 | 本地通过 |
+| ④ | 真实委托版本、笔记和交卷归属 | D31–D33、J02 | 本地通过，待 H05 |
+| ⑤ | 新模式一次派工与在途指导 | D11–D14、D31、T02、T05 | 本地通过，待 H03–H05 |
+| ⑥ | 去掉普通提醒的剪枝教程 | F02–F03 | 本地通过 |
+| ⑦ | 自然休息，不强制等待或续跑 | F05、F11–F13、T03–T04 | 本地通过 |
+| ⑧ | 及时投递、不合并丢报、不重复处理 | F06–F10、H06 | 本地通过，待 H06 |
+| ⑨ | 两种姓名、身份隔离及后端选模 | C01–C09、H02 | 本地通过，待 H01–H02 |
+| ⑩ | 只通知已登记的完整命题 | B12–B15、F02 | 本地通过 |
+| ⑪ | 身份、操作规范和动态名单各司其职 | C10–C11、F01 | 装配及升级通过，待 T59 |
+| ⑫ | 普通事件按需处理，保留双 Beat | F01–F03、F11–F13 | 本地通过 |
+| ⑬ | 预占和实际结清报告余额 | D21–D23、J01 | 本地通过，待 H04–H06 |
+| ⑭ | 不足立即拒绝，额度恢复不重放 | D24、J01 | 本地通过 |
+| ⑮ | 点名停止或明确全停 | D41、D44 | 本地通过，待 H04–H05 |
+| ⑯ | 迟到停止不影响替代委托 | D42–D44 | 本地通过，待 H05 |
+| ⑰ | 三态交卷摘要完整保留 | F04、T09 | 本地通过 |
+| ⑱ | 研究员按需检索并核对依据 | E04–E06 | 本地通过 |
+| ⑲ | 全工具逐项重写、英文说明和权限 | A06、C11、G11–G16、T01–T59 | 本地通过，待 T59 |
+| ⑳ | 长证明首调直接返回第一页，保留显式起页 | G17、T21、X03 | 本地通过 |
+| ㉑ | 邻域方向、笔记、任意正深度 | G21–G22、G25、G28 | 本地通过 |
+| ㉒ | 全图结构与完整命题 | G23、G25 | 本地通过 |
+| ㉓ | 多根闭包、全部前件、拓扑顺序 | G24–G25、G28 | 本地通过 |
+| ㉔ | 普通项目 Worker 只读查闭包 | G26、G28、T26 | 本地通过 |
+| ㉕ | 普通项目 Worker 只读比较路线 | G26–G28、T27 | 本地通过 |
+| ㉖ | 公共笔记短文直返、长文完整读回 | G14–G15、G31、G34–G35 | 本地通过 |
+| ㉗ | 私人笔记跨条浏览与单篇续读 | G32–G34、G36 | 本地通过 |
+| ㉘ | 撤回三组差集独立分页 | G27、T27、X03 | 按撤回决定核对通过 |
+| ㉙ | 标题后的假设、证明正文与固定字节截断 | B11–B15、T22–T25、T30、T33、T35、T52 | 本地通过 |
+| ㉚ | 限时交卷即结束后续轮次并总结 | B21–B24、T06、T09 | 本地通过 |
 
 **无独立编号也必须核对：** 论文独立记录与交付标记 B31–B32；私有池与项目授权 C01–C11；并发和恢复 D1–D4 各组；双路终态及 Beat F08–F13；三处小修 G35–G37；同类长内容 G14–G16；宿主能力 H01–H06；退稿、精炼和实验边界 X01–X08；连续用例、迁移和交付 J01–J08。
 
