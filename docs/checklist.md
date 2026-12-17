@@ -35,7 +35,8 @@
 | 检查 | 结果 | 范围 |
 |---|---|---|
 | Node 26.13.1、Python 3.12.14 | 两份各 170 个 Node 文件，3,708/3,708。Core 各 256 项，249 通过、7 跳过、0 失败 | 六项需真实 Windows API 与 NTFS，一项缺 `HANA_TEST_DANUS_REPO`。未读取外部研究数据 |
-| 官方 SDK 隔离副本 | 53 项工具注册通过，8 个无效请求分发前拒绝。暂存 App 通过后端加载、六页握手、两个示例文档初载及自带 Python 五项离线诊断。Electron 45.2.1 设置场景 35/35 | 静态校验提示无法证明动态依赖。隔离测试只覆盖实际加载的路径。真实模型、任务权限及运行恢复仍按 H01–H06 验收 |
+| 官方 SDK 隔离副本 | 53 项工具注册通过，8 个无效请求分发前拒绝。暂存 App 通过后端加载、六页握手及自带 Python 五项离线诊断。Electron 45.2.1 设置场景 35/35 | 静态校验提示无法证明动态依赖。隔离测试只覆盖实际加载的路径。真实模型、任务权限及运行恢复仍按 H01–H06 验收 |
+| 预览文档 | 隔离 Host 对两个样本均完成绑定、状态上报和撤销后拒绝。实时看板初始无错误。快照上报 `MATH_SNAPSHOT_UNREADABLE`。另用 Electron 给同一快照提供读取回执，核对两个节点及一条边。拒绝读取复现原错误，坏文件报 `MATH_SNAPSHOT_INVALID`，见 `final-preview.log` | `app-validation-smoke.mjs` 第 135–145 行不提供 `hana.document.read`。宿主回执的 `initial-load-passed` 只确认绑定流程。真实宿主内的快照内容和实时项目仍待 J05 |
 | TeX Live 2026 | pdfTeX 1.40.29 实编合成稿。引入文件有占位标记、修改定理假设沿用旧盲审均被拦截。重交付时三份原件的 SHA-256 保持一致 | 审查和引文回执来自夹具。未对真实论文作数学或文献判断 |
 
 **1.0.53–1.0.56 成品补录。** 各版重新计算的 ZIP 大小和 SHA-256 与发布条目一致。按当版源码复跑 `check-package.py`，四份结果与原 `source-check.json` 逐字节一致，差异文件均为 0。下表列出通过清单核对的文件数和其中对照源码的文件数。四版暂存目录静态检查均通过。1.0.53–1.0.55 取自含本地改动的 `3fa10b4` 工作树，解包运行 Python 3.12.14 各通过五项诊断。下列回执均不能替代真实会话与任务验收。
@@ -45,7 +46,7 @@
 | J08 · 1.0.56 | 16,131,867 字节，999 / 467 文件。`ce9ca21f036b67af3de37df4b19d16e0004d0100ba1ec2f19e17c1c0d9960df6` | `focused.log` 3/3，覆盖 Worker 557 字首发、罗马名与宿主 ID 重名、改名后身份及模型。成品 `archive-smoke.json` 后端加载、六页渲染和 SDK 握手通过 | 无 `source.head`、成品 Core 诊断或文档加载回执 |
 | J08 · 1.0.55 | 16,131,757 字节，999 / 467 文件。`7e1cd1186b20b42cf822a8f97776b4e85ad2f64e17ac7c4183c5a336d89ab53b` | `tests.log` 4/4，含并发和撤权。`contract.log` 核对 81 工具、288 动作、922 键，正反各 361 例。解包 `packed-director.log` 2/2，建档后重启核名和 `defineApp` 注册 | 无成品启动和文档加载回执。[30ca 观察](confirmed-fixes.md#30ca-实机验收补录2026-12-171055)单列 |
 | J08 · 1.0.54 | 16,130,632 字节，999 / 467 文件。`13a1251d53b5a29916eb626e18d8ee97e0a077618614a4c0a902127cf655bb0c` | 解包 `packed-director.log` 2/2，建档后重启核名和 `defineApp` 注册 | 无成品启动和文档加载回执 |
-| J08 · 1.0.53 | 16,129,787 字节，998 / 466 文件。`8805962259fee0b184c5ce9534ce92a1e1a1ce367b70cd52cbc198bf7c4ac794` | `targeted.log` 150/150，`director.log` 4/4。解包 `packed-director.log` 5/5，含建档、权限、停止范围、分页和注册。`packed-arguments.log` 53 项注册通过，8 个无效请求均在分发前拒绝。成品 `archive.json` 后端与六页握手通过，`snapshot.json`、`live.json` 两份示例初载通过 | 预览使用合成图和无效文件。未检验真实研究资料 |
+| J08 · 1.0.53 | 16,129,787 字节，998 / 466 文件。`8805962259fee0b184c5ce9534ce92a1e1a1ce367b70cd52cbc198bf7c4ac794` | `targeted.log` 150/150，`director.log` 4/4。解包 `packed-director.log` 5/5，含建档、权限、停止范围、分页和注册。`packed-arguments.log` 53 项注册通过，8 个无效请求均在分发前拒绝。成品 `archive.json` 后端与六页握手通过。两份文档完成绑定、上报及撤销后拒绝 | `live.json` 初始无错误，`snapshot.json` 报 `MATH_SNAPSHOT_UNREADABLE`。`preview-render.log` 单独验证合成图两节点一条边和坏文件报错。未验真实资料 |
 | C01、X01、T58 · Director 更新与退役 | [math_researcher](prompts/roster.md#t58-math_researcher)、`private-pool.mjs`、`project/roster.mjs` | `Director saves a private researcher` 覆盖局部更新、旧版本冲突、未结算拒绝、父子名单撤权、退役重启读回与重名保护。App 与官方参数校验器通过 361 组输入并拒绝 361 组多余字段 | 合成数据，未在真实会话中操作 |
 | C01、X01、T58 · Director 建档 | [math_researcher](prompts/roster.md#t58-math_researcher)、`private-pool.mjs`、`project/roster.mjs` | `Director saves a private researcher` 验证建项前保存、重启后按名核对、重名不覆盖。`Director losing staffing authority` 验证提交前撤权。App 和官方校验器通过 359 组样例，另 359 组多余字段均拒绝。Hana Server 和官方 SDK 1.6.60-beta 临时副本通过后端加载、六页渲染和握手 | 身份与保存使用合成数据。未在真实 Director 会话中建档 |
 | C01–C03 · 独立 Worker 池 | `d528121`，`ui/assets/math-view.mjs`、`researchers.mjs`、`panel.js`、`panel.css` | 设置页保留四个固定角色，原 Worker 仍能从「限时与旧项目」打开。私有池点头像编辑、点「＋」新建，项目授权单独打开。`ui`、`panel*`、`private-*`、`paper-studio-roles` 共 66/66。`npm run test:visual` 通过 35/35，包括复制同名成员后保留头像和点数、授权仍归原成员。空池、窄屏换行与深色预览见 `settings/` | 合成名单。沿用原角色和项目数据，无需迁移。真实会话及派工仍见 H01–H06 |
