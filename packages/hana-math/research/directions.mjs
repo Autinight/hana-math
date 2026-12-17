@@ -1,21 +1,34 @@
-import { check, copy, candidatePending } from './primitives.mjs';
+import { check, copy, candidatePending, failure } from './primitives.mjs';
 import { message, referenceText, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
+
+const staleAdmission = new Set([
+  'INVALID_ID', 'RUN_NOT_FOUND', 'PROJECT_WORKER_MISMATCH',
+  'PROJECT_DISPOSED', 'PROJECT_PERSISTENCE_FAILED', 'PROJECT_NOT_READY', 'PROJECT_SUPERSEDED_READONLY',
+  'RUN_INACTIVE', 'DEADLINE_EXCEEDED', 'ROUND_DEADLINE_EXCEEDED',
+  'RESEARCH_RESOURCE_BLOCKED', 'RESEARCH_PERSISTENCE_FAILED', 'RUNTIME_CLEANUP_PENDING',
+]);
 
 export function createDirections({ projectWorker, persist, ensure, coreCall }) {
   const eligible = (r, input) => {
     const m = r.meta;
     check(!m.stopRequested && m.state !== 'stopped', 'POOL_STOP_REQUESTED');
-    ensure(r);
     check(m.privateAssignment?.kind === 'goal' && !m.refinementScope && m.privateAssignment.attempt === input.runId
       && m.workerId === input.workerId && m.assignmentVersion === input.version
       && r.acceptingDirections && !r.handoffPending && !r.handoffRequested && !m.finalizing,
     'POOL_DECISION_STALE');
+    ensure(r);
   };
   function steerProjectWorker(input, { assertCurrent, switchTask, confirm, matchesSubgoal }) {
-    const r = projectWorker(input.projectId, input.runId);
-    assertCurrent();
-    eligible(r, input);
+    let r;
+    try {
+      r = projectWorker(input.projectId, input.runId);
+      assertCurrent();
+      eligible(r, input);
+    } catch (error) {
+      if (staleAdmission.has(error?.code)) throw failure('POOL_DECISION_STALE');
+      throw error;
+    }
     check(!r.direction, 'POOL_GUIDANCE_PENDING');
     r.direction = { input: copy(input), assertCurrent, switchTask, confirm, matchesSubgoal };
     return { state: input.reassign ? 'pending' : 'accepted' };
@@ -68,6 +81,7 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     r.meta.taskPreview = next.title;
     delete r.meta.displayTitle;
     r.roundFeedback = null;
+    ensure(r);
     await persist(r);
     ensure(r);
     const subgoal = next.subgoalId ? 'Bound subgoal {{subgoalId}}' : 'No subgoal is bound.';

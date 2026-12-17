@@ -370,16 +370,37 @@ test('Main can distinguish queued guidance, stale assignments, stops and failed 
   const reg = await registerMathResearch(sdk,
     { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop },
     { create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: noop,
-      goal: noop, mainGoal: noop, checkMainMode: noop, teamCommand() {
+      goal: noop, mainGoal: noop, checkMainMode: noop, refinement: async () => result, teamCommand() {
         if (!result) throw new Error('private exception');
         return { researcher: 'Iris', ...result };
       } });
   t.after(() => reg.dispose());
+  const context = { agentId: 'op', sessionId: 's', sessionPath: '/private/session', callToken: 'private-token' };
   const steer = async response => {
     result = response;
     return tools.get('math_team_main').execute({ action: 'steer', researcher: 'Iris', decision: 'd' + '0'.repeat(20),
-      guidance: 'Private advice', context: { agentId: 'op', sessionId: 's', sessionPath: '/private/session', callToken: 'private-token' } });
+      guidance: 'Private advice', context });
   };
+  for (const [tool, args] of [
+    ['math_team_main', { action: 'spawn', task: 'Private work', decision: 'd' + '1'.repeat(20) }],
+    ['math_team_refinement', { action: 'run_worker', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Private work' }],
+  ]) {
+    for (const state of ['refused', 'not-started']) {
+      const code = state === 'refused' ? 'POOL_INSUFFICIENT_CAPACITY' : 'POOL_NOT_STARTED';
+      result = { state, remaining: 1, capacity: 3, cost: 2, ...(state === 'refused' && { code }) };
+      const res = await tools.get(tool).execute({ ...args, researcher: 'Iris', context });
+      assert.equal(res.isError, true);
+      assert.equal(res.details.state, state);
+      assert.equal(res.details.remaining, 1);
+      assert.equal(res.details.error?.code, code);
+      assert.equal(res.details.error.category, 'recoverable_state');
+      assert.deepEqual(JSON.parse(res.content[0].text), res.details);
+    }
+    const { recentErrors } = metrics.query({ tool, action: args.action });
+    assert.deepEqual(recentErrors.map(e => [e.errorCode, e.errorCategory]).sort(), [
+      ['POOL_INSUFFICIENT_CAPACITY', 'recoverable_state'], ['POOL_NOT_STARTED', 'recoverable_state'],
+    ]);
+  }
   const accepted = await steer({ state: 'accepted' });
   assert.equal(accepted.isError, false);
   assert.match(accepted.details.message, /delivery is unconfirmed/i);

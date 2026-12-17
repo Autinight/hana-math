@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
@@ -44,6 +45,22 @@ test('citation evidence covers nocite, spaced citations and literal bibliography
     assert.notEqual(before.citationDigest, after.citationDigest, text);
     assert.notEqual(before.texDigest, after.texDigest, 'preserve existing manuscript review evidence');
   }
+});
+
+test('case-sensitive file keys retain case but match composed and decomposed names on macOS', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-file-key-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = createPaperStore({ dataDir });
+  const { paperId } = await store.createPaper({ sources: [{ projectId: 'source-a' }] });
+  const stat = fs.stat;
+  const probe = t.mock.method(fs, 'stat', (file, ...args) => file === store.absolutePath(paperId, 'VERSIONS')
+    ? stat(file + '.absent') : stat(file, ...args));
+  syncBuiltinESMExports();
+  try {
+    const key = await store.fileKey(paperId);
+    assert.notEqual(key('Lemma.tex'), key('lemma.tex'));
+    assert.equal(key('é.tex') === key('e\u0301.tex'), process.platform === 'darwin');
+  } finally { probe.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('paper-store enforces path sandbox, exact patchText, immutable READY freeze, and monotonic promotion', async () => {

@@ -36,7 +36,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   function wanted(p) {
     return active(p) && !p.setupPending && (due(p.meta) || p.wake || p.pendingEvents.length > 0 && !budgetExhausted(p));
   }
-  function notify(p, event) {
+  function notify(p, event, { confirmRegistration = false } = {}) {
     if (event.refinement || event.refinementBranchId) return false;
     const { generation } = p.meta;
     const send = !event.historical && active(p, generation);
@@ -47,7 +47,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
         kick(p);
       }
     }).catch(e => { if (active(p, generation)) return block(p, e); }));
-    return true;
+    return confirmRegistration ? add.then(() => true) : true;
   }
   function signal(p, change) {
     if (!active(p) || budgetExhausted(p)) return false;

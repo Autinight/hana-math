@@ -20,6 +20,7 @@ import {
 import { GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from '../project-graph.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
 import { readSeedReviewAlerts } from '../seed-provenance.mjs';
+import { publicProofResult } from '../refinement/public-view.mjs';
 import {
   observeProjectLifecycle,
   observeProjectSnapshot,
@@ -1564,7 +1565,7 @@ export function createProjectWorkspaceDashboard({
         return { state: 'unavailable' };
       }
       const result = await proofArtifacts.list({ projectId: cur.projectId, ...filters });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async getProofArtifact(artifactId, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1573,7 +1574,7 @@ export function createProjectWorkspaceDashboard({
         return { state: 'unavailable' };
       }
       const result = await proofArtifacts.get({ projectId: cur.projectId, artifactId });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async extractProofArtifact(input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1582,7 +1583,7 @@ export function createProjectWorkspaceDashboard({
         return { state: 'unavailable' };
       }
       const result = await proofArtifacts.extract({ ...input, projectId: cur.projectId, createdBy: 'dashboard-user' });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async restoreProofArtifact(artifactId, guard, surfaceKey = 'default', target = 'auto') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1591,7 +1592,7 @@ export function createProjectWorkspaceDashboard({
         return { state: 'unavailable' };
       }
       const result = await proofArtifacts.restore({ projectId: cur.projectId, artifactId, actor: 'dashboard-user', target });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async getProofRefinementState(guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1600,7 +1601,7 @@ export function createProjectWorkspaceDashboard({
         return { state: 'unavailable' };
       }
       const result = await proofRefinement.getProjectRefinementOverview({ projectId: cur.projectId });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async createRefinementBranch(input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1615,7 +1616,7 @@ export function createProjectWorkspaceDashboard({
         objective: input.objective,
         createdBy: 'dashboard-user',
       });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async createRefinementTask(input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1632,7 +1633,7 @@ export function createProjectWorkspaceDashboard({
         budget: input.taskBudget ?? input.budget ?? {},
         createdBy: 'dashboard-user',
       });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async decideRefinementTask(taskId, input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1651,7 +1652,7 @@ export function createProjectWorkspaceDashboard({
         reason: input.reason ?? null,
         actor: 'dashboard-user',
       });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async resolveRefinementError(branchId, input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1667,7 +1668,7 @@ export function createProjectWorkspaceDashboard({
         confirmRevoke: input.confirmRevoke === true,
         actor: 'dashboard-user',
       });
-      return guard() === true ? result : { state: 'unavailable' };
+      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
     },
     async getProjectLineage(guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };

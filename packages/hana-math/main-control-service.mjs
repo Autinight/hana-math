@@ -376,11 +376,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     if (p?.meta.main.privatePool) return delivery.signal(p, 'changedMode');
     return p ? enqueueEvent(p, { seq: ++p.eventSeq, kind: MODE_CHANGED }) : false;
   }
-  function notifyEvent(projectId, event) {
+  function notifyEvent(projectId, event, options) {
     const owner = goals.get(projectId);
     if (owner?.meta.main.privatePool) {
       if (disposed || damaged.has(projectId) || !event || typeof event !== 'object') return false;
-      try { return delivery.notify(owner, event); } catch { return false; }
+      try { return delivery.notify(owner, event, options); } catch { return false; }
     }
     const p = eventTarget(projectId);
     if (!p || !event || typeof event !== 'object' || !['worker_handoff', 'worker_exited', 'fact_accepted'].includes(event.kind)) return false;

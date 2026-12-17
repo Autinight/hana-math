@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import syncFs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
+import { createDirections } from '../packages/hana-math/research/directions.mjs';
+import { createResearchRunStore } from '../packages/hana-math/research/run-store.mjs';
 import { fixture, defer, origin } from './helpers/project-service-fixture.mjs';
 
 const directorAccess = { withStaffingDirector(ctx, run) {
@@ -134,6 +138,41 @@ test('D21–24 J01 reservations charge once, delivery, pending verifier and clea
   assert.equal((await f.service.mainGoal('status', {}, h.context)).state, 'active');
 });
 
+test('D23 an older recovery cannot clear a newer failed settlement on a fresh project', async t => {
+  const h = await setup(t), { f, projectId } = h;
+  const iris = await h.spawn('Iris'), rowan = await h.spawn('Rowan');
+  await h.command(iris);
+  const [first] = f.jobs.values();
+  const end = run => Object.assign(run, { state: 'finished', coordinatorActive: false });
+  end(first);
+  assert.ok((await h.status()).unconfirmedResults);
+  const dir = path.join(f.dataDir, 'research/runs', first.runId);
+  const request = JSON.parse(await fs.readFile(path.join(f.dataDir, POOL_ROOT, 'requests', projectId, iris.decision + '.json')));
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'run.json'), JSON.stringify({ ...first, schemaVersion: 2, assignmentVersion: 1,
+    privateAssignment: { ...request.snapshot, goalId: request.goalId, romanName: 'Iris' }, submissions: [] }));
+  const entered = defer(), release = defer();
+  f.research.readProjectWorkerDiagnostic = async (...args) => {
+    delete f.research.readProjectWorkerDiagnostic;
+    entered.resolve(); await release.promise;
+    return f.research.projectWorkerDiagnostic(...args);
+  };
+  const earlier = h.status();
+  try {
+    await entered.promise;
+    await h.command(rowan);
+    const repaired = await h.status();
+    assert.equal(repaired.outstanding?.[0].researcher, 'Iris');
+    assert.equal(repaired.unconfirmedResults, undefined);
+    end([...f.jobs.values()][1]);
+    assert.ok((await h.status()).unconfirmedResults);
+  } finally { release.resolve(); }
+  const state = await earlier;
+  assert.equal(state.outstanding?.[0].researcher, 'Iris');
+  assert.ok(state.unconfirmedResults);
+  assert.ok((await h.status()).unconfirmedResults);
+});
+
 test('D12 D24 concurrent claims for the last point have one winner even before TASK write', async t => {
   const gate = defer(), entering = defer();
   const h = await setup(t, { prepareResearcher: async () => { entering.resolve(); await gate.promise; } }, 1);
@@ -176,6 +215,79 @@ test('D41–43 invalid scopes never stop work, one delayed command cannot affect
   assert.equal((await h.member('Rowan')).status, 'started');
 });
 
+for (const actor of ['operator', 'Main']) {
+  test(`D43 ${actor} retries unconfirmed stops but not delivered ones`, async t => {
+    const h = await setup(t, { roundBoundaryStop: true });
+    const { f, projectId } = h;
+    await h.command(await h.spawn('Iris'));
+    const [run] = f.jobs.values();
+    const stop = f.research.stopProjectWorker;
+    let attempts = 0;
+    f.research.stopProjectWorker = async (pid, id, options) => {
+      assert.equal(id, run.runId);
+      attempts++;
+      if (attempts === 1) throw new Error('Stop was not received');
+      if (attempts === 2) {
+        run.stopRequested = true;
+        throw Object.assign(new Error('Stop persistence timed out'), { code: 'CONTROL_TIMEOUT' });
+      }
+      return stop(pid, id, options);
+    };
+    const request = await h.stop('Iris');
+    const send = input => actor === 'Main' ? h.command(input) : f.service.stop({ projectId, researcher: 'Iris' }, origin);
+    await send(request);
+    assert.equal((await h.member('Iris')).stop, 'requested');
+    await send(request);
+    assert.equal(attempts, 2);
+    assert.equal((await h.member('Iris')).stop, 'requested');
+    const retry = await h.stop('Iris');
+    await send(retry);
+    assert.equal((await h.member('Iris')).stop, 'delivered');
+    await send(retry);
+    await send(await h.stop('Iris'));
+    assert.equal(attempts, 3);
+    assert.equal((await h.status()).remaining, 3);
+  });
+
+  test(`D43 ${actor} retries a failed force escalation despite a graceful receipt`, async t => {
+    const h = await setup(t, { roundBoundaryStop: true });
+    const { f, projectId } = h;
+    await h.command(await h.spawn('Iris'));
+    await h.command(await h.stop('Iris'));
+    const stop = f.research.stopProjectWorker;
+    f.research.stopProjectWorker = async () => { throw new Error('Force not received'); };
+    const force = async () => actor === 'Main' ? h.command({ ...await h.stop('Iris'), force: true })
+      : f.service.stop({ projectId, researcher: 'Iris', force: true }, origin);
+    await force();
+    assert.equal((await h.member('Iris')).stop, 'requested');
+    f.research.stopProjectWorker = stop;
+    await force();
+    assert.equal((await h.status()).remaining, 4);
+    assert.deepEqual(f.calls.stops.map(s => s.options.force), [false, true]);
+  });
+}
+
+test('D43 retrying stop all only reaches the unconfirmed original attempt', async t => {
+  const h = await setup(t), { f } = h;
+  await h.command(await h.spawn('Iris'));
+  await h.command(await h.spawn('Rowan'));
+  const [iris, rowan] = f.jobs.values();
+  const stop = f.research.stopProjectWorker;
+  f.research.stopProjectWorker = (pid, id, options) => {
+    if (id === rowan.runId) throw new Error('Not received');
+    return stop(pid, id, options);
+  };
+  const request = { ...await h.stop(), force: true };
+  assert.deepEqual((await h.command(request)).pending, [{ researcher: 'Rowan', state: 'requested' }]);
+  f.research.stopProjectWorker = stop;
+  await h.command(await h.spawn('Iris'));
+  const retried = await h.command(request);
+  assert.equal(retried.replayed, true);
+  assert.equal(retried.state, 'settled');
+  assert.deepEqual(f.calls.stops.map(s => s.runId), [iris.runId, rowan.runId]);
+  assert.equal((await h.member('Iris')).status, 'started');
+});
+
 test('D22 D44 stop all includes pending targets without sending the same stop again', async t => {
   const h = await setup(t, { roundBoundaryStop: true });
   await h.command(await h.spawn('Iris'));
@@ -206,6 +318,57 @@ test('D22 D44 stop all includes pending targets without sending the same stop ag
   assert.deepEqual(await h.command(all), completed);
   assert.equal(h.f.calls.stops.length, 2);
   assert.equal((await h.status()).remaining, 3);
+});
+
+test('H4 steering rejects a stale run before admission, not a lost reply after admission', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  const [job] = h.f.jobs.values();
+  const store = createResearchRunStore({ isDisposed: () => false });
+  const { steerProjectWorker } = createDirections(store);
+  h.f.research.steerProjectWorker = steerProjectWorker;
+  const steer = async () => h.command({ action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, guidance: 'Check equality.' });
+  const stale = { researcher: 'Iris', state: 'undelivered', code: 'POOL_DECISION_STALE' };
+  assert.deepEqual(await steer(), stale);
+  const meta = { ...job, privateAssignment: { kind: 'goal', attempt: job.runId }, assignmentVersion: 1, deadlineAt: null };
+  const run = { meta, controller: new AbortController(), acceptingDirections: true };
+  for (const blocked of [{ projectId: 'another' }, { finalizing: true }, { state: 'finished' }, { deadlineAt: 0 },
+    { resourceBlocked: true }, { runtimeCleanupPending: true }]) {
+    store.runs.set(job.runId, { ...run, meta: { ...meta, ...blocked } });
+    assert.deepEqual(await steer(), stale);
+  }
+  for (const blocked of [{ persistenceFailed: true }, { roundScope: { controller: { signal: AbortSignal.abort() } } }]) {
+    store.runs.set(job.runId, { ...run, ...blocked });
+    assert.deepEqual(await steer(), stale);
+  }
+  for (const code of ['RUN_INACTIVE', 'PROJECT_MAIN_DENIED']) {
+    store.runs.set(job.runId, { ...run });
+    h.f.research.steerProjectWorker = (input, options) => {
+      steerProjectWorker(input, options);
+      throw Object.assign(new Error('Reply lost'), { code });
+    };
+    assert.equal((await steer()).state, 'unconfirmed');
+    h.f.research.steerProjectWorker = steerProjectWorker;
+    assert.equal((await steer()).code, 'POOL_GUIDANCE_PENDING');
+  }
+});
+
+test('H4 Main losing authority after the claim rejects steering without sending', async t => {
+  const h = await setup(t);
+  const spawn = await h.spawn('Iris');
+  await h.command(spawn);
+  const change = { action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, reassign: true, task: 'Next task.' };
+  const { sessions } = h.f.sdk, main = h.f.host.get(h.context.sessionPath);
+  const get = sessions.get;
+  sessions.get = async input => {
+    if ((await h.ledger()).reservations[spawn.decision].change === change.decision) main.lifecycle = 'archived';
+    return get(input);
+  };
+  const result = await h.command(change);
+  sessions.get = get; main.lifecycle = 'active';
+  assert.deepEqual(result, { researcher: 'Iris', state: 'undelivered', code: 'POOL_DECISION_STALE' });
+  assert.deepEqual(await h.command(change), { ...result, replayed: true });
+  assert.equal(h.f.calls.guidance?.length ?? 0, 0);
 });
 
 test('H4 a failed steering admission cannot strand a pending switch or obscure an earlier confirmation', async t => {
@@ -241,6 +404,39 @@ test('H4 a failed steering admission cannot strand a pending switch or obscure a
   assert.equal((await h.member('Iris')).version, 3);
   await receipt('delivered');
   assert.deepEqual(await h.command(third), { ...late, state: 'delivered', replayed: true });
+});
+
+test('a refused lease commit leaves the assigned files and version available to the next decision', async t => {
+  const h = await setup(t);
+  await h.command(await h.spawn('Iris'));
+  const files = [h.file('Iris'), path.join(path.dirname(h.file('Iris')), 'project-workspace.json')];
+  const identities = () => Promise.all(files.map(async file => (await fs.stat(file)).ino));
+  const before = await identities();
+  const first = await h.meta();
+  const change = async task => h.command({ action: 'steer', researcher: 'Iris',
+    decision: (await h.member('Iris')).decision, reassign: true, task });
+  h.f.research.steerProjectWorker = async (_, options) => {
+    await options.switchTask(() => true);
+    return options.confirm('delivered');
+  };
+  const rename = syncFs.renameSync;
+  let failed = false;
+  const hook = t.mock.method(syncFs, 'renameSync', (from, to) => {
+    if (!failed && to.endsWith(POOL_ROOT + '/index.json') && Object.values(JSON.parse(syncFs.readFileSync(from)).reservations)[0]?.switching) {
+      failed = true;
+      throw Object.assign(new Error('Stopped at commit'), { code: 'POOL_DECISION_STALE' });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.equal((await change('Rejected.')).state, 'undelivered'); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(failed);
+  assert.deepEqual(await identities(), before);
+  const current = await h.meta();
+  assert.deepEqual(current.researchers, first.researchers);
+  assert.deepEqual(current.assignmentHistory, first.assignmentHistory);
+  assert.equal((await change('Accepted.')).version, 2);
 });
 
 test('D43 operator stop targets the queued assignment without stopping its settled predecessor', async t => {
@@ -303,6 +499,8 @@ test('D44 completed Goal cleanup and automatic restart permission are independen
   const { goalId, generation } = await f.service.mainGoal('status', {}, context);
   const completed = await f.service.mainGoal('complete', { projectId, goalId, generation, factIds: ['a'.repeat(16)] }, context);
   assert.equal(completed.state, 'completed');
+  await f.service.stop({ projectId, researcher: 'Iris' }, origin);
+  assert.equal(f.calls.stops.length, 1);
   const [run] = f.jobs.values();
   Object.assign(run, { state: 'stopped', coordinatorActive: false });
   delete run.cleanupPending;

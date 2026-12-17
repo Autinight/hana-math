@@ -710,6 +710,69 @@ test('switching projects A → B → A saves only the latest selection and exclu
   assert.equal(form.querySelectorAll('.access-row').length, 1);
 });
 
+for (const code of ['POOL_CONFLICT', 'POOL_NAME_UNAVAILABLE']) test(`project authorization locks ${code} until refreshed and saves only the new identities`, async t => {
+  const writes = [];
+  let person = researcher, revision = 1;
+  const f = environment(async (_, { body }) => {
+    if (!body) return response({ ok: true, people: [person], models: [], projects: [{ projectId: 'p' }] });
+    const input = JSON.parse(body);
+    if (input.action === 'read') return response({ ok: true, researchers: [person], revision, capacity: 3, remaining: 1 });
+    writes.push(input);
+    if (writes.length === 1) return response({ error: { code } }, false);
+    if (writes.length === 2) return response({ error: { code: 'POOL_CAPACITY_IN_USE' } }, false);
+    return response({ ok: true });
+  });
+  const { root } = f;
+  const view = f.mount(root, { request: () => response(panel()) });
+  t.after(() => view.destroy());
+  await turn(); root.querySelector('.worker-grants').click(); await turn();
+  const form = root.querySelector('form'), save = form.querySelector('.access-save');
+  form.emit('submit'); await turn();
+  assert.match(form.querySelector('.editor-message').textContent, /重新读取/);
+  assert.equal(save.disabled, true);
+  assert.equal(form.querySelector('.worker-roster').inert, true);
+  assert.equal(form.querySelector('.worker-project').disabled, false);
+  assert.equal(form.querySelector('.access-close').disabled, false);
+  form.emit('submit'); await turn();
+  assert.equal(writes.length, 1);
+  person = { ...researcher, profileId: 'new', romanName: 'Dawn' };
+  revision = 2;
+  form.querySelector('.access-refresh').click(); await turn();
+  assert.equal(writes.length, 1);
+  assert.match(form.querySelector('.access-name').textContent, /Dawn/);
+  assert.equal(save.disabled, false);
+  form.emit('submit'); await turn();
+  assert.deepEqual(writes[1], { action: 'authorize', projectId: 'p', expectedRevision: 2,
+    researchers: ['Dawn'], profileIds: ['new'], suspended: [], capacity: 3 });
+  assert.equal(save.disabled, false);
+  assert.equal(form.querySelector('.worker-roster').inert, false);
+  form.querySelector('.worker-capacity').querySelector('input').value = '5';
+  form.emit('submit'); await turn();
+  assert.equal(writes[2].capacity, 5);
+  assert.equal(root.querySelector('form'), null);
+});
+
+test('a disposed project dialog ignores late roster and save replies', async () => {
+  for (const action of ['read', 'authorize']) {
+    const pending = Promise.withResolvers();
+    const roster = { ok: true, researchers: [researcher], revision: 1, capacity: 2, remaining: 1 };
+    const f = environment(async (_, { body }) => {
+      if (!body) return response({ ok: true, people: [researcher], models: [], projects: [{ projectId: 'p' }] });
+      return JSON.parse(body).action === action ? pending.promise : response(roster);
+    });
+    const view = f.mount(f.root, { request: () => response(panel()) });
+    await turn(); f.root.querySelector('.worker-grants').click(); await turn();
+    const form = f.root.querySelector('form');
+    if (action === 'authorize') form.emit('submit');
+    const before = form.textContent;
+    view.destroy();
+    pending.resolve(action === 'read' ? response(roster) : response({ error: { code: 'POOL_CONFLICT' } }, false));
+    await turn();
+    assert.equal(form.textContent, before);
+    assert.equal(form.querySelector('.access-save').disabled, true);
+  }
+});
+
 test('researcher edits block stale versions, allow invalid input to be fixed and never replay writes', async t => {
   for (const code of ['POOL_CONFLICT', 'POOL_PROFILE_RETIRED', 'POOL_NAME_TAKEN', 'MATH_BOOTSTRAP_PENDING']) {
     let calls = 0;

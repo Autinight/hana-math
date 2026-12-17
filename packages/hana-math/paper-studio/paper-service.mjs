@@ -7,7 +7,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createProjectReadQuery } from './project-read-query.mjs';
-import { createPaperStore, parseVersionNumber, validatePaperId, validateVersion } from './paper-store.mjs';
+import { createPaperStore, validatePaperId } from './paper-store.mjs';
 import { createPaperSourceReader } from './paper-source-reader.mjs';
 import {
   createPaperBindings,
@@ -27,6 +27,7 @@ import {
 import { createPaperEditorSession, sendToPaperEditor, ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 import {
   createPaperDispatch, computeVersionManuscriptDiff, draftSetup, openRevision, priorDiagnosis, readingDiagnosis, reviewLimits,
+  withPaperVersion,
 } from './paper-dispatch.mjs';
 import { checkupMode, draftPrompt, frozenPrompt, resumePrompt, revisionPrompt } from './paper-messages.mjs';
 import { line } from '../messages.mjs';
@@ -38,6 +39,7 @@ import {
 import { createIdempotencyStore, hashRequestPayload, normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { queryListItems } from '../id-resolver.mjs';
 import { callerLabel } from '../operator-identity.mjs';
+import { publicArtifact, publicProofResult, withoutRefinerSession } from '../refinement/public-view.mjs';
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -50,6 +52,12 @@ function fail(code, message, extra = {}) {
 
 function check(ok, code, message, extra) {
   if (!ok) throw fail(code, message, extra);
+}
+
+function publicProposal(proposal) {
+  return proposal.refinementLink
+    ? { ...proposal, refinementLink: withoutRefinerSession(proposal.refinementLink) }
+    : proposal;
 }
 
 async function artifactEvidence(file) {
@@ -153,6 +161,7 @@ export function createPaperService(sdk, {
       bindings,
       resolveRoleSelection,
       sourceReader: reader,
+      prepareDelivery,
       ...(dispatchTimeoutMs ? { timeoutMs: dispatchTimeoutMs } : {}),
     })
     : null;
@@ -229,7 +238,8 @@ export function createPaperService(sdk, {
 
   /** Single-action delivery shared by math_paper(deliver) and internal paper_deliver. */
   async function deliver(args, fromEditor = false) {
-    const result = await store.withDelivery(args?.paperId, writes => prepareDelivery(args, fromEditor, writes));
+    const result = await withPaperVersion(store, args?.paperId, args?.version,
+      (target, writes) => prepareDelivery(target, writes, args, fromEditor));
     const { nextHint, mode, ...decision } = result;
     if (!decision.artifacts) return decision;
 
@@ -259,11 +269,8 @@ export function createPaperService(sdk, {
     };
   }
 
-  async function prepareDelivery(args, fromEditor, writes) {
-    const pid = args.paperId;
-    const meta = await store.readPaperMeta(pid);
-    const ver = args.version ? validateVersion(args.version) : (meta.currentVersion || meta.latestVersion || 'v1');
-    const status = await store.readVersionStatus(pid, ver);
+  async function prepareDelivery({ meta, ver, status, interrupted }, writes, args = {}, fromEditor = false) {
+    const pid = meta.paperId;
     const frozen = status.frozen || status.status === 'READY';
     const build = `versions/${ver}/builds/latest`;
     const pdfPath = store.absolutePath(pid, `${build}/main.pdf`);
@@ -286,7 +293,7 @@ export function createPaperService(sdk, {
       texScan.citeKeys.length ? loadVersionReviews(store, pid, ver, 'citation') : [],
       loadVersionReviews(store, pid, ver, 'referee'),
       readingDiagnosis(store, pid, status),
-      baseVersionDiff?.complete ? store.readVersionStatus(pid, status.baseVersion) : null,
+      original ? store.readVersionStatus(pid, status.baseVersion).catch(() => null) : null,
     ]);
     const review = refereeReviews.at(-1);
     const microEdit = status.microEdit;
@@ -316,8 +323,6 @@ export function createPaperService(sdk, {
     const blockers = frozen
       ? [...gate.blockers, ...await checkFrozenArtifacts(status, digestInfo.digest, pdf, zipPath, manifestPath)]
       : gate.blockers;
-    const interrupted = frozen && status.status === 'READY' && meta.latestVersion === ver
-      && (!meta.currentVersion || parseVersionNumber(meta.currentVersion) < parseVersionNumber(ver));
     const promoted = !blockers.length && (!frozen || interrupted);
     const decision = {
       ok: true, paperId: pid, version: ver, stamp: frozen || promoted ? 'READY' : `DRAFT-${ver}`,
@@ -653,8 +658,7 @@ export function createPaperService(sdk, {
   async function polish(args = {}) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'polish arguments must be an object');
     const paperId = validatePaperId(args.paperId);
-    const meta = await store.readPaperMeta(paperId);
-    const { version, plan, alreadyOpen } = await openRevision(store, meta, args);
+    const { meta, version, plan, alreadyOpen } = await openRevision(store, { paperId }, args, prepareDelivery);
     const { editorSession } = meta;
     if (editorSession?.sessionPath) {
       bindings.updateVersion(editorSession.sessionPath, version, 'polish');
@@ -811,8 +815,8 @@ export function createPaperService(sdk, {
         ? { sessionId: meta.editorSession.sessionId, sessionPath: meta.editorSession.sessionPath, title: meta.editorSession.title }
         : null,
       citationLedger: { total: (ledger.entries || []).length, countsByStatus: ledgerCounts },
-      artifactBindings,
-      refinementProposals,
+      artifactBindings: artifactBindings.map(publicArtifact),
+      refinementProposals: refinementProposals.map(publicProposal),
       revocationAlerts,
       versions: versionSummaries,
     };
@@ -924,7 +928,7 @@ export function createPaperService(sdk, {
   async function proposeRefinement(paperId, rawProposal = {}, { activeVersion = null, createdBy = 'paper-editor' } = {}) {
     const pid = validatePaperId(paperId);
     const idempotencyKey = normalizeIdempotencyKey(rawProposal?.idempotencyKey);
-    return idempotency.execute({
+    const result = await idempotency.execute({
       scope: `paper:propose:${pid}`,
       key: idempotencyKey,
       payload: {
@@ -957,6 +961,7 @@ export function createPaperService(sdk, {
         return { ok: true, proposal: record };
       }),
     });
+    return { ...result, proposal: publicProposal(result.proposal) };
   }
 
   /** Phase 4B: List Refinement Proposals for one paper or across all papers. */
@@ -969,7 +974,7 @@ export function createPaperService(sdk, {
       const pid = validatePaperId(args.paperId);
       await store.readPaperMeta(pid);
       const proposals = await store.readProposals(pid);
-      const page = queryListItems(proposals, {
+      const page = queryListItems(proposals.map(publicProposal), {
         query: args.query ?? null,
         fields: args.fields ?? null,
         limit: args.limit ?? null,
@@ -990,7 +995,7 @@ export function createPaperService(sdk, {
     const all = [];
     for (const meta of papers) {
       const listForPaper = await store.readProposals(meta.paperId);
-      all.push(...listForPaper);
+      all.push(...listForPaper.map(publicProposal));
     }
     all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     const page = queryListItems(all, {
@@ -1137,10 +1142,10 @@ export function createPaperService(sdk, {
         'REFINEMENT_KICKOFF_UNCONFIRMED', 'The Refiner launch did not return a matching kickoff receipt.');
         await checkpoint('started');
       }
-      return {
-        ok: true, paperId: pid, proposal: proposals[idx], branch, task,
-        ...(refinerSessionId ? { refinerSessionId, refinerSessionPath, refinerTitle } : {}),
-      };
+      return publicProofResult({
+        ok: true, paperId: pid, proposal: publicProposal(proposals[idx]), branch, task,
+        ...(refinerSessionId ? { refinerTitle } : {}),
+      });
     });
   }
 
@@ -1173,7 +1178,7 @@ export function createPaperService(sdk, {
       };
       proposals[idx] = updated;
       await store.saveProposals(pid, proposals);
-      return { ok: true, paperId: pid, proposal: updated };
+      return { ok: true, paperId: pid, proposal: publicProposal(updated) };
     });
   }
 

@@ -283,6 +283,12 @@ async function fixture(t, behavior = {}) {
     if (supportsWorkerExchange && behavior.privatePool) workerCore = createAppResearchCore(sdk, { packageRoot, timeoutMs: 20000 });
     research = await createResearchService(sdk, { contexts, profiles, createCore: workerCore?.createCore ?? createCore,
       sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
+    if (behavior.confirmations) {
+      const { steerProjectWorker } = research;
+      research = { ...research, steerProjectWorker: (input, options) => steerProjectWorker(input, { ...options,
+        confirm(state, reason) { behavior.confirmations.push(state); return options.confirm(state, reason); },
+      }) };
+    }
     project = await createProjectService(sdk, { pool: behavior.privatePool ? undefined : null,
       directorAccess: { withStaffingDirector: async (ctx, fn) => {
         assert.equal(ctx, origin); return fn({ agentId: 'director', revision: 1 }, async () => true);
@@ -1675,6 +1681,84 @@ test('H3 refusal on the disk succession check returns capacity once before run r
   good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 }));
 });
 
+async function statusDuringSettlement(t, h, request, attempt, settle) {
+  const journal = path.join(h.dataDir, 'research/runs', attempt, 'run.json');
+  const saved = fs.rename, stat = fs.lstat, release = h.gate();
+  let settled = false, held = false;
+  const commit = t.mock.method(fs, 'rename', async (from, to) => {
+    await saved(from, to);
+    if (to === request) settled = true;
+  });
+  const pending = t.mock.method(fs, 'lstat', async (...args) => {
+    if (settled && !held && args[0] === journal) { held = true; await release.promise; }
+    return stat(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await settle();
+    await t.waitFor(() => assert.ok(held));
+    const observing = h.status();
+    const team = await h.pool.roster(h.pid);
+    assert.equal(team.remaining, 2);
+    assert.equal(team.researchers[0].status, 'available');
+    assert.equal(await Promise.race([observing, new Promise(resolve => setTimeout(resolve, 100))]), undefined);
+    release.resolve();
+    return await observing;
+  } finally { release.resolve(); commit.mock.restore(); pending.mock.restore(); syncBuiltinESMExports(); }
+}
+
+test('D23 status includes a handoff still being read by the settlement subscription', options, async t => {
+  const summary = 'Endpoint obstruction.';
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    good(await tool('math_worker_handoff', { status: 'blocked', summary }, session.context));
+  } });
+  const { decision } = (await h.status()).researchers[0];
+  await h.command('spawn', { decision, task: 'Check endpoint.' });
+  const request = path.join(h.dataDir, POOL_ROOT, 'requests', h.pid, decision + '.json');
+  const { attempt } = JSON.parse(await fs.readFile(request));
+  const state = await statusDuringSettlement(t, h, request, attempt, h.dispatch);
+  assert.equal(state.remaining, 2);
+  assert.equal(state.outstanding?.length, 1);
+  assert.ok(state.outstanding[0].report.endsWith(summary));
+});
+
+for (const kind of ['worker_exited', 'fact_accepted']) test(`D23 a paused fresh project retries a failed ${kind} registration without replay`, options, async t => {
+  const holdVerifier = kind === 'fact_accepted' ? deferred() : null;
+  const h = await privateIntegration(t, { facts: !!holdVerifier, holdVerifier });
+  await h.command('spawn', { task: 'Check endpoint.' });
+  const running = holdVerifier && h.dispatch();
+  const events = path.join(h.dataDir, 'research/main-events', h.pid);
+  const mainSends = () => h.calls.send.filter(row => row.sessionId === h.main.sessionId).length;
+  const saved = fs.rename, failed = h.gate(), sends = mainSends();
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (path.dirname(to) === events && JSON.parse(await fs.readFile(from)).source.kind === kind) {
+      failed.resolve(); throw new Error('No space for result');
+    }
+    return saved(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    if (holdVerifier) await h.wait('verifier-send');
+    good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+    holdVerifier?.resolve();
+    await (running ?? h.dispatch());
+    await deadline(failed.promise, 'event write');
+    await t.waitFor(async () => assert.equal((await h.pool.roster(h.pid)).remaining, 2));
+    const state = await h.status();
+    assert.ok(state.unconfirmedResults);
+    if (kind === 'worker_exited') assert.equal(state.outstanding, undefined);
+    else assert.equal(state.outstanding?.[0].researcher, 'Iris');
+  } finally { holdVerifier?.resolve(); hook.mock.restore(); syncBuiltinESMExports(); }
+  const recovered = await h.status();
+  assert.equal(recovered.unconfirmedResults, undefined);
+  const count = kind === 'worker_exited' ? 1 : 2;
+  assert.equal(recovered.outstanding?.length, count);
+  assert.equal(recovered.outstanding.filter(row => row.researcher === 'Iris').length, 1);
+  if (kind === 'fact_accepted') assert.match(recovered.outstanding.find(row => row.factId).factId, /^[a-f0-9]{16}$/);
+  assert.equal((await h.status()).outstanding.length, count);
+  assert.equal(mainSends(), sends);
+});
+
 for (const first of ['operator', 'Main', 'settled', 'apply']) {
   test('D23 J06 recover an unreported handoff after restart, first observation by ' + first, options, async t => {
     const summary = 'Recovered endpoint obstruction.';
@@ -1710,25 +1794,10 @@ for (const first of ['operator', 'Main', 'settled', 'apply']) {
       assert.equal((await h.status()).remaining, 1);
       assert.equal((await reconcile('inspect')).allSettled, false);
       assert.equal(await remaining(), 1);
-      const saved = fs.rename, stat = fs.lstat, release = h.gate();
-      const journal = path.join(dataDir, 'research/runs', attempt, 'run.json');
-      let settled = false, held = false;
-      const commit = t.mock.method(fs, 'rename', async (from, to) => {
-        await saved(from, to);
-        if (to === request) settled = true;
-      });
-      const pending = t.mock.method(fs, 'lstat', async (...args) => {
-        if (settled && !held && args[0] === journal) { held = true; await release.promise; }
-        return stat(...args);
-      });
-      syncBuiltinESMExports();
-      try {
+      const state = await statusDuringSettlement(t, h, request, attempt, async () => {
         assert.equal((await reconcile('apply')).allSettled, true);
-        await t.waitFor(() => assert.ok(held));
-        assert.equal((await h.status()).outstanding?.length, 1);
-      } finally {
-        release.resolve(); commit.mock.restore(); pending.mock.restore(); syncBuiltinESMExports();
-      }
+      });
+      assert.equal(state.outstanding?.length, 1);
       assert.equal(await remaining(), 2);
       const receipt = await fs.readFile(request);
       assert.equal((await reconcile('apply')).allSettled, true);
@@ -1756,7 +1825,7 @@ for (const first of ['operator', 'Main', 'settled', 'apply']) {
   });
 }
 
-test('D14 D22 J06 an interrupted run releases once and leaves its exit report after restart', options, async t => {
+for (const switching of [false, true]) test(`D14 D22 J06 an interrupted run releases once and leaves its exit report after restart, switching=${switching}`, options, async t => {
   const h = await privateIntegration(t);
   h.behavior.holdWorker = h.gate();
   const { decision } = (await h.status()).researchers[0];
@@ -1764,10 +1833,30 @@ test('D14 D22 J06 an interrupted run releases once and leaves its exit report af
   const job = h.dispatch();
   await h.wait('worker-send');
   const { researchRunId } = h.calls.tasks.findLast(a => a.scope === 'session' && a.metadata?.researchRunId).metadata;
+  const key = (await h.status()).researchers[0].decision;
+  if (switching) await h.command('steer', { decision: key, reassign: true, task: 'New objective.' });
   good(await h.raw({ action: 'pause' }, 'math_team_goal'));
   const files = ['research/runs/' + researchRunId + '/run.json', 'research/projects/' + h.pid + '/project.json',
     POOL_ROOT + '/index.json', POOL_ROOT + '/requests/' + h.pid + '/' + decision + '.json'].map(name => path.join(h.dataDir, name));
   const before = await Promise.all(files.map(file => fs.readFile(file)));
+  const changeFile = path.join(h.dataDir, POOL_ROOT, 'requests', h.pid, key + '.json');
+  if (switching) {
+    const ledger = JSON.parse(before[2]), lease = ledger.reservations[decision];
+    const { version, title, subgoalId } = lease;
+    const task = path.join(h.dataDir, 'context/projects', h.pid, 'workers', lease.person, 'TASK.md');
+    const workspace = path.join(path.dirname(task), 'project-workspace.json');
+    const receipt = JSON.parse(await fs.readFile(workspace));
+    files.push(workspace);
+    before.push(JSON.stringify({ ...receipt, state: 'preparing' }));
+    Object.assign(lease, { version: 2, title: 'New objective.', taskKey: key, change: key,
+      switching: { key, previous: { version, title, subgoalId } } });
+    before[2] = JSON.stringify(ledger);
+    const project = JSON.parse(before[1]);
+    project.researchers[0].assignment.version = project.researchers[0].runOwnership[researchRunId].version = 2;
+    before[1] = JSON.stringify(project);
+    files.push(changeFile);
+    before.push(await fs.readFile(changeFile));
+  }
   const goal = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/main-controls', h.pid + '.json')));
   assert.deepEqual([JSON.parse(before[1]).schemaVersion, goal.schemaVersion, JSON.parse(before[0]).schemaVersion],
     [2, 2, 2], 'The previous release must refuse all three private records before attempting recovery.');
@@ -1781,10 +1870,18 @@ test('D14 D22 J06 an interrupted run releases once and leaves its exit report af
   await t.waitFor(async () => assert.equal((await h.status()).outstanding?.length, 1));
   const ready = await h.status();
   assert.equal(ready.remaining, 2);
-  const { result } = JSON.parse(await fs.readFile(files.at(-1)));
+  const { result, version } = JSON.parse(await fs.readFile(files[3]));
+  assert.equal(version, 1);
+  if (switching) {
+    assert.equal(JSON.parse(await fs.readFile(changeFile)).result.state, 'undelivered');
+    const [worker] = JSON.parse(await fs.readFile(files[1])).researchers;
+    assert.deepEqual([worker.assignment.version, worker.runOwnership[researchRunId].version], [1, 1]);
+    assert.equal(ready.unconfirmedResults, undefined);
+  }
   assert.deepEqual(result, { state: 'settled', outcome: 'interrupted', remaining: 2, capacity: 2 });
   assert.match(ready.outstanding[0].report, /Iris .*Assignment 1 .*interrupted/);
   assert.equal(h.calls.tasks.filter(a => a.scope === 'session' && a.metadata?.researchRunId).length, 1);
+  if (switching) assert.equal((await h.command('spawn', { task: 'Next assignment.' })).version, 2);
 });
 
 test('a retired researcher stays identifiable to operators for historical repair only', options, async t => {
@@ -1839,7 +1936,7 @@ test('D23 D44 force stop keeps the reservation while the Core registration is un
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/core-calls', request.requestId, 'request.json'))), request);
 });
 
-test('H4 an expired round carries the confirmed replacement into the next Worker turn', options, async t => {
+for (const checkpoint of ['TASK.md', 'run.json']) test(`H4 an expired round carries the confirmed replacement into the next Worker turn at ${checkpoint}`, options, async t => {
   const h = await privateIntegration(t, { workerTurn: async session => {
     if (session.workerIndex === 1) return finishA.promise;
     h.event('B starts').resolve(session);
@@ -1850,7 +1947,7 @@ test('H4 an expired round carries the confirmed replacement into the next Worker
   const rename = fs.rename;
   let expired = false;
   const hook = t.mock.method(fs, 'rename', async (from, to) => {
-    if (!expired && to.endsWith('/run.json') && JSON.parse(await fs.readFile(from)).assignmentVersion === 2) {
+    if (!expired && to.endsWith('/' + checkpoint) && (checkpoint === 'TASK.md' || JSON.parse(await fs.readFile(from)).assignmentVersion === 2)) {
       expired = true;
       t.mock.timers.tick(5000);
       t.mock.timers.reset();
@@ -1884,6 +1981,93 @@ test('H4 an expired round carries the confirmed replacement into the next Worker
   }
   await job;
   await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+});
+
+test('H4 stop targets the installed replacement during its retry delay', options, async t => {
+  const finish = deferred();
+  const h = await privateIntegration(t, { workerTurn: () => finish.promise },
+    { maxRounds: 2, roundDelaySeconds: 60, roundTimeoutSeconds: 5 });
+  await h.command('spawn', { task: 'Initial.' });
+  const rename = fs.rename, delayed = h.gate();
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to.endsWith('/TASK.md')) { t.mock.timers.tick(5000); t.mock.timers.reset(); }
+    if (to.endsWith('/run.json') && JSON.parse(await fs.readFile(from)).phase === 'between-rounds') delayed.resolve();
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const job = h.dispatch();
+    await h.wait('worker-send');
+    const before = await h.status();
+    await h.command('steer', { reassign: true, task: 'Not sent yet.' });
+    finish.resolve();
+    await deadline(delayed.promise, 'retry delay');
+    const current = await h.status();
+    assert.ok(current.researchers[0].stopDecision);
+    assert.equal((await h.strict({ action: 'stop', all: true, decision: before.stopAllDecision })).details.error.code, 'POOL_DECISION_STALE');
+    await h.command('stop');
+    await job;
+    assert.ok(!h.calls.send.some(row => row.text.includes('Not sent yet.')));
+  } finally { t.mock.timers.reset(); hook.mock.restore(); syncBuiltinESMExports(); }
+});
+
+for (const [point, maxRounds, expected] of [
+  ['before send', 2, 'delivered'], ['after acceptance', 2, 'delivered'], ['after start', 2, 'delivered'],
+  ['during replacement', 1, 'undelivered'], ['after acceptance', 1, 'unconfirmed'],
+]) test(`H4 reassignment expires ${point} with maxRounds=${maxRounds}`, options, async t => {
+  const confirmations = [], finishA = deferred();
+  const h = await privateIntegration(t, { confirmations, workerTurn: session => {
+    if (session.workerIndex === 1) return finishA.promise;
+  } }, { maxRounds, roundDelaySeconds: 0, roundTimeoutSeconds: 5 });
+  await h.command('spawn', { task: 'First task.' });
+  const rename = fs.rename, send = h.sdk.sessions.send;
+  let change, retry, expired = false, timeoutWrites = 0;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (!expired && to.endsWith('/run.json')) {
+      const run = JSON.parse(await fs.readFile(from)), entry = run.sessions.at(-1);
+      if (point === 'before send' && entry?.assignmentVersion === 2 && entry.phase === 'tool-selection') {
+        t.mock.timers.setTime(run.roundDeadlineAt);
+      }
+      if (run.assignmentVersion === 2 && (point === 'during replacement'
+        || point === 'before send' && entry.phase === 'timed-out' && ++timeoutWrites === 2
+        || point === 'after acceptance' && entry.assignmentVersion === 2 && entry.sendState === 'accepted'
+        || point === 'after start' && confirmations.includes('delivered'))) {
+        expired = true;
+        t.mock.timers.tick(point === 'before send' ? 0 : 5000);
+      }
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  h.sdk.sessions.send = async input => {
+    const session = h.hosts.get(input.sessionId);
+    if (session.workerIndex === 2 && point === 'after acceptance') return { accepted: true, sessionPath: session.path };
+    if (session.workerIndex === 3) retry = { text: input.text, state: (await h.strict(change)).details.state, confirmations: [...confirmations] };
+    return send(input);
+  };
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  try {
+    const job = h.dispatch();
+    await h.wait('worker-send');
+    change = { action: 'steer', researcher: 'Iris', decision: (await h.status()).researchers[0].decision, reassign: true, task: 'Second task.' };
+    assert.equal(good(await h.strict(change)).state, 'pending');
+    finishA.resolve();
+    const root = await job;
+    assert.ok(expired);
+    if (maxRounds === 2) {
+      assert.ok(retry, JSON.stringify(root));
+      assert.match(retry.text, /Second task\./);
+      assert.deepEqual(retry.confirmations, point === 'after start' ? ['delivered'] : []);
+      assert.equal(retry.state, point === 'after start' ? 'delivered' : 'pending');
+    }
+    assert.deepEqual(confirmations, [expected]);
+    const replay = await h.strict(change);
+    assert.deepEqual([replay.details.state, replay.details.replayed, replay.details.version], [expected, true, expected === 'undelivered' ? undefined : 2]);
+  } finally {
+    t.mock.timers.reset(); hook.mock.restore(); syncBuiltinESMExports();
+    finishA.resolve();
+  }
 });
 
 test('H4 a restart after the reassignment claim resolves the original unswitched request', options, async t => {

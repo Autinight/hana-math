@@ -112,6 +112,9 @@ export function createProjectWorkerSlots({
     guard?.();
     check(worker.lastRun === runId, 'PROJECT_WORKER_MISMATCH');
     worker.status = status;
+    if (stop && !force && worker.start.decision && worker.start.runId === runId && status.stopRequested === true) {
+      worker.start.gracefulStopDelivered = true;
+    }
     delete worker.statusError;
     if ((!history || worker.start.state === 'started') && !jobUnsettled(status)) worker.start.state = 'settled';
     if (!history) await save(p);

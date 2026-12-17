@@ -22,13 +22,14 @@ export function runSettlementState(value) {
   return !terminal.has(state) || count > 0 || mutation || RUN_RESOURCE_FLAGS.some(key => own(value, key)) ? 'pending' : 'settled';
 }
 export function workerStopDelivery(worker, lease, current) {
-  const requested = lease.stopping || worker?.start.decision === lease.id && worker.stopRequested;
-  if (!requested) return null;
+  const matching = worker?.start.decision === lease.id;
+  if (!lease.stopping && !(matching && worker.stopRequested)) return null;
   const receipt = worker?.status;
-  const delivered = current?.state === 'stopped' || receipt?.runId === lease.attempt
-    && receipt.workerId === lease.person && receipt.projectId === lease.projectId
-    && (receipt.stopRequested || receipt.state === 'stopped');
-  return delivered ? 'delivered' : 'requested';
+  const stopped = current?.state === 'stopped' || receipt?.runId === lease.attempt
+    && receipt.workerId === lease.person && receipt.projectId === lease.projectId && receipt.state === 'stopped';
+  const graceful = matching && worker.start.runId === lease.attempt && !lease.force && !worker.stopForce
+    && worker.start.gracefulStopDelivered === true;
+  return stopped || graceful ? 'delivered' : 'requested';
 }
 export function combineSettlement(values) {
   return !values.length || values.includes('unknown') ? 'unknown' : values.includes('pending') ? 'pending' : 'settled';

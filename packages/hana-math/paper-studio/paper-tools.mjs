@@ -98,7 +98,6 @@ const SAFE_PAPER_EXACT_CODES = new Set([
   'IDEMPOTENCY_INVALID_KEY',
   'IDEMPOTENCY_IN_PROGRESS',
 ]);
-const SAFE_PAPER_DOMAIN_PREFIXES = ['PROOF_', 'REFINEMENT_'];
 
 function extractSafePaperHostDiagnostics(error) {
   if (!error || typeof error !== 'object') return null;
@@ -121,20 +120,18 @@ function safePaperErrorMessage(code, error, classified, host) {
     }
     return classified.message || 'The Paper Studio request failed due to a Host or storage error.';
   }
-  const allowAppMessage = SAFE_PAPER_EXACT_CODES.has(code)
-    || SAFE_PAPER_DOMAIN_PREFIXES.some((prefix) => code.startsWith(prefix));
-  if (allowAppMessage && typeof error?.message === 'string' && error.message.trim()) {
+  if (SAFE_PAPER_EXACT_CODES.has(code) && typeof error?.message === 'string' && error.message.trim() !== code) {
     const scrubbed = sanitizeReason(error.message, 512);
     if (scrubbed) return scrubbed;
   }
   return classified.message || 'The Paper Studio tool request did not complete.';
 }
 
-function errorReply(error, fallbackCode = 'PAPER_TOOL_FAILED', rawArgs = null) {
+function errorReply(error, toolName, rawArgs) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(error.code)
     ? error.code
-    : fallbackCode;
-  const classified = classifyToolError(code, { cause: error, args: rawArgs });
+    : 'PAPER_TOOL_FAILED';
+  const classified = classifyToolError(code, { cause: error, args: rawArgs, toolName });
   const host = extractSafePaperHostDiagnostics(error);
   const message = safePaperErrorMessage(code, error, classified, host);
   return reply({
@@ -798,7 +795,7 @@ export function createPaperToolHandlers({
 
     if (args.action === 'read') {
       const text = await paperStore.readText(paperId, relPath).catch(fileError);
-      if (blind) assertBlindText(await paperStore.readPaperMeta(paperId), relPath + '\n' + text);
+      if (blind) assertBlindText(await paperStore.readPaperMeta(paperId), text, relPath);
       const sliced = sliceLines(text, args.startLine, args.endLine, Boolean(args.lineNumbers));
       return readFile({ ok: true, path: relPath, ...sliced }, hashRequestPayload(text));
     }
@@ -943,18 +940,19 @@ export function createPaperToolHandlers({
     let syncedBibKeys = [];
     const verStatus = stage === 'revision' ? await paperStore.readVersionStatus(paperId, activeVersion)
       : await paperStore.assertEditable(paperId, activeVersion);
-    await paperStore.writeJson(paperId, 'REFERENCE_LEDGER.json', ledger);
+    const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
+    let syncRes;
     if (!verStatus.frozen && rawEntries.length > 0) {
-      const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
       const existingBib = await paperStore.readText(paperId, bibRelPath);
       if (reviewed) check(existingBib === (reviewed.citationSources['refs.bib'] ?? ''),
         'PAPER_DIGEST_MISMATCH', 'Bibliography changed since local recheck; dispatch a fresh audit.');
-      const syncRes = syncLedgerToRefsBib(existingBib, ledger.entries);
-      if (syncRes.syncedKeys.length > 0) {
-        await paperStore.writeText(paperId, bibRelPath, syncRes.bibText);
-        syncedBibKeys = syncRes.syncedKeys;
-        if (reviewed) reviewed.citationSources['refs.bib'] = syncRes.bibText;
-      }
+      syncRes = syncLedgerToRefsBib(existingBib, ledger.entries);
+    }
+    await paperStore.writeJson(paperId, 'REFERENCE_LEDGER.json', ledger);
+    if (syncRes?.syncedKeys.length) {
+      await paperStore.writeText(paperId, bibRelPath, syncRes.bibText);
+      syncedBibKeys = syncRes.syncedKeys;
+      if (reviewed) reviewed.citationSources['refs.bib'] = syncRes.bibText;
     }
 
     let roundPath, audit;
@@ -1238,7 +1236,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
       ...toolDeclaration(def.name, strictParameters),
       async execute(rawArgs, explicitCtx) {
         const { input: args, ctx } = unpackInvocation(rawArgs, explicitCtx);
-        const input = normalizeToolInput(inputName, args, { coerceTypes: false });
+        const input = normalizeToolInput(inputName, args, { properties: rawSchema.properties, coerceTypes: false });
         try {
           const validated = validateAndStripPaperArgs(def.name, input, rawSchema);
           if (def.name === 'math_paper') {
@@ -1250,7 +1248,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
           }
           return reply(await handlers[def.name](validated, ctx));
         } catch (err) {
-          return errorReply(err, 'PAPER_TOOL_FAILED', input);
+          return errorReply(err, def.name, input);
         }
       },
     };

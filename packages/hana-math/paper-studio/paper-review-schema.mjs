@@ -254,6 +254,9 @@ export function draftMarkers(file, text) {
   return markers;
 }
 
+const KEY_COMMANDS = new Set(`cite citep citet citealt citealp citeauthor citeyear citeyearpar
+  citenum citetitle citedate citeurl citefullauthor nocite bibitem`.split(/\s+/));
+
 /** Literal keys only: no TeX expansion. The source archive ships even uncited .bib/.bbl entries. */
 export function scanManuscriptTex(files) {
   const citeKeys = new Set();
@@ -297,7 +300,7 @@ export function scanManuscriptTex(files) {
         if (!args || /[\\#]/.test(args[1])) unresolved(code, index, 'Check dynamic bibliography source');
         continue;
       }
-      if (!args || (!isCite && command !== 'nocite' && command !== 'bibitem')) {
+      if (!args || !KEY_COMMANDS.has(command)) {
         unresolved(code, index, `Check unsupported or incomplete ${token} reference`);
         continue;
       }
@@ -421,10 +424,11 @@ export function applyLedgerUpdates(currentLedger, updates, {
       ...(typeof item.doi === 'string' ? { doi: item.doi.trim() } : {}),
       ...(typeof item.verificationNote === 'string' ? { verificationNote: item.verificationNote.trim() } : {}),
       ...(typeof item.sourceUrl === 'string' ? { sourceUrl: item.sourceUrl.trim() } : {}),
-      ...(typeof item.correctedBibtex === 'string' ? { correctedBibtex: item.correctedBibtex.trim() } : {}),
+      ...(item.correctedBibtex != null ? { correctedBibtex: normalizeCorrection(item.correctedBibtex) } : {}),
       verifiedBy: roleId,
       verifiedAt: now,
     };
+    if (next.status === 'verified' || next.correctedBibtex) checkedBibEntry(next);
     map.set(key, next);
   }
 
@@ -452,12 +456,35 @@ export function applyLedgerUpdates(currentLedger, updates, {
   };
 }
 
+// BibTeX counts braces even after a backslash. A quote only closes a value at depth zero.
+function bibValueEnd(text, start, close) {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (!depth && text[i] === close) return i;
+    if (text[i] === '{') depth++;
+    if (text[i] === '}') {
+      if (!depth) return -1;
+      depth--;
+    }
+  }
+  return !close && !depth ? text.length : -1;
+}
+
 function escapeBibValue(value) {
-  return String(value ?? '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const balanced = bibValueEnd(text, 0) >= 0;
+  let math = false;
+  return text.replace(/\\.|[{}$%&#_]/g, token => {
+    if (token.endsWith('{')) return balanced ? token : '\\textbraceleft{}';
+    if (token.endsWith('}')) return balanced ? token : '\\textbraceright{}';
+    if (token === '$') math = !math;
+    if (token.startsWith('\\') || token === '$' || (math && token === '_')) return token;
+    return `\\${token}`;
+  });
 }
 
 function formatBibEntryFromLedger(entry) {
-  const key = entry.key;
+  const key = entry.key.trim();
   const title = escapeBibValue(entry.title);
   if (!title) return null;
   const authors = Array.isArray(entry.authors) && entry.authors.length
@@ -513,9 +540,79 @@ function parseBibBlocks(text, onIncomplete) {
     const raw = text.slice(start, end + 1);
     const comma = raw.indexOf(',');
     const key = comma < 0 ? '' : raw.slice(body - start, comma).trim();
-    blocks.push({ key, start, end: end + 1, raw });
+    blocks.push({ key, start, body, end: end + 1, raw });
   }
   return blocks;
+}
+
+const BIB_KEY = /^[\p{L}\p{N}_.:+/'-]+$/u;
+
+const BIB_COMMANDS = new Set(`& # % _ $ { } ' " \` ^ ~ = . , ! : ; - /
+  H c d b k r t u v i j l L o O aa AA ae AE oe OE ss
+  textbraceleft textbraceright textasciitilde textbackslash textendash textemdash
+  TeX LaTeX BibTeX emph textit textbf textrm textsc textsf texttt url href doi
+  mathbb mathcal mathfrak mathrm mathbf mathsf mathit operatorname text frac sqrt
+  alpha beta gamma delta epsilon varepsilon zeta eta theta iota kappa lambda mu nu xi
+  pi rho sigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma
+  Upsilon Phi Psi Omega ell partial nabla infty times cdot dots ldots leq geq to rightarrow`.split(/\s+/));
+
+function validBibFields(fields) {
+  const field = /\s*[a-z][\w.:-]*\s*=\s*([{"]|\d+|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/iy;
+  const separator = /\s*(?:,|$)\s*/y;
+  let i = 0;
+  do {
+    field.lastIndex = i;
+    const match = field.exec(fields);
+    if (!match) return false;
+    i = field.lastIndex;
+    if (match[1] === '{' || match[1] === '"') {
+      const end = bibValueEnd(fields, i, match[1] === '{' ? '}' : '"');
+      if (end < 0) return false;
+      i = end + 1;
+    }
+    separator.lastIndex = i;
+    if (!separator.test(fields)) return false;
+    i = separator.lastIndex;
+  } while (i < fields.length);
+  return true;
+}
+
+function normalizeCorrection(value) {
+  check(value == null || typeof value === 'string', 'PAPER_LEDGER_INVALID_INPUT', 'correctedBibtex must be a string.');
+  return value?.trim();
+}
+
+function checkedBibEntry(entry, existing) {
+  const corrected = normalizeCorrection(entry.correctedBibtex);
+  if (existing && !corrected) return null;
+  const key = entry.key.trim();
+  check(BIB_KEY.test(key), 'PAPER_LEDGER_INVALID_INPUT', 'Use a literal BibTeX citation key.');
+  const text = corrected || formatBibEntryFromLedger(entry);
+  if (!text) return null;
+  const [block] = parseBibBlocks(text);
+  check(block?.raw === text && block.key === key && validBibFields(text.slice(text.indexOf(',') + 1, -1)),
+    'PAPER_LEDGER_INVALID_INPUT', 'Supply one complete BibTeX data entry with the same citation key.');
+  check(!/@(?:preamble|string)\b|\^\^|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/i.test(text),
+    'PAPER_LEDGER_INVALID_INPUT', 'Use bibliographic text without directives or control characters.');
+  for (const [, command] of text.matchAll(/\\([A-Za-z]+|[\s\S]|$)/g)) {
+    check(BIB_COMMANDS.has(command), 'PAPER_LEDGER_INVALID_INPUT', 'Unsupported TeX command in bibliography.');
+  }
+  return text;
+}
+
+export function maskReferenceKeys(text, path) {
+  if (/\.bib$/i.test(path)) {
+    let masked = '', offset = 0;
+    for (const { key, body } of parseBibBlocks(text)) {
+      if (!BIB_KEY.test(key)) continue;
+      masked += text.slice(offset, body);
+      offset = text.indexOf(',', body);
+    }
+    text = masked + text.slice(offset);
+  }
+  return text.replace(/\\\\|(\\([a-z]+)\*?(?:\s*\[[^\]\r\n]*\])*\s*\{)([^{}]+)\}/g,
+    (match, start, command, keys) => KEY_COMMANDS.has(command) && keys.split(',').every(key => BIB_KEY.test(key.trim()))
+      ? start + '}' : match);
 }
 
 /**
@@ -539,29 +636,14 @@ export function syncLedgerToRefsBib(existingBibText, ledgerEntries = []) {
     if (entry.status !== 'verified' && entry.status !== 'user_accepted') continue;
     const key = entry.key.trim();
     const existing = blockByKey.get(key);
-    const corrected = typeof entry.correctedBibtex === 'string' && entry.correctedBibtex.trim().startsWith('@')
-      ? entry.correctedBibtex.trim()
-      : null;
-
-    if (corrected) {
-      if (existing) {
-        if (existing.raw.trim() !== corrected) {
-          replacements.set(key, corrected);
-          updatedKeys.push(key);
-        }
-      } else {
-        additions.push(corrected);
-        addedKeys.push(key);
-      }
-      continue;
-    }
-
-    if (!existing) {
-      const formatted = formatBibEntryFromLedger(entry);
-      if (formatted) {
-        additions.push(formatted);
-        addedKeys.push(key);
-      }
+    const text = checkedBibEntry(entry, existing);
+    if (!text || existing?.raw === text) continue;
+    if (existing) {
+      replacements.set(key, text);
+      updatedKeys.push(key);
+    } else {
+      additions.push(text);
+      addedKeys.push(key);
     }
   }
 

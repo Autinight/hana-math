@@ -437,9 +437,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     recoverResults: results.recover,
     onSettled: receipt => {
       const p = projects.get(receipt.projectId);
-      if (p && !closing) track(p, results.terminal(receipt)).catch(() => { p.unconfirmedResults = true; });
+      if (p && !closing) track(p, results.settle(p, receipt));
     },
-    mainSessions: sdk.sessions, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
+    mainSessions: sdk.sessions, projects, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
     getGoals: () => goals, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing: () => closing });
 
   async function reconcileRuns(args, ctx) {
@@ -1609,7 +1609,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     }
     const proj = projects.get(event.projectId);
     if (proj?.meta.schemaVersion === 2) {
-      if (event.kind === 'fact_accepted') goals.notifyEvent(event.projectId, event);
+      if (event.kind === 'fact_accepted' && !closing) track(proj, results.fact(proj, event));
       return;
     }
     const workerRec = proj ? workersOf(proj.meta).find(w => w.workerId === event.workerId) : null;

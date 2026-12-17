@@ -695,6 +695,42 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
   assert.doesNotMatch(JSON.stringify(reply.details), /PRIVATE_HOST_SECRET|\/Users\/secret\/path/);
 });
 
+test('recovery for single-purpose tools does not invent an action argument', () => {
+  for (const [code, tool] of [['REFINEMENT_ORCHESTRATOR_ONLY', 'start_refinement'], ['PROJECT_TASK_UNASSIGNED', 'math_assign']]) {
+    const { recovery } = classifyToolError(code);
+    assert.equal(recovery.tool, tool);
+    assert.equal(Object.hasOwn(recovery, 'action'), false);
+  }
+});
+
+test('Paper Studio explains refinement and proof errors without exposing service messages or operator tools to the editor', async () => {
+  let cause;
+  const fail = async () => { throw cause; };
+  const defs = buildPaperToolDefinitions({ handlers: { paper_dispatch: fail }, paperService: { invoke: fail } });
+  const run = async (name, args) => (await defs.find(d => d.name === name).execute(args)).details.error;
+  for (const [code, message, hint] of [
+    ['REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE', 'call importProjectFacts', /closure/i],
+    ['REFINEMENT_PROJECT_GOAL_ACTIVE', 'REFINEMENT_PROJECT_GOAL_ACTIVE', /Goal.*activ/i],
+    ['PROOF_TARGET_COVERAGE_UNVERIFIED', 'private implementation', /concluding fact/i],
+    ['PAPER_PROPOSAL_AUTHORIZATION_REQUIRED', 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED', /authorized/],
+  ]) {
+    cause = Object.assign(new Error(message), { code });
+    const error = await run('math_paper', { action: 'authorize_proposal', paperId: 'paper-1', proposalId: 'prp-1', authorized: true });
+    assert.equal(error.code, code);
+    assert.notEqual(error.message, message);
+    assert.match(error.message, hint);
+  }
+  cause = Object.assign(new Error('call importProjectFacts'), { code: 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE' });
+  const scope = await run('paper_dispatch', { action: 'propose_refinement', sourceProjectId: 'project-1' });
+  assert.match(scope.message, /closure/i);
+  assert.equal(scope.recovery, undefined);
+  cause = Object.assign(new Error('REFINEMENT_PROJECT_GOAL_ACTIVE'), { code: 'REFINEMENT_PROJECT_GOAL_ACTIVE' });
+  const editor = await run('paper_dispatch', { action: 'list_proposals' });
+  assert.equal(editor.category, 'recoverable_state');
+  assert.equal(editor.recovery, undefined);
+  assert.doesNotMatch(editor.message, /pause|math_goal/i);
+});
+
 test('Wave 1E: ActionRegistry single-source schemas satisfy recursive Strict Schema and enforce per-action whitelists', async (t) => {
   const tools = new Map();
   const sdk = {

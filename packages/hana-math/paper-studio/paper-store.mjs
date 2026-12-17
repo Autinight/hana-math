@@ -185,7 +185,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
     validatePaperId(pid);
     check(!deliveries.has(pid) && !edits.has(pid), 'PAPER_WRITE_BUSY', 'Wait for pending edits or delivery to finish.');
     deliveries.add(pid);
-    try { return await action({ promoteVersion, makeCurrent, markVersionDraft, writeText }); }
+    try { return await action({ createVersion, promoteVersion, makeCurrent, markVersionDraft, writeText }); }
     finally { deliveries.delete(pid); }
   }
 
@@ -213,7 +213,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
         return name => name.normalize('NFD').toLowerCase().replace(/[^ı]+/gu, part => part.toUpperCase());
       }
     }
-    return name => name;
+    return process.platform === 'darwin' ? name => name.normalize('NFD') : name => name;
   }
 
   async function exists(relPath) {
@@ -330,8 +330,9 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   } = {}) {
     const normalizedSources = normalizeSources(sources);
     const candidate = paperId ? validatePaperId(paperId) : generatePaperId(title);
-    const pid = !paperId && !blindVisible({ sources: normalizedSources }, `${title}\n${candidate}`)
-      ? generatePaperId() : candidate;
+    const visibility = { sources: normalizedSources };
+    const pid = !paperId && !blindVisible(visibility, `${title}\n${candidate}`) ? generatePaperId() : candidate;
+    check(blindVisible(visibility, pid), 'PAPER_INVALID_ID', 'Choose a paperId without private source identifiers.');
     check(!(await exists(paperRel(pid, 'paper.json'))), 'PAPER_ALREADY_EXISTS', `Paper ${pid} already exists`);
 
     const now = Date.now();

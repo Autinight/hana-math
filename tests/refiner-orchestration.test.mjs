@@ -268,7 +268,7 @@ async function coverageWorkflow(t, turn) {
 
 test('coverage: public submission waits for bound verifier before creator promotion', { timeout: 30000 }, async t => {
   const gate = Promise.withResolvers();
-  const { submit, merge, projectId, taskId, root, statement, candidate, starts, receipts, f, research } = await coverageWorkflow(t,
+  const { submit, merge, projectId, taskId, root, statement, candidate, starts, receipts, f, research, tools } = await coverageWorkflow(t,
     async ({ submit, input, research, caller }) => {
       await gate.promise;
       const read = path => research.invoke('math_material_read', { path }, caller);
@@ -313,6 +313,31 @@ test('coverage: public submission waits for bound verifier before creator promot
   assert.equal(task.result.contentHash, artifact.contentHash);
   assert.equal(artifact.validationSnapshot.coverageEvidence.verifierSessionId, 'coverage-verifier-1');
   assert.equal(artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
+  const manage = tools.get('manage_proof_artifact');
+  const full = await manage.execute({
+    ...Object.fromEntries(manage.parameters.required.map(name => [name, null])),
+    action: 'get', projectId, artifactId: canonicalArtifactId, detail: 'full', context: origin,
+  });
+  const dashboard = f.service.workspaceDashboard, guard = () => true;
+  await dashboard.select(projectId, guard);
+  const shown = await dashboard.getProofArtifact(canonicalArtifactId, guard);
+  const overview = await dashboard.getProofRefinementState(guard);
+  for (const view of [full.details, shown]) {
+    assert.equal(view.artifact.contentHash, artifact.contentHash);
+    assert.equal(view.artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
+  }
+  assert.equal(overview.tasks[0].taskId, taskId);
+  const list = await dashboard.listProofArtifacts(guard);
+  const papers = createPaperService(f.sdk, { proofArtifacts: f.service.proofArtifacts });
+  t.after(() => papers.dispose());
+  const paperId = 'paper-coverage';
+  await papers.store.writePaperMeta(paperId, { schemaVersion: 1, paperId, title: 'Synthetic proof',
+    sources: [{ projectId, artifactId: canonicalArtifactId, headlineFactIds: [candidate] }] });
+  const status = await papers.status({ paperId });
+  assert.equal(status.artifactBindings[0].validationSnapshot.coverageEvidence.statementExactMatch, false);
+  for (const reply of [full, shown, list, overview, status]) {
+    assert.doesNotMatch(JSON.stringify(reply), /refinerSession|verifierSession|leadSession|coverage-verifier-1/);
+  }
   const visible = await f.service.refinement({ action: 'task_get', projectId, taskId }, origin);
   for (const reply of [pending, row.result, result, visible]) {
     assert.equal(reply.taskId ?? reply.task.taskId, taskId);
@@ -1386,7 +1411,7 @@ test('start_refinement checks authority, model and workers before writing any ba
 test('start_refinement creates one non-canonical baseline across concurrent retries', async t => {
   const { f, projectId, root, statement, start, tools } = await completedWorkflow(t);
   const results = await Promise.all([start(), start()]);
-  results.push(await start());
+  results.push(await start(), await start({ detail: 'full' }));
   const listed = await f.service.proofArtifacts.list({ projectId });
   assert.equal(listed.total, 1, JSON.stringify(results.map(r => r.details.error)));
   assert.equal(listed.canonicalArtifactId, null);
@@ -1405,6 +1430,9 @@ test('start_refinement creates one non-canonical baseline across concurrent retr
     assert.equal(details.refinerSessionId, branches[0].refinerSessionId);
   }
   assert.equal(results[2].details.idempotentReplay, true);
+  assert.equal(results[3].details.refinerSessionPath, branches[0].refinerSessionPath);
+  assert.equal(results[3].details.branch.branchId, branches[0].branchId);
+  assert.doesNotMatch(JSON.stringify(results[3]), /leadSession|"cwd"/);
   const paper = await tools.get('create_paper_from_artifact').execute({ projectId, artifactId: null, context: origin });
   assert.equal(paper.details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
   await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: root, reason: 'Synthetic counterexample' } });
@@ -1951,19 +1979,35 @@ test('Main atomic fact_prune/unprune, Refiner exclusive refinement tasks, and Pa
   const authorize = args => tools.get('math_paper').execute({ action: 'authorize_proposal', paperId, proposalId: propId,
     authorized: true, context: external, ...args });
   assert.equal((await authorize({ authorizedBy: 'user' })).details.error.code, 'PAPER_INVALID_INPUT');
-  const { details: authRes } = await authorize({});
+  const authorization = await authorize({});
+  const { details: authRes } = authorization;
   assert.equal(authRes.ok, true, JSON.stringify(authRes.error));
   const [saved] = await paperSvc.store.readProposals(paperId);
   assert.equal(saved.refinementLink.authorizedBy, 'director:alpha');
   assert.doesNotMatch(JSON.stringify(saved), /external-token|external\.jsonl/);
   assert.equal(authRes.branch.createdBy, 'director:alpha');
   assert.equal(authRes.task.createdBy, 'director:alpha');
-  assert.ok(authRes.refinerSessionId, 'Authorizing a Paper Studio proposal must summon a dedicated Refiner session');
-  assert.equal(authRes.proposal.refinementLink.refinerSessionId, authRes.refinerSessionId);
+  const { branch } = await f.service.proofRefinement.getBranch({ projectId, branchId: authRes.branch.branchId });
+  assert.ok(saved.refinementLink.refinerSessionId, 'Authorizing a Paper Studio proposal must summon a dedicated Refiner session');
+  assert.equal(saved.refinementLink.refinerSessionId, branch.leadSession.sessionId);
+  assert.equal(saved.refinementLink.refinerSessionPath, branch.leadSession.sessionPath);
   assert.equal(authRes.branch.orchestratorRole, 'refiner');
-  const propSends = f.calls.sends.filter((s) => s.sessionId === authRes.refinerSessionId);
+  const propSends = f.calls.sends.filter((s) => s.sessionId === saved.refinementLink.refinerSessionId);
   assert.equal(propSends.length, 1, 'Paper Studio proposal must deliver kickoff turn to summoned Refiner');
   assert.match(propSends[0].text, /authorized manuscript proposal\. The paper still uses its original source\./);
+  const editor = { sessionPath: '/editor' };
+  paperSvc.bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+  const paper = args => tools.get('math_paper').execute({ ...args, context: external });
+  const replies = [await paper({ action: 'list_proposals', paperId }), await paper({ action: 'list_proposals' }),
+    await paper({ action: 'status', paperId }), await paperSvc.status({ paperId }),
+    await paperSvc.toolHandlers.paper_dispatch({ action: 'list_proposals' }, editor)];
+  for (const reply of replies) {
+    const view = reply.details || reply;
+    assert.deepEqual((view.proposals || view.refinementProposals)[0].refinementLink, authRes.proposal.refinementLink);
+  }
+  assert.equal(authRes.proposal.refinementLink.taskId, authRes.task.taskId);
+  assert.equal(authRes.proposal.refinementLink.launchStatus, 'started');
+  assert.doesNotMatch(JSON.stringify([authorization, ...replies]), /refinerSession|leadSession|"cwd"/);
 });
 
 test('T33 branch selection governs summaries, task accounting and complete context pages', async t => {

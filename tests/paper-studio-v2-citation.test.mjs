@@ -96,6 +96,7 @@ test('unresolved delivery references identify the source line; no TeX expansion 
     ['main.tex', '\\csname cite\\endcsname{X}'],
     ['main.tex', '\\cite{X'],
     ['main.tex', '\\parencite{X}'],
+    ['main.tex', '\\citecustom{X}'],
     ['main.tex', '\\cites{X}{Unknown}'],
     ['main.tex', '\\begin{thebibliography}{1}\\item Unknown\\end{thebibliography}'],
     ['main.bbl', '\\bibitem[Label]{\\key}'],
@@ -141,6 +142,50 @@ test('refs.bib sync never inserts failed or pending correctedBibtex, and does no
     { key: 'Old', status: 'verified', correctedBibtex: '@book{Old,title={New}}' },
   ]);
   assert.equal(corrected.bibText, '@book{Old,title={New}}\n% footer\n');
+});
+
+test('refs.bib sync accepts only one complete, same-key data entry', () => {
+  const sync = correctedBibtex => syncLedgerToRefsBib('% header\n', [{ key: 'X', status: 'verified', correctedBibtex }]);
+  const book = '@book{X,title={A}}';
+  for (const text of [
+    `${book}\n@Preamble{"text"}`, `@string{a="text"}\n${book}`, `${book}\n${book}`,
+    `prefix ${book}`, `${book} trailing`, '@book{Y,title={A}}', '@book{X,title={A}',
+    '@book{X,not a field}', '@comment{X,title={A}}', 42,
+    String.raw`@book{X,title={\newcommand}}`, String.raw`@book(X,note="\input")`,
+  ]) assert.throws(() => sync(text), { code: 'PAPER_LEDGER_INVALID_INPUT' }, String(text));
+
+  const corrected = String.raw`@article(X,author={Erd{\H o}s},title="{Bounds} on $\mathbb{R}$",year=2026,
+    note={\url{https://example.org/?a=1\&b=2\#p}},)`;
+  const first = sync(corrected);
+  assert.equal(first.bibText, `% header\n\n${corrected}\n`);
+  const repeat = syncLedgerToRefsBib(first.bibText, [{ key: 'X', status: 'verified', correctedBibtex: corrected }]);
+  assert.equal(repeat.bibText, first.bibText);
+  assert.deepEqual(repeat.syncedKeys, []);
+});
+
+test('refs.bib sync keeps formatted fields inside their entry and rejects unsafe keys or macros', () => {
+  const sync = fields => syncLedgerToRefsBib('', [{ key: 'A:1', title: 'Title', status: 'user_accepted', ...fields }]);
+  for (const fields of [
+    { key: 'X,Y' }, { title: 'A}}}\n@preamble{"text"}' }, { authors: [String.raw`\def`] },
+    { venue: String.raw`\csname` }, { doi: String.raw`\write` },
+  ]) assert.throws(() => sync(fields), { code: 'PAPER_LEDGER_INVALID_INPUT' });
+  const { bibText } = sync({ title: 'A } and B {', authors: ['A & B'], doi: '10.1000/a_b' });
+  assert.match(bibText, /A \\& B/);
+  assert.ok(bibText.includes(String.raw`A \textbraceright{} and B \textbraceleft{}`));
+  assert.ok(bibText.includes(String.raw`10.1000/a\_b`));
+  const scan = scanManuscriptTex([{ path: 'refs.bib', text: bibText }]);
+  assert.deepEqual(scan.deliveryKeys, ['A:1']);
+  assert.deepEqual(scan.unresolvedCitations, []);
+});
+
+test('formatted refs.bib preserves balanced math, accents and escaped link characters', () => {
+  const title = String.raw`Bounds on $H_0^{1}(\mathbb{R})$`;
+  const author = String.raw`Erd{\H o}s, P. and G{\"o}del, K.`;
+  const doi = String.raw`10.1000/a\&b\#p`;
+  const { bibText } = syncLedgerToRefsBib('', [{ key: 'X', status: 'verified', title, authors: [author], doi }]);
+  assert.ok(bibText.includes(`title = {{${title}}}`), bibText);
+  assert.ok(bibText.includes(`author = {${author}}`), bibText);
+  assert.ok(bibText.includes(`doi = {${doi}}`), bibText);
 });
 
 function makeStubSdk(dataDir) {
@@ -325,6 +370,24 @@ test('Phase 1B: REFERENCE_LEDGER supports role/motivation/verifiedNote, syncs re
 
     const papers = createPaperService(sdk, { paperStore: store });
     papers.bindings.register({ sessionPath: '/sessions/cit.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1', runId: 'cit-1', stage: 'pre_draft' });
+
+    const bibPath = 'versions/v1/manuscript/refs.bib';
+    const before = await store.readText(paperId, bibPath);
+    const beforeLedger = await store.readText(paperId, 'REFERENCE_LEDGER.json');
+    await assert.rejects(papers.toolHandlers.paper_ledger_update({
+      stage: 'pre_draft', entries: [{ key: 'X', status: 'verified', correctedBibtex: '@string{X="test"}' }],
+    }, { sessionPath: '/sessions/cit.jsonl' }), { code: 'PAPER_LEDGER_INVALID_INPUT' });
+    assert.equal(await store.readText(paperId, bibPath), before);
+    assert.equal(await store.readText(paperId, 'REFERENCE_LEDGER.json'), beforeLedger);
+
+    const oldLedger = { entries: [{ key: 'X', status: 'verified', correctedBibtex: '@preamble{"text"}' }] };
+    await store.writeJson(paperId, 'REFERENCE_LEDGER.json', oldLedger);
+    await assert.rejects(papers.toolHandlers.paper_ledger_update({
+      stage: 'pre_draft', entries: [{ key: 'Y', status: 'verified', title: 'New title' }],
+    }, { sessionPath: '/sessions/cit.jsonl' }), { code: 'PAPER_LEDGER_INVALID_INPUT' });
+    assert.deepEqual(await store.readJson(paperId, 'REFERENCE_LEDGER.json'), oldLedger);
+    assert.equal(await store.readText(paperId, bibPath), before);
+    await store.writeText(paperId, 'REFERENCE_LEDGER.json', beforeLedger);
 
     const res = await papers.toolHandlers.paper_ledger_update({
       stage: 'pre_draft',

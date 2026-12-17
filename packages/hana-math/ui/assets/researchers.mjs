@@ -146,6 +146,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
   }
 
   async function load() {
+    if (disposed) return;
     reload.disabled = grants.disabled = gallery.inert = true;
     report('正在读取…');
     try {
@@ -156,11 +157,11 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
       return true;
     } catch (error) {
       if (!disposed) report(error.message, true);
-    } finally { reload.disabled = grants.disabled = gallery.inert = false; }
+    } finally { if (!disposed) reload.disabled = grants.disabled = gallery.inert = false; }
   }
 
   async function showProjects() {
-    if (!await load() || grants.hidden) return;
+    if (!await load() || disposed || grants.hidden) return;
     const dialog = node('dialog', 'math-editor worker-access');
     dialog.setAttribute('aria-label', '项目授权');
     const header = node('header', 'editor-header');
@@ -178,29 +179,41 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
     const footer = node('footer', 'editor-footer');
     const save = node('button', 'access-save', '保存授权');
     save.type = 'submit'; save.disabled = true;
+    const refresh = button('access-refresh', '刷新人员和授权', () => read(true));
+    refresh.disabled = true;
     const close = button('access-close', '关闭', () => dialog.close());
-    footer.append(save, close);
+    footer.append(refresh, save, close);
     body.append(select, message, area);
     form.append(body, footer);
     dialog.append(header, form);
     root.appendChild(dialog);
-    dialog.addEventListener('close', () => { dialog.remove(); grants.focus(); });
+    dialog.addEventListener('close', () => { dialog.remove(); if (!disposed) grants.focus(); });
     dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
     dialog.showModal();
     let selected, version = 0;
 
-    async function read() {
+    async function read(refreshPeople = false) {
+      if (disposed || !dialog.open || select.disabled) return;
       const request = ++version;
+      const current = () => !disposed && dialog.open && request === version;
       selected = null;
       save.disabled = true;
+      area.inert = false;
       area.replaceChildren();
       message.classList.toggle('is-error', false);
       const projectId = select.value;
       message.textContent = projectId ? '正在读取…' : '';
+      refresh.disabled = true;
       if (!projectId) return;
       try {
+        if (refreshPeople) {
+          const settings = await send();
+          if (!current()) return;
+          data = settings;
+          render();
+        }
         const roster = await send({ action: 'read', projectId });
-        if (!dialog.open || request !== version) return;
+        if (!current()) return;
         const members = new Map(roster.researchers.map(r => [r.profileId, r]));
         const names = new Map(data.people.map(p => [p.profileId, p.romanName]));
         if (roster.researchers.some(r => names.get(r.profileId) !== r.romanName)) throw new Error(errors.POOL_CONFLICT);
@@ -243,29 +256,32 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
         };
         save.disabled = false;
       } catch (error) {
-        if (dialog.open && request === version) {
-          message.textContent = error.message;
-          message.classList.toggle('is-error', true);
-        }
+        if (!current()) return;
+        message.textContent = error.message;
+        message.classList.toggle('is-error', true);
+      } finally {
+        if (current()) refresh.disabled = false;
       }
     }
-    select.addEventListener('change', read);
+    select.addEventListener('change', () => read());
     if (data.projects.length === 1) { select.value = data.projects[0].projectId; void read(); }
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (!selected || save.disabled) return;
-      save.disabled = close.disabled = select.disabled = true;
+      if (disposed || !dialog.open || !selected || save.disabled) return;
+      save.disabled = refresh.disabled = close.disabled = select.disabled = true;
       area.inert = true;
       try {
         await send(selected());
-        if (disposed) return;
+        if (disposed || !dialog.open) return;
         dialog.close();
         report('项目授权已保存。');
       } catch (error) {
+        if (disposed || !dialog.open) return;
         message.textContent = error.message;
         message.classList.toggle('is-error', true);
-        save.disabled = close.disabled = select.disabled = false;
-        area.inert = false;
+        refresh.disabled = close.disabled = select.disabled = false;
+        if (error.code === 'POOL_CONFLICT' || error.code === 'POOL_NAME_UNAVAILABLE') selected = null;
+        save.disabled = area.inert = !selected;
       }
     });
   }

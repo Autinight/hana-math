@@ -9,7 +9,7 @@ import {
   checkPaperFileAccess,
   paperRoleToolNames,
 } from './paper-roles.mjs';
-import { normalizeRelativePaperPath, OUTLINE_PENDING_MARKER } from './paper-store.mjs';
+import { normalizeRelativePaperPath, OUTLINE_PENDING_MARKER, parseVersionNumber, validateVersion } from './paper-store.mjs';
 import { line } from '../messages.mjs';
 import {
   assertBlindText, assignmentPrompt, blindVisible, checkupMode, citationPrompt, diagnosisPath,
@@ -181,19 +181,40 @@ function writingTask(spec, pipeline, files, started) {
   return /\bproofs?\b|证明/i.test(spec.task) ? 'paperProofs' : 'paperRevision';
 }
 
-// Both revision entry points reuse the saved plan for an open branch.
-export async function openRevision(store, meta, args) {
-  const { paperId, currentVersion: baseVersion, latestVersion } = meta;
-  check(baseVersion, 'PAPER_POLISH_REQUIRES_READY', 'A guided revision needs a current frozen READY version.');
-  const base = await store.readVersionStatus(paperId, baseVersion);
-  check(base.status === 'READY' && base.frozen, 'PAPER_POLISH_REQUIRES_READY',
-    `Base version ${baseVersion} must be READY and frozen`);
-  if (latestVersion && latestVersion !== baseVersion) {
-    const latest = await store.readVersionStatus(paperId, latestVersion);
-    if (!latest.frozen && latest.pipeline === 'polish' && latest.baseVersion === baseVersion) {
-      const plan = await store.readPolishPlan(paperId, latestVersion);
-      return { version: latestVersion, alreadyOpen: true, plan };
+export function withPaperVersion(store, paperId, requested, run) {
+  return store.withDelivery(paperId, async writes => {
+    const meta = await store.readPaperMeta(paperId);
+    const { currentVersion, latestVersion } = meta;
+    const candidate = requested ? validateVersion(requested) : latestVersion || currentVersion || 'v1';
+    const selected = await store.readVersionStatus(paperId, candidate);
+    const interrupted = selected.status === 'READY' && latestVersion === candidate
+      && (!currentVersion || parseVersionNumber(currentVersion) < parseVersionNumber(candidate));
+    const ver = requested || interrupted ? candidate : currentVersion || candidate;
+    const status = ver === candidate ? selected : await store.readVersionStatus(paperId, ver);
+    return run({ meta, ver, status, interrupted, latest: candidate === latestVersion ? selected : null }, writes);
+  });
+}
+
+export function openRevision(store, { paperId }, args, prepareDelivery) {
+  return withPaperVersion(store, paperId, null, async (target, writes) => {
+    if (target.interrupted) {
+      const recovery = await prepareDelivery?.(target, writes);
+      check(recovery?.promoted, 'PAPER_POLISH_REQUIRES_READY',
+        `Recheck the frozen delivery for ${target.ver} before opening a revision.`);
+      target.meta = await store.readPaperMeta(paperId);
     }
+    return revisionPlan(store, target, args, writes);
+  });
+}
+
+async function revisionPlan(store, { meta, status: base, latest }, args, writes) {
+  const { paperId, currentVersion: baseVersion, latestVersion } = meta;
+  check(baseVersion && base.status === 'READY' && base.frozen, 'PAPER_POLISH_REQUIRES_READY',
+    'A guided revision needs a current frozen READY version.');
+  if (latest && latestVersion !== baseVersion && !latest.frozen && latest.pipeline === 'polish' && latest.baseVersion === baseVersion) {
+    const plan = await store.readPolishPlan(paperId, latestVersion);
+    check(plan, 'PAPER_META_INVALID', `Cannot reopen ${latestVersion} without its saved revision plan.`);
+    return { meta, version: latestVersion, alreadyOpen: true, plan };
   }
   const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';
   const plan = {
@@ -206,8 +227,8 @@ export async function openRevision(store, meta, args) {
     createdAt: Date.now(),
     goals: [],
   };
-  const { version } = await store.createVersion(paperId, { pipeline: 'polish', baseVersion, polishPlan: plan });
-  return { version, alreadyOpen: false, plan };
+  const { version } = await writes.createVersion(paperId, { pipeline: 'polish', baseVersion, polishPlan: plan });
+  return { meta, version, alreadyOpen: false, plan };
 }
 
 /**
@@ -230,6 +251,7 @@ export function createPaperDispatch({
   bindings,
   resolveRoleSelection = null,
   sourceReader = null,
+  prepareDelivery = null,
   timeoutMs = DEFAULT_SUBAGENT_TIMEOUT_MS,
 } = {}) {
   check(sessions && typeof sessions.start === 'function', 'PAPER_DISPATCH_INVALID_CONFIG', 'sessions service required');
@@ -339,7 +361,7 @@ export function createPaperDispatch({
       paperStore.computeManuscriptDigest(paperId, version, { includeManuscript: true }),
       paperStore.readText(paperId, 'BRIEF.md').catch(() => ''),
     ]);
-    for (const [path, text] of Object.entries(snapshot.manuscript)) assertBlindText(meta, path + '\n' + text);
+    for (const [path, text] of Object.entries(snapshot.manuscript)) assertBlindText(meta, text, path);
     const brief = publicBrief(meta, originalBrief, spec.role);
     if (spec.role === 'reader') {
       const mode = spec.mode || (status.frozen ? checkupMode(status) : 'skeleton-check');
@@ -731,8 +753,7 @@ export function createPaperDispatch({
 
     if (action === 'start_polish') {
       const pid = editorBinding.paperId;
-      const meta = await paperStore.readPaperMeta(pid);
-      const { version, plan, alreadyOpen } = await openRevision(paperStore, meta, args);
+      const { meta, version, plan, alreadyOpen } = await openRevision(paperStore, editorBinding, args, prepareDelivery);
       bindings.updateVersion(editorBinding.sessionPath, version, 'polish');
       return {
         ok: true, paperId: pid, version, alreadyOpen, pipeline: 'polish',
@@ -748,7 +769,8 @@ export function createPaperDispatch({
     if (Array.isArray(args.items) && args.items.length > 0) {
       check(args.items.length <= MAX_PARALLEL_ITEMS, 'PAPER_DISPATCH_INVALID_INPUT',
         `At most ${MAX_PARALLEL_ITEMS} parallel dispatches per call`);
-      const version = args.version || editorBinding.activeVersion;
+      const version = args.version || editorBinding.activeVersion
+        || (await paperStore.readPaperMeta(editorBinding.paperId)).latestVersion || 'v1';
       const parallelWriters = args.items.filter(item => item?.role === 'writer').length > 1;
       const fileKey = parallelWriters ? await paperStore.fileKey(editorBinding.paperId) : null;
       const owners = [];

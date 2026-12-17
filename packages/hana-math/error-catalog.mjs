@@ -115,6 +115,7 @@ const researcherInputs = {
   POOL_DUPLICATE_STANDARDS: 'researcherStandards', POOL_PERSONA_TOO_LARGE: 'researcherSize',
   POOL_PROFILE_TOO_LARGE: 'researcherProfileLimit', RESEARCH_TOOL_INPUT_LIMIT: 'researcherInputLimit',
   INVALID_MODEL: 'researcherModel', MODEL_NOT_AVAILABLE: 'researcherModel', INVALID_THINKING_LEVEL: 'researcherModel',
+  MODEL_CATALOG_INVALID: 'researcherModel', INVALID_MODEL_CATALOG: 'researcherModel',
 };
 
 const goalRecovery = Object.freeze({
@@ -157,6 +158,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   }
   const team = ['math_team_goal', 'math_team_main', 'math_team_explore', 'math_team_subgoal'].includes(toolName);
   const legacyMain = ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName);
+  const paperRole = toolName?.startsWith('paper_');
   const submission = toolName === 'submit_refinement_review';
   const refiner = submission || toolName === 'math_refiner' || toolName === 'math_team_refinement';
   const refinementTool = refiner ? toolName : 'math_proof_refinement';
@@ -202,6 +204,21 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
 
   switch (code) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
+    case 'POOL_INSUFFICIENT_CAPACITY':
+      return { category: 'recoverable_state', retryable: false,
+        message: 'There are not enough available points. Nothing was queued. Wait for capacity or choose a lower-cost researcher.' };
+    case 'POOL_NOT_STARTED':
+      return { category: 'recoverable_state', retryable: false,
+        message: 'The worker did not start. The reservation was released. Check the current assignment before dispatching again.' };
+    case 'SAVE_NOT_CONFIRMED':
+      return { category: 'recoverable_state', retryable: false,
+        message: 'The tool mode save was not confirmed. Check math_research setup_status before making another change.' };
+    case 'FACT_EXPORT_FAILED':
+      return cause?.requiredCapability === 'app/session.stage-file'
+        ? { category: 'permission_denied', retryable: false,
+          message: 'The complete fact was not modified. Attachment delivery failed because permission was denied. Ask the user to authorize app/session.stage-file for Hana Math on the App Capabilities page in Hana settings, then retry result.' }
+        : { category: 'recoverable_state', retryable: true,
+          message: 'The complete fact was not modified. Attachment delivery is unconfirmed; retry result.' };
     case 'READ_POSITION_INVALID':
       return { category: 'recoverable_state', retryable: false, message: 'Discard the earlier pages and restart this read with the current selection.' };
     case 'PROJECT_REFERENCE_NONE':
@@ -223,12 +240,16 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     case 'PROJECT_WORKER_REQUIRED':
     case 'PROJECT_WORKER_DISABLED': {
       const required = code === 'PROJECT_WORKER_REQUIRED';
+      const category = required ? 'invalid_input' : 'recoverable_state';
+      if (toolName === 'math_team_refinement') return { category, retryable: false,
+        message: 'Check team.researchers with task_get and choose an available researcher by Roman name.' };
       const ids = cause?.enabledWorkerIds;
       const enabledWorkerIds = isWorkerRoster(ids) ? [...ids] : null;
-      const hint = enabledWorkerIds === null ? 'Check enabledWorkerIds in project status.'
+      const hint = enabledWorkerIds === null
+        ? (refiner ? 'Ask the project operator which worker slots are enabled.' : 'Check enabledWorkerIds in project status.')
         : enabledWorkerIds.length ? `Choose from enabledWorkerIds: ${enabledWorkerIds.join(', ')}.` : DISPATCH_PAUSED;
       return {
-        category: required ? 'invalid_input' : 'recoverable_state', retryable: false,
+        category, retryable: false,
         message: (required ? 'Multiple slots require an explicit workerId. ' : 'This worker is disabled for new dispatch. ') + hint,
         ...(enabledWorkerIds ? { details: { enabledWorkerIds } } : {}),
       };
@@ -237,6 +258,14 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     case 'PROJECT_RUN_HISTORY_UNCONFIRMED':
     case 'PROJECT_RECOVERY_RUN_UNKNOWN':
     case 'PROJECT_WORKER_UNSETTLED': {
+      if (refiner) return {
+        category: 'recoverable_state', retryable: false,
+        message: 'Worker settlement or run history is unconfirmed. Check the bound task and wait. Ask the project operator for help if the blocker persists.',
+        ...(!submission && { recovery: {
+          tool: refinementTool, action: taskId ? 'task_get' : 'task_list',
+          arguments: { ...(projectId && { projectId }), ...(taskId && { taskId }) }, requiresUserApproval: false,
+        } }),
+      };
       const showRun = ['PROJECT_WORKER_UNSETTLED', 'PROJECT_RECOVERY_RUN_UNKNOWN'].includes(code);
       const workerId = safeId(cause?.workerId), runId = safeId(cause?.runId);
       const blocker = showRun
@@ -393,7 +422,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'Only the bound refiner session can execute Proof Refinement tasks or dispatch refinement workers. Call start_refinement (or authorize a Paper Studio proposal) to summon refiner; Main trims dead-leaf facts directly via fact_prune/fact_unprune.',
         recovery: {
           tool: 'start_refinement',
-          action: 'start',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
@@ -419,7 +447,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'The refiner role (or main role fallback) does not have a saved model in Math Settings. Configure a model in Math Settings before starting refinement.',
       };
     case 'REFINEMENT_PROJECT_GOAL_ACTIVE':
-      if (refiner) return { category: 'recoverable_state', retryable: false,
+      if (refiner || paperRole) return { category: 'recoverable_state', retryable: false,
         message: 'The original Goal is active. Refinement must wait for an inactive Goal and settled work.' };
       return {
         category: 'recoverable_state',
@@ -518,7 +546,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: refiner
           ? 'Check the branch closure. Use import_facts for any verified Facts the task still needs.'
           : 'A selected Fact is outside the closure. Select Facts in the baseline or have the bound Refiner import them into the branch.',
-        ...(projectId || refiner ? { recovery: {
+        ...(!paperRole && (projectId || refiner) ? { recovery: {
           tool: refinementTool, action: branchId ? 'branch_get' : 'branch_list',
           arguments: { ...(projectId && { projectId }), ...(branchId && { branchId }) },
           requiresUserApproval: false,
@@ -544,7 +572,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'Worker has no assigned task yet. Assign a task via math_assign before starting the worker.',
         recovery: {
           tool: 'math_assign',
-          action: 'assign',
           arguments: {},
           requiresUserApproval: false,
         },
@@ -753,6 +780,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
 
     // --- Invalid Input ---
+    case 'RESEARCH_TOOL_INPUT_LIMIT':
+      return { category: 'invalid_input', retryable: false, message: 'Shorten the input, reduce nesting or send fewer items in one request.' };
     case 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT':
     case 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN':
     case 'FORK_BRANCH_FACT_OUT_OF_SCOPE':

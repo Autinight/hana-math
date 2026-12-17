@@ -181,10 +181,40 @@ test('researcher failures direct the caller to the Director or to check an uncer
   const unbound = (await f.execute('math_researcher', args)).details.error;
   assert.equal(unbound.category, 'permission_denied');
   assert.match(unbound.message, /Director/);
+  for (const code of ['MODEL_CATALOG_INVALID', 'INVALID_MODEL_CATALOG']) {
+    f.projects.researcher = async () => { throw Object.assign(new Error('PRIVATE'), { code }); };
+    const error = (await f.execute('math_researcher', { ...args, model: { provider: 'p', id: 'm' } })).details.error;
+    assert.equal(error.code, code);
+    assert.equal(error.category, 'invalid_input');
+    assert.match(error.message, /model/i);
+    assert.doesNotMatch(error.message, /could not be confirmed|PRIVATE/);
+  }
   f.projects.researcher = async () => { throw new Error('PRIVATE'); };
   const lost = (await f.execute('math_researcher', args)).details.error;
   assert.match(lost.message, /save could not be confirmed.*check/i);
   assert.doesNotMatch(JSON.stringify(lost), /PRIVATE/);
+});
+
+test('Refiner recovery stays on the bound task and never sends the caller to project status', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const run = { action: 'run_worker', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Check' };
+  for (const code of ['PROJECT_WORKER_UNSETTLED', 'PROJECT_HISTORY_UNCONFIRMED', 'PROJECT_WORKER_REQUIRED', 'PROJECT_WORKER_DISABLED']) {
+    f.projects.refinement = async () => { throw Object.assign(new Error(code), { code }); };
+    const { error } = (await f.execute('math_refiner', run)).details;
+    assert.equal(error.code, code);
+    assert.doesNotMatch(error.message, /project status|doctor/i);
+    if (code === 'PROJECT_WORKER_REQUIRED' || code === 'PROJECT_WORKER_DISABLED') {
+      assert.match(error.message, /operator/i);
+      const team = (await f.execute('math_team_refinement', { ...run, researcher: 'Iris' })).details.error;
+      assert.equal(team.code, code);
+      assert.match(team.message, /task_get/);
+      assert.doesNotMatch(team.message, /workerId|slots/);
+    } else {
+      assert.equal(error.recovery.tool, 'math_refiner');
+      assert.equal(error.recovery.action, 'task_get');
+      assert.deepEqual(error.recovery.arguments, { taskId: run.taskId });
+    }
+  }
 });
 
 test('child Main recovery follows the authorized project mode on the shared subgoal tool', async t => {
@@ -374,10 +404,14 @@ test('failed historical status is a successful query but a failed explicit mode 
   const f = await fixture(t);
   f.controls.replies.status = { runId: RUN, state: 'failed', indeterminate: true, error: { code: 'SESSION_NOT_COMPLETED' } };
   assert.equal((await f.execute('math_research', { action: 'status', runId: RUN })).isError, false);
-  f.controls.replies.setToolMode = { runId: RUN, saved: false, error: { code: 'SAVE_NOT_CONFIRMED' } };
-  assert.equal((await f.execute('math_research', { action: 'set_tool_mode', runId: RUN, role: 'main', toolMode: 'full' })).isError, true);
-  f.controls.replies.setToolMode = { runId: RUN, saved: false };
-  assert.equal((await f.execute('math_research', { action: 'set_tool_mode', runId: RUN, role: 'main', toolMode: 'full' })).isError, true);
+  for (const fields of [{ error: { code: 'SAVE_NOT_CONFIRMED' } }, {}]) {
+    f.controls.replies.setToolMode = { runId: RUN, saved: false, writeState: 'unconfirmed', ...fields };
+    const result = await f.execute('math_research', { action: 'set_tool_mode', runId: RUN, role: 'main', toolMode: 'full' });
+    assert.equal(result.isError, true);
+    assert.equal(result.details.writeState, 'unconfirmed');
+    assert.equal(result.details.error.code, 'SAVE_NOT_CONFIRMED');
+    assert.equal(result.details.error.category, 'recoverable_state');
+  }
 });
 
 test('runtime catch keeps bounded primary and secondary diagnostics without internal error content', async (t) => {
@@ -695,6 +729,20 @@ test('UTF-8, small text, per-tool limits, item counts, depth and total JSON byte
   exact.external_refs[0].d += 'x'; assert.equal((await f.execute('fact_submit', exact)).isError, true);
 });
 
+test('JSON limits distinguish oversized caller arguments from oversized service results', async t => {
+  const f = await fixture(t);
+  const input = await f.execute('gm_search', { query: 'x', kinds: Array(129).fill('note') });
+  assert.equal(input.details.error.code, 'RESEARCH_TOOL_INPUT_LIMIT');
+  assert.equal(input.details.error.category, 'invalid_input');
+  assert.equal(f.calls.length, 0);
+  for (const oversized of [Array(16385).fill(0), 'x'.repeat(TOTAL + 1)]) {
+    f.controls.replies.gm_search = { items: oversized };
+    const output = await f.execute('gm_search', { query: 'x' });
+    assert.equal(output.details.error.code, 'RESEARCH_TOOL_RESULT_LIMIT');
+    assert.equal(output.details.error.category, 'internal_error');
+  }
+});
+
 test('NUL, invalid Unicode and non-JSON values are rejected without invoking getters', async (t) => {
   const f = await fixture(t); let getterReads = 0;
   const getter = Object.defineProperty({}, 'value', { enumerable: true, get() { getterReads++; return 'fixture'; } });
@@ -826,6 +874,7 @@ for (const [label, receipt] of [
   const f = await fixture(t); f.controls.stageReceipt = receipt;
   const reply = await f.execute('math_research', request);
   assert.equal(reply.isError, true); assert.equal(reply.details.error.code, 'FACT_EXPORT_FAILED'); assert.equal(reply.details.delivery, 'failed');
+  assert.equal(reply.details.error.category, 'recoverable_state');
   assert.equal(Object.hasOwn(reply.details, 'resource'), false); assert.equal(Object.hasOwn(reply.details, 'fileId'), false);
   assert.equal(reply.details.factUnchanged, true); assert.deepEqual(f.stages[0].bytes, Buffer.from(f.value.fact.markdown));
 });
@@ -840,6 +889,7 @@ for (const [label, metadata] of [
   f.controls.stageError = new AppSdkError({ operation: 'resources.stage', ...metadata });
   const reply = await f.execute('math_research', request);
   assert.equal(reply.isError, true); assert.equal(reply.details.error.code, 'FACT_EXPORT_FAILED');
+  assert.equal(reply.details.error.category, 'permission_denied');
   assert.equal(reply.details.error.requiredCapability, 'app/session.stage-file');
   assert.match(reply.details.error.message, /App Capabilities page in Hana settings/);
   assert.match(reply.details.error.message, /user to authorize app\/session\.stage-file for Hana Math/);
@@ -1077,7 +1127,9 @@ test('only math_goal_main wait projects a validated same-epoch pending review an
     f.controls.serviceError = cause;
     const response = await f.execute('math_goal_main', { action: 'wait', ...identity });
     assert.equal(response.isError, true); assert.deepEqual(response.details.error.pendingReview, pending);
-    assert.deepEqual(Object.keys(response.details.error).sort(), ['code', 'message', 'pendingReview']);
+    assert.deepEqual(Object.keys(response.details.error).sort(), ['category', 'code', 'message', 'pendingReview', 'recovery', 'retryable']);
+    assert.equal(response.details.error.category, 'recoverable_state');
+    assert.deepEqual(response.details.error.recovery, { tool: 'math_goal_main', action: 'status', arguments: { projectId: PROJECT }, requiresUserApproval: false });
     assert.match(response.details.error.message, /substantive.*acknowledge/); assert.doesNotMatch(JSON.stringify(response), /PRIVATE|host-token|origin-a|context|stack/);
     assert.deepEqual(resultText(response), response.details);
   }

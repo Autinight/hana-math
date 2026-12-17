@@ -6,6 +6,7 @@ import { classifyToolError, sanitizeReason } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
 import { SPOOF_KEYS } from './tool-normalizer.mjs';
 import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { publicProofResult } from './refinement/public-view.mjs';
 import { BRANCH_ID_RE, TASK_ID_RE } from './refinement/primitives.mjs';
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -333,7 +334,8 @@ function writeReceipt(name, result, detail) {
   return { ...receipt, complete: false, nextRead };
 }
 
-function proofReply(result, input, ctx) {
+function proofReply(raw, input, ctx) {
+  const result = publicProofResult(raw);
   if (input.action === 'extract' || input.action === 'restore') {
     return writeReceipt('manage_proof_artifact', result, input.detail);
   }

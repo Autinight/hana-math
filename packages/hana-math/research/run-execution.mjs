@@ -157,11 +157,13 @@ export function createResearchRunExecution({
   // Runs in the existing pipeline, never in r.operations: verifier round waits
   // for authorized tool operations and must not wait for its own controller.
   const directions = createDirections({ projectWorker, persist, ensure, coreCall });
-  async function controlledWorkerRound(r, worker, prompt, sending) {
+  async function controlledWorkerRound(r, worker, prompt, onAssignmentStarted) {
     const scopeOwner = candidateOwner(r, null);
-    let modelTurn = 0;
+    let modelTurn = 0, sending;
     const onTurnStarted = async turn => {
-      if (turn !== modelTurn + 1 || !sending) return;
+      if (turn !== modelTurn + 1) return;
+      if (turn === 1) return onAssignmentStarted?.();
+      if (!sending) return;
       const instruction = sending;
       sending = null;
       await instruction.confirm('delivered');
@@ -385,40 +387,53 @@ export function createResearchRunExecution({
   async function researchTurns(r, worker) {
     const policy = r.meta.executionPolicy.workerPolicy;
     let feedback = null, change;
-    for (let n = 1; !policy.maxRounds || n <= policy.maxRounds; n++) {
-      ensure(r); if (r.meta.stopRequested || r.handoffRequested) return;
-      check(Number.isSafeInteger(n), 'ROUND_COUNTER_EXHAUSTED');
-      r.meta.round = n; r.roundSubmission = null; r.roundFeedback = null;
-      const result = await researchRound(r, async () => {
-        await phase(r, 'working');
-        const brief = await workerAssignment(r, worker);
-        if (r.meta.privateAssignment && !r.meta.refinementScope) {
-          const refs = await referenceReader.getMounted(r.meta.projectId);
-          let prompt = withReview(assignmentText(r.meta, brief, refs), feedback, { meta: r.meta, recovery: true });
-          while (true) {
-            const sending = change?.input.key === r.meta.privateAssignment.taskKey ? change : null;
-            const result = await controlledWorkerRound(r, worker, prompt, sending);
-            change = result?.replace;
-            if (!change) return result;
-            const owner = candidateOwner(r, null);
-            try {
-              const next = await directions.replace(r, change, await referenceReader.getMounted(r.meta.projectId), () => assertRound(owner));
-              feedback = null;
-              await phase(r, 'working');
-              prompt = withReview(next, result.previous, { meta: r.meta });
-            } catch (error) {
-              if (r.meta.privateAssignment.taskKey !== change.input.key) await change.confirm('undelivered');
-              throw error;
+    function confirmChange(direction, state) {
+      if (change !== direction) return;
+      change = null;
+      return direction.confirm(state);
+    }
+    try {
+      for (let n = 1; !policy.maxRounds || n <= policy.maxRounds; n++) {
+        ensure(r); if (r.meta.stopRequested || r.handoffRequested) return;
+        check(Number.isSafeInteger(n), 'ROUND_COUNTER_EXHAUSTED');
+        r.meta.round = n; r.roundSubmission = null; r.roundFeedback = null;
+        const result = await researchRound(r, async () => {
+          await phase(r, 'working');
+          const brief = await workerAssignment(r, worker);
+          if (r.meta.privateAssignment && !r.meta.refinementScope) {
+            const refs = await referenceReader.getMounted(r.meta.projectId);
+            let prompt = withReview(assignmentText(r.meta, brief, refs), feedback, { meta: r.meta, recovery: true });
+            while (true) {
+              const pending = change?.input.key === r.meta.privateAssignment.taskKey ? change : null;
+              const result = await controlledWorkerRound(r, worker, prompt, pending && (() => confirmChange(pending, 'delivered')));
+              if (!result?.replace) return result;
+              change = result.replace;
+              const owner = candidateOwner(r, null);
+              try {
+                const next = await directions.replace(r, change, await referenceReader.getMounted(r.meta.projectId), () => assertRound(owner));
+                feedback = null;
+                await phase(r, 'working');
+                prompt = withReview(next, result.previous, { meta: r.meta });
+              } catch (error) {
+                if (r.meta.privateAssignment.taskKey !== result.replace.input.key) await confirmChange(result.replace, 'undelivered');
+                throw error;
+              }
             }
           }
-        }
-        const prefix = await projectWorkerOpening(r, brief, policy.maxRounds || 'unlimited', `${policy.roundTimeoutSeconds} s per round`);
-        return controlledWorkerRound(r, worker, withReview(prefix, feedback, { meta: r.meta, recovery: true }));
-      });
-      feedback = result ?? r.roundFeedback ?? feedback;
-      if (r.meta.stopRequested || r.handoffRequested) return;
-      check(!policy.maxConsecutiveFailures || r.meta.consecutiveFailures < policy.maxConsecutiveFailures, 'CONSECUTIVE_ROUND_FAILURES');
-      if (!policy.maxRounds || n < policy.maxRounds) await researchDelay(r, policy.roundDelaySeconds);
+          const prefix = await projectWorkerOpening(r, brief, policy.maxRounds || 'unlimited', `${policy.roundTimeoutSeconds} s per round`);
+          return controlledWorkerRound(r, worker, withReview(prefix, feedback, { meta: r.meta, recovery: true }));
+        });
+        feedback = result ?? r.roundFeedback ?? feedback;
+        if (r.meta.stopRequested || r.handoffRequested) return;
+        check(!policy.maxConsecutiveFailures || r.meta.consecutiveFailures < policy.maxConsecutiveFailures, 'CONSECUTIVE_ROUND_FAILURES');
+        if (!policy.maxRounds || n < policy.maxRounds) await researchDelay(r, policy.roundDelaySeconds);
+      }
+    } finally {
+      if (change) {
+        const possiblySent = r.meta.sessions.some(entry => entry.role === 'worker' && entry.assignmentVersion === change.input.version + 1
+          && !['not-sent', 'rejected'].includes(entry.sendState));
+        await confirmChange(change, possiblySent ? 'unconfirmed' : 'undelivered');
+      }
     }
   }
 

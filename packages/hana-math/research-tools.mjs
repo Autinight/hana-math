@@ -75,8 +75,9 @@ function isStageFileDenial(cause) {
   const named = /(?:^|[^A-Za-z0-9_./-])app\/session\.stage-file(?:$|[^A-Za-z0-9_./-])/.test(message);
   return named && (permission || /denied|unauthori[sz]ed|not (?:allowed|authori[sz]ed|granted|enabled)|requires?|required|missing|未授权|未获|未开启|未允许|拒绝|需要|缺少/i.test(message));
 }
-function string(value, max = TEXT, nonempty = false, hint = null) {
-  check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= max && (!nonempty || value.trim().length > 0), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+function string(value, max = TEXT, nonempty = false, hint = null, limitCode = 'RESEARCH_TOOL_INVALID_INPUT') {
+  check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && (!nonempty || value.trim().length > 0), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+  check(Buffer.byteLength(value) <= max, limitCode, hint);
 }
 function fields(value, names, required = names, hint = null) {
   if (!plain(value)) failInput(hint || 'Invalid input: expected a plain JSON object.');
@@ -152,19 +153,19 @@ function id(value) { check(typeof value === 'string' && ID.test(value)); }
 function predecessors(value, hint = null) { check(Array.isArray(value) && value.length <= ITEMS && new Set(value).size === value.length, 'RESEARCH_TOOL_INVALID_INPUT', hint); value.forEach(item => fid(item, hint)); }
 // Inspect descriptors before reading values: never execute getters/toJSON, drop
 // undefined, collapse sparse arrays, or coerce non-JSON inputs into JSON.
-function jsonValue(value, { maxText = TEXT, maxTotal = TOTAL, maxItems = ITEMS, maxDepth = 6 } = {}) {
+function jsonValue(value, { maxText = TEXT, maxTotal = TOTAL, maxItems = ITEMS, maxDepth = 6, limitCode = 'RESEARCH_TOOL_INPUT_LIMIT' } = {}) {
   let bytes = 0; const ancestors = new Set();
-  function add(size) { bytes += size; check(bytes <= maxTotal, 'RESEARCH_TOOL_INPUT_LIMIT'); }
+  function add(size) { bytes += size; check(bytes <= maxTotal, limitCode); }
   function visit(v, depth) {
-    check(depth <= maxDepth, 'RESEARCH_TOOL_INPUT_LIMIT');
-    if (typeof v === 'string') { string(v, maxText); add(Buffer.byteLength(JSON.stringify(v))); return v; }
+    check(depth <= maxDepth, limitCode);
+    if (typeof v === 'string') { string(v, maxText, false, null, limitCode); add(Buffer.byteLength(JSON.stringify(v))); return v; }
     if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) { add(Buffer.byteLength(JSON.stringify(v))); return v; }
     check(!isProxy(v) && (plain(v) || Array.isArray(v)) && !ancestors.has(v));
     const array = Array.isArray(v); const keys = Reflect.ownKeys(v).filter((key) => !(array && key === 'length'));
-    check(keys.length <= maxItems && (!array || v.length === keys.length), 'RESEARCH_TOOL_INPUT_LIMIT');
+    check(keys.length <= maxItems && (!array || v.length === keys.length), limitCode);
     ancestors.add(v); add(2 + Math.max(0, keys.length - 1));
     const entries = keys.map((key) => {
-      check(typeof key === 'string'); string(key, SMALL);
+      check(typeof key === 'string'); string(key, SMALL, false, null, limitCode);
       const descriptor = Object.getOwnPropertyDescriptor(v, key);
       check(descriptor.enumerable && Object.hasOwn(descriptor, 'value'));
       if (array) check(/^(0|[1-9][0-9]*)$/.test(key) && Number(key) < v.length);
@@ -1470,6 +1471,7 @@ function failed(value) {
     || ['failed', 'error', 'invalid', 'incomplete', 'missing', 'interrupted', 'timed-out', 'indeterminate'].some((state) => value.state === state || value.status === state)
     || value.verdict === 'error';
 }
+const dispatchFailures = { refused: 'POOL_INSUFFICIENT_CAPACITY', 'not-started': 'POOL_NOT_STARTED', undelivered: 'POOL_STEER_UNDELIVERED' };
 function reply(value, isError = false) { return { content: [{ type: 'text', text: JSON.stringify(value) }], details: value, isError }; }
 const reportReads = new Map([
   ['summary_status', ['summary', false]], ['summary_result', ['summary', true]],
@@ -1628,7 +1630,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       fileId: resource.fileId, resource: { kind: 'session-file', fileId: resource.fileId, sessionId: resource.sessionId }, sha256, bytes: bytes.length };
   }
   const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL], dispatchProperties) : {};
-  async function execute(name, raw) {
+  async function execute(name, raw, properties) {
     const original = name;
     let recoveryTool = name;
     const scoped = Object.hasOwn(scopedSchemas, name);
@@ -1639,8 +1641,12 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
     try {
       check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
       const { input: rawInput, context } = invocation(raw);
-      const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : name, rawInput, { allowNativeProjectFields: projects !== undefined });
+      const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : name, rawInput, { properties });
       let input = privateTool ? teamInput(name, normalized, team[name]) : normalized;
+      function failedReceipt(value, code, fields = {}) {
+        const classified = toolError({ code, ...fields }, recoveryTool, input.action, input);
+        return reply({ ...value, error: { ...(plain(value.error) && value.error), ...classified, ...fields } }, true);
+      }
       if (privateTool) {
         if (name === 'math_researcher') {
           const { action, ...args } = input;
@@ -1670,11 +1676,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
           validatedAction = input.action;
           const response = teamReceipt(await projects.teamCommand(input, context), input.action);
-          if (response.state === 'undelivered') {
-            const error = toolError({ code: response.code ?? 'POOL_STEER_UNDELIVERED' }, name, input.action);
-            return reply({ ...response, error }, true);
-          }
-          return reply(response, ['refused', 'not-started'].includes(response.state));
+          if (Object.hasOwn(dispatchFailures, response.state)) return failedReceipt(response, response.code ?? dispatchFailures[response.state]);
+          return reply(response);
         }
         name = teamBase[name];
       }
@@ -1727,7 +1730,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         try { value = await (name === 'math_goal_main' ? projects.mainGoal(action, args, context) : projects.goal(action, args, context)); }
         catch (cause) {
           const pending = action === 'wait' ? pendingReviewError(cause, args) : null;
-          if (pending) return reply({ error: pending }, true);
+          if (pending) return failedReceipt({}, pending.code, pending);
           throw cause;
         }
       } else if (scoped) {
@@ -1739,7 +1742,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           ? await projects.refinement(input, context, name)
           : await readActionPages([name, context.sessionPath], input, (request, page) =>
             projects.refinement(request, context, name, page));
-        if (['refused', 'not-started'].includes(value.state)) return reply(value, true);
+        if (Object.hasOwn(dispatchFailures, value.state)) return failedReceipt(value, value.code ?? dispatchFailures[value.state]);
         if (spec.sideEffects && !failed(value)) value = refinementReceipt(input, value);
       } else if (Object.hasOwn(projectTools, name)) {
         const { action, ...args } = input;
@@ -1836,14 +1839,15 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           }
         }
       }
-      value = jsonValue(value, { maxText: TOTAL, maxTotal: 2 * TOTAL, maxItems: 16384, maxDepth: 16 });
+      value = jsonValue(value, { maxText: TOTAL, maxTotal: 2 * TOTAL, maxItems: 16384, maxDepth: 16, limitCode: 'RESEARCH_TOOL_RESULT_LIMIT' });
       check(plain(value), 'RESEARCH_RESULT_INVALID');
       // A failed historical run or explicit stop acknowledgement is still a successful query/control reply, not an RPC failure.
       if (['math_research', 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)
         || (name === 'math_project' || name === 'math_project_main') && input.action === 'doctor'
         || Object.hasOwn(projectTools, name) && ['recheck', 'reconcile_runs'].includes(input.action)
         || name === EXPLORE_TOOL && ['status', 'stop', 'list', 'result'].includes(input.action)) return reply(value);
-      if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false) return reply(value, true);
+      if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false)
+        return failedReceipt(value, value.error?.code ?? 'SAVE_NOT_CONFIRMED');
       if (name === 'math_project') {
         const reportRead = reportReadReply(input, value);
         if (reportRead) return reportRead;
@@ -1867,11 +1871,10 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
             return delivered;
           } catch (cause) {
             const capabilityDenied = stageFileDenials.has(cause);
-            return reply({ ...(!projectScoped ? { runId: value.runId } : {}), projectId: value.projectId, fact_id: value.fact.fact_id, predecessors: value.fact.predecessors,
-              error: { code: 'FACT_EXPORT_FAILED', cause: safeCode(cause), ...(capabilityDenied ? {
-                requiredCapability: STAGE_FILE_CAPABILITY,
-                message: 'The complete fact was not modified. Attachment delivery failed because permission was denied. Ask the user to authorize app/session.stage-file for Hana Math on the App Capabilities page in Hana settings, then retry result.',
-              } : { message: 'The complete fact was not modified. Attachment delivery is unconfirmed; retry result.' }) }, delivery: 'failed', factUnchanged: true }, true);
+            return failedReceipt({ ...(!projectScoped ? { runId: value.runId } : {}), projectId: value.projectId, fact_id: value.fact.fact_id,
+              predecessors: value.fact.predecessors, delivery: 'failed', factUnchanged: true }, 'FACT_EXPORT_FAILED', {
+              cause: safeCode(cause), ...(capabilityDenied && { requiredCapability: STAGE_FILE_CAPABILITY }),
+            });
           }
         }
       }
@@ -1927,7 +1930,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
     for (const [name, declaration] of Object.entries(team)) {
       const registration = await sdk.tools.register({ ...toolDeclaration(name, declaration),
         ...(name === 'math_team_goal' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) } : {}),
-        async execute(args) { return execute(name, args); } });
+        async execute(args) { return execute(name, args, declaration.properties); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }
     for (const [name, parameters] of Object.entries({ ...registeredSchemas, ...scopedSchemas })) {
@@ -1941,7 +1944,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       const registration = await sdk.tools.register({ ...declaration,
         ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
           : ['math_branch_context', 'branch_fact_graph_map', 'branch_graph_neighbors'].includes(name) || name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL || name === MATERIAL_READ ? { sessionPermission: { readOnly: true } } : {}),
-        async execute(args) { return execute(name, args); } });
+        async execute(args) { return execute(name, args, parameters.properties); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }
   } catch (cause) { try { await dispose(); } catch {} throw cause; }

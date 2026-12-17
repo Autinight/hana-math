@@ -200,7 +200,6 @@ const TOOL_ALIASES = Object.freeze({
   math_paper: Object.freeze({
     paper_id: 'paperId',
     project_id: 'projectId',
-    fact_ids: 'factIds',
     proposal_id: 'proposalId',
     base_artifact_id: 'baseArtifactId',
     branch_name: 'branchName',
@@ -213,7 +212,6 @@ const TOOL_ALIASES = Object.freeze({
     idempotency_key: 'idempotencyKey',
   }),
   paper_source_graph: Object.freeze({
-    paper_id: 'paperId',
     project_id: 'projectId',
     fact_id: 'factId',
     fact_ids: 'factIds',
@@ -224,7 +222,6 @@ const TOOL_ALIASES = Object.freeze({
     expand_encapsulated: 'expandEncapsulated',
   }),
   paper_source_memory: Object.freeze({
-    paper_id: 'paperId',
     project_id: 'projectId',
     before_id: 'beforeId',
     limit_per_kind: 'limitPerKind',
@@ -240,7 +237,6 @@ const TOOL_ALIASES = Object.freeze({
     new_text: 'newText',
   }),
   paper_dispatch: Object.freeze({
-    paper_id: 'paperId',
     run_id: 'runId',
     fact_ids: 'factIds',
     author_response: 'authorResponse',
@@ -326,9 +322,10 @@ function dedupeStrings(arr) {
  * Never mutates the original input; preserves all security/spoof keys so downstream
  * validation still rejects them cleanly.
  */
-export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = true, coerceTypes = true } = {}) {
+export function normalizeToolInput(toolName, raw, { properties, allowNativeProjectFields = true, coerceTypes = true } = {}) {
   if (!plain(raw)) return raw;
   const aliases = TOOL_ALIASES[teamBase[toolName] ?? toolName];
+  const declared = key => properties ? Object.hasOwn(properties, key) : toolName !== 'math_assign' || allowNativeProjectFields;
   const out = {};
 
   for (const [rawKey, rawVal] of Object.entries(raw)) {
@@ -338,11 +335,7 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
       out[rawKey] = rawVal;
       continue;
     }
-    let key = aliases && Object.hasOwn(aliases, rawKey) ? aliases[rawKey] : rawKey;
-    // Do not alias workerId/thinkingLevel into legacy non-project math_assign
-    if (toolName === 'math_assign' && !allowNativeProjectFields && (key === 'workerId' || key === 'thinkingLevel' || key === 'subgoalId' || key === 'displayTitle')) {
-      key = rawKey;
-    }
+    const key = aliases && Object.hasOwn(aliases, rawKey) && declared(aliases[rawKey]) ? aliases[rawKey] : rawKey;
     if (key !== rawKey && Object.hasOwn(raw, key) && raw[key] !== undefined && raw[key] !== null) {
       // Explicit canonical key wins if both were supplied with equal values; keep both if conflicting so validator rejects.
       if (rawVal != null && JSON.stringify(raw[key]) !== JSON.stringify(rawVal)) out[rawKey] = rawVal;
@@ -357,7 +350,7 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   }
 
   // Normalize workerId aliases ("W1" -> "worker-1", "worker_2" -> "worker-2")
-  if (Object.hasOwn(out, 'workerId') && (toolName !== 'math_assign' || allowNativeProjectFields)) {
+  if (Object.hasOwn(out, 'workerId') && declared('workerId')) {
     out.workerId = normalizeWorkerIdValue(out.workerId);
   }
   if (toolName === 'math_legacy_workers' && Array.isArray(out.enabledWorkerIds)) {
@@ -365,7 +358,7 @@ export function normalizeToolInput(toolName, raw, { allowNativeProjectFields = t
   }
 
   // Normalize thinkingLevel harmless defaults ("auto" | "default" | "" | null -> omit)
-  if (Object.hasOwn(out, 'thinkingLevel') && ['math_assign', 'math_project_main', 'math_explore'].includes(toolName)) {
+  if (Object.hasOwn(out, 'thinkingLevel') && declared('thinkingLevel') && ['math_assign', 'math_project_main', 'math_explore'].includes(toolName)) {
     if (out.thinkingLevel === null || (typeof out.thinkingLevel === 'string' && /^(?:|auto|default)$/i.test(out.thinkingLevel.trim()))) {
       delete out.thinkingLevel;
     }

@@ -1017,7 +1017,11 @@ test('Proposal launch: lost session receipt and lost final paper checkpoint neve
   await x.restart();
   const result = await x.retry({ authorized: true });
   assert.equal(result.proposal.refinementLink.launchStatus, 'started');
-  assert.equal(result.refinerSessionId, link.refinerSessionId);
+  const resumed = (await x.saved()).refinementLink;
+  assert.equal(resumed.refinerSessionId, link.refinerSessionId);
+  assert.equal(resumed.refinerSessionPath, link.refinerSessionPath);
+  assert.equal(x.f.calls.sends[0].sessionId, link.refinerSessionId);
+  assert.doesNotMatch(JSON.stringify(result), /refinerSession|leadSession/);
   assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
   assert.equal(x.f.calls.sends.length, 1);
   await x.single(link);

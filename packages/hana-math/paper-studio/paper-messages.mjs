@@ -3,7 +3,7 @@
 import templates from '../messages.generated.mjs';
 import lines from '../lines.generated.mjs';
 import { line, message, substitute } from '../messages.mjs';
-import { computeOpenMustFixIssues } from './paper-review-schema.mjs';
+import { computeOpenMustFixIssues, maskReferenceKeys } from './paper-review-schema.mjs';
 
 const paragraphs = (...parts) => parts.filter(Boolean).join('\n\n');
 
@@ -69,7 +69,7 @@ export function frozenPrompt(version, checkup, instructions) {
 
 // Blind roles get the public lines of the brief, never the source file. Use
 // the same boundary for a live read and for the dispatch-time snapshot.
-export function blindVisible(meta, text) {
+export function blindVisible(meta, text, path = '') {
   if (/(?:NARRATIVE|OUTLINE)\.md|REFERENCE_LEDGER\.json|(?:context|research)[/\\]projects[/\\]|audit-round-\d+/i.test(text)) return false;
   if (/CONFIRMED_SOURCE_GRAPH_GAP|(?:paper_source|fact)_(?:graph|memory)|\bpa-[a-f0-9]{12}\b/i.test(text)) return false;
   if (/\bFact(?:[ _-]?ID)?\W+[a-f0-9]{16}\b/i.test(text)) return false;
@@ -81,16 +81,16 @@ export function blindVisible(meta, text) {
 
   const unlabelled = /\b(?!\d{16}\b)[a-f0-9]{16}\b/i;
   if (!unlabelled.test(text)) return true;
-  const prose = text
-    .replace(/\b(?:https?:\/\/|10\.\d{4,9}\/)[^\s{}\\<>"]+/gi, ' ')
-    .replace(/@[a-z]+\s*[{(]\s*[^\s{},()]+\s*,/gi, ' ')
-    .replace(/(\\(?:cite[a-z]*|[a-z]+cites?|bibitem)\*?(?:\s*\[[^\]\r\n]*\])*\s*\{)([^{}]+)\}/gi,
-      (match, start, keys) => keys.split(',').every(key => /^[^\s\\#]+$/.test(key.trim())) ? start + '}' : match);
+  const prose = maskReferenceKeys(text, path)
+    .replace(/\b(?:https?:\/\/|10\.\d{4,9}\/)(?:\\[&#%_$]|[^\s{}\\<>"])+/gi, link => {
+      const boundary = link.search(/[,);\].:][a-f0-9]{16}\b/i);
+      return boundary < 0 ? ' ' : link.slice(boundary);
+    });
   return !unlabelled.test(prose);
 }
 
-export function assertBlindText(meta, text) {
-  if (!blindVisible(meta, text)) {
+export function assertBlindText(meta, text, path = '') {
+  if ((path && !blindVisible(meta, path)) || !blindVisible(meta, text, path)) {
     throw Object.assign(new Error('Remove private source material from this blind assignment.'), {
       code: 'PAPER_FILE_FORBIDDEN',
     });

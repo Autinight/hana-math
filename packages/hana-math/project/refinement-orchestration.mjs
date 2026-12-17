@@ -18,6 +18,7 @@ import { REFINEMENT_REVIEW_DELIVERY } from '../id-resolver.mjs';
 import { callerLabel } from '../operator-identity.mjs';
 import { setRefinementWorkerRuns } from '../proof-refinement-service.mjs';
 import { checkRefinerTransition } from '../refinement/primitives.mjs';
+import { publicProofResult, withoutRefinerSession } from '../refinement/public-view.mjs';
 import {
   APP, START_REJECTIONS,
   object, copy, failure, check, fields, text, code,
@@ -448,7 +449,7 @@ export function createProjectRefinementOrchestration({
       const delivery = await idempotency.readIntent(kickoffScope, idempotencyKey);
       if (delivery?.status !== 'completed' || delivery.result?.accepted !== true) throw kickoffError(started);
     }
-    return p.meta.schemaVersion === 2 ? taskView(p, withoutRefinerSession(started)) : started;
+    return taskView(p, p.meta.schemaVersion === 2 ? withoutRefinerSession(started) : started);
   }
 
   /** Trusted internal entry for Paper Studio `authorize_proposal`: creates branch+task and summons Refiner immediately. */
@@ -633,17 +634,10 @@ export function createProjectRefinementOrchestration({
     if (coverageJobs.size) await bounded(Promise.allSettled([...coverageJobs.values()].map(job => job.done))).catch(() => {});
   }
 
-  function withoutRefinerSession({ leadSession, refinerSessionId, refinerSessionPath, ...record }) {
-    return record;
-  }
-
-  async function taskView(p, result, { activity, includeRoster = false } = {}) {
+  async function taskView(p, raw, { activity, includeRoster = false } = {}) {
+    const result = publicProofResult(raw);
     const { task } = result;
-    if (result.branch) result.branch = withoutRefinerSession(result.branch);
-    delete result.artifact?.validationSnapshot?.coverageEvidence?.verifierSessionId;
-    delete result.candidateReview?.coverageVerification?.verifierSessionId;
     if (!task) return result;
-    delete task.candidateReview?.coverageVerification?.verifierSessionId;
     const { active, pending } = activity ?? { active: task.activeWorkerRuns, pending: [] };
     if (p.meta.schemaVersion !== 2) {
       if (activity) setRefinementWorkerRuns(task, active);

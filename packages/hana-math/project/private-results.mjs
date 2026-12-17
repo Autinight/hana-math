@@ -12,6 +12,9 @@ const validTask = id => typeof id === 'string' && /^run-[0-9a-f-]{36}$/.test(id)
 const requestDir = pid => `${POOL_ROOT}/requests/${pid}`;
 
 export function createPrivateResults({ sdk, pool, store, research, get, getGoals, live, bounded, freshProjects }) {
+  async function register(projectId, event) {
+    check(await getGoals().notifyEvent(projectId, event, { confirmRegistration: true }), 'MAIN_RESULT_UNCONFIRMED');
+  }
   async function terminal(request, { historical = false } = {}) {
     const { projectId, attempt: runId, version, person, result, snapshot, key } = request;
     if (result?.state !== 'settled' || snapshot.kind !== 'goal') return;
@@ -39,7 +42,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
           try { await store.fileIdentity(`${base}/_revoked/${factId}.md`); continue; }
           catch (e) { if (e.code !== 'ENOENT') continue; }
         } catch { /* The original ID is confirmed. No substitute statement. */ }
-        getGoals().notifyEvent(projectId, { kind: 'fact_accepted', projectId, runId, factId, statement, historical: true });
+        await register(projectId, { kind: 'fact_accepted', projectId, runId, factId, statement, historical: true });
       }
     }
     if (!h && (run.stopRequested || run.state === 'stopped')) return;
@@ -49,15 +52,28 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       capacity: result.capacity, remaining: result.remaining, state: run.state,
       ...(h ? { kind: 'worker_handoff', subgoalId: h.subgoalId, status: h.status, factIds: h.factIds, summary: h.summary }
         : { kind: 'worker_exited' }) };
-    getGoals().notifyEvent(projectId, event);
+    await register(projectId, event);
+  }
+  function unconfirmed(p, factRun) {
+    p.unconfirmedResults = true;
+    p.resultFailure = {};
+    if (factRun) (p.failedFactRuns ??= new Set()).add(factRun);
+  }
+  function observe(p, work, factRun) {
+    const pending = p.settlingResults ??= new Set();
+    const job = work.catch(() => unconfirmed(p, factRun)).finally(() => pending.delete(job));
+    pending.add(job);
+    return job;
   }
   async function recover(projectId) {
     const p = get(projectId);
-    if (freshProjects.has(p) || p.unconfirmedResults === false) return;
+    while (p.settlingResults?.size) await Promise.all(p.settlingResults);
+    if (p.unconfirmedResults === false || freshProjects.has(p) && p.unconfirmedResults !== true) return;
+    const previousFailure = p.resultFailure;
     const base = requestDir(projectId);
     const files = await store.list(base).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
-    const reserved = await pool.transaction(({ index }) => new Set(Object.values(index.reservations)
-      .filter(lease => lease.projectId === projectId && lease.kind === 'goal').map(lease => lease.id)));
+    const reserved = await pool.transaction(({ index }) => new Map(Object.values(index.reservations)
+      .filter(lease => lease.projectId === projectId && lease.kind === 'goal').map(lease => [lease.id, lease.attempt])));
     let missing = 0;
     for (const file of files) {
       const key = file.slice(0, -5);
@@ -69,7 +85,12 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
         await terminal(request, { historical: true });
       } catch { missing++; }
     }
-    p.unconfirmedResults = missing > 0 ? true : reserved.size ? undefined : false;
+    const factStillPending = p.failedFactRuns && [...reserved.values()].some(id => p.failedFactRuns.has(id));
+    if (missing) unconfirmed(p);
+    else if (p.resultFailure === previousFailure && !factStillPending) {
+      delete p.failedFactRuns;
+      p.unconfirmedResults = reserved.size ? undefined : false;
+    }
   }
   function currentName(index, projectId, { workerId, membership }) {
     const members = index.grants[projectId]?.members;
@@ -107,5 +128,8 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     checkCurrent();
     return valid;
   }
-  return { terminal, checkOutstanding, verifyRecipient, recover };
+  return { checkOutstanding, verifyRecipient, recover,
+    settle: (p, receipt) => observe(p, terminal(receipt)),
+    fact: (p, event) => observe(p, register(event.projectId, event), event.runId),
+  };
 }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { normalizeToolInput, normalizeWorkerIdValue, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 
 const FID = '0123456789abcdef';
 const PRED = 'fedcba9876543210';
@@ -79,7 +80,10 @@ test('tool-normalizer maps snake_case <-> camelCase aliases across research and 
     ['paper_source_graph', { action: 'get', project_id: 'project-1', fact_id: FID, expand_encapsulated: true },
       { action: 'get', projectId: 'project-1', factId: FID, expandEncapsulated: true }],
     ['paper_dispatch', { action: 'dispatch', paper_id: 'paper-1', fact_ids: [FID, FID] },
-      { action: 'dispatch', paperId: 'paper-1', factIds: [FID] }],
+      { action: 'dispatch', paper_id: 'paper-1', factIds: [FID] }],
+    ['paper_source_graph', { paper_id: 'paper-1' }, { paper_id: 'paper-1' }],
+    ['paper_source_memory', { paper_id: 'paper-1' }, { paper_id: 'paper-1' }],
+    ['math_paper', { fact_ids: [FID] }, { fact_ids: [FID] }],
     ['paper_dispatch', { action: 'status', run_id: 'run-1', revision_scope: 'math' },
       { action: 'status', runId: 'run-1', revisionScope: 'math' }],
     ['math_paper', { action: 'status', paper_id: 'paper-1', include_archived: true },
@@ -162,6 +166,18 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   assert.equal(exampleForTool('math_subgoal', 'solve')?.action, 'solve');
 });
 
+test('paper readers reject patch aliases under the original field name while writers can patch', async () => {
+  const defs = buildPaperToolDefinitions({ handlers: { paper_writer_file: async input => input } });
+  const file = name => defs.find(d => d.name === name);
+  for (const name of ['paper_review_file', 'paper_reader_file', 'paper_citation_file']) {
+    const result = await file(name).execute({ action: 'read', path: 'x', old_text: 'old' });
+    assert.equal(result.details.error.code, 'PAPER_INVALID_INPUT');
+    assert.match(result.details.error.message, /old_text/);
+  }
+  const patched = await file('paper_writer_file').execute({ action: 'patch', path: 'x', old_text: 'old', new_text: 'new' });
+  assert.deepEqual(patched.details, { action: 'patch', path: 'x', oldText: 'old', newText: 'new' });
+});
+
 test('pinpoint actionFields errors include exact offending/missing fields and action-specific examples', async (t) => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-norm-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -199,6 +215,12 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   const parseErr = (res) => JSON.parse(res.content[0].text).error;
   const creatorCtx = { sessionPath: '/creator.jsonl', callToken: 'tok-creator' };
   const boundMainCtx = { sessionPath: '/bound-main.jsonl', callToken: 'tok-main' };
+
+  for (const [name, key] of [['math_refiner', 'plan_id'], ['math_team_refinement', 'worker_id'], ['math_proof_refinement', 'candidate_root_fact_ids']]) {
+    const result = await registered.get(name).execute({ action: 'branch_list', project_id: 'project-1', [key]: 'x', context: creatorCtx });
+    assert.equal(result.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+    assert.match(result.details.error.message, new RegExp(`\\[${key}\\]`));
+  }
 
   // 1. Unknown field on create names exact field + returns create example
   const unknownErr = parseErr(await mathProject.execute({

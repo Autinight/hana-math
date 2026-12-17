@@ -551,6 +551,22 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
+  async function reconcileWorkerTask(previous, next) {
+    const { projectId, person: workerId } = previous;
+    const { base } = projectWorkspaceIdentity({ projectId, workerId, role: 'worker' });
+    const file = `${base}/project-workspace.json`;
+    const receipt = await store.readJson(file);
+    if (receipt.state !== 'preparing' || receipt.projectId !== projectId || receipt.workerId !== workerId) return;
+    const task = receipt.files?.find(row => row.path === 'TASK.md' && row.kind === 'dynamic');
+    if (task?.sha256 !== previous.sha256) return;
+    const actual = hash(await store.read(`${base}/TASK.md`));
+    if (actual !== previous.sha256 && actual !== next.sha256) return;
+    task.sha256 = actual;
+    const installed = actual === previous.sha256 ? previous : next;
+    if (installed.subgoalId) receipt.subgoalId = installed.subgoalId;
+    else delete receipt.subgoalId;
+    await store.write(file, json({ ...receipt, state: 'ready' }), true);
+  }
   async function clearWorkerSubgoal(input) {
     const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
     if (locks.has(base)) { await locks.get(base); return clearWorkerSubgoal(input); }
@@ -600,5 +616,5 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
-  return { prepare, inspect, planProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, clearWorkerSubgoal };
+  return { prepare, inspect, planProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, reconcileWorkerTask, clearWorkerSubgoal };
 }

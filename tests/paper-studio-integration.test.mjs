@@ -1855,13 +1855,18 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
 async function compiledReview(store, paperId, review) {
   await store.createPaper({ paperId, sources: [{ projectId: 'source-a' }] });
   await store.writeText(paperId, 'versions/v1/manuscript/main.tex', 'Reviewed.');
-  const { digest } = await store.computeManuscriptDigest(paperId, 'v1');
-  const build = 'versions/v1/builds/latest';
+  const digest = await compiledVersion(store, paperId, 'v1');
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json',
+    { round: 1, manuscriptDigest: digest, ...review });
+}
+
+async function compiledVersion(store, paperId, version) {
+  const { digest } = await store.computeManuscriptDigest(paperId, version);
+  const build = `versions/${version}/builds/latest`;
   await store.writeFileRaw(paperId, `${build}/main.pdf`, MINIMAL_PDF);
   await store.writeJson(paperId, `${build}/summary.json`, { ok: true, pdfBytes: MINIMAL_PDF.length, manuscriptDigest: digest });
   await store.writeText(paperId, `${build}/compile.log`, 'Passed');
-  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json',
-    { round: 1, manuscriptDigest: digest, ...review });
+  return digest;
 }
 
 test('freezing a delivery rejects pending build and review writes and refuses new ones', async t => {
@@ -1957,6 +1962,111 @@ test('redelivery repairs a missing current version only after rechecking all fro
   assert.equal((await restored.invoke(args)).currentVersion, version);
   assert.equal((await restored.invoke(args)).promoted, false);
   assert.deepEqual(await store.readVersionStatus(paperId, version), original);
+});
+
+async function revisionFixture(t) {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-revision-'));
+  const paperId = 'paper-revision', editor = { sessionPath: '/editor' };
+  const papers = createPaperService({ dataDir }, {
+    sourceReader: { verifyHeadlineFacts: async () => ({ valid: true }) },
+    texCompiler: makeMockCompiler(dataDir), sessions: { start: () => assert.fail('unexpected launch') },
+  });
+  t.after(async () => {
+    await papers.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const { store } = papers;
+  await compiledReview(store, paperId, { verdict: 'accept', issues: [] });
+  const deliver = args => papers.invoke({ action: 'deliver', paperId, ...args });
+  assert.equal((await deliver()).currentVersion, 'v1');
+  papers.bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
+  return { store, paperId, deliver, polish: () => papers.invoke({ action: 'polish', paperId }),
+    start: () => papers.toolHandlers.paper_dispatch({ action: 'start_polish' }, editor) };
+}
+
+for (const entry of ['deliver', 'polish', 'start']) {
+  test(`interrupted v2 promotion: ${entry} rechecks the latest frozen version before choosing a base`, async t => {
+    const fixture = await revisionFixture(t);
+    const { store, paperId, polish, deliver } = fixture;
+    await polish();
+    assert.equal((await deliver()).version, 'v1');
+    const before = await store.readPaperMeta(paperId);
+    await store.writeText(paperId, 'versions/v2/manuscript/refs.bib', '% Corrected.');
+    await compiledVersion(store, paperId, 'v2');
+    const frozen = await deliver({ version: 'v2', revisionScope: 'citation_only' });
+    assert.equal(frozen.currentVersion, 'v2');
+    await store.writePaperMeta(paperId, before);
+    assert.equal((await deliver({ version: 'v1' })).currentVersion, 'v1');
+    const file = frozen.artifacts.pdfPath;
+    await fs.writeFile(file, 'Different PDF');
+    if (entry === 'deliver') {
+      const blocked = await deliver();
+      assert.equal(blocked.version, 'v2');
+      assert.equal(blocked.ready, false);
+    } else await assert.rejects(fixture[entry](), { code: 'PAPER_POLISH_REQUIRES_READY' });
+    const unchanged = await store.readPaperMeta(paperId);
+    assert.deepEqual([unchanged.currentVersion, unchanged.latestVersion], ['v1', 'v2']);
+    await fs.writeFile(file, MINIMAL_PDF);
+    const result = await fixture[entry]();
+    assert.equal(result.currentVersion, 'v2');
+    if (entry === 'deliver') {
+      assert.equal(result.version, 'v2');
+      assert.equal(result.promoted, true);
+    } else {
+      assert.equal(result.version, 'v3');
+      assert.equal(result.baseVersion, 'v2');
+      assert.equal(await store.readText(paperId, 'versions/v3/manuscript/refs.bib'), '% Corrected.');
+    }
+  });
+}
+
+test('revision requests share delivery exclusion', async t => {
+  const { deliver, polish, start } = await revisionFixture(t);
+  const delivering = deliver();
+  await assert.rejects(polish(), { code: 'PAPER_WRITE_BUSY' });
+  assert.equal((await delivering).ready, true);
+  const [opened, concurrent] = await Promise.allSettled([polish(), start()]);
+  assert.equal(opened.value?.version, 'v2');
+  assert.equal(concurrent.reason?.code, 'PAPER_WRITE_BUSY');
+  assert.equal((await start()).alreadyOpen, true);
+});
+
+test('revision requests refuse an open version with no saved plan', async t => {
+  const { store, paperId, polish, start } = await revisionFixture(t);
+  await polish();
+  const plan = store.absolutePath(paperId, 'versions/v2/polish-plan.json');
+  await fs.rename(plan, plan + '.lost');
+  for (const open of [polish, start]) {
+    await assert.rejects(open(), { code: 'PAPER_META_INVALID', message: /v2.*revision plan/ });
+  }
+  assert.equal((await store.readPaperMeta(paperId)).latestVersion, 'v2');
+});
+
+for (const revisionScope of ['citation_only', 'prose_only']) {
+  test(`revision ${revisionScope} inherits review by digest despite a truncated diff`, async t => {
+    const { store, paperId, deliver, polish } = await revisionFixture(t);
+    await polish();
+    const file = revisionScope === 'citation_only' ? 'refs.bib' : 'main.tex';
+    const text = await store.readText(paperId, `versions/v1/manuscript/${file}`);
+    await store.writeText(paperId, `versions/v2/manuscript/${file}`, '% ' + 'a'.repeat(50000) + '\n' + text + '\n% End');
+    await compiledVersion(store, paperId, 'v2');
+    const args = { version: 'v2', revisionScope };
+    const promoted = await deliver(args);
+    assert.equal(promoted.baseVersionDiff.complete, false);
+    assert.equal(promoted.revisionScope, revisionScope);
+    assert.equal(promoted.ready, true, JSON.stringify(promoted.blockers));
+  });
+}
+
+test('revision requests cannot inherit a review if the base status is missing', async t => {
+  const { store, paperId, deliver, polish } = await revisionFixture(t);
+  await polish();
+  await compiledVersion(store, paperId, 'v2');
+  const base = store.absolutePath(paperId, 'versions/v1/status.json');
+  await fs.rename(base, base + '.lost');
+  const blocked = await deliver({ version: 'v2', revisionScope: 'prose_only' });
+  assert.equal(blocked.revisionScope, 'math');
+  assert.equal(blocked.ready, false);
 });
 
 test('an exception and its files survive restart, package failure never promotes, and changed files never redeliver', async t => {
@@ -2151,13 +2261,35 @@ test('concurrent writers own their actual files across batches, including solo t
   bindings.unregister(intruder.sessionPath);
   await h.paper_writer_file({ ...edit, path: dir + upper }, owner);
   assert.equal(await store.readText(paperId, dir + upper), 'Changed');
+
+  await store.createVersion(paperId, { pipeline: 'polish', baseVersion: 'v1' });
+  bindings.register({ ...editor, paperId, roleId: 'paper-editor' });
+  const latest = await dispatch({ items: [writer('main.tex'), writer()] });
+  assert.equal(latest.ok, true, JSON.stringify(latest.results));
+  assert.deepEqual(latest.results.map(r => r.version), ['v2', 'v2']);
+  await assert.rejects(dispatch(writer('sections/other.tex')), conflict);
+});
+
+test('blind paper IDs are checked before creating any workspace, including explicit IDs', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-blind-id-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = createPaperStore({ dataDir });
+  const sources = [{ projectId: 'geo-alpha', headlineFactIds: ['abcdef0123456789'] }];
+  for (const paperId of ['paper-geo-alpha-case', 'paper-abcdef0123456789', 'paper-fedcba9876543210']) {
+    await assert.rejects(store.createPaper({ paperId, sources }), { code: 'PAPER_INVALID_ID' });
+  }
+  await assert.rejects(store.createPaper({ sources: [{ projectId: 'paper' }] }), { code: 'PAPER_INVALID_ID' });
+  assert.deepEqual(await store.listPapers(), []);
+  const safe = await store.createPaper({ paperId: 'paper-public', sources });
+  assert.equal(safe.paperId, 'paper-public');
 });
 
 test('blind assignments and live reads allow public reference identifiers without exposing source records', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-blind-'));
   const source = 'abcdef0123456789', key = 'ae0123456789abcd';
   const bib = `@article{${key}, doi={10.1000/${key}}, url={https://example.org/p/${key}}}`;
-  const main = `See \\cite[vol. 3]{${key}} and \\bibitem{${key}}.`;
+  const main = `See \\cite[vol. 3]{${key}} and \\bibitem{${key}}. \\citep*[cf.][p. 2]{X, ${key}} \\nocite{${key}}
+    https://example.org/?page=3\\&ref=${key} and 10.1000/result\\#${key}.`;
   let calls = 0;
   const papers = createPaperService({ dataDir }, {
     resolveRoleSelection: async role => ({ agentId: role }),
@@ -2172,6 +2304,9 @@ test('blind assignments and live reads allow public reference identifiers withou
         assert.equal((await query('versions/v1/manuscript/refs.bib')).content, bib);
         assert.equal((await query('versions/v1/manuscript/main.tex')).content, main);
         await assert.rejects(query('NARRATIVE.md'), { code: 'PAPER_FILE_FORBIDDEN' });
+        await write('main.tex', bib);
+        await assert.rejects(query('versions/v1/manuscript/main.tex'), { code: 'PAPER_FILE_FORBIDDEN' });
+        await write('main.tex', main);
         await write('refs.bib', `@article{X,doi={10.1000/${source}}}`);
         await assert.rejects(query('versions/v1/manuscript/refs.bib'), { code: 'PAPER_FILE_FORBIDDEN' });
         await write('refs.bib', bib);
@@ -2195,7 +2330,9 @@ test('blind assignments and live reads allow public reference identifiers withou
     assert.equal(result.ok, true, result.error);
   }
   for (const privateText of [source, 'context/projects/geo-alpha/main/PROBLEM.md', `Fact ID: ${key}`, key, 'NARRATIVE.md',
-    `https://example.org/${source}`, `\\cite{${source}}`]) {
+    `https://example.org/${source}`, `\\cite{${source}}`, bib, `\\mycite{${key}}`, `\\cites{${key}}`,
+    `\\parencites{${key}}`, `\\citecustom{${key}}`, `\\cite[${key}]{X}`,
+    ...['https://example.org/page', '10.1000/paper'].flatMap(link => [...',)];.:'].map(mark => link + mark + key))]) {
     await write('main.tex', privateText);
     await assert.rejects(dispatch('referee'), { code: 'PAPER_FILE_FORBIDDEN' });
   }
