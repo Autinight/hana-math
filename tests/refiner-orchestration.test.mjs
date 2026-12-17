@@ -313,6 +313,11 @@ test('coverage: public submission waits for bound verifier before creator promot
   assert.equal(task.result.contentHash, artifact.contentHash);
   assert.equal(artifact.validationSnapshot.coverageEvidence.verifierSessionId, 'coverage-verifier-1');
   assert.equal(artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
+  const visible = await f.service.refinement({ action: 'task_get', projectId, taskId }, origin);
+  for (const reply of [pending, row.result, result, visible]) {
+    assert.equal(reply.taskId ?? reply.task.taskId, taskId);
+    assert.doesNotMatch(JSON.stringify(reply), /refinerSession|verifierSession|leadSession|coverage-verifier-1/);
+  }
 });
 
 test('coverage: a newer exact review wins while the verifier is outside the lock', { timeout: 30000 }, async t => {
@@ -2007,6 +2012,37 @@ test('T33 branch selection governs summaries, task accounting and complete conte
   const denied = await bound({ action: 'task_transition', taskId, toStatus: 'abandoned' });
   assert.equal(denied.error?.category, 'user_decision_required');
   assert.equal((await task(taskId)).status, 'paused');
+});
+
+test('a private refinement review and its publication expose the same public Worker and Task', async t => {
+  const directorAccess = { withStaffingDirector: (_ctx, run) => run({ agentId: 'director', revision: 1 }, async () => {}) };
+  const { f, projectId, taskId, branchId, dispatch, stop, bound } = await workerPlan(t, 1,
+    { privatePool: true, recoveryIdle: true, directorAccess });
+  const job = await dispatch('Iris', 'prepare');
+  await stop({ runId: job.run.runId });
+  const factId = await seedVerifiedFact(f.dataDir, projectId, {
+    statement: 'Every real square is nonnegative.', proof: 'Use the absolute value.',
+  });
+  const proof = f.service.proofRefinement;
+  await proof.recordBranchFact({ projectId, branchId, taskId, factId });
+  const review = await bound({ action: 'prepare_review', taskId, branchId, factIds: [factId] });
+  assert.ok(review.reviewId && review.reviewDigest, JSON.stringify(review.error));
+  const decide = buildWorkflowToolDefinitions({ projects: f.service }).find(t => t.name === 'decide_refinement_review');
+  const publish = async detail => (await decide.execute({
+    projectId, taskId, decision: 'save_alternative', reviewId: review.reviewId, reviewDigest: review.reviewDigest,
+    promoteCanonical: false, confirm: true, reason: null, detail,
+  }, origin)).details;
+  const full = await publish('full');
+  const summary = await publish('summary');
+  assert.equal(summary.publishedArtifactId, full.artifact.artifactId);
+  for (const receipt of [review, full, summary]) {
+    assert.equal(receipt.taskId ?? receipt.task.taskId, taskId);
+    assert.equal(receipt.branchId ?? receipt.branch.branchId, branchId);
+    if (receipt.task) assert.equal(receipt.task.lastWorkerExit.researcher, 'Iris');
+    assert.doesNotMatch(JSON.stringify(receipt), /person-|workerId|refinerSession|leadSession|sessionPath/);
+  }
+  const { task } = await proof.getTask({ projectId, taskId });
+  assert.match(task.lastWorkerExit.workerId, /^person-/);
 });
 
 test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {
