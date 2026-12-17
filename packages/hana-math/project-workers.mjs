@@ -1,3 +1,4 @@
+export const isResearcherId = id => typeof id === 'string' && /^person-[0-9a-f]{32}$/.test(id);
 // Logical worker slots (1..7, expandable append-only via configure_workers), not a Host concurrency quota.
 export const MIN_PROJECT_WORKERS = 1;
 export const MAX_PROJECT_WORKERS = 7;

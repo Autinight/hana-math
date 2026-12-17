@@ -3,7 +3,7 @@ import path from 'node:path';
 import { contextId } from '../context-service.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
 import { normalizeWorkerDispatch, workerDisplayTitle } from '../worker-selection.mjs';
-import { PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, workerRoster } from '../project-workers.mjs';
+import { PROJECT_WORKER_IDS, isResearcherId, isProjectWorkerCount, isProjectWorkerId, workerRoster } from '../project-workers.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
 import { workspaceFollowBinding } from '../workspace-follow-consent.mjs';
 import { MAX_SUBPROJECT_DEPTH } from '../subproject-helpers.mjs';
@@ -342,7 +342,12 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     for (const projectId of await store.list(BASE)) {
       try {
         contextId(projectId); const meta = await store.readJson(`${BASE}/${projectId}/project.json`);
-        check(meta?.schemaVersion === 1 && meta.projectId === projectId && Number.isSafeInteger(meta.revision) && workerRecordValid(meta.worker, WORKER)
+        check(meta?.projectId === projectId && Number.isSafeInteger(meta.revision), 'PROJECT_RECORD_INVALID');
+        if (meta.schemaVersion === 2) {
+          check(!Object.hasOwn(meta, 'worker') && !Object.hasOwn(meta, 'extraWorkers') && Array.isArray(meta.researchers)
+            && meta.researchers.every(w => isResearcherId(w?.workerId) && workerRecordValid(w, w.workerId))
+            && new Set(meta.researchers.map(w => w.workerId)).size === meta.researchers.length, 'PROJECT_RECORD_INVALID');
+        } else check(meta.schemaVersion === 1 && !Object.hasOwn(meta, 'researchers') && workerRecordValid(meta.worker, WORKER)
           && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers) && meta.extraWorkers.length >= 1 && isProjectWorkerCount(meta.extraWorkers.length + 1)
             && meta.extraWorkers.every((w, i) => workerRecordValid(w, PROJECT_WORKER_IDS[i + 1]))), 'PROJECT_RECORD_INVALID');
         check(!Object.hasOwn(meta, 'researchMode') || validResearchMode(meta.researchMode), 'PROJECT_RECORD_INVALID');

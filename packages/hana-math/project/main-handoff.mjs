@@ -45,7 +45,7 @@ export function createProjectMainHandoff({
   jobStatus,
   historicalRunRefs,
   invalidateDashboardProjectAvailability,
-  getGoals,
+  getGoals, roster, pool,
 }) {
   // Read-only. mainRebind identifies a candidate, not the Goal's prior scheduler.
   function inspectMainHandoff({ projectId, goalId, main: previous }) {
@@ -192,8 +192,10 @@ export function createProjectMainHandoff({
         try {
           guard();
           const rebindTitle = formatMainSessionTitle({ projectId, title: p.meta.title });
+          if (p.meta.schemaVersion === 2) await pool.roster(projectId, { validate: true });
+          guard();
           next = await createMainSession(sdk, {
-            profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true,
+            ...(p.meta.schemaVersion === 2 && { privatePool: true }), profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true,
             onState: async state => {
               attempt.candidate = copy(state);
               await save(p);
@@ -320,6 +322,9 @@ export function createProjectMainHandoff({
           await update({ setupRecovery: { state: 'configuring', error: null, original } });
           await verifyMain();
         };
+        const savedInput = await checked(() => store.readJson(location(p, 'input.json')));
+        const startGoal = savedInput.startGoal !== false;
+        if (meta.schemaVersion === 2 && startGoal) await checked(() => pool.roster(id, { validate: true }));
         const tools = await checked(() => restoreSetupTools(recoverySdk, { profiles, binding: main, guard: hostGuard, claim, verifyMain }));
         check(claimed, 'PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED');
         const { toolSelectionFailure: _priorToolError, ...confirmedMain } = main;
@@ -327,11 +332,6 @@ export function createProjectMainHandoff({
           ...confirmedMain, state: 'ready', phase: 'ready', error: null, failurePhase: null,
           toolSelection: copy(tools.selection), explorer: copy(tools.explorer),
         };
-        let startGoal = true;
-        try {
-          const savedInput = await store.readJson(location(p, 'input.json'));
-          if (savedInput && savedInput.startGoal === false) startGoal = false;
-        } catch {}
         if (!startGoal) {
           await failedTask();
           await checkDisk();
@@ -354,7 +354,7 @@ export function createProjectMainHandoff({
         let goalInfo = null;
         try {
           if (!goals.diagnostic(id)) goalInfo = await checked(() => goals.startFromSetup(id, binding));
-          const kickoff = setupKickoff(meta, binding, goalInfo);
+          const kickoff = meta.schemaVersion === 2 ? await checked(() => roster.kickoff(p, goalInfo)) : setupKickoff(meta, binding, goalInfo);
           dispatched = true;
           const sent = await checked(() => sdk.sessions.send({ sessionId: main.sessionId, text: kickoff }));
           check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === main.sessionPath
@@ -394,6 +394,7 @@ export function createProjectMainHandoff({
     const p = get(projectId), handoff = inspectMainHandoff({ projectId, goalId, main: previous });
     if (handoff?.state === (resumeWake ? 'aligned' : 'committed')
       && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
+      if (p.meta.schemaVersion === 2) return roster.kickoff(p, null);
       return `Continue the existing project in this replacement Main session. Read the present workspace, fact graph and global memory. Check existing Worker status before dispatching new work. Do not recreate the project or rerun setup.\n\n${setupKickoff(p.meta, p.meta.main, null, { prefixOnly: true })}`;
     }
     return null;

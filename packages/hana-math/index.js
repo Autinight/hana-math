@@ -1,3 +1,4 @@
+import { createPrivatePool } from './private-pool.mjs';
 import { defineApp } from './sdk/app-contract/server-client.js';
 import { registerPanel } from './panel-service.mjs';
 import { createDashboardView } from './dashboard-view.mjs';
@@ -44,6 +45,7 @@ export default defineApp(async sdk => {
   const delegate = target => new Proxy(Object.create(null), { get: (_object, method) => (...args) => {
     boot.assertReady(); return target()[method](...args);
   } });
+  const pool = createPrivatePool(boot.guardedSdk);
   const archive = createHorizonArchive({ dataDir: root });
   const access = createHorizonAccess(boot.guardedSdk);
   const sources = createHorizonSources({ dataDir: root });
@@ -52,7 +54,7 @@ export default defineApp(async sdk => {
   const bridge = { projects: delegate(() => projects), archive, access, reviews, proofArtifacts: delegate(() => projects.proofArtifacts) };
   const dialogue = createHorizonDialogue({ sdk: boot.guardedSdk, ...bridge });
   const handoffs = createHorizonHandoffs({ dataDir: root, ...bridge, checkSources: (...args) => checkedSources(bridge, ...args) });
-  const horizons = { ...bridge, dialogue, sources, alerts, handoffs };
+  const horizons = { ...bridge, pool, dialogue, sources, alerts, handoffs };
   const view = createDashboardView(boot.guardedSdk, delegate(() => projects));
   const texCompiler = createPaperCompileService(boot.guardedSdk);
   try {
@@ -110,7 +112,7 @@ export default defineApp(async sdk => {
       const summaryWriter = createSummaryWriter({ sdk: runtimeSdk, sessions: createResearchSessions(runtimeSdk), profiles: services.profiles });
       const writerOwner = await boot.own(() => summaryWriter.dispose());
       assertPreparing();
-      projects = await createProjectService(runtimeSdk, { contexts: services.contexts, profiles: services.profiles,
+      projects = await createProjectService(runtimeSdk, { pool, directorAccess: access, contexts: services.contexts, profiles: services.profiles,
         research, createCore: instance.createCore, literature, createMainSession: createProjectMainSession, summaryWriter, deferHistoricalWork });
       writerOwner.transfer(); await boot.own(() => projects.dispose());
       assertPreparing();

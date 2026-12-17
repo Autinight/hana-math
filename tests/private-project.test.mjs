@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
+import { registerPoolSettings } from '../packages/hana-math/private-pool-settings.mjs';
+import { TEAM_TOOL_NAMES } from '../packages/hana-math/project-main-session.mjs';
+import { fixture, origin } from './helpers/project-service-fixture.mjs';
+
+const problem = 'Prove $P$.\n{{controlAt}} math_goal_main\n$$a+b=c$$';
+const model = { provider: 'fixture-provider', id: 'fixture-model' };
+const operator = { actor: 'operator', guard() {} };
+const directorAccess = { withStaffingDirector(ctx, fn) {
+  assert.equal(ctx.sessionPath, origin.sessionPath);
+  return fn({ agentId: 'director-a', revision: 3 }, async () => true);
+} };
+const add = (pool, romanName = 'Iris') => pool.saveProfile({ expectedRevision: 0,
+  changes: { displayName: '研究 • 研究', romanName, model, cost: 2 } }, operator);
+const disk = async (f, projectId) => JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
+const index = async f => JSON.parse(await fs.readFile(path.join(f.dataDir, POOL_ROOT, 'index.json')));
+
+test('C06 X01 ordinary creator may defer, cannot grant even an empty team or bypass management through Main', async t => {
+  const f = await fixture(t, { privatePool: true, recoveryIdle: true });
+  await assert.rejects(f.service.create({ problem }, origin), { code: 'POOL_ROSTER_REQUIRED' });
+  await assert.rejects(f.service.create({ problem, researchers: [], capacity: 1 }, origin), { code: 'POOL_ACCESS_DENIED' });
+  await assert.rejects(f.service.create({ problem, startGoal: false, workers: 2 }, origin), { code: 'POOL_LEGACY_DENIED' });
+  assert.equal(f.calls.tasks.length, 0);
+  const { projectId, context, status } = await f.create({ problem, startGoal: false });
+  assert.equal(status.state, 'ready', status.error);
+  const saved = await disk(f, projectId);
+  assert.equal(saved.schemaVersion, 2);
+  assert.equal(saved.worker, undefined);
+  assert.deepEqual(saved.researchers, []);
+  assert.deepEqual(saved.main.toolSelection.requested, TEAM_TOOL_NAMES);
+  assert.doesNotMatch(JSON.stringify(TEAM_TOOL_NAMES), /math_assign|math_project_main|math_explore|agent|task|loop_control/);
+  assert.equal(f.calls.sends.length, 0);
+  for (const ctx of [origin, context]) {
+    await assert.rejects(f.service.staffing('authorize', { projectId, researchers: [], capacity: 1, expectedRevision: 0 }, ctx),
+      { code: 'POOL_ACCESS_DENIED' });
+  }
+  const start = () => f.service.goal('start', { projectId, authorized: true }, origin);
+  await assert.rejects(start(), { code: 'POOL_ROSTER_REQUIRED' });
+  const input = { projectId, researchers: [], capacity: 1, expectedRevision: 0 };
+  const receipt = await f.service.privateProjectSettings('authorize', input, () => {});
+  assert.equal(receipt.revision, 1);
+  await assert.rejects(f.service.privateProjectSettings('authorize', input, () => {}), { code: 'POOL_CONFLICT' });
+  assert.equal((await start()).state, 'active');
+  assert.equal(f.calls.starts.length, 0);
+});
+
+test('C06 C07 C08 verified Director authorizes by Roman name before the first send, identity and settings stay private', async t => {
+  const f = await fixture(t, { privatePool: true, directorAccess, recoveryIdle: true });
+  const pool = createPrivatePool(f.sdk);
+  const iris = await add(pool);
+  await add(pool, 'Dawn');
+  const send = f.sdk.sessions.send;
+  let grant;
+  f.sdk.sessions.send = async input => {
+    grant = Object.values((await index(f)).grants)[0];
+    return send(input);
+  };
+  const { projectId, status, context } = await f.create({ problem, researchers: ['Iris'], capacity: 5 });
+  assert.equal(status.state, 'ready', JSON.stringify(status.error));
+  assert.equal(f.calls.sends.length, 1, JSON.stringify((await disk(f, projectId)).error));
+  assert.equal(f.calls.starts.length, 0);
+  assert.deepEqual(grant.authorizedBy, { role: 'director', agentId: 'director-a', revision: 3 });
+  assert.deepEqual(grant.members, [{ id: iris.profileId, revision: 1, accepting: true }]);
+  assert.equal(grant.root, projectId);
+  const text = f.calls.sends[0].text;
+  assert.ok(text.includes(problem));
+  assert.match(text, /Iris — [^\n]+ — Cost 2 — available/);
+  assert.match(text, /5 \/ 5/);
+  assert.match(text, /math_team_goal/);
+  assert.match(text, /controlAt=[0-9]+/);
+  assert.match(text, /auditAt=[0-9]+/);
+  assert.doesNotMatch(text, /研究|Dawn|person-|fixture-|worker-1|thinkingLevel|assign idle/i);
+  await assert.rejects(f.service.staffing('read', { projectId }, context), { code: 'PROJECT_OPERATOR_DENIED' });
+  assert.deepEqual(await f.service.staffing('read', { projectId }, origin), await pool.roster(projectId));
+});
+
+test('C07 blocks revoked model, stale selection and missing name before startup without opening other profiles', async t => {
+  const f = await fixture(t, { privatePool: true, directorAccess, recoveryIdle: true });
+  const pool = createPrivatePool(f.sdk);
+  await add(pool);
+  await assert.rejects(f.service.create({ problem, researchers: ['Unknown'], capacity: 1 }, origin), { code: 'POOL_NAME_UNAVAILABLE' });
+  assert.equal(f.calls.tasks.length, 0);
+  const { projectId } = await f.create({ problem, researchers: ['Iris'], capacity: 4, startGoal: false });
+  const start = () => f.service.goal('start', { projectId, authorized: true }, origin);
+  const models = f.sdk.models.listAvailable;
+  f.sdk.models.listAvailable = async () => ({ models: [] });
+  await assert.rejects(start(), { code: 'MODEL_NOT_AVAILABLE' });
+  f.sdk.models.listAvailable = models;
+  const selection = f.sdk.sessions.getToolSelection;
+  f.sdk.sessions.getToolSelection = async args => {
+    const old = await selection(args);
+    return { ...old, toolNames: [...old.toolNames.slice(0, -1), 'math_assign'] };
+  };
+  await assert.rejects(start(), { code: 'TOOL_SELECTION_UNCONFIRMED' });
+  assert.equal(f.calls.sends.length, 0);
+});
+
+test('C09 local settings route rejects unauthenticated GET and POST before any pool access', async () => {
+  const routes = {}, app = { get(k, f) { routes.GET = f; }, post(k, f) { routes.POST = f; } };
+  let calls = 0;
+  registerPoolSettings(app, { pool: { settings() { calls++; return {}; }, saveProfile() { calls++; } },
+    projects: { privateProjectList: async () => [] }, isLocalAppSurface: stamp => stamp === 'trusted' });
+  for (const [method, fn] of Object.entries(routes)) {
+    const raw = new Request('http://localhost/settings/researchers', { method, ...method === 'POST' && {
+      headers: { 'Content-Type': 'application/json' }, body: '{"action":"profile"}',
+    } });
+    assert.equal((await fn({ req: { raw }, get: () => null })).status, 403);
+    assert.equal((await fn({ req: { raw }, get: () => 'model' })).status, 403);
+  }
+  assert.equal(calls, 0);
+});

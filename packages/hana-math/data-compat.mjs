@@ -478,7 +478,8 @@ function normalizeDerivedFrom(rawDerived, selfProjectId) {
 export function normalizeProjectLineage(raw, { projectId = null, goalState = null } = {}) {
   check(isPlainObject(raw), 'PROJECT_RECORD_INVALID', 'Corrupt project.json');
   const schemaVersion = raw.schemaVersion ?? 1;
-  check(schemaVersion === 1, 'PROJECT_RECORD_INVALID', `Unsupported project.json schemaVersion: ${String(schemaVersion)}`);
+  check(schemaVersion === 1 || (schemaVersion === 2 && Array.isArray(raw.researchers)
+    && !Object.hasOwn(raw, 'worker') && !Object.hasOwn(raw, 'extraWorkers')), 'PROJECT_RECORD_INVALID', `Unsupported project.json schemaVersion: ${String(schemaVersion)}`);
   check(typeof raw.projectId === 'string' && PROJECT_ID_RE.test(raw.projectId),
     'PROJECT_RECORD_INVALID', 'Corrupt project.json: invalid projectId');
   if (projectId !== null) {

@@ -827,7 +827,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       ...(Object.hasOwn(args, 'maxAutomaticContinues') ? { continuationBudget: { limit: args.maxAutomaticContinues, reserved: 0 } } : {}) });
     goals.set(args.projectId, p); collectDue(p);
     if (typeof getStartupKickoff === 'function') {
-      const prefix = getStartupKickoff(args.projectId, mainBinding);
+      const prefix = await getStartupKickoff(args.projectId, mainBinding);
       if (typeof prefix === 'string' && prefix.length > 0) p.startupPrefix = prefix;
     }
     const generation = p.meta.generation;
@@ -956,7 +956,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     // Only a committed ProjectService handoff may replace the stable session ID.
     const previous = p.meta.main;
     const replace = main.sessionId !== previous.sessionId;
-    const handoff = (replace || resumeWake) && acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main, resumeWake });
+    const handoff = (replace || resumeWake) && await acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main, resumeWake });
     check(['agentId', 'cwd', 'kind'].every(k => main[k] === previous[k])
       && (!(replace || resumeWake) || typeof handoff === 'string' && handoff.length > 0), 'MAIN_CONTROL_BINDING_MISMATCH');
     if (retired) {

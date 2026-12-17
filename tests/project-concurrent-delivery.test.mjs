@@ -209,7 +209,7 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
 
   async function open() {
     research = await createResearchService(sdk, { contexts, profiles, createCore, sessions, literature });
-    projects = await createProjectService(sdk, {
+    projects = await createProjectService(sdk, { pool: null,
       contexts, profiles, research, createCore, literature, createMainSession: createProjectMainSession,
     });
   }

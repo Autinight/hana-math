@@ -1,3 +1,4 @@
+import { registerPoolSettings } from './private-pool-settings.mjs';
 import { ROLE_IDS, PAPER_ROLE_IDS, profileService, registerEditors, roleDefaultAvatarUrl } from './profile-service.mjs';
 import { registerWorkspaceDashboardRoutes } from './workspace-dashboard-routes.mjs';
 import { registerTexSettings } from './paper-compile-service.mjs';
@@ -100,6 +101,7 @@ export async function registerPanel(sdk, dashboardView, workspaceDashboard, texS
     dashboardView?.registerRoutes(app);
     if (workspaceDashboard) registerWorkspaceDashboardRoutes(app, workspaceDashboard);
     if (paperService) registerPaperDashboardRoutes(app, paperService, { texCompiler: texService });
+    if (horizons?.pool) registerPoolSettings(app, { pool: horizons.pool, projects: horizons.projects, isLocalAppSurface });
     if (horizons) {
       registerHorizonSettings(app, horizons.access);
       registerHorizonRoutes(app, horizons, isLocalAppSurface);

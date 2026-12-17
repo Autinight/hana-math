@@ -209,7 +209,7 @@ async function workerHistoryFixture(t, [run1, run2, run3]) {
       contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
     });
-    const projects = await createProjectService(sdk, {
+    const projects = await createProjectService(sdk, { pool: null,
       contexts, profiles, research,
       createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       literature: { search: async () => ({ results: [] }) },
@@ -679,7 +679,7 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
       contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
     });
-    const projects = await createProjectService(sdk, {
+    const projects = await createProjectService(sdk, { pool: null,
       contexts, profiles, research,
       createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       literature: { search: async () => ({ results: [] }) },
@@ -919,7 +919,7 @@ test('reconcile_runs settles pre-restart deferred running/verifying runs after H
       contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
     });
-    const projects = await createProjectService(sdk, {
+    const projects = await createProjectService(sdk, { pool: null,
       contexts, profiles, research,
       createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       literature: { search: async () => ({ results: [] }) },

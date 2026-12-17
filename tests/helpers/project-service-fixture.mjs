@@ -7,6 +7,7 @@ import { fixtureFactPage } from '../fact-page-fixture.mjs';
 import { createContextService } from '../../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../../packages/hana-math/project-service.mjs';
 
+const teamNames = ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_team_explore'];
 export const APP = 'hana-math';
 export const defer = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 export const origin = { callToken: 'opaque-origin-token', sessionPath: '/fixture/creator.jsonl' };
@@ -36,7 +37,7 @@ export async function fixture(t, behavior = {}) {
     getRoleToolStatus: async (role, options) => {
       assert.ok(role === 'main' || role === 'refiner', `unexpected role ${role}`);
       if (role === 'main') {
-        assert.deepEqual(options, { additionalAppTools: ['math_project_main', 'math_goal_main'] });
+        assert.deepEqual(options, { additionalAppTools: behavior.privatePool ? teamNames : ['math_project_main', 'math_goal_main'] });
         return { role, agentId: 'saved-main', resolvedMode: 'full', appEnabled: true, disabledTools: [] };
       }
       return { role, agentId: 'saved-refiner', resolvedMode: 'full', appEnabled: true, disabledTools: [] };
@@ -50,7 +51,7 @@ export async function fixture(t, behavior = {}) {
     agents: { list: async () => ({ agents: structuredClone(agents) }) },
     models: { listAvailable: async () => ({ models: [{ provider: 'fixture-provider', id: 'fixture-model' }] }) },
     tools: { list: async ({ scope }) => {
-      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal', 'math_goal_main'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
+      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal', 'math_goal_main', ...teamNames].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
     } },
     sessions: {
       async get({ sessionId, sessionPath }) {
@@ -85,7 +86,7 @@ export async function fixture(t, behavior = {}) {
       },
       async setActiveTools({ sessionId, toolNames }) {
         assert.ok([...host.values()].some(s => s.sessionId === sessionId && s.ownerPluginId === APP));
-        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main']);
+        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main', ...teamNames]);
         if (behavior.missingNative) available.delete(behavior.missingNative);
         if (new Set(toolNames).size !== toolNames.length || toolNames.some(name => !available.has(name))) {
           const missing = toolNames.filter(name => !available.has(name));
@@ -124,7 +125,7 @@ export async function fixture(t, behavior = {}) {
       async schedule(input) {
         calls.schedules.push(input);
         if (behavior.scheduleError && input.handlerKey === 'math-project-main-control') throw Object.assign(new Error('opaque schedule failure'), { code: 'HOST_SCHEDULE_FAILED' });
-        const scheduleId = `schedule-${calls.schedules.length}`, row = { ...input, intervalMs: input.intervalMs ?? null, scheduleId, pluginId: APP }; schedules.set(scheduleId, row);
+        const scheduleId = `schedule-${calls.schedules.length}`, row = { ...input, enabled: true, intervalMs: input.intervalMs ?? null, scheduleId, pluginId: APP }; schedules.set(scheduleId, row);
         behavior.onSchedule?.(row);
         if (behavior.autoDispatch && input.handlerKey === 'math-project-setup') await handlers.get(input.handlerKey).run({ kind: 'schedule', ...(behavior.handlerWithoutScheduleId ? {} : { scheduleId }), input: input.payload });
         if (behavior.scheduleReceiptGate) await behavior.scheduleReceiptGate.promise;
@@ -224,7 +225,7 @@ export async function fixture(t, behavior = {}) {
   };
   const literature = { async search(...args) { calls.literature.push(args); return { query: args[0], results: [] }; } };
   let service;
-  async function open() { service = await createProjectService(sdk, { contexts, profiles, research, createCore, literature,
+  async function open() { service = await createProjectService(sdk, { pool: behavior.privatePool ? undefined : null, directorAccess: behavior.directorAccess, contexts, profiles, research, createCore, literature,
     // Timing tests are written against short deterministic budgets; production defaults are longer.
     timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
     ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
@@ -246,7 +247,9 @@ export async function fixture(t, behavior = {}) {
     assert.equal((await handlers.get(schedule.handlerKey).run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: schedule.payload })).status, 'started');
     await done.promise;
     const status = await service.status(queued.projectId, origin);
-    const context = status.main?.sessionPath ? { callToken: 'opaque-main-token', sessionPath: status.main.sessionPath } : null;
+    const { main } = behavior.privatePool
+      ? JSON.parse(await fs.readFile(path.join(dataDir, 'research/projects', queued.projectId, 'project.json'))) : status;
+    const context = main?.sessionPath ? { callToken: 'opaque-main-token', sessionPath: main.sessionPath } : null;
     return { queued, status, context, projectId: queued.projectId };
   }
   return { get service() { return service; }, open, create, contexts, profiles, sdk, host, agents, tasks, schedules, handlers, calls, jobs, completions, dataDir, behavior, research };

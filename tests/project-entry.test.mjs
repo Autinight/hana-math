@@ -91,6 +91,7 @@ test('production index and project dependencies import and register through the 
     ['POST', '/workspace-monitor/api/proof-refinement/branches'], ['POST', '/workspace-monitor/api/proof-refinement/tasks'],
     ['POST', '/workspace-monitor/api/proof-refinement/tasks/:taskId/decision'], ['POST', '/workspace-monitor/api/proof-refinement/branches/:branchId/resolve-error'],
     ['GET', '/workspace-monitor/api/project-lineage'], ['GET', '/papers/api/list'], ['GET', '/papers/api/status/:paperId'], ['GET', '/papers/api/artifact/:paperId/:version/:kind'],
+    ['GET', '/settings/researchers'], ['POST', '/settings/researchers'],
     ['GET', '/settings/horizons'], ['POST', '/settings/horizons'], ['GET', '/horizons/api/search'], ['GET', '/horizons/api/get'],
     ['GET', '/horizons/api/alerts'], ['GET', '/horizons/api/export'],
     ['GET', '/settings/horizons/backup'], ['POST', '/settings/horizons/restore'], ['GET', '/api/tool-metrics']]);

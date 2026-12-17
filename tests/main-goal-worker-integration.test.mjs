@@ -266,7 +266,7 @@ async function fixture(t, behavior = {}) {
   async function boot() {
     const deferHistoricalWork = behavior.deferHistoricalWork === true;
     research = await createResearchService(sdk, { contexts, profiles, createCore, sessions: createResearchSessions(sdk), literature, deferHistoricalWork });
-    project = await createProjectService(sdk, { contexts, profiles, research, createCore, literature, deferHistoricalWork });
+    project = await createProjectService(sdk, { pool: null, contexts, profiles, research, createCore, literature, deferHistoricalWork });
     const horizons = behavior.horizons && createHorizonDialogue({ sdk, projects: project, archive: createHorizonArchive({ dataDir }) });
     registration = await registerMathResearch(sdk, research, project, { horizons });
   }

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
 import { PROJECT_WORKER_IDS, isProjectWorkerCount } from './project-workers.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
-import { ensureProjectMainGoalTools } from './project-main-session.mjs';
+import { ensureProjectMainGoalTools, restoreTeamSelection } from './project-main-session.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
 
 const APP = 'hana-math';
@@ -60,7 +60,8 @@ export function assertOriginalSetupFailure(meta, workers, cwd, kind) {
   // an error or a stopped/rolled-back assignment is not proof of no attempt.
   check(history?.available === true && history.coverage === 'complete' && history.total === 0 && history.omitted === 0
     && history.recordingComplete !== false && Array.isArray(history.assignments) && history.assignments.length === 0
-    && !meta.cleanupPending && !meta.indeterminate && isProjectWorkerCount(workers.length)
+    && !meta.cleanupPending && !meta.indeterminate && (meta.schemaVersion === 2
+      ? meta.main.privatePool === true && workers.length === 0 : isProjectWorkerCount(workers.length))
     && workers.every((worker, i) => worker.workerId === PROJECT_WORKER_IDS[i]
       && Object.keys(worker).length === 6 && onlyState(worker.assignment, 'unassigned') && onlyState(worker.start, 'idle')
       && worker.lastRun === null && worker.status === null && Array.isArray(worker.runs) && worker.runs.length === 0), 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED');
@@ -180,7 +181,8 @@ export async function restoreSetupTools(sdk, { profiles, binding, guard, claim, 
   } };
   // Historical selection is evidence, not a current target or permission. Force
   // a fresh Host set/readback without changing the historical object or cache.
-  const result = await ensureProjectMainGoalTools(scoped, { profiles, binding: { ...binding, toolSelection: null } });
+  const result = binding.privatePool ? await restoreTeamSelection(scoped, { profiles, binding })
+    : await ensureProjectMainGoalTools(scoped, { profiles, binding: { ...binding, toolSelection: null } });
   guard();
   check(result?.state === 'ready' && result.selection?.sessionId === binding.sessionId && result.selection.effective === 'current'
     && result.selection.pendingToolNames === null, 'PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED');

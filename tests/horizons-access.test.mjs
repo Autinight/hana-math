@@ -335,3 +335,21 @@ test('an offline assistant directory still displays the binding and permits expl
   await turn();
   assert.deepEqual(await access.settings(), { agentId: null, revision: 2, agents: [] });
 });
+
+test('X01 a self-binding or a replacement cannot silently transfer private staffing authority', async t => {
+  const { access, host, sdk } = await fixture(t);
+  await access.bind(binding);
+  await assert.rejects(access.withStaffingDirector(context, never), denied);
+  const same = await access.bind({ ...binding, expectedRevision: 1 }, { trustedSurface: true });
+  assert.equal(same.revision, 1);
+  const reopened = createHorizonAccess(sdk);
+  await reopened.withStaffingDirector(context, async (actor, confirm) => {
+    assert.equal(actor.agentId, 'alpha');
+    assert.equal(await confirm(), true);
+    host.current = 'beta';
+    await assert.rejects(confirm(), denied);
+  });
+  await reopened.bind({ agentId: 'beta', expectedRevision: 1 });
+  assert.equal(await access.withDirector(context, actor => actor.agentId), 'beta');
+  await assert.rejects(access.withStaffingDirector(context, never), denied);
+});

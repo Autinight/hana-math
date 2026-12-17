@@ -77,7 +77,10 @@ export function targetRecordValid(record, projectId, paperId) {
 }
 
 // meta.worker is worker-1; meta.extraWorkers (absent for N=1) holds worker-2..N with the same shape.
-export function workersOf(meta) { return [meta.worker, ...(Array.isArray(meta.extraWorkers) ? meta.extraWorkers : [])]; }
+export function workersOf(meta) {
+  if (meta.schemaVersion === 2) return meta.researchers;
+  return [meta.worker, ...(Array.isArray(meta.extraWorkers) ? meta.extraWorkers : [])];
+}
 export function isProjectSuperseded(meta) {
   return Boolean(meta && (meta.lifecycle === 'superseded'
     || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0)));

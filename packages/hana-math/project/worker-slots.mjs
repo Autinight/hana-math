@@ -188,7 +188,7 @@ export function createProjectWorkerSlots({
     const hasSubgoalId = Object.hasOwn(args, 'subgoalId');
     check(!hasSubgoalId || args.subgoalId === null || (typeof args.subgoalId === 'string' && SUBGOAL_ID.test(args.subgoalId)), 'PROJECT_INVALID_INPUT');
     const subgoalId = hasSubgoalId && typeof args.subgoalId === 'string' ? args.subgoalId : null;
-    const p = await boundMain(ctx), binding = p.meta.main; live(p); assertNotSuperseded(p); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
+    const p = await boundMain(ctx), binding = p.meta.main; live(p); assertNotSuperseded(p); check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED'); const worker = workerFor(p, args), workerId = worker.workerId, multi = workersOf(p.meta).length > 1;
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     const taskContent = args.task.endsWith('\n') ? args.task : args.task + '\n';
     const taskSha = createHash('sha256').update(taskContent).digest('hex');
@@ -342,6 +342,7 @@ export function createProjectWorkerSlots({
     assertNotSuperseded(p);
     ready(p);
     check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED');
     const currentWorkers = workersOf(p.meta);
     const previousCount = currentWorkers.length;
     const targetCount = hasWorkers ? args.workers : previousCount;
@@ -413,7 +414,7 @@ export function createProjectWorkerSlots({
     fields(args, ['projectId', 'workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], ['projectId']); workerOf(args);
     const idempotencyKey = normalizeIdempotencyKey(args.idempotencyKey);
     if (args.timeoutSeconds !== undefined) check(Number.isInteger(args.timeoutSeconds) && args.timeoutSeconds >= 60 && args.timeoutSeconds <= MAX_TIMER_SECONDS, 'INVALID_TIMEOUT');
-    const p = get(args.projectId), binding = p.meta.main; await authorize(p, ctx, true); live(p); assertNotSuperseded(p); const worker = workerFor(p, args);
+    const p = get(args.projectId), binding = p.meta.main; await authorize(p, ctx, true); live(p); assertNotSuperseded(p); check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED'); const worker = workerFor(p, args);
     if (deferHistoricalWork) { await goals.prepareProject(p.meta.projectId); live(p); }
     return idempotency.execute({
       scope: `project:start:${p.meta.projectId}:${worker.workerId}`,
@@ -791,6 +792,7 @@ export function createProjectWorkerSlots({
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
     const p = get(args.projectId); await authorize(p, ctx); openForBusiness();
     check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
+    check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED');
     // Omitted workerId stops every worker (Danus `stop <project>`); Goal stop/complete rely on this.
     const targets = args.workerId === undefined ? workersOf(p.meta) : [workerFor(p, args)];
     await requestWorkerStops(p, targets, args.force);
@@ -822,6 +824,7 @@ export function createProjectWorkerSlots({
       check(p.meta.main === main && keys.every(key => main?.[key] === captured[key]), 'PROJECT_MAIN_DENIED');
     };
     guard(); await bounded(authorize(p, ctx, true, guard, { readOnly: true })); guard();
+    check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED');
     const catalog = await bounded(sdk.models.listAvailable()); guard();
     const saved = await bounded(profiles.getRoleModel('worker')); guard();
     let capabilities = null;

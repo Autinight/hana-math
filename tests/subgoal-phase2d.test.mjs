@@ -469,7 +469,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
     contexts, profiles, createCore, sessions: researchSessions,
     literature: { async search() { return { results: [] }; } },
   });
-  projects = await createProjectService(port, {
+  projects = await createProjectService(port, { pool: null,
     contexts, profiles, createCore, research,
     literature: { async search() { return { results: [] }; } },
   });

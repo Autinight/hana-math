@@ -1,3 +1,5 @@
+import { createPrivatePool } from './private-pool.mjs';
+import { createProjectRoster } from './project/roster.mjs';
 // Trusted backend service. Callers must pass the Host-injected tool context,
 // never a model argument named context. handles() is routing, not authority.
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -52,7 +54,7 @@ import { createProjectSuccession } from './project/succession.mjs';
 import { createProjectWorkspaceDashboard } from './project/workspace-dashboard.mjs';
 import { createProjectCoreQueue } from './project/core-queue.mjs';
 
-export async function createProjectService(sdk, { contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {}, onAfterRefinementWorkerLaunch = null, onSuccessionPhase = null } = {}) {
+export async function createProjectService(sdk, { pool = createPrivatePool(sdk), directorAccess, contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {}, onAfterRefinementWorkerLaunch = null, onSuccessionPhase = null } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
@@ -262,7 +264,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     ensureProjectDetails,
     migrateMainSessionPath,
     location,
-    view,
+    view: p => p.meta.schemaVersion === 2 ? roster.publicProject(p) : view(p),
     getFollowState: p => dashboard.getFollowState(p),
     peekGoalState,
     originalDashboardRecoveryMain: p => dashboard.originalDashboardRecoveryMain(p),
@@ -274,6 +276,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     authorize, boundMain, horizonMain, horizonReceipt, horizonTarget,
     boundProjectId, handles, authorizeRecoveryActor, paperCreatorGuard, projectWorkerResultGuard, list,
   } = access;
+  const roster = createProjectRoster({ pool, directorAccess, get, projects, store, location, getGoals: () => goals, live, authorizeOperator });
   const coreQueue = createProjectCoreQueue({
     sdk,
     store,
@@ -420,7 +423,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     workerRunsStartedHere, workerStopVersion,
     control, jobStatus, refreshWorker, historicalRunRefs, prepareWorkerAdmission,
     assign, setMaxRounds, configureWorkers, start,
-    verificationReads, recheck, reconcileRuns, status,
+    verificationReads, recheck, reconcileRuns, status: workerStatus,
     captureWorkerStopScope, observeWorkerStopScope, deliverWorkerStop, stop, stopWorkersInternal,
     workerModels, isAnyWorkerBusy,
   } = workerSlots;
@@ -447,6 +450,14 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } catch (error) { p.meta.taskSettlement = 'unknown'; p.meta.taskError = code(error); }
     await save(p);
     return setupCompleted;
+  }
+  async function status(projectId, ctx) {
+    const result = await workerStatus(projectId, ctx);
+    const p = get(result.projectId);
+    if (p.meta.schemaVersion !== 2) return result;
+    const publicStatus = await roster.status(p);
+    await authorize(p, ctx, false, undefined, { readOnly: true });
+    return publicStatus;
   }
   async function setup(p) {
     try {
@@ -475,7 +486,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         },
       };
       const mainTitle = formatMainSessionTitle({ projectId: p.meta.projectId, title: p.meta.title, problem: input.problem });
-      const createMain = () => createMainSession(setupSdk, { profiles, cwd, kind, ...(mainTitle ? { title: mainTitle } : {}), includeGoalTools: true, onState: async state => {
+      if (p.meta.schemaVersion === 2 && input.startGoal !== false) await pool.roster(p.meta.projectId, { validate: true });
+      const createMain = () => createMainSession(setupSdk, { profiles, cwd, kind,
+        ...(p.meta.schemaVersion === 2 ? { privatePool: true } : {}), ...(mainTitle ? { title: mainTitle } : {}), includeGoalTools: true, onState: async state => {
         p.meta.main = copy(state); await save(p);
         await withSetupPermit(p);
       } });
@@ -491,9 +504,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         await withSetupPermit(p, () => { p.meta.startup = { state: 'pending' }; return save(p); });
         try {
           goalInfo = await withSetupPermit(p, () => bounded(goals.startFromSetup(p.meta.projectId, binding)));
+          const kickoff = p.meta.schemaVersion === 2 ? await roster.kickoff(p, goalInfo) : setupKickoff(p.meta, binding, goalInfo);
           const sending = track(p, withSetupPermit(p, () => {
             closeSetupAbort(p); // Startup is being dispatched and cannot be unsent.
-            return sdk.sessions.send({ sessionId: binding.sessionId, text: setupKickoff(p.meta, binding, goalInfo) });
+            return sdk.sessions.send({ sessionId: binding.sessionId, text: kickoff });
           }));
           const sent = await bounded(sending);
           check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath
@@ -522,8 +536,18 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx, onQueued) {
-    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
-    const { researchMode = 'default', ...setupInput } = input;
+    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects', 'researchers', 'capacity'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    const { researchMode = 'default', researchers, capacity, ...setupInput } = input;
+    const privateProject = pool !== null;
+    const hasRoster = researchers !== undefined || capacity !== undefined;
+    if (privateProject) {
+      check(!['workers', 'workerLabels'].some(key => Object.hasOwn(input, key)), 'POOL_LEGACY_DENIED');
+      check(input.startGoal === false || hasRoster, 'POOL_ROSTER_REQUIRED');
+      if (hasRoster) {
+        check(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
+        check(Number.isSafeInteger(capacity) && capacity > 0, 'POOL_INVALID_CAPACITY');
+      }
+    } else check(!hasRoster, 'POOL_ACCESS_DENIED');
     check(validResearchMode(researchMode), 'PROJECT_INVALID_INPUT');
     if (Object.hasOwn(input, 'title')) text(input.title, 160);
     if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
@@ -553,13 +577,15 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       ...(workerLabelsMap[workerId] ? { label: workerLabelsMap[workerId] } : {}),
       assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null,
     });
-    const p = wrap({ schemaVersion: 1, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
+    const p = wrap({ schemaVersion: privateProject ? 2 : 1, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
       taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy, researchMode,
       ...(referenceProjects.length ? { referenceProjects } : {}),
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
-      worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) });
+      ...(privateProject ? { researchers: [] } :
+        { worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) }) });
     projects.set(projectId, p);
     try {
+      if (hasRoster) await roster.staffing('initial', { projectId, researchers, capacity, expectedRevision: 0 }, ctx);
       await store.mkdir(`${BASE}/${projectId}`, true); // exclusive creation, not a lookup of an older project
       freshProjects.add(p);
       await store.write(location(p, 'input.json'), json(setupInput)); await save(p);
@@ -591,7 +617,9 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       if (input.operatorProfile === undefined) await orderedOperator(async () => {
         // The existing setup task has verified the creator. Freeze the shared
         // profile in input.json before any setup handler can start.
-        const profile = renderOperatorProfile(await readOperatorAnswers());
+        const answers = await readOperatorAnswers();
+        if (privateProject && answers) delete answers.workerRoster;
+        const profile = renderOperatorProfile(answers);
         live(p); check(p.meta.state === 'queued', 'PROJECT_SETUP_INTERRUPTED');
         if (profile !== null) await store.write(location(p, 'input.json'), json({ ...setupInput, operatorProfile: profile }), true);
       });
@@ -613,6 +641,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       workspaceDashboardGrants.delete(p);
       // Once dispatched, setup owns business state and root-task settlement.
       // A late scheduling/cleanup error remains visible but cannot undo delivery.
+      if (privateProject && !freshProjects.has(p)) { projects.delete(projectId); throw error; }
       if (!p.setup) { closeSetupAbort(p); p.meta.state = 'unconfirmed'; }
       await save(p).catch(() => {});
       if (!p.setup) await settle(p, false).catch(() => {});
@@ -1257,7 +1286,7 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
       mainSessionsAborted: false, theoremEstablished: false };
   }
   mainHandoff = createProjectMainHandoff({
-    sdk,
+    sdk, roster, pool,
     store,
     profiles,
     research,
@@ -1406,7 +1435,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
     getStartupKickoff: (projectId, mainBinding) => {
       const p = projects.get(projectId);
       if (!p || p.meta.startup?.state !== 'skipped') return null;
-      return setupKickoff(p.meta, mainBinding || p.meta.main, null, { prefixOnly: true });
+      return p.meta.schemaVersion === 2 ? roster.kickoff(p, null)
+        : setupKickoff(p.meta, mainBinding || p.meta.main, null, { prefixOnly: true });
     },
     onStartupKickoffAccepted: async (projectId) => {
       const p = projects.get(projectId);
@@ -1428,6 +1458,10 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
         if (p.detailsDeferred) await ensureProjectDetails(p);
       } else await authorize(p, ctx);
       ready(p);
+      if (p.meta.schemaVersion === 2) {
+        check(p.meta.main?.privatePool === true, 'PROJECT_MAIN_UNCONFIRMED');
+        await pool.roster(projectId, { validate: true });
+      }
       check(typeof projectMainSession.ensureProjectMainGoalTools === 'function', 'MAIN_CONTROL_DEPENDENCY_MISSING');
       const previousToolSelection = p.meta.main?.toolSelection ? copy(p.meta.main.toolSelection) : null;
       const tools = await projectMainSession.ensureProjectMainGoalTools(sdk, { profiles, binding: p.meta.main });
@@ -1561,7 +1595,8 @@ export async function createProjectService(sdk, { contexts, profiles, research, 
   }
 
 
-  return Object.freeze({ create, resumeSetup, authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+  return Object.freeze({ create, resumeSetup, privateProjectList: roster.privateProjectList,
+    privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, handlesExplorer, invokeExplorer, handlesRefiner, invokeRefiner, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,

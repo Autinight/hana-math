@@ -405,7 +405,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     createCore,
     literature: { async search() { return { results: [] }; } },
   });
-  projectSvc = await createProjectService(sdk, {
+  projectSvc = await createProjectService(sdk, { pool: null,
     contexts,
     profiles,
     research: researchSvc,

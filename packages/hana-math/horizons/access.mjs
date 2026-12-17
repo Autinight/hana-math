@@ -49,7 +49,7 @@ async function readBinding(file) {
   if (agentId === null) {
     if (credentialHash !== null) unavailable();
   } else if (!validAgent(agentId) || !hexDigest(credentialHash)) unavailable();
-  return { agentId, revision, credentialHash };
+  return { agentId, revision, credentialHash, staffing: state.staffing === true };
 }
 
 async function saveBinding(file, state) {
@@ -77,7 +77,7 @@ export function createHorizonAccess(sdk) {
   // The directory may be offline. It is mandatory only when granting or exercising access.
   const availableAgents = () => assistants(sdk).catch(() => []);
 
-  async function bind(input) {
+  async function bind(input, { trustedSurface = false } = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)
       || Object.keys(input).some(k => !['agentId', 'expectedRevision'].includes(k))) invalid();
     const { agentId, expectedRevision } = input;
@@ -89,7 +89,8 @@ export function createHorizonAccess(sdk) {
       const agents = agentId ? await assistants(sdk) : await availableAgents();
       if (agentId === null && current.agentId === null) return snapshot(agents, current);
       const sameDirector = agentId === current.agentId;
-      const next = { agentId, revision: sameDirector ? current.revision : current.revision + 1, credentialHash: null };
+      const next = { agentId, revision: sameDirector ? current.revision : current.revision + 1, credentialHash: null,
+        staffing: Boolean(agentId && (trustedSurface || sameDirector && current.staffing)) };
       if (agentId) {
         if (!agents.some(agent => agent.id === agentId)) deny();
         try {
@@ -98,7 +99,10 @@ export function createHorizonAccess(sdk) {
           if (sameDirector) {
             // Repair a lost credential in place. Replies belong to the binding, not its secret.
             const stored = await bucket.get(slot);
-            if (matchesCredential(stored, current)) return snapshot(agents, current);
+            if (matchesCredential(stored, current)) {
+              if (trustedSurface && !current.staffing) await saveBinding(file, { ...current, staffing: true });
+              return snapshot(agents, current);
+            }
             if (stored != null && typeof stored !== 'string') unavailable();
           }
           const credential = randomBytes(32).toString('hex');
@@ -135,9 +139,10 @@ export function createHorizonAccess(sdk) {
     });
   }
 
-  function withDirector(context, run) {
+  function withDirector(context, run, { staffing = false } = {}) {
     const { callToken, sessionPath } = context ?? {};
     return authorized(run, async state => {
+      if (staffing && !state.staffing) deny();
       if (typeof callToken !== 'string' || !callToken.trim() || typeof sessionPath !== 'string' || !sessionPath.trim()
         || context.callToken !== callToken || context.sessionPath !== sessionPath
         || context.document != null || context.principal?.kind === 'app' || context.appId != null) deny();
@@ -154,7 +159,10 @@ export function createHorizonAccess(sdk) {
     });
   }
 
-  return { withDirector, withBinding, bind,
+  // A model-authorized change of the Horizons binding cannot give that
+  // assistant authority to expand a private roster (including self-binding).
+  function withStaffingDirector(context, run) { return withDirector(context, run, { staffing: true }); }
+  return { withDirector, withStaffingDirector, withBinding, bind,
     settings: () => locked(async () => snapshot(await availableAgents(), await readBinding(file))),
   };
 }
@@ -194,7 +202,7 @@ export function registerHorizonSettings(app, access) {
       check();
       const input = method === 'POST' ? await requestBody(request) : null;
       check();
-      const result = method === 'POST' ? await access.bind(input) : await access.settings();
+      const result = method === 'POST' ? await access.bind(input, { trustedSurface: true }) : await access.settings();
       check();
       return Response.json({ ok: true, ...result }, { headers: dashboardHeaders });
     } catch (error) {
