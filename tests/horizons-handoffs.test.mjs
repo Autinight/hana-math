@@ -420,18 +420,45 @@ test('wrong fork receipt pins the created ID but cannot link, replay or start ev
   assert.match(await fs.readFile(f.file, 'utf8'), /project-created/);
 });
 
-test('an explicit fork denial is not a lost receipt and cannot be replayed', async t => {
+for (const [method, code] of [
+  ['forkFromProof', 'PROJECT_OWNER_DENIED'], ['forkFromProof', 'FORK_ARTIFACT_INVALID'],
+  ['create', 'POOL_ROSTER_REQUIRED'],
+]) test(`explicit handoff denial ${code} cannot be replayed`, async t => {
   const f = await setup(t);
-  const { handoffId: id } = await f.prepare(proof);
+  const { handoffId: id } = await f.prepare(method === 'forkFromProof' ? proof : {});
   let attempts = 0;
-  f.projects.forkFromProof = async () => {
+  f.projects[method] = async () => {
     attempts++;
-    throw Object.assign(new Error('denied'), { code: 'PROJECT_OWNER_DENIED' });
+    throw Object.assign(new Error('denied'), { code });
   };
   await rejects(f.run('execute', id), 'CREATE_FAILED');
   await rejects(f.run('execute', id), 'CREATE_FAILED');
   assert.equal((await f.run('check', id)).state, 'create_failed');
   assert.equal(attempts, 1);
+});
+
+test('an unknown creation result stays pending and a late task is matched only to its original project', async t => {
+  const f = await setup(t);
+  let attempts = 0;
+  f.projects.create = async () => {
+    attempts++;
+    throw Object.assign(new Error('no receipt'), { code: 'PROJECT_CREATOR_UNCONFIRMED',
+      ...(attempts === 2 && { projectId, taskId: null }) });
+  };
+  const first = await f.prepare();
+  await rejects(f.run('execute', first.handoffId), 'CREATE_UNCONFIRMED');
+  assert.equal((await f.run('check', first.handoffId)).state, 'create_unconfirmed');
+  await rejects(f.run('execute', first.handoffId), 'CREATE_UNCONFIRMED');
+  const { handoffId } = await f.prepare({ idempotencyKey: 'late' });
+  await rejects(f.run('execute', handoffId), 'CREATE_UNCONFIRMED');
+  f.actual.problem = 'A different project';
+  await rejects(f.run('check', handoffId), 'RECEIPT_MISMATCH');
+  assert.deepEqual(await f.service.links(user, { projectId }), { items: [] });
+  f.actual.problem = problem;
+  const ready = await f.run('execute', handoffId);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.taskId, taskId);
+  assert.equal(attempts, 2);
 });
 
 test('changing grants at the dispatch boundary stops creation and start', async t => {
