@@ -60,7 +60,7 @@
 | `math_paper` | `branchName` | 字符串 | 是·可空 | Optional name for the proposed refinement branch. Keep the recorded name on recovery. |
 | `math_paper` | `reason` | 字符串 | 是·可空 | Record the reason for rejecting this proposal. |
 | `math_paper` | `theme` | 字符串 | 是·可空 | The requested focus for polish. Defaults to structure. Choose prose or custom for other directions. |
-| `math_paper` | `revisionScope` | 字符串 | 是·可空 | For polish, give the plan (prose defaults to prose_only, otherwise math). For delivery use prose_only for wording or layout alone, citation_only for citation changes alone, and math for structure, formulas, proofs or uncertain scope. Null defaults to math. |
+| `math_paper` | `revisionScope` | 字符串 | 是·可空 | For polish, give the plan (prose defaults to prose_only, otherwise math). To reuse a review at delivery, prose_only requires a matching normalized body and citation_only requires every file except .bib to match. Use math for other or uncertain changes. Null defaults to math. |
 | `math_paper` | `instructions` | 字符串 | 是·可空 | Supply the specific direction for resuming work or revising the frozen paper. |
 | `math_paper` | `version` | 字符串 | 是·可空 | For delivery, give the exact version, such as v2. Specify the working revision to check it. Null prefers the current frozen version, then the latest. |
 | `math_paper` | `includeArchived` | 布尔 | 是·可空 | Include archived papers in list or in a cross-paper proposal search. Defaults to false. |

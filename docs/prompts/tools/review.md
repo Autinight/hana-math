@@ -20,7 +20,7 @@
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
 | `paper_review_submit` | `round` | 整数 | 是 | Use the assigned review round for this version. |
-| `paper_review_submit` | `verdict` | 字符串 | 是 | Give your overall recommendation on the manuscript as reviewed. |
+| `paper_review_submit` | `verdict` | 字符串 | 是 | Choose reject or major-revision if any new or earlier must-fix issue remains open. Otherwise choose accept or minor-revision. |
 | `paper_review_submit` | `summary` | 字符串 | 是 | Assess each principal result and explain how the findings support the recommendation. |
 | `paper_review_submit` | `issues` | 对象数组 | 是 | List up to 200 concrete findings. Use an empty list if there are none. |
 | `paper_review_submit` | `issues[].id` | 字符串 | 是 | For a new finding use REF- followed by a positive integer without leading zeros, unused in this or any earlier round of this version. |
@@ -221,8 +221,8 @@
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
 | `paper_deliver` | `revisionScope` = `math` | 首稿，或修订涉及数学、结构，或范围留空 | Use for first drafts, changes to statements, formulas, proofs or structure, and uncertain scope. Current mathematical review is required. |
-| `paper_deliver` | `revisionScope` = `citation_only` | 修订只改文献、引文或背景 | Use only for reference or citation changes. Recheck sources and obtain a current audit of in-text citations. |
-| `paper_deliver` | `revisionScope` = `prose_only` | 修订只改行文或版式 | Use for wording or layout alone. Without a new audit, citation evidence carries over only from the frozen READY base with matching citation context. |
+| `paper_deliver` | `revisionScope` = `citation_only` | 修订只改文献、引文或背景 | Recheck sources and the use of citations. A prior mathematical review carries over only if every file except .bib matches the frozen READY base. |
+| `paper_deliver` | `revisionScope` = `prose_only` | 修订只改行文或版式 | A prior review carries over only if the normalized body matches the frozen READY base. Citation evidence also requires matching citation context. |
 
 ### B2 参数
 

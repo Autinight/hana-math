@@ -613,7 +613,7 @@ export default {
     "branchName": "Optional name for the proposed refinement branch. Keep the recorded name on recovery.",
     "reason": "Record the reason for rejecting this proposal.",
     "theme": "The requested focus for polish. Defaults to structure. Choose prose or custom for other directions.",
-    "revisionScope": "For polish, give the plan (prose defaults to prose_only, otherwise math). For delivery use prose_only for wording or layout alone, citation_only for citation changes alone, and math for structure, formulas, proofs or uncertain scope. Null defaults to math.",
+    "revisionScope": "For polish, give the plan (prose defaults to prose_only, otherwise math). To reuse a review at delivery, prose_only requires a matching normalized body and citation_only requires every file except .bib to match. Use math for other or uncertain changes. Null defaults to math.",
     "instructions": "Supply the specific direction for resuming work or revising the frozen paper.",
     "version": "For delivery, give the exact version, such as v2. Specify the working revision to check it. Null prefers the current frozen version, then the latest.",
     "includeArchived": "Include archived papers in list or in a cross-paper proposal search. Defaults to false.",
@@ -697,7 +697,7 @@ export default {
   "paper_review_submit": {
     "$": "Submit your blind mathematical assessment of the assigned manuscript. In a later round, account for every previously open must-fix issue.",
     "round": "Use the assigned review round for this version.",
-    "verdict": "Give your overall recommendation on the manuscript as reviewed.",
+    "verdict": "Choose reject or major-revision if any new or earlier must-fix issue remains open. Otherwise choose accept or minor-revision.",
     "summary": "Assess each principal result and explain how the findings support the recommendation.",
     "issues": "List up to 200 concrete findings. Use an empty list if there are none.",
     "issues[].id": "For a new finding use REF- followed by a positive integer without leading zeros, unused in this or any earlier round of this version.",
@@ -808,8 +808,8 @@ export default {
   "paper_deliver": {
     "$": "Check this version’s build, sources, citations and required independent review. Prepare delivery materials and report whether the manuscript is READY or remains a draft.",
     "revisionScope=math": "Use for first drafts, changes to statements, formulas, proofs or structure, and uncertain scope. Current mathematical review is required.",
-    "revisionScope=citation_only": "Use only for reference or citation changes. Recheck sources and obtain a current audit of in-text citations.",
-    "revisionScope=prose_only": "Use for wording or layout alone. Without a new audit, citation evidence carries over only from the frozen READY base with matching citation context.",
+    "revisionScope=citation_only": "Recheck sources and the use of citations. A prior mathematical review carries over only if every file except .bib matches the frozen READY base.",
+    "revisionScope=prose_only": "A prior review carries over only if the normalized body matches the frozen READY base. Citation evidence also requires matching citation context.",
     "version": "Choose the manuscript version to evaluate. Null uses the version bound to this Editor.",
     "revisionScope": "For guided revisions, report the scope of the actual changes. Null defaults to math. First drafts always receive the mathematical checks.",
     "waiveIssues": "List only individually authorized exceptions to eligible Referee findings. Source, build and citation requirements cannot be waived.",

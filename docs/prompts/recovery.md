@@ -37,6 +37,13 @@
 | `ROLE_NOT_CONFIGURED`、`MODEL_NOT_CONFIGURED`、`REFINER_MODEL_REQUIRED` | 配置缺失 | No usable saved selection is available for {{role}}. Check its configuration before requesting a start. |
 | `PAPER_EDITOR_MODEL_REQUIRED`、`PAPER_ROLES_NOT_READY` | 外部启动稿件 | 转 [T34](tools/manuscript.md#t34-math_paper) 的 `role_status` 或 [T45](tools/proof.md#t45-create_paper_from_artifact) |
 | `SETTINGS_STAGE_UNCONFIRMED`、`SETTINGS_AVATAR_TOO_LARGE`、`HORIZONS_INVALID_BACKUP`、`HORIZONS_INPUT_TOO_LARGE` | 设置附件、备份、恢复 | 转 [T56](tools/settings.md#t56-math_settings)。文件不可信时不能进入恢复 |
+| `math_researcher check` | 查无人员正常返回 `found:false`。已退役的姓名仍保留 | 见 [T58](roster.md#t58-math_researcher)。核对失败时不能据此判断姓名可用 |
+| `POOL_UNKNOWN_PROFILE`、`POOL_PROFILE_RETIRED` | 更新或退役时查无人员，或该人已经退役 | 转 [T58](roster.md#t58-math_researcher)「未找到」或「已退役」 |
+| `POOL_PROFILE_BUSY` | 退役时仍有未结算任务 | 转 [T58](roster.md#t58-math_researcher)「有未结算任务」，等结算完成 |
+| `POOL_NAME_TAKEN`、`POOL_CONFLICT` | 新建时重名，或写入时档案版本已变 | 转 [T58](roster.md#t58-math_researcher)「名称冲突」或「版本冲突」。先用 `check` 核对再决定 |
+| `SETTINGS_FILE_UNAVAILABLE`、`SETTINGS_FILE_CHANGED` | 研究员头像附件无法稳定读回，未保存 | 转 [T58](roster.md#t58-math_researcher)「附件不可用或大小变化」，核对当前会话的文件 ID |
+| `INVALID_AVATAR`、`SETTINGS_AVATAR_TOO_LARGE`、`POOL_DESCRIPTION_REQUIRED` | 研究员头像或单行英文简介不合规 | 转 [T58](roster.md#t58-math_researcher)「头像格式或大小无效」或「简介无效」 |
+| `RESEARCH_TOOL_INPUT_LIMIT`、`POOL_PROFILE_TOO_LARGE` | 研究员单次输入超限，或合并后的档案超限，均未保存 | 分别转 [T58](roster.md#t58-math_researcher)「单次输入超限」和「合并后档案超限」。只有保存结果不明才提示核实写入 |
 | `DASHBOARD_VIEW_UNBIND_REQUIRED`、`DASHBOARD_VIEW_BAD_HANDSHAKE`、`DASHBOARD_VIEW_HOST_DENIED`、`DASHBOARD_VIEW_PROJECT_DENIED` | 已注册入口 | 转 [T57](tools/settings.md#t57-math_dashboard_view)。能力缺席时没有可调用的 T57 |
 
 ## 启动、恢复与调度
@@ -46,6 +53,8 @@
 | 错误码或分支 | 场合 | 英文回执或引用 |
 |---|---|---|
 | `PROJECT_NOT_READY` | 初始化或旧材料未确认 | Project readiness has not been established. Check setup progress and the recorded workspace state. |
+| `POOL_GUIDANCE_PENDING`、`POOL_DECISION_STALE`、`POOL_STOP_REQUESTED` | Main 的后续指导明确未送达 | 转 [T02](tools/control.md#t02-math_project_main)「已有指导待发」「委托或决定已过期」或「已请求停止」 |
+| `POOL_STEER_UNDELIVERED` | 只确认未送达，缺少原因 | 转 [T02](tools/control.md#t02-math_project_main)「旧回执无投递原因」。投递结果未知时仍须核实 |
 | `PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED` | 已尝试 | Setup recovery or kickoff has already been attempted. No second opening message was sent. |
 | `PROJECT_RESUME_SETUP_NOT_ELIGIBLE` | 条件不符 | This recovery applies only to an isolated Main tool-selection failure before kickoff. |
 | `PROJECT_RESUME_SETUP_TASK_UNCONFIRMED` | 初始化任务未核实 | The original setup failure and its cleanup could not both be confirmed. |
