@@ -189,7 +189,7 @@ def _load_revocation_reasons(shared_root: Path, read_file_bytes: Callable[[Path]
             if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
                 reason = row.get('reason')
                 if isinstance(reason, str) and reason.strip():
-                    reasons[row['fact_id']] = reason.strip()
+                    reasons[row['fact_id']] = reason
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return reasons
     return reasons
