@@ -932,8 +932,7 @@ test('math_goal registers strict action shapes and forwards the genuine context 
   const requests = [{ action: 'start', projectId: PROJECT, authorized: true }, ...['resume', 'status', 'pause', 'stop'].map(action => ({ action, projectId: PROJECT })),
     ...[0, 2, Number.MAX_SAFE_INTEGER].flatMap(maxAutomaticContinues => [
       { action: 'start', projectId: PROJECT, authorized: true, maxAutomaticContinues }, { action: 'resume', projectId: PROJECT, maxAutomaticContinues }]),
-    { action: 'stop', projectId: PROJECT, force: true }, { action: 'acknowledge', ...identity, controlAt: 0, auditAt: 1 },
-    ...['wait', 'continue_work'].map(action => ({ action, ...identity })), { action: 'complete', ...identity, factIds: [FID] }];
+    { action: 'stop', projectId: PROJECT, force: true }];
   for (const request of requests) {
     assert.equal((await f.execute('math_goal', request)).isError, false);
     const { action, ...args } = request; assert.deepEqual(f.calls.at(-1).args, args); assert.equal(f.calls.at(-1).method, `goal.${action}`); assert.equal(f.calls.at(-1).context, context);
@@ -942,7 +941,9 @@ test('math_goal registers strict action shapes and forwards the genuine context 
   f.controls.replies['goal.status'] = { projectId: PROJECT, managed: true, state: 'blocked', error: 'OPAQUE_ERROR' };
   assert.equal((await f.execute('math_goal', { action: 'status', projectId: PROJECT })).isError, false);
   const before = f.calls.length;
-  for (const request of [{ action: 'start', projectId: PROJECT }, { action: 'start', projectId: PROJECT, authorized: false },
+  for (const request of [{ action: 'acknowledge', ...identity, controlAt: 0, auditAt: 1 },
+    ...['wait', 'continue_work'].map(action => ({ action, ...identity })), { action: 'complete', ...identity, factIds: [FID] },
+    { action: 'start', projectId: PROJECT }, { action: 'start', projectId: PROJECT, authorized: false },
     { action: 'resume', ...identity }, { action: 'acknowledge', ...identity }, { action: 'acknowledge', ...identity, controlAt: -1 },
     { action: 'acknowledge', ...identity, auditAt: 1.5 }, { action: 'wait', ...identity, generation: 0 }, { action: 'wait', ...identity, goalId: '../goal' },
     { action: 'wait', ...identity, generation: Number.MAX_SAFE_INTEGER + 1 }, { action: 'stop', projectId: PROJECT, force: 'true' },
@@ -956,7 +957,9 @@ test('math_goal registers strict action shapes and forwards the genuine context 
   }
   assert.equal(f.calls.length, before);
   const goal = f.tools.get('math_goal'); assert.equal(goal.parameters.additionalProperties, false);
-  assert.deepEqual(goal.parameters.properties.action.enum, ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete']);
+  assert.deepEqual(goal.parameters.properties.action.enum, ['start', 'resume', 'status', 'pause', 'stop']);
+  for (const key of ['goalId', 'generation', 'controlAt', 'auditAt', 'factIds', 'narrative'])
+    assert.ok(!Object.hasOwn(goal.parameters.properties, key), key);
   assert.match(goal.parameters.properties.action.description, /pause .*without stopping Worker runs[\s\S]*stop .*stop for all project Workers/);
   assert.match(goal.parameters.properties.authorized.description, /true only with explicit permission/);
   assert.deepEqual(wireShape(goal.parameters.properties.maxAutomaticContinues), { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -982,13 +985,13 @@ test('D04 only creator Goal start accepts a strict restart authorization in sche
   assert.equal(f.calls.length, before);
 });
 
-test('only math_goal wait projects a validated same-epoch pending review and fixed corrective guidance', async t => {
+test('only math_goal_main wait projects a validated same-epoch pending review and fixed corrective guidance', async t => {
   const f = await fixture(t, { nativeProjects: true }), identity = { projectId: PROJECT, goalId: 'goal-fixture', generation: 1 };
   for (const points of [{ controlAt: 0, auditAt: 1 }, { controlAt: 0, auditAt: null }, { controlAt: null, auditAt: Number.MAX_SAFE_INTEGER }]) {
     const pending = { ...identity, ...points }, cause = Object.assign(new Error('PRIVATE_MESSAGE'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED', pendingReview: pending });
     for (const key of ['runtime', 'resultCleanup', 'context', 'toJSON']) Object.defineProperty(cause, key, { get() { assert.fail('Private error field read: ' + key); } });
     f.controls.serviceError = cause;
-    const response = await f.execute('math_goal', { action: 'wait', ...identity });
+    const response = await f.execute('math_goal_main', { action: 'wait', ...identity });
     assert.equal(response.isError, true); assert.deepEqual(response.details.error.pendingReview, pending);
     assert.deepEqual(Object.keys(response.details.error).sort(), ['code', 'message', 'pendingReview']);
     assert.match(response.details.error.message, /substantive.*acknowledge/); assert.doesNotMatch(JSON.stringify(response), /PRIVATE|host-token|origin-a|context|stack/);
@@ -996,11 +999,11 @@ test('only math_goal wait projects a validated same-epoch pending review and fix
   }
   f.controls.serviceError = Object.assign(new Error('PRIVATE_MESSAGE'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED', pendingReview: { ...identity, controlAt: 0, auditAt: null } });
   for (const request of [{ action: 'status', projectId: PROJECT }, { action: 'acknowledge', ...identity, controlAt: 0 }]) {
-    assert.equal(Object.hasOwn((await f.execute('math_goal', request)).details.error, 'pendingReview'), false);
+    assert.equal(Object.hasOwn((await f.execute('math_goal_main', request)).details.error, 'pendingReview'), false);
   }
   assert.equal(Object.hasOwn((await f.execute('gm_add', valid.gm_add)).details.error, 'pendingReview'), false);
   const before = f.calls.length;
-  assert.equal(Object.hasOwn((await f.execute('math_goal', { action: 'wait', ...identity, generation: 0 })).details.error, 'pendingReview'), false);
+  assert.equal(Object.hasOwn((await f.execute('math_goal_main', { action: 'wait', ...identity, generation: 0 })).details.error, 'pendingReview'), false);
   assert.equal(f.calls.length, before);
   const mainFields = f.tools.get('math_goal_main').parameters.properties;
   assert.match(mainFields.action.description, /acknowledge .*after doing the work[\s\S]*wait .*no review remains due/);
@@ -1019,13 +1022,13 @@ test('pending-review projection rejects malformed values, identity mismatch, acc
     const cause = Object.assign(new Error('PRIVATE_ERROR'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED', pendingReview: pending });
     Object.defineProperty(cause, 'resultCleanup', { get() { assert.fail('Do not read arbitrary error metadata'); } });
     f.controls.serviceError = cause;
-    const response = await f.execute('math_goal', { action: 'wait', ...identity });
+    const response = await f.execute('math_goal_main', { action: 'wait', ...identity });
     assert.equal(response.isError, true); assert.equal(response.details.error.code, 'MAIN_CONTROL_DUE_UNACKNOWLEDGED');
     assert.equal(Object.hasOwn(response.details.error, 'pendingReview'), false); assert.doesNotMatch(JSON.stringify(response), /PRIVATE|host-token|origin-a/);
   }
   const cause = Object.assign(new Error('PRIVATE_ERROR'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED' });
   Object.defineProperty(cause, 'pendingReview', { get() { assert.fail('Do not execute an error payload getter'); } }); f.controls.serviceError = cause;
-  assert.equal(Object.hasOwn((await f.execute('math_goal', { action: 'wait', ...identity })).details.error, 'pendingReview'), false);
+  assert.equal(Object.hasOwn((await f.execute('math_goal_main', { action: 'wait', ...identity })).details.error, 'pendingReview'), false);
 });
 
 test('project policy and force schemas opt in explicitly without changing legacy controls', async t => {

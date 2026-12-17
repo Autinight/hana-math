@@ -239,8 +239,7 @@ function validate(name, input, projects = false, declaration) {
     const actions = { start: ['authorized', 'maxAutomaticContinues', 'restartAuthorization'], resume: name === 'math_goal_main' ? [] : ['maxAutomaticContinues', 'newMain'], status: [], pause: [], stop: ['force'],
       acknowledge: ['goalId', 'generation', 'controlAt', 'auditAt'], wait: ['goalId', 'generation'],
       continue_work: ['goalId', 'generation'], complete: ['goalId', 'generation', 'factIds', 'narrative'] };
-    check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
-    if (name === 'math_goal_main') check(MAIN_GOAL_ACTIONS.includes(input.action));
+    check((name === 'math_goal_main' ? MAIN_GOAL_ACTIONS : goalSchema.properties.action.enum).includes(input.action));
     const exact = ['acknowledge', 'wait', 'continue_work', 'complete'].includes(input.action);
     const boundStatus = name === 'math_goal_main' && input.action === 'status';
     if (name === 'math_goal_main') {
@@ -1079,13 +1078,11 @@ const PROJECT_ACTION_REGISTRY = defineActionTool({
   },
 });
 const projectSchema = PROJECT_ACTION_REGISTRY.rawSchema;
-const goalIdentity = { projectId: { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
-  goalId: { ...idSchema, pattern: '^goal-[a-z0-9][a-z0-9-]{0,59}$' }, generation: int(1, Number.MAX_SAFE_INTEGER) };
+const goalProjectId = { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
 const restartAuthorizationSchema = obj({ resume: { type: 'string', enum: ['none', 'preserve-budget'] } });
-const completionNarrativeSchema = str(64 * 1024, true);
-const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop', 'acknowledge', 'wait', 'continue_work', 'complete'] },
-  ...goalIdentity, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER), newMain: { type: 'boolean' }, restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' }, controlAt: int(0, Number.MAX_SAFE_INTEGER), auditAt: int(0, Number.MAX_SAFE_INTEGER),
-  factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, narrative: completionNarrativeSchema }, ['action', 'projectId']);
+const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop'] },
+  projectId: goalProjectId, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER),
+  newMain: { type: 'boolean' }, restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' } }, ['action', 'projectId']);
 const MAIN_HORIZONS = {
   horizons_search: { action: 'search', required: ['query'], fields: ['projectId', 'query', 'kind'] },
   horizons_nominate: { action: 'nominate', required: ['body', 'idempotencyKey'], fields: ['projectId', 'body', 'source', 'idempotencyKey', 'correctsNominationId', 'reviewId', 'factIds'], sideEffects: true },
@@ -1244,7 +1241,7 @@ const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_
 // Optional columns on the flat transport may contain empty placeholders. The action
 // validator above enforces the exact ID, generation, timestamps and facts when consumed.
 const mainGoalSchema = obj({ action: { type: 'string', enum: MAIN_GOAL_ACTIONS },
-  projectId: goalIdentity.projectId,
+  projectId: goalProjectId,
   goalId: { type: ['string', 'null'], maxLength: 64 },
   generation: { type: ['integer', 'null'], minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
   controlAt: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] },
@@ -1394,13 +1391,13 @@ function toolError(cause, toolName = null, action = null, rawArgs = null) {
   }
   return error;
 }
-function pendingReviewError(cause, args, toolName = 'math_goal') {
+function pendingReviewError(cause, args) {
   if (cause === null || typeof cause !== 'object' || isProxy(cause)
     || Object.getOwnPropertyDescriptor(cause, 'code')?.value !== 'MAIN_CONTROL_DUE_UNACKNOWLEDGED') return null;
   // Only this named wait error may expose a narrow same-call DTO. Never spread
   // Error/ctx, execute payload getters, or forward a service-provided message.
   const error = { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED',
-    message: `Wait requires all pending reviews to be acknowledged. Read ${toolName} status, perform the substantive reviews, then acknowledge the exact current due points before retrying wait.` };
+    message: `Wait requires all pending reviews to be acknowledged. Read math_goal_main status, perform the substantive reviews, then acknowledge the exact current due points before retrying wait.` };
   const pending = Object.getOwnPropertyDescriptor(cause, 'pendingReview')?.value;
   const keys = ['projectId', 'goalId', 'generation', 'controlAt', 'auditAt'];
   if (!plain(pending) || Reflect.ownKeys(pending).length !== keys.length) return error;
@@ -1416,7 +1413,7 @@ function pendingReviewError(cause, args, toolName = 'math_goal') {
     || !Number.isSafeInteger(values.generation) || values.generation < 1
     || values.projectId !== args.projectId || values.goalId !== args.goalId || values.generation !== args.generation
     || !point(values.controlAt) || !point(values.auditAt) || values.controlAt === null && values.auditAt === null) return error;
-  error.message = `Perform the substantive pending reviews, then call ${toolName} acknowledge with the exact goalId, generation and non-null controlAt/auditAt below before retrying wait; do not acknowledge work not performed.`;
+  error.message = `Perform the substantive pending reviews, then call math_goal_main acknowledge with the exact goalId, generation and non-null controlAt/auditAt below before retrying wait. Acknowledge only work performed.`;
   error.pendingReview = values;
   return error;
 }
@@ -1670,7 +1667,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         const { action, ...args } = input;
         try { value = await (name === 'math_goal_main' ? projects.mainGoal(action, args, context) : projects.goal(action, args, context)); }
         catch (cause) {
-          const pending = action === 'wait' ? pendingReviewError(cause, args, name) : null;
+          const pending = action === 'wait' ? pendingReviewError(cause, args) : null;
           if (pending) return reply({ error: pending }, true);
           throw cause;
         }

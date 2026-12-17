@@ -1,6 +1,6 @@
 # Hana Math 研究协作与全工具重写 · 施工总清单
 
-**施工中 · 2026-12-17。** 已核对 **102 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
+**施工中 · 2026-12-17。** 已核对 **104 / 167**。见[验收记录](#验收记录)。 共 167 个勾选项，含 57 个逐工具条目、核对边界和验收任务。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果；设计确认、旧版复现、离线原型通过都不能代勾。本清单本身不启动开发、不授权部署。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
 
@@ -70,6 +70,7 @@
 | B13、B15 · 读取 | `test_research`、`test_graph_nav_phase2c`、`project-references`、`complete-read-pages` | 369 字节无内部标题命题、307 字节理由、中文 TeX、超页归档逐字比对。50,095 字节命题的通知保留原文，读取两页。参考项目 57,545 字节 Markdown 读三页，57,302 字节命题在搜索和邻域各五页，撤挂拒绝。撤销优先、恢复、派生基座和精炼过滤通过。合并后 Python 251 项，244 通过，7 项按环境跳过，Node 511/511 | 合成数据及真实 Core，未发真实会话 |
 | B15 · 消费者 | `proof-refinement-2a`、`proof-refinement-e2e-integration`、`horizons-sources`、`project-service`、`fact-sections`、`test_subproject_phase3a` | 普通与固定来源骨架、叙述保留 82 字节命题。四份大证明与根证明在闭包逐字保留。活动与剪枝均检索到标题后关键词，证明独有词不命中。自动结题区分歧义、自写保留缩进，精炼按号登记命题 82、证明 38 字节。子题预览标识和按号引用通过。72 条记录只推荐一个真实终端，换版不返回误判候选。公开 inspect_source 的 35,850 字节原回复改为 32,509 和 14,562 字节，同版拼回 32 项及其编号 | 预览只用于目录。未评价模型推理 |
 | D14、D22–23、D33、D44、J01 | `project/private-dispatch`、`research/directions`、`main-goal-worker-integration`、`private-dispatch` | 集成组 1,428/1,428。J01 空池四人连续余额 4→3→2→2→3→0→1→4，原拒绝不复活，全停后 Goal 活跃。独立进程断在派工调用前归还预占、断在调用后未确认保留占用，均未重发。父子同账、交卷一次、A→B→A、指导改题与停止、换任、核验、写入未决交错均通过。核对申请、送达、清理和重启后原请求结算，普通 Fact 无余额提示 | 真实处理器及 Python Core，合成宿主与模型回执。界面及正式宿主另验 H |
+| T03–T04 | `research-tools`、`tool-normalizer`、`check-model-tool-arguments` | 外部只注册五项管理操作，完整合法 wait 在官方参数层拒绝，直调四项 Main 动作也拒绝。旧 Main 八项、私池六项，对照真实绑定、双 Beat、精确时间、换任代次、预算、旧等待及回执。注册与 Goal 集成组 894/894，官方参数检查通过 | 兼容动作移到受绑定的 math_goal_main 覆盖，保留参数与副作用断言。合成 Host |
 
 ## A 开工基线
 
@@ -235,8 +236,8 @@
 
 - [ ] **T01** `math_project`：逐项核对 operator_read、operator_save、ipc_usage、set_max_rounds、set_research_mode、configure_workers、attach_reference、detach_reference、create、resume_setup、list、status、start、stop、result、graph、dashboard_snapshot、dashboard_overview、dashboard_follow、dashboard_unfollow、worker_models、doctor、recheck、reconcile_runs、verification_reads、finalize、summary、summary_status、summary_result、summary_stop。分清管理者、Main、旧项目、启动前授权和诊断副作用。
 - [ ] **T02** `math_project_main`：status、start、stop、worker_models、doctor、result、horizons_search、horizons_nominate、horizons_reviews、horizons_reply。新模式派工与停止对照 D；按批准范围另验动作集合，去掉选模依赖，不删视野动作，不混入创建者权力。
-- [ ] **T03** `math_goal`：start、resume、status、pause、stop、acknowledge、wait、continue_work、complete。逐动作核对入口角色、绑定和兼容分发，不留新 Main 绕行旧等待流程的路径。
-- [ ] **T04** `math_goal_main`：status、resume、acknowledge、wait、continue_work、pause、stop、complete。按 F05 移除新 Main 的两项等待控制，仍须验证精确 Beat、换任和原预算。
+- [x] **T03** `math_goal`：start、resume、status、pause、stop、acknowledge、wait、continue_work、complete。逐动作核对入口角色、绑定和兼容分发，不留新 Main 绕行旧等待流程的路径。
+- [x] **T04** `math_goal_main`：status、resume、acknowledge、wait、continue_work、pause、stop、complete。按 F05 移除新 Main 的两项等待控制，仍须验证精确 Beat、换任和原预算。
 - [ ] **T05** `math_assign`：普通新模式退役独立派题，核对 `spawn` 与 `steer` 的替代路径；不破坏旧项目和限时规划轮。不是新增一份同名注册。
 - [ ] **T06** `math_research`：run、status、result、stop、setup_status、set_tool_mode。保留限时和归属语义，重点重测 B2、结果与终态。
 - [ ] **T07** `math_worker_context`：assignment、guidance、glossary 三个 section；题版、超长指导、精确符号和项目/全局定义来源。

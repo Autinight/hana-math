@@ -178,7 +178,7 @@ test('tool-normalizer absorbs 30+ common LLM quirks while preserving security sp
     ['math_project', { action: 'set_max_rounds', project_id: 'project-1', max_rounds: '12' }, { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 12 }],
     ['math_project', { action: 'result', project_id: 'project-1', fact_id: fid, limit: '32' }, { action: 'result', projectId: 'project-1', factId: fid, limit: 32 }],
     ['math_goal_main', { action: 'acknowledge', project_id: 'project-1', goal_id: 'goal-1', generation: '3', control_at: '100', audit_at: '200' }, { action: 'acknowledge', projectId: 'project-1', goalId: 'goal-1', generation: 3, controlAt: 100, auditAt: 200 }],
-    ['math_goal', { action: 'complete', project_id: 'project-1', goal_id: 'goal-1', generation: '2', fact_ids: [fid] }, { action: 'complete', projectId: 'project-1', goalId: 'goal-1', generation: 2, factIds: [fid] }],
+    ['math_goal_main', { action: 'complete', project_id: 'project-1', goal_id: 'goal-1', generation: '2', fact_ids: [fid] }, { action: 'complete', projectId: 'project-1', goalId: 'goal-1', generation: 2, factIds: [fid] }],
     ['math_explore', { action: 'spawn', task: 'check', subgoal_id: 'sg-2', timeout_seconds: '300', thinking_level: 'auto' }, { action: 'spawn', task: 'check', subgoalId: 'sg-2', timeoutSeconds: 300 }],
     ['math_explore', { action: 'reply', explore_id: 'exp-1', task: 'more' }, { action: 'reply', exploreId: 'exp-1', task: 'more' }],
     ['math_reference_read', { action: 'fact_get', project_id: 'project-ref', fact_id: fid }, { action: 'fact_get', projectId: 'project-ref', factId: fid }],

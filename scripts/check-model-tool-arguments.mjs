@@ -41,7 +41,7 @@ const cases = [
   ['math_research', { action: 'status', runId: 'run-fixture', factId: '', problem: 'fixture' }, { runId: 'run-fixture' }, 'Host'],
   ['math_project', { action: 'status', projectId, runIds: [], problem: 'fixture' }, { projectId }, 'Host'],
   ['math_subgoal', { action: 'list', status: 'active', title: 'fixture' }, { action: 'list', status: 'active' }, 'App'],
-  ['math_goal', { action: 'resume', projectId, authorized: false, force: false, factIds: [] }, { projectId }, 'Host'],
+  ['math_goal', { action: 'resume', projectId, authorized: false, force: false }, { projectId }, 'Host'],
 ];
 let registration;
 try {
@@ -145,6 +145,8 @@ try {
     console.log(`${name} ${original.section ?? original.action ?? original.verdict ?? original.cursor ?? 'default'}: ${layer}`);
   }
   if (!expected) {
+    assert.throws(() => validateToolArguments(tools.get('math_goal'), { name: 'math_goal',
+      arguments: { action: 'wait', projectId, goalId, generation: 1 } }), /action/);
     const denials = [
       ['math_goal_main', { action: 'complete', projectId, goalId, generation: 1, factIds: [] }],
       ['math_goal', { action: 'start', projectId, authorized: false }],

@@ -41,7 +41,7 @@ test('reads discard unrelated payload but forward selected scope and Host contex
     ['math_project', { action: 'status', projectId: PROJECT, problem: 'Example problem', workerId: null, answers: {} }, ['project.status', PROJECT]],
     ['math_project', { action: 'status', problem: 'Example problem' }, ['project.status', undefined]],
     ['math_subgoal', { action: 'list', status: 'active', title: 'Example title', message: 'Example message', factIds: [] }, ['project.invoke', 'math_subgoal', { action: 'list', status: 'active' }]],
-    ['math_goal', { action: 'status', projectId: PROJECT, narrative: 'Example note', force: false }, ['project.goal', 'status', { projectId: PROJECT }]],
+    ['math_goal', { action: 'status', projectId: PROJECT, newMain: false, force: false }, ['project.goal', 'status', { projectId: PROJECT }]],
   ]) {
     const snapshot = structuredClone(input);
     assert.equal((await execute(name, input)).isError, false, name);
@@ -57,7 +57,7 @@ test('writes discard only neutral extras and preserve fields used by the action'
     ['math_research', { action: 'run', problem: 'Fixture', runId: '', limit: null }, ['research.run', { problem: 'Fixture' }]],
     ['math_project', { action: 'create', problem: 'Fixture', startGoal: false, force: false, answers: {}, runIds: [] }, ['project.create', { problem: 'Fixture', startGoal: false }]],
     ['math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID], message: '', force: false }, ['project.invoke', 'math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID] }]],
-    ['math_goal', { action: 'resume', projectId: PROJECT, newMain: true, authorized: false, force: false, factIds: [] }, ['project.goal', 'resume', { projectId: PROJECT, newMain: true }]],
+    ['math_goal', { action: 'resume', projectId: PROJECT, newMain: true, authorized: false, force: false }, ['project.goal', 'resume', { projectId: PROJECT, newMain: true }]],
     ['math_project', { action: 'reconcile_runs', projectId: PROJECT, mode: 'apply', runIds: [RUN], operatorProfile: '' }, ['project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }]],
   ]) {
     assert.equal((await execute(name, input)).isError, false, name);

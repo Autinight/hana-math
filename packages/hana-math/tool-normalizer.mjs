@@ -127,10 +127,6 @@ const TOOL_ALIASES = Object.freeze({
   }),
   math_goal: Object.freeze({
     project_id: 'projectId',
-    goal_id: 'goalId',
-    fact_ids: 'factIds',
-    control_at: 'controlAt',
-    audit_at: 'auditAt',
     new_main: 'newMain',
     max_automatic_continues: 'maxAutomaticContinues',
     restart_authorization: 'restartAuthorization',
@@ -558,7 +554,6 @@ const ACTION_EXAMPLES = Object.freeze({
     resume: { action: 'resume', projectId: 'project-...' },
     pause: { action: 'pause', projectId: 'project-...' },
     stop: { action: 'stop', projectId: 'project-...' },
-    complete: { action: 'complete', projectId: 'project-...', goalId: 'goal-...', generation: 1, factIds: ['0123456789abcdef'] },
   }),
   math_explore: Object.freeze({
     spawn: { action: 'spawn', task: 'Check counterexample for n=3', subgoalId: 'sg-01' },
