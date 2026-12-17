@@ -6,6 +6,7 @@ import { padStrictNullableFields, strictifyJsonSchema } from '../packages/hana-m
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -1345,6 +1346,56 @@ test('C03 C04 D14 a Roman name equal to a Host id cannot redirect the Worker or 
   assert.doesNotMatch(JSON.stringify(memories), /机密|person-|hmr-/);
   assert.equal((await h.raw({ action: 'stop', runId: root.metadata.researchRunId }, 'math_research')).isError, true);
   await t.waitFor(async () => assert.ok((await h.status()).remaining === 2));
+});
+
+test('C04 admission lost after reserving an instance allows a fresh request before any Host creation', options, async t => {
+  const h = await privateIntegration(t);
+  const directory = path.join(h.dataDir, POOL_ROOT, 'instances');
+  const denied = new Error('Admission revoked before creation');
+  await assert.rejects(h.research.prepareResearcher({ projectId: h.pid, profile: h.profiles.Iris, assertAdmission() {
+    if (existsSync(directory) && readdirSync(directory).length) throw denied;
+  } }), denied);
+  assert.equal(h.privateSdk.created.length, 0);
+  assert.equal((await h.command('spawn', { task: 'Try a new assignment.' })).state, 'accepted');
+  assert.equal((await h.dispatch()).status, 'completed');
+  assert.equal(h.privateSdk.created.length, 1);
+});
+
+test('C04 a lost creation receipt needs confirmed ownership before initialization and never reissues creation', options, async t => {
+  const h = await privateIntegration(t);
+  const prepare = () => h.research.prepareResearcher({ projectId: h.pid, profile: h.profiles.Iris, assertAdmission: h.operator.guard });
+  const started = deferred(), release = h.gate();
+  const create = h.sdk.agents.createFromRole;
+  const lost = new Error('Late creation, missing reply');
+  const requests = t.mock.method(h.sdk.agents, 'createFromRole', async input => {
+    started.resolve();
+    await release.promise;
+    await create(input);
+    throw lost;
+  });
+  const first = assert.rejects(prepare(), lost);
+  await deadline(started.promise, 'create invoked');
+  try { await assert.rejects(prepare(), { code: 'POOL_CREATION_UNCONFIRMED' }); }
+  finally { release.resolve(); }
+  await first;
+  const { id } = h.privateSdk.created[0];
+  const agent = h.agents.find(a => a.id === id);
+  agent.plugin.roleId = 'verifier';
+  await assert.rejects(prepare(), { code: 'POOL_INSTANCE_UNCONFIRMED' });
+  assert.equal(h.privateSdk.profiles.get(id).memoryPolicy.enabled, true);
+  agent.plugin.roleId = 'worker';
+  const profile = h.privateSdk.profiles.get(id);
+  profile.ownerPluginId = 'other-app';
+  await assert.rejects(prepare(), { code: 'POOL_INSTANCE_UNCONFIRMED' });
+  assert.equal(profile.memoryPolicy.enabled, true);
+  profile.ownerPluginId = APP;
+  const interrupted = new Error('Configuration unavailable');
+  t.mock.method(h.sdk.agents, 'updateConfig', async () => { throw interrupted; }, { times: 1 });
+  await assert.rejects(prepare(), interrupted);
+  assert.equal((await prepare()).agentId, id);
+  assert.equal(h.privateSdk.profiles.get(id).memoryPolicy.enabled, false);
+  assert.deepEqual(h.privateSdk.configs.get(id).models.chat, h.profiles.Iris.model);
+  assert.equal(requests.mock.callCount(), 1);
 });
 
 test('C03 C04 ready researchers keep their identity and model when pinning a legacy name or changing the display name', options, async t => {

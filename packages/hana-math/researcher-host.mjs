@@ -25,6 +25,12 @@ async function byId(sdk, agentId, optional = false) {
   return a;
 }
 
+async function ownedProfile(sdk, agentId) {
+  const { profile } = ok(await sdk.agents.profile({ agentId, scope: 'own' }));
+  check(profile?.id === agentId && visible(profile), 'POOL_INSTANCE_UNCONFIRMED');
+  return profile;
+}
+
 async function persona(sdk, agentId, key, expected, initialize, guard) {
   const ref = { kind: 'agent', name: agentId, path: fields[key] };
   const saved = ok(await sdk.resources.read(ref));
@@ -42,11 +48,11 @@ async function inspectResearcher(sdk, selection, { refinement = false }) {
   check(/^hmr-[a-f0-9]{40}$/.test(agentId) && prompts, 'POOL_INSTANCE_UNCONFIRMED');
   await byId(sdk, agentId);
   const [profile, config] = await Promise.all([
-    sdk.agents.profile({ agentId, scope: 'own' }).then(v => ok(v).profile),
+    ownedProfile(sdk, agentId),
     sdk.agents.config({ agentId, scope: 'own' }).then(v => ok(v).config),
     ...Object.keys(fields).map(key => persona(sdk, agentId, key, { digest: prompts[key] }, false)),
   ]);
-  check(profile?.id === agentId && visible(profile) && profile.memoryPolicy?.enabled === false
+  check(profile.memoryPolicy?.enabled === false
     && config?.models?.chat?.provider === model.provider && config.models.chat.id === model.id
     && config?.agent?.latinName === selection.romanName, 'POOL_INSTANCE_UNCONFIRMED');
   await byId(sdk, agentId);
@@ -80,18 +86,20 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
   const prior = await store.readJson(path).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
   if (prior) {
     check(Object.entries(marker).every(([key, value]) => prior[key] === value), 'POOL_INSTANCE_UNCONFIRMED');
+    check(['creating', 'initializing', 'ready'].includes(prior.state), 'POOL_CREATION_UNCONFIRMED');
   } else {
     check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
     assertAdmission();
     await store.write(path, JSON.stringify({ ...marker, state: 'creating' }));
-    assertAdmission();
+    try { assertAdmission(); }
+    catch (error) { await store.remove(path); throw error; }
     const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
     check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
-    await byId(sdk, agentId);
-    await store.write(path, JSON.stringify({ ...marker, state: 'initializing' }), true);
   }
   if (prior?.state !== 'ready') {
-    check(!prior || prior.state === 'initializing', 'POOL_CREATION_UNCONFIRMED');
+    check(await byId(sdk, agentId, true), 'POOL_CREATION_UNCONFIRMED');
+    if (prior) await ownedProfile(sdk, agentId);
+    if (prior?.state !== 'initializing') await store.write(path, JSON.stringify({ ...marker, state: 'initializing' }), true);
     await byId(sdk, agentId);
     assertAdmission();
     ok(await sdk.agents.update({ agentId, memoryPolicy: { enabled: false } }));
