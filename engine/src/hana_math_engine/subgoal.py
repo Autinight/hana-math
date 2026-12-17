@@ -627,6 +627,7 @@ def _apply_delegate(
     *,
     subgoal_id: str,
     delegated_project_id: str,
+    objective: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     _require(is_valid_subgoal_id(subgoal_id), 'invalid_request', 'invalid subgoalId')
     _require(
@@ -638,6 +639,10 @@ def _apply_delegate(
     _require(target is not None, 'not_found', f'subgoal not found: {subgoal_id}')
     _require(target['status'] == 'active', 'invalid_state',
              f'cannot delegate subgoal in status {target["status"]}')
+    if objective is not None:
+        _require(objective == {key: target[key] for key in
+                               ('title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds')},
+                 'conflict', 'delegated objective changed during preparation')
     for sg in store['subgoals']:
         if sg['status'] == 'delegated' and sg['delegatedProjectId'] == delegated_project_id:
             raise SubgoalError('conflict', f'project {delegated_project_id} is already delegated to {sg["subgoalId"]}')
@@ -791,6 +796,7 @@ def prepare_mutation(
             store,
             subgoal_id=args['subgoalId'],
             delegated_project_id=args['delegatedProjectId'],
+            objective=args.get('objective'),
         )
     elif op == 'subgoal_undelegate':
         result = _apply_undelegate(

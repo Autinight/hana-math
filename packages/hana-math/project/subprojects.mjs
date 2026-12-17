@@ -330,7 +330,10 @@ export function createProjectSubprojects({
       // Transition parent subgoal -> delegated BEFORE dispatching child kickoff so parent state is consistent.
       check(goals.isActive(parent.meta.projectId), 'SUBPROJECT_PARENT_GOAL_INACTIVE');
       try {
-        await queueCore(parent, 'subgoal_delegate', { subgoalId: subgoal.subgoalId, delegatedProjectId: childProjectId }, ctx, true);
+        const { subgoalId, title, description, dependsOnFactIds, dependsOnSubgoalIds } = subgoal;
+        guard();
+        await queueCore(parent, 'subgoal_delegate', { subgoalId, delegatedProjectId: childProjectId,
+          objective: { title, description, dependsOnFactIds, dependsOnSubgoalIds } }, ctx, true);
       } catch (error) {
         throw mapSubprojectCoreError(error, 'subgoal_delegate') || error;
       }

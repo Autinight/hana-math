@@ -991,7 +991,7 @@ def validate_operation(op, args, role, *, project_worker=False):
         require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
         text(args['reason'], _subgoal.MAX_REOPEN_REASON_BYTES, nonempty=True)
     elif op == 'subgoal_delegate':
-        fields(args, {'subgoalId', 'delegatedProjectId'}, {'subgoalId', 'delegatedProjectId'})
+        fields(args, {'subgoalId', 'delegatedProjectId', 'objective'}, {'subgoalId', 'delegatedProjectId'})
         require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
         require(matches(ID, args['delegatedProjectId']), message='invalid delegatedProjectId')
     elif op == 'subgoal_undelegate':

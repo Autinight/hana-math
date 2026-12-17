@@ -122,7 +122,7 @@ function argumentsOf(operation, args) {
     subgoal_solve: [['subgoalId', 'factIds'], ['subgoalId', 'factIds']],
     subgoal_abandon: [['subgoalId', 'reason'], ['subgoalId', 'reason']],
     subgoal_reopen: [['subgoalId', 'reason'], ['subgoalId', 'reason']],
-    subgoal_delegate: [['subgoalId', 'delegatedProjectId'], ['subgoalId', 'delegatedProjectId']],
+    subgoal_delegate: [['subgoalId', 'delegatedProjectId', 'objective'], ['subgoalId', 'delegatedProjectId']],
     subgoal_undelegate: [['subgoalId', 'targetStatus', 'reason'], ['subgoalId', 'targetStatus', 'reason']],
     subproject_prepare_seeds: [['factIds'], ['factIds']],
     subproject_mount_seeds: [['parentProjectId', 'seeds', 'glossary'], ['parentProjectId', 'seeds']],

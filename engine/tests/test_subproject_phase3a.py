@@ -89,8 +89,15 @@ class SubprojectPhase3ATests(unittest.TestCase):
                           role=role, author=author)
             self.assertEqual(r['error']['code'], 'forbidden')
 
-        deleg = self.call(self.parent_id, 'subgoal_delegate',
-                          {'subgoalId': sg_id, 'delegatedProjectId': self.child_id})
+        expected = {key: created['result']['subgoal'][key] for key in
+                    ('title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds')}
+        request = {'subgoalId': sg_id, 'delegatedProjectId': self.child_id, 'objective': expected}
+        self.assertTrue(self.call(self.parent_id, 'subgoal_update',
+                                  {'subgoalId': sg_id, 'description': 'With the endpoint included.'})['ok'])
+        self.assertEqual(self.call(self.parent_id, 'subgoal_delegate', request)['error']['code'], 'conflict')
+        expected['description'] = 'With the endpoint included.'
+        self.assertTrue(self.call(self.parent_id, 'subgoal_create', {'title': 'Independent lemma'})['ok'])
+        deleg = self.call(self.parent_id, 'subgoal_delegate', request)
         self.assertTrue(deleg['ok'], deleg)
         self.assertEqual(deleg['result']['subgoal']['status'], 'delegated')
         self.assertEqual(deleg['result']['subgoal']['delegatedProjectId'], self.child_id)
