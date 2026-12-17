@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { mountResearchers } from '../packages/hana-math/ui/assets/researchers.mjs';
 import { defaultSelection, editorPath, draftFrom, isDirty, savePayload, modelOptions, saveErrorMessage, compressAvatar } from '../packages/hana-math/ui/assets/math-view.mjs';
 
@@ -18,6 +20,8 @@ const editor = (id = 'main', isPreset = false) => ({
   models: [{ provider: 'openai-codex', id: 'model-a', name: 'GPT-6.1 Sol' }, { provider: 'deepseek', id: 'model-b', name: 'DeepSeek Flash' }],
 });
 const texPanel = (configuredPath = null) => ({ configuredPath, resolvedPath: configuredPath || '/fixture/auto/pdflatex', mode: configuredPath ? 'custom' : 'auto', available: true });
+const researcher = { displayName: '同名', romanName: 'Iris', profileId: 'original', revision: 1, cost: 1,
+  model: { provider: 'previous', id: 'offline' }, thinkingLevel: 'high', description: 'Research', identity: 'I', instructions: 'Prove' };
 
 // A DOM/control wiring fixture, not a browser screenshot or host acceptance.
 // Real app-ui exports are imported above; only this harness replaces rendering.
@@ -404,16 +408,25 @@ test('uploaded image is only a draft until save and remains present after a fail
 test('a transient panel registration miss can recover while unknown errors remain visible', async () => {
   for (const miss of [() => new Response('Not Found', { status: 404 }),
     () => Response.json({ error: { code: 'MATH_BOOTSTRAP_PENDING' } }, { status: 503 })]) {
-    const f = environment(), timers = [], calls = [];
+    const timers = [], calls = [];
+    const request = (path, init) => {
+      const first = !calls.includes(path);
+      calls.push(path);
+      assert.equal(init.method, 'GET');
+      if (first) return miss();
+      return response(path === '/panel' ? panel() : { ok: true, people: [researcher], models: [], projects: [] });
+    };
+    const f = environment(request);
     f.document.defaultView.setTimeout = (callback) => { timers.push(callback); return callback; };
     f.document.defaultView.clearTimeout = (callback) => { timers.splice(timers.indexOf(callback), 1); };
-    const view = f.mount(f.root, { request: async (path, init) => {
-      calls.push([path, init.method]); return calls.length === 1 ? miss() : response(panel());
-    } });
+    const view = f.mount(f.root, { request });
     await turn();
-    assert.deepEqual(calls, [['/panel', 'GET']]); assert.equal(timers.length, 1);
-    timers.shift()(); await view.ready;
-    assert.deepEqual(calls, [['/panel', 'GET'], ['/panel', 'GET']]);
+    const reads = ['/panel', '/settings/researchers'];
+    assert.deepEqual(calls.toSorted(), reads); assert.equal(timers.length, 2);
+    timers.splice(0).forEach(retry => retry()); await view.ready;
+    assert.deepEqual(calls.toSorted(), [...reads, ...reads].sort());
+    assert.equal(f.root.querySelector('.worker-member').textContent, researcher.displayName);
+    assert.ok(f.root.querySelector('.worker-add'));
     assert.deepEqual(f.root.querySelectorAll('.member-name').map((node) => node.textContent), ['main', 'refiner', 'verifier', 'explorer']);
     view.destroy();
   }
@@ -432,23 +445,29 @@ test('a transient panel registration miss can recover while unknown errors remai
 
 test('panel registration retry neither repeats indefinitely nor survives unmount', async () => {
   for (const destroy of [false, true]) {
-    const f = environment(), timers = new Set(); let calls = 0;
+    const timers = new Set(); let calls = 0;
+    const miss = async () => { calls++; return new Response('Not Found', { status: 404 }); };
+    const f = environment(miss);
     f.document.defaultView.setTimeout = callback => { timers.add(callback); return callback; };
     f.document.defaultView.clearTimeout = callback => timers.delete(callback);
-    const view = f.mount(f.root, { request: async () => { calls++; return new Response('Not Found', { status: 404 }); } });
-    await turn(); assert.equal(timers.size, 1);
+    const view = f.mount(f.root, { request: miss });
+    await turn(); assert.equal(timers.size, 2);
     if (destroy) view.destroy();
     else {
       for (let i = 0; i < 4; i++) {
-        const [retry] = timers;
-        timers.delete(retry); retry();
+        for (const retry of [...timers]) { timers.delete(retry); retry(); }
         await turn();
       }
     }
     assert.equal(timers.size, 0);
     await view.ready;
-    assert.equal(calls, destroy ? 1 : 5);
-    if (!destroy) { assert.match(f.root.textContent, /暂时无法读取角色预设/); view.destroy(); }
+    assert.equal(calls, destroy ? 2 : 10);
+    if (!destroy) {
+      assert.match(f.root.textContent, /暂时无法读取角色预设/);
+      assert.match(f.root.querySelector('.worker-pool').textContent, /刷新研究员名单/);
+      assert.equal(f.root.querySelector('.worker-reload').disabled, false);
+      view.destroy();
+    }
   }
 });
 
@@ -641,9 +660,90 @@ test('panel mounts paperRoles group inside data-hana-app-ui before mounting Butt
   f.view.destroy();
 });
 
+test('switching projects A → B → A saves only the latest selection and excludes retired researchers', async t => {
+  const { service, sdk, create } = await fixture(t, { privatePool: true, recoveryIdle: true,
+    directorAccess: { withStaffingDirector: (_, run) => run({ agentId: 'director', revision: 1 }, async () => {}) } });
+  const pool = createPrivatePool(sdk);
+  const model = { provider: 'fixture-provider', id: 'fixture-model' };
+  for (const romanName of ['Iris', 'Dawn']) await service.researcher('create', { romanName, model }, origin);
+  const { projectId } = await create({ problem: 'A', researchers: ['Iris'], capacity: 2, startGoal: false });
+  const { projectId: other } = await create({ problem: 'B', researchers: [], capacity: 2, startGoal: false });
+  const read = () => service.privateProjectSettings('read', { projectId }, () => {});
+  const roster = await read();
+  const old = Promise.withResolvers(), late = Promise.withResolvers(), stale = Promise.withResolvers(), saving = Promise.withResolvers();
+  const reads = [old.promise, late.promise, response({ ok: true, ...roster })];
+  let writes = 0;
+  const f = environment(async (_, { body }) => {
+    if (!body) return response({ ok: true, ...await pool.settings(), projects: service.privateProjectList() });
+    const { action, ...input } = JSON.parse(body);
+    if (action === 'read') return input.projectId === projectId ? reads.shift() : stale.promise;
+    writes++;
+    await saving.promise;
+    return response({ ok: true, ...await service.privateProjectSettings(action, input, () => {}) });
+  });
+  const { root } = f;
+  const view = f.mount(root, { request: () => response(panel()) });
+  t.after(() => view.destroy());
+  await t.waitFor(() => assert.equal(root.querySelectorAll('.worker-member').length, 2));
+  await service.researcher('retire', { romanName: 'Dawn', expectedRevision: 1 }, origin);
+  root.querySelector('.worker-grants').click();
+  await t.waitFor(() => assert.ok(root.querySelector('.worker-project')));
+  const select = root.querySelector('.worker-project');
+  for (const id of [projectId, other, projectId, other, projectId]) { select.value = id; select.emit('change'); }
+  await turn();
+  root.querySelector('.access-name').querySelector('input').checked = false;
+  root.querySelector('.worker-capacity').querySelector('input').value = '5';
+  old.resolve(response({ ok: true, ...roster })); await turn();
+  const form = root.querySelector('form');
+  form.emit('submit');
+  late.resolve(response({ ok: true, ...roster }));
+  stale.resolve(response({ ok: false, error: { code: 'POOL_CONFLICT' } }, false)); await turn();
+  assert.equal(root.querySelector('.access-save').disabled, true);
+  assert.doesNotMatch(root.querySelector('.editor-message').textContent, /重新读取/);
+  saving.resolve();
+  await t.waitFor(() => assert.ok(!root.querySelector('form')));
+  assert.equal(writes, 1);
+  const saved = await read();
+  assert.deepEqual(saved.researchers, []);
+  assert.equal(saved.capacity, 5);
+  assert.equal(form.querySelectorAll('.worker-capacity').length, 1);
+  assert.equal(form.querySelectorAll('.access-row').length, 1);
+});
+
+test('researcher edits block stale versions, allow invalid input to be fixed and never replay writes', async t => {
+  for (const code of ['POOL_CONFLICT', 'POOL_PROFILE_RETIRED', 'POOL_NAME_TAKEN', 'MATH_BOOTSTRAP_PENDING']) {
+    let calls = 0;
+    const f = environment(async (_, { body }) => {
+      if (!body) return response({ ok: true, people: [researcher], models: [], projects: [] });
+      const { changes } = JSON.parse(body);
+      assert.equal(Object.hasOwn(changes, 'model'), false);
+      assert.equal(Object.hasOwn(changes, 'thinkingLevel'), false);
+      if (++calls === 1) return Response.json({ error: { code } }, { status: code === 'MATH_BOOTSTRAP_PENDING' ? 503 : 409 });
+      return response({ ok: true, profile: { ...researcher, ...changes, revision: 2 } });
+    });
+    let retry = false;
+    f.document.defaultView.setTimeout = () => { retry = true; };
+    const view = f.mount(f.root, { request: () => response(panel()) });
+    t.after(() => view.destroy());
+    await turn(); f.root.querySelector('.worker-member').click(); await turn();
+    assert.match(f.root.querySelector('.editor-message').textContent, /原模型暂不可用/);
+    change(f, '显示名', '草稿');
+    const save = f.control('SaveButton');
+    save.props.onClick(); await turn();
+    assert.equal(calls, 1);
+    assert.equal(retry, false);
+    if (code === 'MATH_BOOTSTRAP_PENDING') continue;
+    const blocked = code !== 'POOL_NAME_TAKEN';
+    assert.equal(save.props.disabled, blocked);
+    if (blocked) assert.match(f.root.querySelector('.editor-message').textContent, /重新读取/);
+    change(f, '显示名', '修改稿');
+    save.props.onClick(); await turn();
+    assert.equal(calls, blocked ? 1 : 2);
+  }
+});
+
 test('private settings preserve a missing model and grant only the displayed researcher identities', async t => {
-  const person = { displayName: '同名', romanName: 'Iris', profileId: 'original', revision: 1, cost: 1,
-    model: { provider: 'previous', id: 'offline' }, thinkingLevel: 'high', description: 'Research', identity: 'I', instructions: 'Prove' };
+  const person = researcher;
   const data = { people: [person], models: null, projects: [{ projectId: 'p' }] };
   const roster = { researchers: [{ ...person, suspended: true, locallySuspended: false }], revision: 4, capacity: 3, remaining: 2 };
   const writes = [];
@@ -658,10 +758,14 @@ test('private settings preserve a missing model and grant only the displayed res
   t.after(() => view.destroy());
   await turn();
   root.querySelector('.worker-member').click(); await turn();
+  assert.match(root.querySelector('.editor-message').textContent, /模型列表.*重新读取/);
+  assert.doesNotMatch(root.querySelector('dialog').textContent, /原模型暂不可用|当前不可用/);
   change(f, '显示名', '新名字');
   f.control('SaveButton').node.click(); await turn();
   assert.equal(writes[0].profileId, 'original');
   assert.equal(writes[0].changes.displayName, '新名字');
+  assert.equal(Object.hasOwn(writes[0].changes, 'model'), false);
+  assert.equal(Object.hasOwn(writes[0].changes, 'thinkingLevel'), false);
   assert.deepEqual({ ...person, ...writes[0].changes }, { ...person, displayName: '新名字' });
   assert.equal(root.querySelector('.worker-member').textContent, '新名字');
 

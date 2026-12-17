@@ -55,7 +55,9 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
       if (result?.ok !== true) throw new Error();
       return result;
     } catch (error) {
-      throw new Error(errors[error.detail?.code] || '结果未确认，请重新读取后核对。');
+      const failure = !body || body.action === 'read' ? '无法读取人员和授权，请刷新研究员名单。' : '结果未确认，请重新读取后核对。';
+      const code = error.detail?.code;
+      throw Object.assign(new Error(errors[code] || failure), { code });
     }
   }
 
@@ -85,11 +87,11 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
   function edit(person, copy = false) {
     const saved = person ?? data.template;
     const current = copy ? null : person;
-    const models = data.models ?? [];
-    const available = models.some(m => m.id === saved.model?.id && m.provider === saved.model?.provider);
+    const { models } = data;
+    const available = models?.some(m => m.id === saved.model?.id && m.provider === saved.model?.provider);
     let notice = '';
-    if (current && !available) notice = '原模型暂不可用，可保留设置并修改其他资料。';
-    else if (!data.models) notice = '模型列表暂不可用，请关闭后重新读取。';
+    if (!models) notice = '模型列表读取失败，请关闭后重新读取。';
+    else if (current && !available) notice = '原模型暂不可用，可保留设置并修改其他资料。';
     else if (!models.length) notice = '暂无可用模型，请先在 Hana 中配置模型。';
     let focusId = person?.profileId;
     openEditor({
@@ -98,7 +100,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
       caption: current ? person.romanName : 'Worker',
       focus: () => [...gallery.querySelectorAll('.worker-member')].find(b => b.dataset.profileId === focusId)
         ?? gallery.querySelector('.worker-add'),
-      copy: current && models.length ? () => edit(person, true) : null,
+      copy: current && models?.length ? () => edit(person, true) : null,
       read: () => ({
         kind: 'researcher', models, name: saved.displayName ?? '', latinName: current?.romanName ?? '',
         cost: String(saved.cost), description: saved.description, identity: saved.identity, agentsMd: saved.instructions,
@@ -145,17 +147,20 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
 
   async function load() {
     reload.disabled = grants.disabled = gallery.inert = true;
+    report('正在读取…');
     try {
       const settings = await send();
       if (disposed) return;
       data = settings;
       render();
+      return true;
     } catch (error) {
       if (!disposed) report(error.message, true);
     } finally { reload.disabled = grants.disabled = gallery.inert = false; }
   }
 
-  function showProjects() {
+  async function showProjects() {
+    if (!await load() || grants.hidden) return;
     const dialog = node('dialog', 'math-editor worker-access');
     dialog.setAttribute('aria-label', '项目授权');
     const header = node('header', 'editor-header');
@@ -182,9 +187,10 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
     dialog.addEventListener('close', () => { dialog.remove(); grants.focus(); });
     dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
     dialog.showModal();
-    let selected;
+    let selected, version = 0;
 
     async function read() {
+      const request = ++version;
       selected = null;
       save.disabled = true;
       area.replaceChildren();
@@ -194,7 +200,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
       if (!projectId) return;
       try {
         const roster = await send({ action: 'read', projectId });
-        if (!dialog.open || select.value !== projectId) return;
+        if (!dialog.open || request !== version) return;
         const members = new Map(roster.researchers.map(r => [r.profileId, r]));
         const names = new Map(data.people.map(p => [p.profileId, p.romanName]));
         if (roster.researchers.some(r => names.get(r.profileId) !== r.romanName)) throw new Error(errors.POOL_CONFLICT);
@@ -237,7 +243,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
         };
         save.disabled = false;
       } catch (error) {
-        if (dialog.open && select.value === projectId) {
+        if (dialog.open && request === version) {
           message.textContent = error.message;
           message.classList.toggle('is-error', true);
         }

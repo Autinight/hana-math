@@ -181,9 +181,9 @@ export function mountMathPanel(root, { request }) {
   const win = document.defaultView;
   const handles = new Set();
   const controllers = new Set();
-  const earlyPanelFailures = new WeakSet();
+  const retries = new Map();
   let alive = true;
-  let editorSession = null, cancelPanelRetry;
+  let editorSession = null;
   root.setAttribute('data-hana-app-ui', '');
 
   function node(tag, className, text) {
@@ -205,23 +205,28 @@ export function mountMathPanel(root, { request }) {
   }
   async function call(path, init = {}, owner) {
     const controller = new AbortController(); controllers.add(controller); owner?.controllers.add(controller);
+    const delays = init.method === 'GET' && (path === '/panel' || path === '/settings/researchers')
+      ? [300, 800, 1800, 3500] : [];
     try {
-      const response = await request(path, { ...init, signal: controller.signal });
-      let data;
-      try { data = await response.json(); } catch {
-        const error = new Error('服务器返回了无法读取的数据');
-        if (path === '/panel' && response.status === 404) earlyPanelFailures.add(error);
-        throw error;
-      }
-      if (!response.ok || data?.ok === false) {
-        const error = new Error(data?.error?.message || '请求失败，请重试');
-        error.detail = data?.error || {};
-        if (path === '/panel' && (response.status === 404 || response.status === 503 && error.detail.code === 'MATH_BOOTSTRAP_PENDING')) {
-          earlyPanelFailures.add(error);
+      for (let attempt = 0; ; attempt++) {
+        const response = await request(path, { ...init, signal: controller.signal });
+        let data;
+        try { data = await response.json(); } catch {
+          if (response.status !== 404) throw new Error('服务器返回了无法读取的数据');
         }
-        throw error;
+        if (response.ok && data?.ok !== false) return data;
+        const pending = response.status === 404 || response.status === 503 && data?.error?.code === 'MATH_BOOTSTRAP_PENDING';
+        if (!alive || !pending || attempt >= delays.length) {
+          const error = new Error(data?.error?.message || '请求失败，请重试');
+          error.detail = data?.error || {};
+          throw error;
+        }
+        await new Promise(resolve => {
+          const timer = win.setTimeout(() => { retries.delete(timer); resolve(); }, delays[attempt]);
+          retries.set(timer, resolve);
+        });
+        if (!alive) return;
       }
-      return data;
     } finally { controllers.delete(controller); owner?.controllers.delete(controller); }
   }
   function portrait(item, unavailable) {
@@ -405,20 +410,7 @@ export function mountMathPanel(root, { request }) {
 
   async function loadPanel() {
     try {
-      let data;
-      const retryDelays = [300, 800, 1800, 3500];
-      for (let attempt = 0; ; attempt++) {
-        try { data = await call('/panel', { method: 'GET' }); break; }
-        catch (error) {
-          if (!alive || !earlyPanelFailures.has(error) || attempt >= retryDelays.length) throw error;
-          const delay = retryDelays[attempt];
-          await new Promise(resolve => {
-            const timer = win.setTimeout(() => { cancelPanelRetry = undefined; resolve(); }, delay);
-            cancelPanelRetry = () => { win.clearTimeout(timer); resolve(); };
-          });
-          if (!alive) return;
-        }
-      }
+      const data = await call('/panel', { method: 'GET' });
       if (!alive) return;
       const roles = data.roles;
       if (roles?.state === 'ready' && Array.isArray(roles.items)) {
@@ -636,8 +628,10 @@ export function mountMathPanel(root, { request }) {
       };
       function renderModelPicker() {
         const current = session.draft?.model || null;
-        selectedName.textContent = current ? session.snapshot.models.find((model) => model.provider === current.provider && model.id === current.id)?.name || current.id : '未选择模型';
-        modelTrigger.disabled = session.pending; modelTrigger.setAttribute('aria-expanded', String(!modelMenu.hidden));
+        selectedName.textContent = current ? session.snapshot.models?.find((model) => model.provider === current.provider && model.id === current.id)?.name || current.id : '未选择模型';
+        modelTrigger.disabled = session.pending || !session.snapshot.models;
+        if (!session.snapshot.models) return;
+        modelTrigger.setAttribute('aria-expanded', String(!modelMenu.hidden));
         modelChevron.className = `model-picker-chevron${modelMenu.hidden ? '' : ' is-open'}`;
         const groups = modelOptions(session.snapshot.models).map((group) => ({ ...group, options: [...group.models] }));
         if (current && !groups.some((group) => group.options.some((option) => option.value === JSON.stringify([current.provider, current.id])))) {
@@ -709,9 +703,9 @@ export function mountMathPanel(root, { request }) {
       };
       function renderThinkingPicker() {
         const currentModel = session.draft?.model || null;
-        const matched = currentModel ? session.snapshot.models.find((entry) => entry.provider === currentModel.provider && entry.id === currentModel.id) : null;
+        const matched = currentModel ? session.snapshot.models?.find((entry) => entry.provider === currentModel.provider && entry.id === currentModel.id) : null;
         const currentLevel = session.draft?.thinkingLevel || null;
-        const options = thinkingLevelOptions(session.snapshot.models, currentModel, currentLevel);
+        const options = session.snapshot.models ? thinkingLevelOptions(session.snapshot.models, currentModel, currentLevel) : [];
         const unsupported = matched?.reasoning === false && !currentLevel;
         const noChoices = options.length <= 1;
         thinkingValue.textContent = unsupported ? '不支持思考' : thinkingLevelLabel(currentLevel, matched);
@@ -852,8 +846,9 @@ export function mountMathPanel(root, { request }) {
         } catch (error) {
           if (session.disposed || !alive) return;
           session.saveStatus = 'idle';
-          const detail = error.detail || { message: error.message };
-          session.blocked = detail.code === 'CONFLICT' || detail.code === 'PARTIAL_SAVE' || (Array.isArray(detail.applied) && detail.applied.length > 0);
+          const detail = error.detail || error;
+          session.blocked = ['CONFLICT', 'PARTIAL_SAVE', 'POOL_CONFLICT', 'POOL_PROFILE_RETIRED'].includes(detail.code)
+            || (Array.isArray(detail.applied) && detail.applied.length > 0);
           showMessage(saveErrorMessage(detail), true);
         } finally { session.pending = false; update(); }
       }
@@ -865,7 +860,8 @@ export function mountMathPanel(root, { request }) {
   return { ready, destroy() {
     if (!alive) return;
     alive = false;
-    cancelPanelRetry?.(); cancelPanelRetry = undefined;
+    for (const [timer, resolve] of retries) { win.clearTimeout(timer); resolve(); }
+    retries.clear();
     editorSession?.finish(false); workers.destroy();
     for (const controller of controllers) controller.abort(); controllers.clear();
     for (const handle of handles) handle.destroy(); handles.clear();
