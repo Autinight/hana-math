@@ -643,6 +643,22 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
     assert.equal(result.category, 'recoverable_state');
   }
   assert.equal(Object.hasOwn(cov.details || {}, 'secretPath'), false, 'Non-allowlisted details must be stripped');
+  for (const code of ['PROJECT_SUCCESSION_SOURCE_BUSY', 'PROJECT_SUCCESSION_REFINEMENT_ACTIVE']) {
+    const state = classifyToolError(code, { args: { sourceProjectId: 'project-source' } });
+    assert.equal(state.category, 'recoverable_state');
+    assert.equal(state.recovery.tool, 'math_project');
+    assert.deepEqual(state.recovery.arguments, { projectId: 'project-source' });
+  }
+  for (const toolName of ['math_proof_refinement', 'math_refiner', 'math_team_refinement']) {
+    const args = { projectId: 'project-source', taskId: 'rt-example', branchId: 'rb-example' };
+    for (const code of ['REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE', 'PROOF_TARGET_COVERAGE_INCOMPLETE']) {
+      const { category, message, recovery } = classifyToolError(code, { args, toolName });
+      assert.equal(category, 'recoverable_state', code);
+      assert.equal(recovery.tool, toolName);
+      assert.ok(['branch_get', 'task_get'].includes(recovery.action));
+      if (toolName === 'math_proof_refinement') assert.match(message, /Refiner/);
+    }
+  }
 
   // Verify live tool error envelope on registered math_proof_refinement & math_paper
   const tools = new Map();

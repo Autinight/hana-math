@@ -187,6 +187,20 @@ test('researcher failures direct the caller to the Director or to check an uncer
   assert.doesNotMatch(JSON.stringify(lost), /PRIVATE/);
 });
 
+test('child Main recovery follows the authorized project mode on the shared subgoal tool', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  for (const team of [true, false]) {
+    f.projects.checkMainMode = async () => team;
+    for (const [code, control] of [['MAIN_CONTROL_INACTIVE', 'goal'], ['PROJECT_WORKER_UNSETTLED', 'project']]) {
+      f.controls.serviceError = Object.assign(new Error(code), { code });
+      const { error } = (await f.execute('math_child_subgoal', { action: 'create', title: 'A' })).details;
+      const expected = team ? (control === 'goal' ? 'math_team_goal' : 'math_team_main') : 'math_' + control + '_main';
+      assert.equal(error.recovery.tool, expected);
+      assert.ok(f.tools.get(expected).parameters.properties.action.enum.includes(error.recovery.action));
+    }
+  }
+});
+
 test('team optionals accept the same nulls at registration and execution without dropping explicit rosters', async t => {
   const f = await fixture(t, { nativeProjects: true });
   f.projects.checkMainMode = async () => {};
