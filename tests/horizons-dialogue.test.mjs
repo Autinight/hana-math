@@ -105,6 +105,7 @@ test('starting a Goal after a nomination replays the first receipt only for the 
   assert.equal(first.isError, false, JSON.stringify(first.details));
   const get = nominationId => archive.read({ role: 'user' }, { action: 'get', nominationId });
   const original = await get(first.details.nominationId);
+  assert.deepEqual((await main.execute({ ...request, factIds: [] })).details, first.details);
   assert.equal(original.originProjectId, projectId);
   assert.equal(original.originGoalId, undefined);
   const goal = await f.service.goal('start', { projectId, authorized: true }, origin);

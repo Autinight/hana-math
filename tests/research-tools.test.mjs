@@ -163,6 +163,62 @@ function wireShape(schema) {
     .map(([name, field]) => [name, wireShape(field)]));
   return shape;
 }
+test('the registered role schema rejects excluded choices before dispatch and accepts optional nulls', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  f.projects.checkMainMode = async () => {};
+  for (const [name, args, field, excluded] of [
+    ['branch_graph_neighbors', { anchorId: FID }, 'view', 'notes'],
+    ['math_child_subgoal', { action: 'list' }, 'status', 'delegated'],
+    ['math_timed_subgoal', { action: 'list' }, 'status', 'delegated'],
+  ]) {
+    const before = f.calls.length;
+    const bad = await f.execute(name, { ...args, [field]: excluded });
+    assert.equal(bad.details.error?.code, 'RESEARCH_TOOL_INVALID_INPUT', name);
+    assert.equal(f.calls.length, before);
+    assert.equal((await f.execute(name, { ...args, [field]: null })).isError, false, name);
+    assert.deepEqual(f.calls.at(-1).args, args);
+  }
+  for (const kind of ['finding', 'idea']) {
+    const reply = await f.execute('math_reference_read', { action: 'gm_search', query: 'Q', kinds: [kind] });
+    assert.equal(reply.details.error?.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  }
+});
+
+test('team optionals accept the same nulls at registration and execution without dropping explicit rosters', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  f.projects.checkMainMode = async () => {};
+  f.projects.staffing = async (action, args) => ({ action, ...args });
+  const { validateStrictJsonSchemaValue } = await import('../packages/hana-math/action-registry.mjs');
+  for (const [name, input] of [
+    ['math_team_main', { action: 'status', projectId: PROJECT, researcher: null }],
+    ['math_staffing', { action: 'read', projectId: PROJECT, capacity: null }],
+    ['math_staffing', { action: 'authorize', projectId: PROJECT, researchers: [], expectedRevision: 1 }],
+  ]) {
+    const validation = validateStrictJsonSchemaValue(input, f.tools.get(name).parameters);
+    assert.ok(validation.ok, validation.errors.join(', '));
+    const reply = await f.execute(name, input);
+    assert.equal(reply.isError, false, JSON.stringify(reply.details));
+    if (input.action === 'authorize') assert.deepEqual(reply.details.researchers, []);
+    else assert.equal('capacity' in reply.details, false);
+  }
+});
+
+test('subgoal aliases use the same permissions and units as the named action', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  f.projects.checkMainMode = async () => {};
+  const args = { action: 'subproject_extend', subgoal_id: 'sg-original' };
+  for (const name of ['math_subgoal', 'math_team_subgoal']) {
+    assert.equal((await f.execute(name, { ...args, add_continues: '2' })).isError, false, name);
+    assert.deepEqual(f.calls.at(-1).args, { action: args.action, subgoalId: 'sg-original', addAutomaticContinues: 2 });
+    const before = f.calls.length;
+    for (const wrong of [{ add_max_rounds: 3 }, { add_continues: 1, addAutomaticContinues: 2 }])
+      assert.equal((await f.execute(name, { ...args, ...wrong })).isError, true);
+    assert.equal(f.calls.length, before);
+  }
+  for (const name of ['math_child_subgoal', 'math_timed_subgoal'])
+    assert.equal((await f.execute(name, { ...args, add_continues: 1 })).isError, true);
+});
+
 test('registers the exact formal tool surface with strict schemas and one-argument execution, without visibility-based authorization', async (t) => {
   const f = await fixture(t); assert.deepEqual([...f.tools.keys()], standaloneResearchTools);
   for (const tool of f.tools.values()) {
