@@ -71,20 +71,18 @@ export function createMainResults({ store, meta, now }) {
   }
   async function load() {
     await store.mkdir(base);
-    const files = await store.list(base);
-    for (const name of files.sort()) {
+    for (const name of await store.list(base)) {
       if (!name.endsWith('.json')) continue;
-      check(/^[a-f0-9]{64}\.json$/.test(name));
-      const r = await store.readJson(base + '/' + name);
-      recordValid(r);
-      check(name === r.id + '.json' && !records.has(r.id));
-      // The receipt may have arrived just before a crash. Never guess either
-      // delivery or rejection on a new process, and never re-send on load.
-      for (const a of r.attempts) if (a.state === 'sending') {
-        a.state = 'unknown';
-        await store.write(file(r.id), JSON.stringify(r), true);
+      const id = name.slice(0, -5);
+      try {
+        const row = await store.readJson(base + '/' + name);
+        recordValid(row);
+        check(id === row.id);
+        for (const a of row.attempts) if (a.state === 'sending') a.state = 'unknown';
+        records.set(id, row);
+      } catch {
+        records.set(id, null);
       }
-      records.set(r.id, r);
     }
   }
   function transaction(work) {
@@ -112,14 +110,14 @@ export function createMainResults({ store, meta, now }) {
     return transaction(async () => {
       if (records.has(id)) return null;
       const row = { schemaVersion: 1, projectId, goalId, id, source, createdAt: now(),
-        digest: sha(JSON.stringify(source)), attempts: [], processed: null };
+        digest: sha(JSON.stringify(source)), attempts: [] };
       await put(row);
       return { row, event };
     });
   }
   function begin(r, send, body, complete, root) {
     return transaction(async () => {
-      check(records.get(r.id) === r && !r.attempts.length && !r.processed);
+      check(records.get(r.id) === r && !r.attempts.length);
       const attempt = { id: send.id, generation: send.generation, sessionId: meta.main.sessionId,
         sessionPath: meta.main.sessionPath, at: now(), bodyDigest: sha(body), complete,
         state: root ? 'delivered' : 'sending', ...(root && { root }) };
@@ -137,20 +135,16 @@ export function createMainResults({ store, meta, now }) {
         { ...last, state: send.state, settledAt: now(), late: send.late, invoked: !!send.invoked }] });
     });
   }
-  function completed(completion) {
-    return transaction(async () => {
-      for (const r of records.values()) {
-        if (!r.processed && r.source.kind === 'fact_accepted' && completion.factIds.includes(r.source.factId)) {
-          await put({ ...r, processed: { action: 'complete', factId: r.source.factId, at: completion.at } });
-        }
-      }
-    });
-  }
   async function outstanding(authorize, full) {
-    const entries = await transaction(() => [...records.values()].filter(r => !r.processed)
-      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)));
+    const recordsAtRead = await transaction(() => [...records.values()]);
+    const used = new Set(meta.state === 'completed' ? meta.completion?.factIds : []);
+    const entries = recordsAtRead.filter(r => r && !(r.source.kind === 'fact_accepted' && used.has(r.source.factId)))
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     const allowed = authorize ? await authorize(projectId, entries) : entries;
     const rows = [];
+    if (recordsAtRead.includes(null)) rows.push({
+      unavailable: 'Some work remains unconfirmed. Check the outstanding runs before assigning more.',
+    });
     for (const r of allowed) {
       const e = r.source, attempt = r.attempts.at(-1);
       const receipt = { delivery: attempt?.state ?? 'pending', complete: attempt?.complete ?? false };
@@ -171,5 +165,5 @@ export function createMainResults({ store, meta, now }) {
     }
     return rows;
   }
-  return { register, begin, finish, outstanding, completed };
+  return { register, begin, finish, outstanding };
 }

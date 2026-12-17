@@ -9,7 +9,7 @@ import { SESSION_PROMPT_BYTES } from './verification-report.mjs';
 const fits = text => Buffer.byteLength(text) <= SESSION_PROMPT_BYTES;
 const join = (...parts) => parts.filter(Boolean).join('\n\n');
 const due = m => Object.entries(m.due).some(([kind, point]) => point && !point.notified
-  && (m.send?.generation !== point.generation || m.send.points[kind] !== point.at));
+  && !(m.send?.invoked && m.send.generation === point.generation && m.send.points[kind] === point.at));
 const review = m => ({ generation: m.generation, goalId: m.goalId,
   controlAt: m.due.control?.at ?? null, auditAt: m.due.audit?.at ?? null });
 
@@ -29,7 +29,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   async function reviewHistory(p) {
     const list = await outstanding(p, false);
     if (!list.length) return '';
-    const locators = list.map(r => r.factId ?? `${r.researcher} · Assignment ${r.version}`);
+    const locators = list.map(r => r.unavailable ?? r.factId ?? `${r.researcher} · Assignment ${r.version}`);
     const text = line('unprocessed') + '\n' + locators.join('\n');
     return Buffer.byteLength(text) <= SESSION_PROMPT_BYTES / 4 ? text
       : line('unprocessed') + '\nmath_team_main status';
@@ -174,5 +174,5 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       if (wanted(p)) kick(p);
     }).catch(() => {});
   }
-  return { notify, signal, kick, outstanding, completed: (p, completion) => results(p).completed(completion) };
+  return { notify, signal, kick, outstanding };
 }

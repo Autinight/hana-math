@@ -754,7 +754,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       track(p, block(p, failure('MAIN_CONTROL_MAIN_INTERRUPTED'))); return;
     }
     if (!active(p)) return;
-    if (p.meta.main.privatePool && data.type === 'agent_start') { p.endConsumed = false; return; }
     if (data.type === 'agent_start') {
       const activity = ++p.activity; p.endConsumed = false;
       p.events = track(p, p.events.then(async () => {
@@ -807,10 +806,11 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   async function subscribe(p) {
     if (p.subscription) return;
-    const { sessionId, sessionPath } = p.meta.main;
+    const { sessionId, sessionPath, privatePool } = p.meta.main;
+    const types = privatePool ? ['agent_end', 'turn_end'] : ['agent_start', 'agent_end', 'turn_end', 'error'];
     if (!p.subscriptionJob) p.subscriptionJob = track(p, Promise.resolve().then(() => sdk.bus.subscribe((data, sourcePath) => {
       if (p.meta.main.sessionId === sessionId) activity(p, data, sourcePath);
-    }, { sessionPath, types: ['agent_start', 'agent_end', 'turn_end', 'error'] })).then(async handle => {
+    }, { sessionPath, types })).then(async handle => {
       check(typeof handle === 'function', 'MAIN_CONTROL_SUBSCRIPTION_INVALID'); p.subscription = handle;
       if (handle.ready) await bounded(handle.ready);
       if (disposed) await bounded(Promise.resolve().then(() => handle.disposeAsync ? handle.disposeAsync() : handle()));
@@ -1350,9 +1350,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         completedAt,
       })).catch(() => {});
     }
-    const resultView = await deactivate(p, 'completed', ctx);
-    if (p.meta.main.privatePool) await delivery.completed(p, p.meta.completion);
-    return resultView;
+    return deactivate(p, 'completed', ctx);
   }
   async function status(args, ctx) { fields(args, ['projectId']); await auth('status', args, ctx, ['creator', 'main']);
     if (deferHistoricalWork) await prepareProject(args.projectId);

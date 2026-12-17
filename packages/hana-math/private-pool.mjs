@@ -316,7 +316,7 @@ export function createPrivatePool(sdk) {
   return Object.freeze({ settings, saveProfile, authorize, roster, transaction, team, subscribe });
 }
 
-function publicResearcher({ romanName, description, cost, accepting, active }) {
+export function publicResearcher({ romanName, description, cost, accepting, active }) {
   return { romanName, description, cost, status: active ? active.stopping ? 'stopping' : 'busy' : accepting ? 'available' : 'suspended',
     ...(!accepting ? { accepting: false, suspended: true } : {}) };
 }

@@ -53,23 +53,17 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
   async function recover(projectId) {
     const base = requestDir(projectId);
     const files = await store.list(base).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
-    const settled = await pool.transaction(async ({ index }) => {
-      const pending = [];
-      for (const file of files) {
-        const key = file.slice(0, -5);
-        if (!file.endsWith('.json') || !decision.test(key) || index.reservations[key]) continue;
+    const reserved = await pool.transaction(({ index }) => new Set(Object.keys(index.reservations)));
+    let missing = 0;
+    for (const file of files) {
+      const key = file.slice(0, -5);
+      if (!file.endsWith('.json') || !decision.test(key) || reserved.has(key)) continue;
+      try {
         const request = await store.readJson(base + '/' + file);
         if (request.op !== 'spawn' || request.result?.state !== 'settled') continue;
         check(request.projectId === projectId && request.key === key, 'POOL_LEDGER_INVALID');
-        pending.push(request);
-      }
-      return pending;
-    });
-    let missing = 0;
-    for (const request of settled) {
-      // A missing original cannot attest to a handoff or an exit. Other
-      // runs, accounting and authorised reads remain independently usable.
-      try { await terminal(request, { historical: true }); } catch { missing++; }
+        await terminal(request, { historical: true });
+      } catch { missing++; }
     }
     return missing;
   }

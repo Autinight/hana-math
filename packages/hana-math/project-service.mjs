@@ -434,7 +434,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   const dispatch = createPrivateDispatch({
     onSettled: receipt => {
       const p = projects.get(receipt.projectId);
-      if (p && !closing) track(p, results.terminal(receipt)).catch(() => { p.resultRecoveryNeeded = true; });
+      if (p && !closing) track(p, results.terminal(receipt)).catch(() => { p.unconfirmedResults = true; });
     },
     mainSessions: sdk.sessions, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
     getGoals: () => goals, get, live, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing: () => closing });
@@ -478,9 +478,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const result = await workerStatus(projectId, ctx);
     const p = get(result.projectId);
     if (p.meta.schemaVersion !== 2) return result;
-    if (p.resultRecoveryNeeded) {
-      p.resultRecoveryNeeded = await results.recover(p.meta.projectId) > 0;
-    }
     return dispatch.status(p, ctx);
   }
   async function setup(p) {
@@ -1450,7 +1447,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const readiness = await recoveryReadiness(input);
       if (readiness?.ready && input.main?.privatePool) {
         await dispatch.reconcile(input.projectId);
-        if (await results.recover(input.projectId)) get(input.projectId).resultRecoveryNeeded = true;
+        get(input.projectId).unconfirmedResults = await results.recover(input.projectId) > 0;
       }
       return readiness;
     }, onDashboardTerminal: id => publisher?.notify(id),

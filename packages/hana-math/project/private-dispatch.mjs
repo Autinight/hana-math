@@ -184,7 +184,7 @@ export function createPrivateDispatch({ onSettled, mainSessions, pool, store, sl
     if (actor === 'main' && getGoals().outstanding) {
       const outstanding = await getGoals().outstanding(idOf(p));
       if (outstanding.length) result.outstanding = outstanding;
-      if (p.resultRecoveryNeeded) result.unconfirmedResults = 'The run ended. Handoff status is unconfirmed.';
+      if (p.unconfirmedResults) result.unconfirmedResults = 'Some earlier results could not be confirmed.';
     }
     check(p.meta.main === binding && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     await authorize(p, ctx, actor === 'main', undefined, { readOnly: true });

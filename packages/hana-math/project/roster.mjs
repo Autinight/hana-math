@@ -1,4 +1,5 @@
 import { check, fields, assertNotSuperseded, isProjectSuperseded, projectWorkerPolicy } from './primitives.mjs';
+import { publicResearcher } from '../private-pool.mjs';
 import { contextId } from '../context-service.mjs';
 import { line, message, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
@@ -130,10 +131,21 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
   }
   async function kickoff(p, info) {
     const { projectId, referenceProjects, researchMode = 'default', parentProjectId, parentSubgoalId, subprojectMeta } = p.meta;
-    const { problem } = await store.readJson(location(p, 'input.json'));
-    const team = await pool.roster(projectId);
+    const [{ problem }, { rows, capacity, remaining }] = await Promise.all([
+      store.readJson(location(p, 'input.json')),
+      pool.transaction(({ index }) => pool.team(index, projectId)),
+    ]);
+    const researchers = rows.map(publicResearcher);
+    const work = [];
+    for (const { active, member, romanName } of rows) {
+      if (active?.kind !== 'goal' || active.membership !== member.membership) continue;
+      const task = active.switching?.previous ?? active;
+      const state = active.stopping ? 'stopping' : active.state === 'unknown' ? 'unconfirmed' : 'busy';
+      work.push([romanName, 'Assignment ' + task.version, task.title, task.subgoalId, state].filter(Boolean).join(' · '));
+    }
     const policy = projectWorkerPolicy(p.meta);
-    return [message('M1', { projectId, objective: problem }), teamText(team),
+    return [message('M1', { projectId, objective: problem }), teamText({ researchers, capacity, remaining }),
+      work.length ? line('outstanding', { currentWork: work.join('\n') }) : null,
       parentProjectId && line('childObjective', { parentProjectId, subgoalId: parentSubgoalId }),
       parentProjectId && (subprojectMeta.seedFactIds.length
         ? line('childSeeds', { seedIds: subprojectMeta.seedFactIds.join(', ') }) : line('noSeeds')),

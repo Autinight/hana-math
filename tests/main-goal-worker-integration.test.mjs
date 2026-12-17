@@ -1,4 +1,4 @@
-import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
+import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
 import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
 import { padStrictNullableFields, strictifyJsonSchema } from '../packages/hana-math/action-registry.mjs';
 // Joint SOFTWARE acceptance only. Real services/helpers/Core, opaque Host/model
@@ -199,7 +199,7 @@ async function fixture(t, behavior = {}) {
         assert.ok(value?.ownerPluginId === APP, 'App session lookup must stay own'); return { session: sessionRow(value) };
       },
       async list(input) { return { sessions: [...hosts.values()].filter(row => row.ownerPluginId === APP && (!input?.agentId || row.agentId === input.agentId)).map(row => sessionRow(row)) }; },
-      async context({ sessionId }) { const row = hosts.get(sessionId); assert.equal(row.ownerPluginId, APP); return { sessionId, model: model(row.agentId), isStreaming: row.streaming, isCompacting: false, pendingMessageCount: 0 }; },
+      async context({ sessionId }) { const row = hosts.get(sessionId); assert.equal(row.ownerPluginId, APP); return { sessionId, model: model(row.agentId), isStreaming: row.streaming, isCompacting: row.compacting === true, pendingMessageCount: 0 }; },
       async setActiveTools({ sessionId, toolNames }) {
         assert.ok(hosts.has(sessionId)); const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', ...tools.keys()]);
         assert.equal(new Set(toolNames).size, toolNames.length); assert.ok(toolNames.every(name => available.has(name)));
@@ -305,7 +305,7 @@ async function fixture(t, behavior = {}) {
     const started = current.managed ? current : good(await tool('math_goal', { action: 'start', projectId: p.projectId, authorized: true }));
     return { projectId: p.projectId, goalId: started.goalId, generation: started.generation, started };
   }
-  return { dataDir, sdk, privateSdk, tools, agents, get research() { return research; }, get project() { return project; }, calls, hosts, origin, tool, create, goal, dispatch, wait, event, gate, close, behavior,
+  return { dataDir, sdk, privateSdk, tools, agents, get research() { return research; }, get project() { return project; }, calls, hosts, origin, tool, create, goal, dispatch, wait, event, emit, gate, close, behavior,
     async restart() { await close(); await boot(); } };
 }
 
@@ -1691,4 +1691,100 @@ test('X02 D21 explicit child grants share the last point but never share visits 
   const alone = await restored.roster(solo.childProjectId);
   assert.deepEqual(alone.researchers, []);
   assert.equal(alone.remaining, 0);
+});
+
+test('F10 F13 replacement Main inherits pending reviews, in-flight work and prior reports without duplicate sends', options, async t => {
+  const summary = 'The boundary at zero remains open.';
+  const started = deferred();
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    if (session.workerIndex === 2) {
+      started.resolve();
+      await hold.promise;
+    }
+    good(await tool('math_worker_handoff', { status: 'blocked',
+      summary: session.workerIndex === 1 ? summary : 'The strict bound needs a uniform gap.' }, session.context));
+  } });
+  const hold = h.gate();
+  const { pid: projectId, main, hosts, calls } = h;
+  const first = good(await h.raw({ action: 'status' }, 'math_team_goal'));
+  const ack = { action: 'acknowledge', generation: first.generation, goalId: first.goalId, controlAt: first.due.control.at };
+  good(await h.raw(ack, 'math_team_goal'));
+  await h.command('spawn', { task: 'Investigate endpoints.' });
+  assert.equal((await h.dispatch()).status, 'completed');
+  await t.waitFor(async () => assert.equal((await h.status()).outstanding?.[0].delivery, 'accepted'));
+  await h.command('spawn', { task: 'Prove the strict bound.' });
+  const running = h.dispatch();
+  await deadline(started.promise, 'second Worker started');
+  const oldCount = main.turn;
+  const next = good(await h.tool('math_goal', { action: 'resume', newMain: true, projectId }));
+  assert.equal(next.state, 'active');
+  const successor = [...hosts.values()].find(s => s.agentId === 'saved-main' && s !== main);
+  const invoke = (name, args) => h.tool(name, args, successor.context);
+  const prompt = await h.wait('main-send:' + successor.sessionId + ':1');
+  assert.equal(main.turn, oldCount);
+  const current = good(await invoke('math_team_goal', { action: 'status' }));
+  assert.equal(current.due.control, null);
+  assert.equal(current.due.audit.at, first.due.audit.at);
+  assert.ok(current.generation > first.generation);
+  const review = { action: 'acknowledge', generation: current.generation, goalId: current.goalId, auditAt: first.due.audit.at };
+  assert.equal((await h.raw(review, 'math_team_goal')).isError, true);
+  assert.equal((await invoke('math_team_goal', { ...review, generation: first.generation })).isError, true);
+  const state = good(await invoke('math_team_main', { action: 'status' }));
+  assert.equal(state.remaining, 1);
+  assert.ok(state.outstanding[0].report.endsWith(summary));
+  assert.equal(state.researchers[0].version, 2);
+  assert.ok(prompt.text.includes('Iris · Assignment 1'));
+  assert.match(prompt.text, /Iris.*Assignment 2.*Prove the strict bound/);
+  assert.match(prompt.text, /Strategic review due/);
+  assert.doesNotMatch(prompt.text, /Control review due|The boundary|person-|saved-worker|worker-1|机密/);
+  good(await invoke('math_team_goal', review));
+  assert.equal(calls.send.filter(r => r.sessionId === successor.sessionId).length, 1);
+  hold.resolve();
+  assert.equal((await running).status, 'completed');
+  const done = await h.wait('main-send:' + successor.sessionId + ':2');
+  assert.match(done.text, /Iris · Assignment 2/);
+  assert.ok(done.text.endsWith('The strict bound needs a uniform gap.'));
+  assert.equal(main.turn, oldCount);
+  assert.equal(good(await invoke('math_team_main', { action: 'status' })).remaining, 2);
+});
+
+test('F10 F13 a failed Main turn, compaction and deferred restart preserve accepted handoffs and skipped reviews', options, async t => {
+  const summary = 'This route fails at the endpoint.';
+  const h = await privateIntegration(t, { deferHistoricalWork: true, workerTurn: async (session, tool) => {
+    good(await tool('math_worker_handoff', { status: 'blocked', summary }, session.context));
+  } });
+  const goal = async () => good(await h.raw({ action: 'status' }, 'math_team_goal'));
+  const first = await goal();
+  await h.command('spawn', { task: 'Test the endpoint.' });
+  assert.equal((await h.dispatch()).status, 'completed');
+  await t.waitFor(async () => assert.equal((await h.status()).outstanding?.[0].delivery, 'accepted'));
+  await h.emit(h.main, { type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'error' }] });
+  await h.emit(h.main, { type: 'error', source: 'session:send' });
+  const before = h.main.turn;
+  h.main.compacting = true;
+  await h.emit(h.main, { type: 'compaction_start' });
+  assert.deepEqual((await goal()).due, first.due);
+  h.main.compacting = false;
+  await h.emit(h.main, { type: 'compaction_end' });
+  assert.ok((await h.status()).outstanding[0].report.endsWith(summary));
+  assert.equal(h.main.turn, before);
+  good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+  const broken = path.join(h.dataDir, POOL_ROOT, 'requests', h.pid, 'd00000000000000000000.json');
+  await fs.writeFile(broken, 'unreadable request');
+  await h.restart();
+  assert.equal(h.main.turn, before);
+  const resumed = good(await h.tool('math_goal', { action: 'resume', projectId: h.pid }));
+  assert.equal(resumed.state, 'active');
+  const wake = await h.wait('main-send:' + h.main.sessionId + ':' + (before + 1));
+  assert.ok(wake.text.includes('Iris · Assignment 1') && !wake.text.includes(summary));
+  assert.ok(wake.text.includes('controlAt=' + first.due.control.at));
+  assert.ok(wake.text.includes('auditAt=' + first.due.audit.at));
+  assert.equal((await goal()).generation, resumed.generation);
+  const current = await h.status();
+  assert.ok(current.unconfirmedResults);
+  assert.equal(await fs.readFile(broken, 'utf8'), 'unreadable request');
+  assert.equal(current.outstanding.length, 1);
+  assert.equal(current.outstanding[0].delivery, 'accepted');
+  assert.ok(current.outstanding[0].report.endsWith(summary));
+  assert.equal(h.main.turn, before + 1);
 });

@@ -45,7 +45,8 @@ export async function fixture(t, behavior = {}) {
   };
   const sdk = { dataDir,
     bus: { async subscribe(listener, options) {
-      assert.ok(host.has(options.sessionPath)); assert.deepEqual(options.types, ['agent_start', 'agent_end', 'turn_end', 'error']);
+      assert.ok(host.has(options.sessionPath));
+      assert.deepEqual(options.types, behavior.privatePool ? ['agent_end', 'turn_end'] : ['agent_start', 'agent_end', 'turn_end', 'error']);
       return Object.assign(() => {}, { ready: Promise.resolve() });
     } },
     agents: { list: async () => ({ agents: structuredClone(agents) }) },

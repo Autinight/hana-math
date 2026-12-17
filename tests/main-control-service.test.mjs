@@ -45,7 +45,8 @@ async function fixture(t, behavior = {}, seed = {}) {
         if (!schedules.delete(id)) throw Object.assign(new Error('Host delete is not idempotent'), { code: 'APP_HOST_ERROR' }); return { ok: true }; },
       create: unexpected('tasks.create'), complete: unexpected('tasks.complete'), fail: unexpected('tasks.fail'),
     },
-    bus: { async subscribe(callback, filter) { call('subscribe', filter); assert.equal(filter.sessionPath, BINDING.sessionPath); listener = callback;
+    bus: { async subscribe(callback, filter) { call('subscribe', filter); assert.equal(filter.sessionPath, BINDING.sessionPath);
+      listener = (data, source) => { if (filter.types.includes(data.type)) callback(data, source); };
       if (behavior.subscribe) await behavior.subscribe(callback, filter);
       const dispose = () => { call('unsubscribe'); listener = null; }; dispose.ready = Promise.resolve(); return dispose; } },
   };
@@ -2072,13 +2073,21 @@ test('F08 F10 A receipt cannot retire B, distinguish rejection, unknown and agen
   await until(() => f.count('send') >= 5);
   await f.settled();
   f.emit({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'error' }] });
+  f.emit({ type: 'error', source: 'session:send' });
   await flush();
+  assert.equal((await f.status()).state, 'active');
   const rows = await f.service.outstanding(PROJECT);
   assert.deepEqual(rows.sort((a, b) => a.factId.localeCompare(b.factId)).map(r => r.delivery),
     ['accepted', 'rejected', 'unknown', 'accepted']);
+  f.service.notifyEvent(PROJECT, syntheticFact(5));
+  await until(() => f.count('send') === 6);
+  await f.settled();
   for (const [i, row] of sent(f).slice(1).entries()) {
     assert.equal(row.text, 'Verified Fact ' + syntheticFact(i + 1).factId + '\n' + syntheticFact(i + 1).statement);
   }
+  f.emit({ type: 'turn_end', aborted: true });
+  await flush();
+  assert.equal((await f.status()).state, 'blocked');
 });
 
 test('F11 F12 F13 event exhaustion, separate anchored points, private wait denied, stop cannot revive', async t => {
@@ -2277,4 +2286,62 @@ test('A06 a declined periodic review keeps the obligation without blocking an in
   assert.match(sent(f).at(-1).text, /Verified Fact 1234abcd00000001/);
   assert.equal(next.due.control.at, first.nextControlAt);
   assert.equal(next.due.control.notified, true);
+});
+
+test('F08 F10 A06 an unreadable prior receipt neither replays that result nor blocks unrelated Facts', async t => {
+  const before = await fixture(t, modern);
+  await before.start();
+  await before.ack();
+  for (const n of [31, 32]) before.service.notifyEvent(PROJECT, syntheticFact(n));
+  await until(() => before.count('send') === 3);
+  await before.settled();
+  await before.service.pause({ projectId: PROJECT }, before.creator);
+  const files = new Map(before.files);
+  const damaged = [...files].find(([name, data]) =>
+    name.startsWith('research/main-events/') && JSON.parse(data).source.factId === syntheticFact(31).factId)[0];
+  files.set(damaged, 'truncated event');
+  const f = await fixture(t, modern, { files });
+  await f.service.resume({ projectId: PROJECT }, f.creator);
+  await flush();
+  assert.equal((await f.status()).state, 'active');
+  assert.match(sent(f)[0].text, /1234abcd00000020/);
+  assert.doesNotMatch(sent(f)[0].text, /undefined|Verified Fact/);
+  for (const n of [31, 32, 33]) f.service.notifyEvent(PROJECT, syntheticFact(n));
+  await until(() => f.count('send') === 2);
+  await f.settled();
+  assert.deepEqual(sent(f).slice(1).map(s => s.text), ['Verified Fact ' + syntheticFact(33).factId + '\n' + syntheticFact(33).statement]);
+  const results = await f.service.outstanding(PROJECT);
+  assert.equal(results.filter(r => r.unavailable).length, 1);
+  assert.deepEqual(results.filter(r => r.delivery === 'accepted').map(r => r.factId).sort(),
+    [syntheticFact(32).factId, syntheticFact(33).factId]);
+  assert.equal(f.files.get(damaged), 'truncated event');
+  await f.service.complete({ ...f.args(await f.status()), factIds: [syntheticFact(33).factId] }, f.main);
+  const restored = await fixture(t, modern, { files: f.files });
+  assert.equal((await restored.status()).state, 'completed');
+  const pending = await restored.service.outstanding(PROJECT);
+  assert.deepEqual(pending.filter(r => r.factId).map(r => r.factId), [syntheticFact(32).factId]);
+  assert.equal(pending.filter(r => r.unavailable).length, 1);
+  assert.equal(restored.count('send'), 0);
+});
+
+test('F08 F13 A06 withholding a revoked handoff cannot suppress an independently due review', async t => {
+  let authorized = true;
+  const f = await fixture(t, { ...modern, write: row => {
+    if (row.source?.kind === 'worker_handoff' && row.attempts.length) authorized = false;
+  } }, { options: {
+    verifyRecipient: async (_, __, source) => !source || authorized,
+    checkOutstanding: async (_, rows) => authorized ? rows : [],
+  } });
+  const start = await f.start();
+  await f.ack();
+  f.clock.jump(start.nextControlAt);
+  f.handoff(syntheticHandoff('run-revoked'));
+  await flush();
+  assert.equal(authorized, false);
+  assert.equal(sent(f).length, 2);
+  assert.match(sent(f)[1].text, /Control review due/);
+  assert.doesNotMatch(sent(f)[1].text, /Iris|Exact result/);
+  const after = await f.settled();
+  assert.equal(after.due.control.notified, true);
+  assert.equal(after.due.control.at, start.nextControlAt);
 });
