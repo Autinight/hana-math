@@ -322,20 +322,33 @@ test('cleanup-only failure and dispose preserve first SDK cause without implying
   assert.equal(runtimeFailureInfo(error).sdk.code, 'APP_HOST_ERROR');
 });
 
+async function lateReceipt(t, method, timeoutMs) {
+  const entered = deferred(), receipt = deferred();
+  const f = await fixture(t, { [method]: info => { entered.resolve(info); return receipt.promise; } },
+    { timeoutMs, cleanupTimeoutMs: 20 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = f.bridge.call(binding, 'fact_list').catch(e => e);
+  const info = await Promise.race([entered.promise, pending]);
+  t.mock.timers.tick(timeoutMs);
+  t.mock.timers.reset();
+  const error = await pending;
+  assert.equal(error.code, 'RESEARCH_RUNTIME_TIMEOUT');
+  assert.equal(error.phase, method);
+  assert.equal(error.cleanup.confirmed, false);
+  return { f, receipt, info, error };
+}
+
 test('a late old get receipt cannot undo terminal evidence and unresolved RPC prevents premature cleanup', async (t) => {
-  const get = deferred(), entered = deferred();
-  const f = await fixture(t, { get: () => { entered.resolve(); return get.promise; } }, { timeoutMs: 40, cleanupTimeoutMs: 20 });
-  const pending = f.bridge.call(binding, 'fact_list').catch((e) => e); await entered.promise;
-  const error = await pending; assert.equal(error.processTerminalConfirmed, true); assert.equal(error.cleanup.confirmed, false);
+  const { f, receipt: get, error } = await lateReceipt(t, 'get', 40);
+  assert.equal(error.processTerminalConfirmed, true);
   get.resolve({ ...f.info, state: 'ready', exitCode: null }); await f.bridge.dispose();
   assert.equal(error.processTerminalConfirmed, true); assert.equal(error.cleanup.confirmed, true); assert.equal(error.phase, 'get');
   assert.equal(f.calls.filter((c) => c.method === 'stop').length, 0);
 });
 
 test('late start is reconciled by its receipt, with no list guessing or false pre-spawn claim', async (t) => {
-  const start = deferred(); const f = await fixture(t, { start: () => start.promise }, { timeoutMs: 35, cleanupTimeoutMs: 20 });
-  const pending = f.bridge.call(binding, 'fact_list').catch((e) => e); const info = await f.started.promise;
-  const error = await pending; assert.equal(error.startOutcome, 'unknown'); assert.equal(error.runtimeId, null); assert.equal(error.cleanup.confirmed, false);
+  const { f, receipt: start, info, error } = await lateReceipt(t, 'start', 35);
+  assert.equal(error.startOutcome, 'unknown'); assert.equal(error.runtimeId, null);
   const stopped = deferred(), originalStop = f.sdk.runtime.stop;
   f.sdk.runtime.stop = async (...args) => { const receipt = await originalStop(...args); stopped.resolve(); return receipt; };
   start.resolve(info); await stopped.promise; // Late receipt itself initiates compensation, not dispose.
@@ -345,10 +358,9 @@ test('late start is reconciled by its receipt, with no list guessing or false pr
 });
 
 test('late watch response is closed after terminal process confirmation, not leaked', async (t) => {
-  const watch = deferred(), closed = deferred(); let cancelled = 0;
-  const f = await fixture(t, { watch: () => watch.promise }, { timeoutMs: 35, cleanupTimeoutMs: 20 });
-  const error = await f.bridge.call(binding, 'fact_list').catch((e) => e);
-  assert.equal(error.processTerminalConfirmed, true); assert.equal(error.cleanup.confirmed, false);
+  const { f, receipt: watch, error } = await lateReceipt(t, 'watch', 35);
+  assert.equal(error.processTerminalConfirmed, true);
+  const closed = deferred(); let cancelled = 0;
   watch.resolve(new Response(new ReadableStream({ cancel() { cancelled++; closed.resolve(); } })));
   await closed.promise; await f.bridge.dispose(); assert.equal(cancelled, 1); assert.equal(error.cleanup.confirmed, true);
 });
@@ -386,9 +398,8 @@ test('even an exact-looking denial from get cannot reclassify an acknowledged st
 });
 
 test('late exact pre-spawn rejection resolves only the startup uncertainty, retaining the initial timeout', async (t) => {
-  const start = deferred(); const f = await fixture(t, { start: () => start.promise }, { timeoutMs: 35, cleanupTimeoutMs: 20 });
-  const pending = f.bridge.call(binding, 'fact_list').catch((e) => e); await f.started.promise;
-  const error = await pending; const initial = runtimeFailureInfo(error);
+  const { f, receipt: start, error } = await lateReceipt(t, 'start', 35);
+  const initial = runtimeFailureInfo(error);
   assert.equal(initial.code, 'RESEARCH_RUNTIME_TIMEOUT'); assert.equal(initial.startOutcome, 'unknown'); assert.equal(initial.indeterminate, true);
   start.reject(denial()); await f.bridge.dispose();
   const final = runtimeFailureInfo(error); assert.equal(final.code, initial.code); assert.equal(final.phase, initial.phase);

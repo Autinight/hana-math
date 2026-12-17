@@ -223,34 +223,44 @@ test('unsafe result permissions, symlink and oversized result are rejected', asy
     async (i) => fs.writeFile(i.args[5], ' '.repeat((1 << 20) + 1), { mode: 0o600 }),
   ]) { const f = await fixture(t, { write }); await assert.rejects(f.bridge.call(binding, 'fact_list')); }
 });
+const deadlineMs = 40;
+async function expire(t, f, operation, entered = f.watched) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = f.bridge.call(binding, operation);
+  await Promise.race([entered.promise, pending]);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(deadlineMs);
+  t.mock.timers.reset();
+  return pending;
+}
 test('timeout and host cancellation stop owned process and cancel watcher', async (t) => {
-  const f = await fixture(t, { hang: true }, { timeoutMs: 40 });
-  await rejects(f.bridge.call(binding, 'gm_add'), 'TIMEOUT'); assert.equal(f.stops.length, 1); assert.equal(f.cancellations, 1);
+  const f = await fixture(t, { hang: true }, { timeoutMs: deadlineMs });
+  await rejects(expire(t, f, 'gm_add'), 'TIMEOUT'); assert.equal(f.stops.length, 1); assert.equal(f.cancellations, 1);
   const g = await fixture(t, { hang: true }); const controller = new AbortController();
   const pending = g.bridge.call(binding, 'gm_search', {}, undefined, { signal: controller.signal });
   const rejected = rejects(pending, 'CANCELLED'); await g.watched.promise; controller.abort(); await rejected;
   assert.equal(g.stops.length, 1); await g.bridge.dispose();
 });
 test('late start is stopped, uncertainty remains visible until cleanup confirms', async (t) => {
-  const start = deferred(); const f = await fixture(t, { start }, { timeoutMs: 40 });
-  let error; const pending = f.bridge.call(binding, 'gm_add').catch((e) => { error = e; });
-  const info = await f.started.promise; await pending;
+  const start = deferred(); const f = await fixture(t, { start }, { timeoutMs: deadlineMs });
+  const error = await expire(t, f, 'gm_add', f.started).catch(e => e);
+  const info = await f.started.promise;
   assert.equal(error.indeterminate, true); assert.equal(error.cleanup.confirmed, false);
   start.resolve(info); await f.bridge.dispose(); assert.equal(f.stops.length, 1); assert.equal(error.cleanup.confirmed, true);
 });
 test('late watch is cancelled and failed stop is not hidden', async (t) => {
-  const watch = deferred(); const f = await fixture(t, { watch }, { timeoutMs: 40 });
-  await rejects(f.bridge.call(binding, 'fact_list'), 'TIMEOUT');
+  const watch = deferred(); const f = await fixture(t, { watch }, { timeoutMs: deadlineMs });
+  await rejects(expire(t, f, 'fact_list'), 'TIMEOUT');
   let cancelled = false;
   watch.resolve(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
   await f.bridge.dispose(); assert.equal(cancelled, true);
-  const g = await fixture(t, { hang: true, stopError: true }, { timeoutMs: 40 });
-  await assert.rejects(g.bridge.call(binding, 'gm_add'), (e) => e.indeterminate && !e.cleanup.confirmed);
+  const g = await fixture(t, { hang: true, stopError: true }, { timeoutMs: deadlineMs });
+  await assert.rejects(expire(t, g, 'gm_add'), (e) => e.indeterminate && !e.cleanup.confirmed);
   await assert.rejects(g.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
 });
 test('late stop confirmation is preserved, start rejection after effect stays indeterminate', async (t) => {
-  const stop = deferred(); const f = await fixture(t, { hang: true, stop }, { timeoutMs: 40 });
-  const pending = f.bridge.call(binding, 'gm_add'); const info = await f.started.promise;
+  const stop = deferred(); const f = await fixture(t, { hang: true, stop }, { timeoutMs: deadlineMs });
+  const pending = expire(t, f, 'gm_add'); const info = await f.started.promise;
   await assert.rejects(pending, (e) => e.indeterminate && !e.cleanup.confirmed);
   stop.resolve({ ...info, state: 'stopped' }); await f.bridge.dispose();
   const g = await fixture(t, { startError: true });

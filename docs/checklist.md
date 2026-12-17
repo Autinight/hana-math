@@ -95,6 +95,7 @@
 | G11–G12、T59 本地部分 | [工具、动作与用例](prompts/catalog.md)、[参数与回执](prompts/README.md#工具表怎么用)、[五类错误](prompts/receipts.md#五类错误) | `contract-budget-and-hygiene`、`flat-action-fields`、`tool-normalizer`、`phase3-ownership-and-tool-matrix`、`Wave 1D` 及 T 表各服务。按工具实调权限、普通和严格填空、兼容别名、缺项及矛盾字段、版本、可重读与副作用。357 组参数及其反例均再经官方校验。一线提示按调用角色给出可执行入口 | 注册、参数和回执是本地证据。T59 的最终名称、原生工具及模型可见范围仍待真实隔离会话 |
 | J03 | [逐角色交接表](prompts/checks.md#逐角色交接检查)末列与[验收矩阵](design/worker-validation.md#实施前的验收清单)，B、C、D、E、F、G、T 各行 | 16 组角色和阶段按对应测试名核对。B11–15 跨模块同源，J01–02 串联派工、核验与交接，G14–37 验证图与笔记，T13、T33–48 复查参考、定稿及分支。`syncRolePrompts`、`getRoleModel`、`D04 A06 Main recovery`、`J06` 覆盖定制、旧模型、迁移、回退与原始签名。设置及身份相关 187/187 | 无读取、迁移或改写现用研究数据。H 和 T59 的宿主问题单列 |
 | J04 · 基线和布局 | [失败、取消与替代用例](#a03-与-j04-的回归对照)、`dashboard-layout.cjs`、`horizons-ui-layout.cjs` | 实际 Electron 布局首次点击移动中的节点未展开长证明。保留真实鼠标事件与正文、滚动、图表尺寸断言，连续帧同一像素时才选点。研究看板、论文工作室的 1200×800 与 390×780 明暗主题通过，视野布局通过 | 软件夹具中的点击与渲染。未绑定真实工作区 |
+| J04 · 迟到回执 | `research-runtime-lifecycle` 的 `a late old get receipt`、`research-runtime` 的 `timeout and host cancellation` | 工作树第一次最终复验前者在 120 秒取消，原 SDK 目录复验后者断言 0≠1。35/40 毫秒的测试计时包含真实文件准备。给首个文件定位增加合成 65 毫秒延迟，复现尚未进入 get 即超时。沿用 Node 测试时钟，在目标 start、watch、get 进入后才推进，8 个相邻场景同一延迟均通过，两文件 106/106 | 未改生产代码、超时阈值或清理断言。整套复验见 J04 |
 
 ## A 开工基线
 
