@@ -1537,6 +1537,52 @@ test('G33 a note page requested before revocation cannot reach the former assign
   await job;
 });
 
+test('Worker failures stay with the originating project and run when Iris works on two projects concurrently', options, async t => {
+  const h = await privateIntegration(t, { workerTurn: async session => {
+    h.event('ready-' + session.workerIndex).resolve(session);
+    await release.promise;
+  } });
+  const release = h.gate(), subgoalId = 'sg-diag';
+  const plan = args => h.strict({ ...args, subgoalId }, 'math_team_subgoal').then(good);
+  await plan({ action: 'create', title: 'Boundary case', description: 'Prove continuity at zero.' });
+  const { childProjectId } = await plan({ action: 'delegate', researchers: ['Iris'], brief: 'Check the one-sided limit.' });
+  const main = [...h.hosts.values()].find(s => s.agentId === 'saved-main' && s !== h.main);
+  const child = args => h.tool('math_team_main', args, main.context).then(good);
+  await h.command('spawn', { task: 'Check continuity.' });
+  const parentJob = h.dispatch();
+  let childJob;
+  try {
+    const first = await h.wait('ready-1');
+    const { decision } = (await child({ action: 'status' })).researchers[0];
+    await child({ action: 'spawn', researcher: 'Iris', decision, task: 'Check the right limit.' });
+    childJob = h.dispatch();
+    const second = await h.wait('ready-2');
+    const missing = 'submission-' + randomUUID();
+    const [parent, other] = await Promise.all([
+      Promise.all(Array.from({ length: 33 }, () => h.tool('math_worker_context', { section: 'review', submissionId: missing }, first.context))),
+      h.tool('math_worker_handoff', { status: 'completed', summary: 'Private text', fact_ids: ['c'.repeat(16)] }, second.context),
+    ]);
+    assert.ok(parent.every(e => e.details.error.code === 'WORKER_REVIEW_UNAVAILABLE'));
+    assert.equal(other.details.error.code, 'HANDOFF_UNVERIFIED_FACTS');
+    assert.doesNotMatch(JSON.stringify(await child({ action: 'doctor' })), /workerToolFailures/);
+  } finally { release.resolve(); }
+  const done = await Promise.all([parentJob, childJob]);
+  await h.restart();
+  const assistant = h.externalAssistant();
+  for (const [i, projectId] of [h.pid, childProjectId].entries()) {
+    const { runs } = good(await h.tool('math_project', { action: 'doctor', projectId }, assistant));
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].runId, done[i].metadata.researchRunId);
+    const failures = runs[0].workerToolFailures;
+    assert.equal(failures.length, i ? 1 : 32);
+    for (const { at, ...row } of failures) {
+      assert.ok(Number.isSafeInteger(at) && at > 0);
+      assert.deepEqual(row, i ? { tool: 'math_worker_handoff', assignmentVersion: 1, code: 'HANDOFF_UNVERIFIED_FACTS' }
+        : { tool: 'math_worker_context', assignmentVersion: 1, code: 'WORKER_REVIEW_UNAVAILABLE', section: 'review', verificationState: 'unknown' });
+    }
+  }
+});
+
 test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Worker writes', options, async t => {
   const holdWorker = deferred();
   const h = await privateIntegration(t, { holdWorker });
@@ -1552,6 +1598,10 @@ test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Wo
     assert.equal(stop.state, 'stopped');
     assert.equal(stop.workerStop.cleanupPending, true);
     assert.equal((await note('Late note.')).isError, true);
+    for (const [name, args] of [
+      ['math_local_memory', { action: 'read' }],
+      ['math_worker_handoff', { status: 'blocked', summary: 'Private last answer' }],
+    ]) assert.equal((await h.tool(name, args, worker.context)).details.error.code, 'POOL_STOP_REQUESTED');
     assert.equal(h.calls.core.filter(c => c.request.operation === 'gm_add').length, 1);
     const pending = await h.status();
     assert.equal(pending.remaining, 1);
@@ -1559,6 +1609,10 @@ test('D44 a Goal pause leaves issued work live, a graceful Goal stop bars new Wo
   } finally { holdWorker.resolve(); }
   await job;
   await t.waitFor(async () => assert.equal((await h.status()).remaining, 2));
+  const run = good(await h.tool('math_project', { action: 'doctor', projectId: h.pid })).runs[0];
+  assert.deepEqual(run.workerToolFailures.map(({ at, ...row }) => row), [
+    { tool: 'gm_add' }, { tool: 'math_local_memory', action: 'read' }, { tool: 'math_worker_handoff' },
+  ].map(op => ({ ...op, assignmentVersion: 1, code: 'POOL_STOP_REQUESTED' })));
 });
 
 test('D44 a requested stop waits for the original candidate to settle, without resuming its Worker', options, async t => {
@@ -1827,6 +1881,9 @@ for (const edit of ['A updated', 'B updated', 'B abandoned'])
   assert.equal(pendingRead.details.error.category, 'recoverable_state');
   assert.deepEqual(laterRead.details, pendingRead.details);
   assert.ok(!JSON.stringify(laterRead).includes(submissionId));
+  const failures = good(await h.tool('math_project', { action: 'doctor', projectId: h.pid })).runs[0].workerToolFailures;
+  assert.deepEqual(failures.map(({ assignmentVersion, verificationState, submissionId }) => [assignmentVersion, verificationState, submissionId]),
+    [[1, 'pending', submissionId], edit === 'A updated' ? [2, 'assignment-mismatch', undefined] : [1, 'accepted', submissionId]]);
   if (edit !== 'A updated') {
     assert.equal(log.assignmentVersion, 1);
     assert.equal(log.handoff.assignmentVersion, 1);
@@ -1958,6 +2015,9 @@ test('E07 a long review continues only for its author, attempt and unchanged sou
   assert.equal(log.submissions[0]?.state, 'rejected', JSON.stringify(log.error));
   assert.ok(pages > 16, JSON.stringify(log.error));
   assert.equal(log.handoff.status, 'blocked');
+  const failures = good(await h.tool('math_project', { action: 'doctor', projectId: h.pid })).runs[0].workerToolFailures;
+  assert.equal(failures.length, 4);
+  assert.ok(failures.slice(1).every(row => row.code === 'WORKER_REVIEW_INTEGRITY' && row.verificationState === 'rejected' && row.submissionId === id));
 });
 
 test('E02 E03 offline Pi request copies of the 557-character legacy and private Worker tasks',
