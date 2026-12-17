@@ -1,4 +1,5 @@
 import { check, fields, assertNotSuperseded, isProjectSuperseded, projectWorkerPolicy } from './primitives.mjs';
+import { readAvatarAttachment } from '../session-attachments.mjs';
 import { publicResearcher } from '../private-pool.mjs';
 import { contextId } from '../context-service.mjs';
 import { line, message, referenceText, substitute } from '../messages.mjs';
@@ -20,7 +21,7 @@ export function reviewText(projectId, mode, info, { combined = false } = {}) {
   return (combined ? text.slice(text.indexOf('Goal ')) : text).split('\n').slice(0, dueLines ? undefined : 2).join('\n');
 }
 
-export function createProjectRoster({ pool, directorAccess, get, projects, store, location, getGoals, live, authorizeOperator }) {
+export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator }) {
   function privateProjectList() {
     return [...projects.values()].filter(p => p.meta.schemaVersion === 2 && !isProjectSuperseded(p.meta)
       && p.meta.state === 'ready').map(({ meta: m }) => ({ projectId: m.projectId, title: m.title }));
@@ -82,22 +83,54 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
     check(action === 'authorize', 'POOL_INVALID_INPUT');
     return pool.authorize(input, { actor: 'operator', guard, recheck: checkSource, parentProjectId: p.meta.parentProjectId });
   }
-  async function staffing(action, input, context) {
+  async function withStaffingDirector(context, run) {
     check(typeof directorAccess?.withStaffingDirector === 'function', 'POOL_ACCESS_DENIED');
     await authorizeOperator(context);
-    return directorAccess.withStaffingDirector(context, async (actor, confirm) => {
+    return directorAccess.withStaffingDirector(context, (actor, confirm) => run({
+      actor: 'director', agentId: actor.agentId, bindingRevision: actor.revision,
+      async recheck() { await authorizeOperator(context); await confirm(); openForBusiness(); },
+    }));
+  }
+  function researcher(action, input, context) {
+    return withStaffingDirector(context, async authority => {
+      if (action === 'check') {
+        fields(input, ['romanName']);
+        const result = await pool.checkProfile(input.romanName);
+        await authority.recheck();
+        return result;
+      }
+      const { romanName: name, expectedRevision, avatarFileId, ...changes } = input;
+      if (action === 'create') {
+        check(expectedRevision === undefined, 'POOL_INVALID_INPUT');
+        changes.romanName = name;
+      } else {
+        check(Number.isSafeInteger(expectedRevision) && expectedRevision > 0, 'POOL_INVALID_INPUT');
+        if (action === 'retire') fields(input, ['romanName', 'expectedRevision']);
+        else check(action === 'update' && (avatarFileId || Object.keys(changes).length), 'POOL_INVALID_INPUT');
+      }
+      if (avatarFileId) {
+        changes.avatarDataUrl = await readAvatarAttachment(sdk, context, avatarFileId);
+        await authority.recheck();
+      }
+      const target = action === 'create' ? { expectedRevision: 0 } : { targetName: name, expectedRevision, retire: action === 'retire' };
+      const { romanName, revision, cost } = await pool.saveProfile({ ...target, changes }, { ...authority, guard: openForBusiness });
+      const outcome = { create: 'created', update: 'updated', retire: 'retired' }[action];
+      return { [outcome]: true, romanName, revision, cost };
+    });
+  }
+  function staffing(action, input, context) {
+    return withStaffingDirector(context, async authority => {
       const p = get(contextId(input.projectId));
       check(p.meta.schemaVersion === 2 && (p.meta.state === 'ready' || action === 'initial' && p.meta.state === 'queued'), 'POOL_ACCESS_DENIED');
       const guard = guardFor(p, () => {});
-      async function recheck() { await authorizeOperator(context); await confirm(); guard(); }
+      async function recheck() { await authority.recheck(); guard(); }
       if (action === 'read') {
         fields(input, ['projectId']);
         const roster = await readRoster(p);
         await recheck(); return roster;
       }
       check(['authorize', 'initial'].includes(action), 'POOL_INVALID_INPUT');
-      return pool.authorize(input, { actor: 'director', agentId: actor.agentId, bindingRevision: actor.revision,
-        guard, recheck, parentProjectId: p.meta.parentProjectId });
+      return pool.authorize(input, { ...authority, guard, recheck, parentProjectId: p.meta.parentProjectId });
     });
   }
   async function update({ projectId, reason, memberId }) {
@@ -149,5 +182,5 @@ export function createProjectRoster({ pool, directorAccess, get, projects, store
       referenceText(referenceProjects),
       info && reviewText(projectId, researchMode, info, { combined: true })].filter(Boolean).join('\n\n');
   }
-  return { privateProjectList, privateProjectSettings, staffing, kickoff, publicProject, status, update };
+  return { privateProjectList, privateProjectSettings, staffing, researcher, kickoff, publicProject, status, update };
 }

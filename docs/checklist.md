@@ -2,6 +2,8 @@
 
 **1.0.52 实机测试包 · 2026-12-17。** 已核对 **159 / 167**。待验 8 项为 T59、H01–H06、J05。见[验收记录](#验收记录)。
 
+后续复核发现部分已勾选场景仍有缺口。见[已确认的待修问题](confirmed-fixes.md)，按其中的反例补验。上方数字保留本轮验收记录。
+
 原有 57 个逐工具条目按编号保留，新增入口在同号下或 T58 查找。原讨论①至㉚可在文末反查。勾选代表已有可复核的结果。设计确认、旧版复现、离线原型通过都不能代勾。
 
 **实施**　[开工](#a-开工基线) · [先修缺陷](#b-优先修复) · [人员与权限](#c-私有研究员和项目授权) · [派工与停止](#d-派工改题额度和停止) · [首条消息](#e-首条消息与数学核验) · [消息与审查](#f-事件投递与定期审查) · [读回与查图](#g-研究工具与完整读回)
@@ -30,6 +32,8 @@
 
 | 任务号 | 改动路径或提交 | 测试名和结果 | 未验边界及待办 |
 |---|---|---|---|
+| C01、X01、T58 · Director 更新与退役 | [math_researcher](prompts/roster.md#t58-math_researcher)、`private-pool.mjs`、`project/roster.mjs` | `Director saves a private researcher` 覆盖局部更新、旧版本冲突、未结算拒绝、父子名单撤权、退役重启读回与重名保护。App 与官方参数校验器通过 361 组输入并拒绝 361 组多余字段 | 合成数据，未在真实会话中操作 |
+| C01、X01、T58 · Director 建档 | [math_researcher](prompts/roster.md#t58-math_researcher)、`private-pool.mjs`、`project/roster.mjs` | `Director saves a private researcher` 验证建项前保存、重启后按名核对、重名不覆盖。`Director losing staffing authority` 验证提交前撤权。App 和官方校验器通过 359 组样例，另 359 组多余字段均拒绝。Hana Server 和官方 SDK 1.6.60-beta 临时副本通过后端加载、六页渲染和握手 | 身份与保存使用合成数据。未在真实 Director 会话中建档 |
 | C01–C03 · 独立 Worker 池 | `d528121`，`ui/assets/math-view.mjs`、`researchers.mjs`、`panel.js`、`panel.css` | 设置页保留四个固定角色，原 Worker 仍能从「限时与旧项目」打开。私有池点头像编辑、点「＋」新建，项目授权单独打开。`ui`、`panel*`、`private-*`、`paper-studio-roles` 共 66/66。`npm run test:visual` 通过 35/35，包括复制同名成员后保留头像和点数、授权仍归原成员。空池、窄屏换行与深色预览见 `settings/` | 合成名单。沿用原角色和项目数据，无需迁移。真实会话及派工仍见 H01–H06 |
 | J08 · 1.0.52 实机测试包 | `7a25cab`，macOS arm64，发布者 Autinight，`dist/release-1.0.52-001/app-hana-math-1.0.52.zip` | 官方 `pack_app.mjs` 生成 ZIP，共 16,127,987 字节，SHA-256 为 `7290d2cfcb976a7d789ec8de0a12e9457c4fbd0896044b633460ddb625326752`，与 entry 相符。998 个清单项和 466 个源文件核对通过。与 1.0.51 相比仅四个设置页文件、使用说明和版本清单有变化 | 保留 1.0.51。未安装、部署、发布或推送 |
 | J04、J05 · 1.0.52 成品复验 | `7a25cab` 独立副本，Hana Server 和官方 SDK 均为 1.6.60-beta，Node 26.13.1 | `npm test -- --test-timeout=120000` 通过 3,655/3,655。官方 `validate_app.mjs --archive … --smoke` 加载后端，六页均完成握手。解压后比对设置页与界面测试使用的文件，内容一致。包内 Python 3.12.14 五项自检、两页笔记逐字回读和不同作者隔离通过 | `live.json` 初始正常。`snapshot.json` 仍报 `MATH_SNAPSHOT_UNREADABLE`，另用合成文件验证两个节点、一条边及坏文件报错，见 `preview-render.log`。真实宿主验收仍待 J05 |

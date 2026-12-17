@@ -48,6 +48,14 @@ test('C06 X01 ordinary creator may defer, cannot grant even an empty team or byp
   assert.equal(f.calls.starts.length, 0);
 });
 
+test('Director losing staffing authority before commit cannot add a researcher', async t => {
+  const revoked = { withStaffingDirector: (ctx, run) => directorAccess.withStaffingDirector(ctx, actor =>
+    run(actor, async () => { throw Object.assign(new Error(), { code: 'HORIZONS_ACCESS_DENIED' }); })) };
+  const f = await fixture(t, { privatePool: true, directorAccess: revoked });
+  await assert.rejects(f.service.researcher('create', { romanName: 'Iris', model }, origin), { code: 'HORIZONS_ACCESS_DENIED' });
+  assert.deepEqual((await createPrivatePool(f.sdk).settings()).people, []);
+});
+
 test('C06 C07 C08 verified Director authorizes by Roman name before the first send, identity and settings stay private', async t => {
   const f = await fixture(t, { privatePool: true, directorAccess, recoveryIdle: true });
   const pool = createPrivatePool(f.sdk);

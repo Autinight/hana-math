@@ -10,34 +10,87 @@ const FID = '0123456789abcdef';
 const PRED = 'fedcba9876543210';
 
 test('tool-normalizer maps snake_case <-> camelCase aliases across research and paper tools', () => {
-  assert.deepEqual(normalizeToolInput('fact_get', { factId: FID }), { fact_id: FID });
-  assert.deepEqual(normalizeToolInput('fact_get', { id: FID }), { fact_id: FID });
-  assert.deepEqual(normalizeToolInput('fact_revoke', { factId: FID, reason: 'Bad' }), { fact_id: FID, reason: 'Bad' });
-  assert.deepEqual(normalizeToolInput('fact_submit', {
-    statement: 'S', proof: 'P', sourceId: FID, externalRefs: [{ key: 'K1' }], glossaryIntroduces: { X: 'set' },
-  }), { statement: 'S', proof: 'P', source_id: FID, external_refs: [{ key: 'K1' }], glossary_introduces: { X: 'set' } });
-  assert.deepEqual(normalizeToolInput('search_arxiv_theorems', { query: 'Q', numResults: '15' }), { query: 'Q', num_results: 15 });
-  assert.deepEqual(normalizeToolInput('fact_graph_map', { includeSolvedSubgoals: true }), { include_solved_subgoals: true });
-  assert.deepEqual(normalizeToolInput('graph_neighbors', { subgoal_id: 'sg-01', depth: '2', includeFolded: true }), { anchorId: 'sg-01', depth: 2, include_folded: true });
-  assert.deepEqual(normalizeToolInput('gm_recent', { subgoalId: 'sg-02', beforeId: FID, includeVerified: true, limit: 200 }), { subgoal: 'sg-02', before_id: FID, include_verified: true, limit: 50 });
-  assert.deepEqual(normalizeToolInput('gm_search', { query: 'Q', limit: '8', includeFolded: false }), { query: 'Q', limit_per_kind: 8, include_folded: false });
-  assert.deepEqual(normalizeToolInput('gm_get', { entryId: FID }), { id: FID });
-  assert.deepEqual(normalizeToolInput('math_assign', { task: 'T', worker_id: 'W2', subgoal_id: 'sg-01', thinking_level: 'high', display_title: 'Title' }), {
-    task: 'T', workerId: 'worker-2', subgoalId: 'sg-01', thinkingLevel: 'high', displayTitle: 'Title',
-  });
-  assert.deepEqual(normalizeToolInput('math_subgoal', {
-    action: 'create', title: 'T', description: 'D', depends_on_fact_ids: FID, depends_on_subgoal_ids: 'sg-01',
-  }), { action: 'create', title: 'T', description: 'D', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-01'] });
-  assert.deepEqual(normalizeToolInput('math_project', { action: 'set_max_rounds', project_id: 'project-1', max_rounds: '12' }), {
-    action: 'set_max_rounds', projectId: 'project-1', maxRounds: 12,
-  });
-  assert.deepEqual(normalizeToolInput('math_goal_main', { action: 'acknowledge', project_id: 'project-1', goal_id: 'goal-1', generation: '3', control_at: '100' }), {
-    action: 'acknowledge', projectId: 'project-1', goalId: 'goal-1', generation: 3, controlAt: 100,
-  });
-  assert.deepEqual(normalizeToolInput('math_paper', { action: 'status', paper_id: 'paper-1' }), { action: 'status', paperId: 'paper-1' });
-  assert.deepEqual(normalizeToolInput('paper_dispatch', { action: 'dispatch', paper_id: 'paper-1', fact_ids: [FID, FID] }), {
-    action: 'dispatch', paperId: 'paper-1', factIds: [FID],
-  });
+  const cases = [
+    // Facts and graph navigation
+    ['fact_get', { factId: FID }, { fact_id: FID }],
+    ['fact_get', { id: FID }, { fact_id: FID }],
+    ['fact_revoke', { factId: FID, reason: 'bad' }, { fact_id: FID, reason: 'bad' }],
+    ['fact_closure', { factId: FID }, { fact_ids: [FID] }],
+    ['fact_diff', { leftIds: FID, rightIds: PRED }, { left: [FID], right: [PRED] }],
+    ['fact_prune_preview', { factIds: FID }, { fact_ids: [FID] }],
+    ['fact_frontier', { limit: '20' }, { limit: 20 }],
+    ['fact_pruned_search', { q: 'curvature', limit: '5' }, { query: 'curvature', limit: 5 }],
+    ['search_arxiv_theorems', { query: 'Q', numResults: '15' }, { query: 'Q', num_results: 15 }],
+    ['search_arxiv_theorems', { query: 'riemann', numResults: '500' }, { query: 'riemann', num_results: 100 }],
+    ['fact_graph_map', { includeSolvedSubgoals: true }, { include_solved_subgoals: true }],
+    ['graph_neighbors', { subgoal_id: 'sg-01', depth: '2', includeFolded: true }, { anchorId: 'sg-01', depth: 2, include_folded: true }],
+    ['graph_neighbors', { anchor_id: 'sg-1', includeFolded: true, includeVerified: false, depth: '2' },
+      { anchorId: 'sg-1', include_folded: true, include_verified: false, depth: 2 }],
+
+    // Memory, assignments and project controls
+    ['gm_recent', { subgoalId: 'sg-02', beforeId: FID, includeVerified: true, limit: 200 },
+      { subgoal: 'sg-02', before_id: FID, include_verified: true, limit: 50 }],
+    ['gm_recent', { beforeId: FID, includeVerified: true, includeFolded: false, limit: '999' },
+      { before_id: FID, include_verified: true, include_folded: false, limit: 50 }],
+    ['gm_search', { query: 'Q', limit: '8', includeFolded: false }, { query: 'Q', limit_per_kind: 8, include_folded: false }],
+    ['gm_search', { query: 'x', limitPerKind: '999', includeVerified: true, includeFolded: true },
+      { query: 'x', limit_per_kind: 128, include_verified: true, include_folded: true }],
+    ['gm_get', { entry_id: FID }, { id: FID }],
+    ['gm_get', { entryId: FID }, { id: FID }],
+    ['math_subgoal_read', { action: 'get', subgoal_id: 'sg-01', status: null }, { action: 'get', subgoalId: 'sg-01' }],
+    ['math_subgoal', { action: 'solve', subgoal_id: 'sg-01', fact_ids: [FID] }, { action: 'solve', subgoalId: 'sg-01', factIds: [FID] }],
+    ['math_subgoal', { action: 'create', title: 'T', depends_on_fact_ids: [FID], depends_on_subgoal_ids: ['sg-00'] },
+      { action: 'create', title: 'T', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-00'] }],
+    ['math_subgoal', { action: 'create', title: 'T', description: 'D', depends_on_fact_ids: FID, depends_on_subgoal_ids: 'sg-01' },
+      { action: 'create', title: 'T', description: 'D', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-01'] }],
+    ['math_assign', { task: 'T', worker_id: 'W2', subgoal_id: 'sg-01', thinking_level: 'high', display_title: 'Title' },
+      { task: 'T', workerId: 'worker-2', subgoalId: 'sg-01', thinkingLevel: 'high', displayTitle: 'Title' }],
+    ['math_assign', { worker_id: 'W2', task: 'prove', subgoal_id: 'sg-01', display_title: 'L2', thinking_level: 'auto' },
+      { workerId: 'worker-2', task: 'prove', subgoalId: 'sg-01', displayTitle: 'L2' }],
+    ['math_assign', { workerId: 'worker_7', task: 'prove', thinkingLevel: 'default' }, { workerId: 'worker-7', task: 'prove' }],
+    ['math_project_main', { action: 'start', project_id: 'project-1', worker_id: 'W1', thinking_level: '' },
+      { action: 'start', projectId: 'project-1', workerId: 'worker-1' }],
+    ['math_project', { action: 'set_max_rounds', project_id: 'project-1', max_rounds: '12' },
+      { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 12 }],
+    ['math_project', { action: 'result', project_id: 'project-1', fact_id: FID, limit: '32' },
+      { action: 'result', projectId: 'project-1', factId: FID, limit: 32 }],
+    ['math_goal_main', { action: 'acknowledge', project_id: 'project-1', goal_id: 'goal-1', generation: '3', control_at: '100', audit_at: '200' },
+      { action: 'acknowledge', projectId: 'project-1', goalId: 'goal-1', generation: 3, controlAt: 100, auditAt: 200 }],
+    ['math_goal_main', { action: 'complete', project_id: 'project-1', goal_id: 'goal-1', generation: '2', fact_ids: [FID] },
+      { action: 'complete', projectId: 'project-1', goalId: 'goal-1', generation: 2, factIds: [FID] }],
+    ['math_explore', { action: 'spawn', task: 'check', subgoal_id: 'sg-2', timeout_seconds: '300', thinking_level: 'auto' },
+      { action: 'spawn', task: 'check', subgoalId: 'sg-2', timeoutSeconds: 300 }],
+    ['math_explore', { action: 'reply', explore_id: 'exp-1', task: 'more' }, { action: 'reply', exploreId: 'exp-1', task: 'more' }],
+    ['math_reference_read', { action: 'fact_get', project_id: 'project-ref', fact_id: FID },
+      { action: 'fact_get', projectId: 'project-ref', factId: FID }],
+    ['math_reference_read', { action: 'gm_search', query: 'q', limit_per_kind: '100', include_verified: true },
+      { action: 'gm_search', query: 'q', limitPerKind: 25, includeVerified: true }],
+    ['math_local_memory', { action: 'read', limit: '500', offset: '0' }, { action: 'read', limit: 500, offset: 0 }],
+
+    // Submission, independent review and paper tools
+    ['fact_submit', { statement: 'S', proof: 'P', sourceId: FID, externalRefs: [{ key: 'K1' }], glossaryIntroduces: { X: 'set' } },
+      { statement: 'S', proof: 'P', source_id: FID, external_refs: [{ key: 'K1' }], glossary_introduces: { X: 'set' } }],
+    ['fact_submit', { statement: 'S', proof: 'P', predecessors: FID, intuition: null, sourceId: FID, externalRefs: [], glossaryIntroduces: { X: 'def' } },
+      { statement: 'S', proof: 'P', predecessors: [FID], source_id: FID, external_refs: [], glossary_introduces: { X: 'def' } }],
+    ['math_verification_report', { reportPath: '/tmp/v.json', filePath: '/tmp/v.json', verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] } },
+      { verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] }, repair_hints: '' }],
+    ['paper_file', { action: 'read', path: 'OUTLINE.md', start_line: '1', end_line: '20', line_numbers: true },
+      { action: 'read', path: 'OUTLINE.md', startLine: 1, endLine: 20, lineNumbers: true }],
+    ['paper_source_graph', { action: 'get', project_id: 'project-1', fact_id: FID, expand_encapsulated: true },
+      { action: 'get', projectId: 'project-1', factId: FID, expandEncapsulated: true }],
+    ['paper_dispatch', { action: 'dispatch', paper_id: 'paper-1', fact_ids: [FID, FID] },
+      { action: 'dispatch', paperId: 'paper-1', factIds: [FID] }],
+    ['paper_dispatch', { action: 'status', run_id: 'run-1', revision_scope: 'math' },
+      { action: 'status', runId: 'run-1', revisionScope: 'math' }],
+    ['math_paper', { action: 'status', paper_id: 'paper-1', include_archived: true },
+      { action: 'status', paperId: 'paper-1', includeArchived: true }],
+  ];
+  for (const [tool, input, expected] of cases) {
+    assert.deepEqual(normalizeToolInput(tool, input), expected, `normalizer mismatch for ${tool} ${JSON.stringify(input)}`);
+  }
+  for (const tool of new Set(cases.map(([name]) => name))) {
+    if (!tool.startsWith('paper_') && tool !== 'math_paper') assert.ok(exampleForTool(tool), `missing example for ${tool}`);
+  }
 });
 
 test('tool-normalizer fixes harmless LLM quirks without weakening security/bounds checks', () => {
@@ -48,13 +101,17 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   assert.equal(normalizeWorkerIdValue('worker-0'), 'worker-0');
   assert.equal(normalizeWorkerIdValue('worker-8'), 'worker-8');
 
+  for (const workerId of ['W0', 'worker_8']) {
+    assert.equal(normalizeToolInput('math_assign', { workerId, task: 't' }).workerId, workerId);
+  }
+
   // thinkingLevel "auto" / "default" / "" / null -> omitted
   for (const val of ['auto', 'default', '', '  ', null]) {
     const res = normalizeToolInput('math_assign', { task: 'T', thinkingLevel: val });
     assert.equal(Object.hasOwn(res, 'thinkingLevel'), false);
   }
 
-  // fact_submit intuition null/"" omitted; single predecessor wrapped and deduped
+  // Null intuition is omitted, an empty string survives, and predecessors are deduplicated.
   assert.deepEqual(normalizeToolInput('fact_submit', {
     statement: 'S', proof: 'P', intuition: null, predecessors: PRED,
   }), { statement: 'S', proof: 'P', predecessors: [PRED] });
@@ -81,6 +138,9 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   assert.equal(normalizeToolInput('math_reference_read', { action: 'fact_search', query: 'Q', limit: 200 }).limit, 50);
 
   // Security spoof keys are NEVER silently stripped
+  for (const key of ['sessionId', 'sessionPath', 'agentId', 'callToken', 'ownerPluginId', 'scope', 'role', 'cwd', 'readOnly', 'budget']) {
+    assert.equal(normalizeToolInput('fact_get', { factId: FID, [key]: 'forged' })[key], 'forged', key);
+  }
   const spoofed = normalizeToolInput('fact_get', { fact_id: FID, sessionPath: '/evil', callToken: 'tok', author: 'spoof' });
   assert.equal(spoofed.sessionPath, '/evil');
   assert.equal(spoofed.callToken, 'tok');

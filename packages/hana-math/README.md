@@ -5,7 +5,7 @@ Hana Math 是运行在 Hana App v2 中的数学研究和论文写作系统。一
 ## 开始研究
 
 1. 在 Math 设置中配置 Main 和 Verifier。要用探索、精炼或论文功能，再核对相应角色的模型。限时研究和旧槽位项目沿用原来的 Worker，可在「研究员 Worker」右上角点「限时与旧项目」编辑。
-2. 在「研究员 Worker」点「＋」从模板新建，或点已有头像编辑、复制。填写唯一的罗马名、职责、模型和每次运行的点数（Cost）。点编辑器中的头像可更换图片。显示名只用于界面，可以重复。复制得到一个独立身份，不会继承原来的任务、私人笔记和项目授权。
+2. 在「研究员 Worker」点「＋」从模板新建，或点已有头像编辑、复制。填写唯一的罗马名、职责、模型和每次运行的点数（Cost）。点编辑器中的头像可更换图片。显示名只用于界面，可以重复。复制得到一个独立身份，不会继承原来的任务、私人笔记和项目授权。也可以请设置中确认的 Director 用 `math_researcher create` 按罗马名和所选模型新建并保存。可用 `avatarFileId` 指定当前会话的 PNG、JPEG 或 WebP 头像附件，最大 512 KiB。默认沿用 Worker 模板，每次运行 1 点。保存结果不明时，用 `math_researcher check` 按原名核对。新建不授予项目权限。Director 可用 `check` 返回的 `revision` 作为 `expectedRevision`，用 `update` 仅提交要改的字段，或用 `retire` 退役。退役须等任务结算完毕，会从所有项目名单中移除该研究员，保留历史档案和罗马名。
 3. 选定原题、名单和同时在用的点数上限（Capacity）。例如 Iris 每次用 1 点，Rowan 每次用 2 点。额度设为 2 时，可以同时派两位各用 1 点的研究员，也可以单独派 Rowan。余额不足时本次派工明确失败，没有排队。结清后由 Main 重新判断。
 4. 你可以请已在设置中确认的 Director 按指定名单建项，例如「请把这道题交给 Iris 和 Rowan，总共 3 点，建好就开始」。Director 经 `math_project create` 提交 `problem`、`researchers` 和 `capacity`。默认创建后启动。返回 `queued` 说明已入队，可凭 `projectId` 跟进。
 5. 还没选好成员时，请普通助手先用 `startGoal: false` 建项。在「研究员 Worker」点「项目授权」选择成员和额度，或让经核实的 Director 按当前版本用 `math_staffing` 保存授权。项目准备好且还没有 Goal 时，用 `math_goal start` 明确授权启动。保存名单本身不派工。明确的空名单允许 Main 单独研究，未提供名单不会开放人员池。

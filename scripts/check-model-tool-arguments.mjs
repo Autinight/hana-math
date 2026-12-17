@@ -77,6 +77,7 @@ try {
       math_team_goal: { action: 'status' }, math_team_subgoal: { action: 'delegate', subgoalId: 'sg-child', researchers: [] },
       math_team_explore: { action: 'spawn', task: 'Check a route.' },
       math_staffing: { action: 'authorize', projectId, researchers: [], expectedRevision: 0, capacity: 1 },
+      math_researcher: { action: 'create', romanName: 'Iris', avatarFileId: 'fixture-avatar', model: { provider: 'fixture', id: 'fixture-model' } },
       math_project_main: { action: 'horizons_nominate', ...nomination },
       math_proof_refinement: { ...empty, action: 'branch_list', projectId },
       math_subgoal_read: { action: 'list' }, math_worker_handoff: { status: 'blocked', summary: 'fixture' },

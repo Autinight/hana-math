@@ -9,9 +9,21 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { formatToolUiSummary } from '../packages/hana-math/tool-ui-summary.mjs';
+import { registerHooks } from 'node:module';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
+import { graphReads, graphWrites, projectResearchTools, standaloneResearchTools } from './helpers/research-tool-names.mjs';
+
+// Grant the export subprocess only the App modules loaded by this entry point.
+// Load the UI helper afterwards so its dependencies cannot enlarge those grants.
+const appRoot = new URL('../packages/hana-math/', import.meta.url);
+const moduleUrl = new URL('research-tools.mjs', appRoot);
+const moduleFiles = new Set();
+const hook = registerHooks({ load(url, context, next) {
+  if (url.startsWith(appRoot.href) && url.endsWith('.mjs')) moduleFiles.add(fileURLToPath(url));
+  return next(url, context);
+} });
+const { registerMathResearch } = await import(moduleUrl).finally(() => hook.deregister());
+const { formatToolUiSummary } = await import('../packages/hana-math/tool-ui-summary.mjs');
 
 const FID = '0123456789abcdef', PRED = 'fedcba9876543210';
 const RUN = 'run-fixture', PROJECT = 'project-fixture';
@@ -19,10 +31,6 @@ const TEXT = 256 * 1024, TOTAL = 1024 * 1024;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const context = { sessionPath: '/fixture/origin-a.jsonl', messageId: null, messageText: null, callToken: 'host-token-fixture-a' };
 const other = { ...context, sessionPath: '/fixture/origin-b.jsonl', callToken: 'host-token-fixture-b' };
-const graphWrites = ['fact_prune', 'fact_unprune'];
-const graphReads = ['fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search'];
-const scopedNames = ['math_coverage_report', 'math_timed_assign', 'math_timed_subgoal', 'math_timed_memory', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors'];
-const names = ['math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', ...graphWrites, ...graphReads, 'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report', 'math_material_read'];
 const correct = { verification_report: { summary: 'Software fixture report', critical_errors: [], gaps: [] }, verdict: 'correct', repair_hints: '' };
 const valid = {
   math_material_read: { path: 'PROBLEM.md' },
@@ -156,7 +164,7 @@ function wireShape(schema) {
   return shape;
 }
 test('registers the exact formal tool surface with strict schemas and one-argument execution, without visibility-based authorization', async (t) => {
-  const f = await fixture(t); assert.deepEqual([...f.tools.keys()], [...names, ...scopedNames]);
+  const f = await fixture(t); assert.deepEqual([...f.tools.keys()], standaloneResearchTools);
   for (const tool of f.tools.values()) {
     assert.equal(tool.execute.length, 1); assert.equal(tool.parameters.additionalProperties, false);
     assert.equal(Object.hasOwn(tool.parameters.properties, 'context'), false); assert.equal(Object.hasOwn(tool, 'isEnabledForAgentConfig'), false);
@@ -204,7 +212,7 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.match(submission.parameters.properties.external_refs.description, /original keys and values.*reviewer sees only citations written into the argument/);
   assert.match(submission.parameters.properties.proof.description, /external theorem.*source precisely.*assumptions hold/);
   assert.match(f.tools.get('search_arxiv_theorems').description, /indexed theorem statements.*arXiv.*source locators/);
-  await f.registration.dispose(); await f.registration.dispose(); assert.deepEqual(f.removed, [...names, ...scopedNames]);
+  await f.registration.dispose(); await f.registration.dispose(); assert.deepEqual(f.removed, standaloneResearchTools);
   assert.equal((await f.execute('fact_search', valid.fact_search)).isError, true);
 });
 
@@ -848,20 +856,6 @@ for (const conflict of ['directory-symlink', 'file-symlink', 'existing-content']
 
 test('proof export works with Node filesystem grants limited to the module files and App data root', async (t) => {
   const f = await fixture(t);
-  const moduleUrl = new URL('../packages/hana-math/research-tools.mjs', import.meta.url);
-  const storeUrl = new URL('../packages/hana-math/context-service.mjs', import.meta.url);
-  const runtimeUrl = new URL('../packages/hana-math/runtime/research-runtime.mjs', import.meta.url);
-  const pythonLaunchUrl = new URL('../packages/hana-math/runtime/python-launch.mjs', import.meta.url);
-  const ownerUrl = new URL('./managed-read-owner.mjs', runtimeUrl);
-  const exchangeUrl = new URL('./owned-core-exchange.mjs', runtimeUrl);
-  const deliveryProofUrl = new URL('./settled-read-delivery.mjs', runtimeUrl);
-  const policyUrl = new URL('../packages/hana-math/worker-policy.mjs', import.meta.url);
-  const workersUrl = new URL('../packages/hana-math/project-workers.mjs', import.meta.url);
-  const pageUrl = new URL('../packages/hana-math/fact-page.mjs', import.meta.url);
-  const selectionUrl = new URL('../packages/hana-math/worker-selection.mjs', import.meta.url);
-  const operatorUrl = new URL('../packages/hana-math/operator-interview.mjs', import.meta.url);
-  const errorCatalogUrl = new URL('../packages/hana-math/error-catalog.mjs', import.meta.url);
-  const actionRegistryUrl = new URL('../packages/hana-math/action-registry.mjs', import.meta.url);
   const source = `import {registerMathResearch} from ${JSON.stringify(moduleUrl.href)};
     import * as fs from 'node:fs/promises';
     let control;
@@ -873,10 +867,8 @@ test('proof export works with Node filesystem grants limited to the module files
     const registration=await registerMathResearch(sdk,service);
     console.log(JSON.stringify(await control.execute({...${JSON.stringify(request)},context:${JSON.stringify(context)}})));
     await registration.dispose();`;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--permission', `--allow-fs-read=${fileURLToPath(moduleUrl)}`, `--allow-fs-read=${fileURLToPath(storeUrl)}`, `--allow-fs-read=${fileURLToPath(runtimeUrl)}`, `--allow-fs-read=${fileURLToPath(pythonLaunchUrl)}`, `--allow-fs-read=${fileURLToPath(ownerUrl)}`, `--allow-fs-read=${fileURLToPath(exchangeUrl)}`, `--allow-fs-read=${fileURLToPath(deliveryProofUrl)}`, `--allow-fs-read=${fileURLToPath(policyUrl)}`, `--allow-fs-read=${fileURLToPath(workersUrl)}`, `--allow-fs-read=${fileURLToPath(pageUrl)}`, `--allow-fs-read=${fileURLToPath(selectionUrl)}`, `--allow-fs-read=${fileURLToPath(operatorUrl)}`, `--allow-fs-read=${fileURLToPath(errorCatalogUrl)}`, `--allow-fs-read=${fileURLToPath(actionRegistryUrl)}`,
-    ...['research-bindings.mjs', 'tool-text.mjs', 'tool-text.generated.mjs', 'team-tools.mjs', 'lines.generated.mjs', 'messages.generated.mjs', 'messages.mjs', 'read-pages.mjs', 'material-read.mjs', 'worker-context.mjs', 'project-references.mjs', 'explorer-service.mjs', 'session-naming.mjs', 'tool-normalizer.mjs', 'verification-report.mjs', 'native-literature.mjs', 'project-core-access.mjs', 'project-graph.mjs', 'paper-studio/project-read-query.mjs',
-      'ui/dashboard/graph-provenance.mjs', 'data-compat.mjs', 'refiner-session.mjs', 'refinement/primitives.mjs', 'idempotency-store.mjs',
-      'research-session-info.mjs', 'prepared-tool-selection.mjs'].map(name => `--allow-fs-read=${fileURLToPath(new URL(name, moduleUrl))}`),
+  const { stdout } = await promisify(execFile)(process.execPath, ['--permission',
+    ...Array.from(moduleFiles, file => `--allow-fs-read=${file}`),
     `--allow-fs-read=${f.dataDir}`, `--allow-fs-write=${f.dataDir}`, '--input-type=module', '-e', source], { timeout: 20000 });
   const reply = JSON.parse(stdout); assert.equal(reply.isError, false); assert.equal(reply.details.fileId, 'permission-fixture');
   assert.equal(reply.details.sha256, sha(Buffer.from(f.value.fact.markdown)));
@@ -1129,7 +1121,7 @@ test('project worker selectors advertise exact IDs and reject malformed ones bef
 
 test('optional projects register English strict tools without changing the legacy schema', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
-  assert.deepEqual([...f.tools.keys()], ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', ...scopedNames]);
+  assert.deepEqual([...f.tools.keys()], projectResearchTools);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
   assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'set_research_mode', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
@@ -1145,7 +1137,7 @@ test('optional projects register English strict tools without changing the legac
   assert.deepEqual(legacy.tools.get('math_assign').parameters.required, ['task']);
   assert.equal(Object.hasOwn(legacy.tools.get('math_assign').parameters.properties, 'workerId'), false);
   assert.equal((await legacy.execute('math_assign', { task: 'fixture', workerId: 'worker-fixture' })).isError, true);
-  await f.registration.dispose(); assert.deepEqual(f.removed, ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', ...names, 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', ...scopedNames]);
+  await f.registration.dispose(); assert.deepEqual(f.removed, projectResearchTools);
 });
 
 test('Main declares the Horizons key limit and review list paging', async t => {

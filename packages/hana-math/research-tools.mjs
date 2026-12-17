@@ -2,6 +2,7 @@ import { toolDeclaration } from './tool-text.mjs';
 import { researchOperations } from './research-bindings.mjs';
 import { localSubgoalSchema, teamTools, teamInput, teamBase, teamReceipt, names as privateNames, capacity } from './team-tools.mjs';
 import lines from './lines.generated.mjs';
+import { line } from './messages.mjs';
 import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
 import * as fs from 'node:fs/promises';
@@ -1622,7 +1623,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       facts: snapshot.facts.length, edges: snapshot.facts.reduce((n, f) => n + f.predecessors.length, 0),
       fileId: resource.fileId, resource: { kind: 'session-file', fileId: resource.fileId, sessionId: resource.sessionId }, sha256, bytes: bytes.length };
   }
-  const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL]) : {};
+  const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL], dispatchProperties) : {};
   async function execute(name, raw) {
     const original = name;
     const scoped = Object.hasOwn(scopedSchemas, name);
@@ -1636,6 +1637,14 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : name, rawInput, { allowNativeProjectFields: projects !== undefined });
       const input = privateTool ? teamInput(name, normalized, team[name]) : normalized;
       if (privateTool) {
+        if (name === 'math_researcher') {
+          const { action, ...args } = input;
+          validatedAction = action;
+          if (action === 'create') check(args.model, 'INVALID_MODEL');
+          const result = await projects.researcher(action, args, context);
+          const receipt = { create: 'researcherCreated', update: 'researcherUpdated', retire: 'researcherRetired' }[action];
+          return reply(receipt ? { ...result, message: line(receipt, result) } : result);
+        }
         if (name === 'math_staffing') {
           const { action, ...args } = input;
           check(typeof projects.staffing === 'function', 'POOL_ACCESS_DENIED');

@@ -4,7 +4,7 @@
 
 **仅供开发与审阅。** 每个数组元素是一项独立调用的参数，不传外层数组，各行无执行顺序。不同用例可复用合成编号，数学背景、身份、审批、材料与运行状态相互独立。此文件不随工具下发。不得把测试中的确认值、收件人、答案、判定或标识填到真实请求。
 
-覆盖具备文档能力时的 80 个注册入口、284 个 `action` 分支和 38 个无 `action` 的入口，共 357 个输入。空键按现有声明给出。示例验证输入形状，无法为某个项目实际存在、动作获权、数学正确或副作用作证。写操作、审批、独立判定、工具或配置调用均假定只在相应的合成前置条件下检查输入，不在用户项目上执行。
+覆盖具备文档能力时的 81 个注册入口、288 个 `action` 分支和 38 个无 `action` 的入口，共 361 个输入。空键按现有声明给出。示例验证输入形状，无法为某个项目实际存在、动作获权、数学正确或副作用作证。写操作、审批、独立判定、工具或配置调用均假定只在相应的合成前置条件下检查输入，不在用户项目上执行。
 
 同一 T 编号下的多份声明按收件人选用。旧槽位和等待仅用于兼容项目。带指令和凭据的示例见[实际调用方式](examples.md#目标接口示意)。T02、T04 及绑定的 T33 通过会话取得项目号。严格结构保留声明要求的空键。
 
@@ -2084,5 +2084,24 @@ Citation 只读获准材料，引文另走登记工具。
     "action": "authorize", "projectId": "project-example-001", "expectedRevision": 2,
     "researchers": ["Iris", "Rowan"], "capacity": 3, "suspended": ["Rowan"]
   }
+]
+```
+
+## T58 math_researcher
+
+[工具文案](roster.md#t58-math_researcher) · 4 组
+
+```json
+[
+  {
+    "action": "create", "romanName": "Iris", "displayName": "小林", "avatarFileId": "fixture-avatar",
+    "description": "Checks equality cases in sharp inequalities.",
+    "identity": "You study sharp constants.", "instructions": "Test equality in each estimate.",
+    "model": { "provider": "fixture-provider", "id": "fixture-model" },
+    "thinkingLevel": "high", "cost": 2
+  },
+  { "action": "check", "romanName": "Iris" },
+  { "action": "update", "romanName": "Iris", "expectedRevision": 1, "cost": 3 },
+  { "action": "retire", "romanName": "Iris", "expectedRevision": 2 }
 ]
 ```

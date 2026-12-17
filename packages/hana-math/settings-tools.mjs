@@ -1,3 +1,4 @@
+import { sessionFileId as fileId, readAttachment, readAvatarAttachment } from './session-attachments.mjs';
 import { toolDeclaration } from './tool-text.mjs';
 import { randomUUID } from 'node:crypto';
 import { defineActionTool } from './action-registry.mjs';
@@ -5,11 +6,10 @@ import { createContextStore } from './context-service.mjs';
 import { isOperator } from './horizons/actors.mjs';
 import { checkEvidence } from './horizons/evidence.mjs';
 import { loadPanel } from './panel-service.mjs';
-import { ALL_ROLE_IDS, ProfileError, resourceBytes } from './profile-service.mjs';
+import { ALL_ROLE_IDS, ProfileError } from './profile-service.mjs';
 
 const backupLimit = 16 * 1024 * 1024;
 const text = (maxLength, minLength = 1) => ({ type: 'string', minLength, maxLength });
-const fileId = { ...text(256), pattern: '^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$' };
 const settings = defineActionTool({
   name: 'math_settings',
   properties: {
@@ -52,20 +52,6 @@ function safeCode(error) {
 
 function texResult({ logExcerpt, error, ...result }) {
   return { ...result, error: error ? { code: safeCode(error) } : null };
-}
-
-async function readAttachment(sdk, context, id, limit, tooLarge) {
-  const ref = { kind: 'session-file', fileId: id, sessionPath: context.sessionPath };
-  const stat = await sdk.resources.stat(ref);
-  const size = stat?.version?.size ?? stat?.size;
-  if (stat?.exists !== true || stat.error || stat.ok === false || stat.isDirectory || !Number.isSafeInteger(size) || size < 0) fail('SETTINGS_FILE_UNAVAILABLE');
-  if (size > limit) fail(tooLarge);
-  const read = await sdk.resources.read(ref);
-  if (!read || read.error || read.ok === false) fail('SETTINGS_FILE_UNAVAILABLE');
-  const bytes = resourceBytes(read.content);
-  if (bytes.length > limit) fail(tooLarge);
-  if (bytes.length !== size) fail('SETTINGS_FILE_CHANGED');
-  return bytes;
 }
 
 async function stageBackup(sdk, archive, context, guard) {
@@ -127,10 +113,8 @@ export async function registerSettingsTool(sdk, { projects, horizons, texCompile
             if (!Object.keys(input.changes).length) fail('SETTINGS_INVALID_INPUT');
             const { avatarFileId, ...changes } = input.changes;
             if (avatarFileId) {
-              const bytes = await readAttachment(sdk, context, avatarFileId, 512 * 1024, 'SETTINGS_AVATAR_TOO_LARGE');
+              changes.avatarDataUrl = await readAvatarAttachment(sdk, context, avatarFileId);
               await guard();
-              const type = bytes[0] === 137 ? 'png' : bytes[0] === 255 ? 'jpeg' : 'webp';
-              changes.avatarDataUrl = `data:image/${type};base64,${bytes.toString('base64')}`;
             }
             const editor = await profiles.save('role', input.roleId, { revision: input.revision, ...changes }, { partial: true });
             return reply({ editor: withoutAvatar(editor) });

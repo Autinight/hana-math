@@ -500,21 +500,27 @@ test('dispose during creation marker persistence does not issue the not-yet-sent
   });
 });
 
-test('real schedule receipt timeout retains stop and creation evidence until recovery', { timeout: 70000 }, async t => {
+test('schedule receipt timeout retains stop and creation evidence until recovery', { timeout: 10_000 }, async t => {
   const scheduleGate = defer(), entered = defer(), f = await fixture(t, { scheduleGate, entered });
   t.after(() => scheduleGate.resolve());
   let listed = 0;
   f.sdk.tasks.listSchedules = async () => { listed++; return []; };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const starting = assert.rejects(f.start(), { code: 'PROJECT_REPORT_CONTROL_TIMEOUT' });
   await entered.promise;
   const q = { reportId: f.calls.creates[0].metadata.reportId };
   assert.equal((await f.service.stop(f.p, q, owner)).cleanupPending, true);
-  await starting; // Real control deadline, with the original SDK promise still unresolved.
+  t.mock.timers.tick(30_000); // Expire the start deadline without resolving the SDK receipt.
+  await starting;
   const pending = await f.store.readJson(`${f.root(q.reportId)}/metadata.json`);
   assert.equal(pending.state, 'stopped'); assert.equal(pending.stopRequested, true);
   assert.equal(pending.error, 'PROJECT_REPORT_CONTROL_TIMEOUT'); assert.equal(pending.taskSettlement, 'pending');
   assert.equal(pending.cleanupPending, true); assert.equal(pending.scheduleCreating, true);
-  assert.equal((await f.service.stop(f.p, q, owner)).cleanupPending, true);
+  const stopping = f.service.stop(f.p, q, owner);
+  await new Promise(resolve => setImmediate(resolve)); // Let stop arm its own wait for the same receipt.
+  t.mock.timers.tick(30_000);
+  assert.equal((await stopping).cleanupPending, true);
+  t.mock.timers.reset();
   assert.equal(listed, 0, 'even after the admission exits, an unresolved SDK promise rules out trusting an empty list');
   await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY' });
   assert.equal(f.schedules.size, 1); assert.equal(f.calls.writer.length, 0);

@@ -3,14 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofArtifactsController, normalizeInlineLatex } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
 const PREFIX = '/workspace-monitor';
 
 function requestStamp(principal = {}, context = {}) {
@@ -28,68 +25,6 @@ function requestStamp(principal = {}, context = {}) {
       ...principal,
     }),
   });
-}
-
-function runPythonCore(dataDir, request) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-dash01',
-        'author': 'dashboard-test',
-        'role': 'main',
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, ...request }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-function addFact(sharedRoot, projectId, statement, predecessors = []) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-fid = fg.add(
-    problem_id=req['projectId'],
-    author='worker-1',
-    predecessors=req['predecessors'],
-    glossary_introduces={},
-    external_refs=[],
-    statement=req['statement'],
-    proof='Complete synthetic proof.',
-)
-sys.stdout.write(json.dumps({'factId': fid}))
-`;
-  const out = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, statement, predecessors }),
-    encoding: 'utf8',
-  });
-  return JSON.parse(out).factId;
 }
 
 function mountRoutes(dashboard) {
@@ -176,19 +111,20 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-pa-dash-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', pid, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  await fs.mkdir(sharedRoot, { recursive: true });
   await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), '# Synthetic Dashboard Problem\n', 'utf8');
 
   try {
-    const f1 = addFact(sharedRoot, pid, 'Base Lemma L1');
-    const f2 = addFact(sharedRoot, pid, 'Theta Rigidity Theorem', [f1]);
-    const f3 = addFact(sharedRoot, pid, 'Unrelated Sibling Lemma');
+    const { f1, f2, f3 } = seedFacts(sharedRoot, pid, [
+      { key: 'f1', statement: 'Base Lemma L1' },
+      { key: 'f2', statement: 'Theta Rigidity Theorem', preds: ['f1'] },
+      { key: 'f3', statement: 'Unrelated Sibling Lemma' },
+    ]);
 
     let projectState = 'paused';
     const paSvc = createProofArtifactService({
       dataDir,
-      callCore: async (p, op, args) => runPythonCore(dataDir, { projectId: p, operation: op, args }),
+      callCore: proofCoreCaller(dataDir, 'control-dash01', 'dashboard-test'),
       resolveProjectState: async () => ({
         exists: true,
         state: projectState,

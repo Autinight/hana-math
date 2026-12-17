@@ -1117,6 +1117,26 @@ export default {
     "viewId": "The exact visible view from that descriptor.",
     "expectedRevision": "The numeric page revision from the same inspection."
   },
+  "math_researcher": {
+    "$": "The verified Director can create, check, update or retire a private researcher by Roman name. Use math_staffing to grant project access.",
+    "action=create": "Save a new profile from the Worker template. Returns the saved Roman name, revision and cost.",
+    "action=check": "Supply only romanName. A match gives the current name, revision and cost, with retired set to true for a retired profile.",
+    "action=update": "Send expectedRevision and the fields to change. Omitted fields keep their values. Changes apply to future runs.",
+    "action=retire": "Send only romanName and expectedRevision. Once all work has settled, retirement removes the researcher from every project and reserves the name for the archived profile.",
+    "action": "Choose the profile operation.",
+    "expectedRevision": "For update and retire, use the profile revision returned by check. Omit for create and check.",
+    "romanName": "Unique name used across projects. Use up to 32 characters with Latin letters, spaces, hyphens or apostrophes. Matching ignores case.",
+    "displayName": "Single-line name for the settings page. Defaults to the Roman name.",
+    "avatarFileId": "For create or update, give the file ID of a PNG, JPEG or WebP attachment in this session, up to 512 KiB. New profiles default to the Worker avatar.",
+    "description": "One line in English describing the mathematical work Main can assign. Defaults to the Worker brief.",
+    "identity": "The researcher's responsibility. Defaults to the Worker identity.",
+    "instructions": "Personal working instructions in place of the Worker duties. The shared writing and review standards are added automatically.",
+    "cost": "Points reserved per run until settlement. Defaults to 1.",
+    "model": "Required for create. Copy provider and id from one entry in editor.models returned by math_settings get_role for worker.",
+    "model.provider": "Provider key for the selected model.",
+    "model.id": "Model ID under that provider.",
+    "thinkingLevel": "Choose one of the selected model's thinkingLevels. Changing models clears the previous level unless you supply a new one."
+  },
   "math_staffing": {
     "$": "Record the exact roster and Capacity Austin authorized before the project first starts. Saving them starts no assignments.",
     "action": "Apply only the change Austin authorized for this project. Check current permissions and active assignments separately.",

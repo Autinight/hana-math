@@ -594,12 +594,14 @@ test('main Core queue reauthorizes identity before dispatch', async t => {
 test('main Core queue caps waiting at sixteen and expired slots never dispatch or fence mathematics', async t => {
   const entered = defer(), release = defer();
   const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } }), p = await f.create();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const first = f.service.result({ projectId: p.projectId }, origin), waiting = [];
   try {
     await entered.promise;
     for (let i = 0; i < 16; i++) waiting.push(assert.rejects(f.service.invoke('gm_add', { kind: 'opaque', claim: String(i) }, p.context), { code: 'PROJECT_CORE_QUEUE_TIMEOUT' }));
     await admissionsTurn();
     await assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_CORE_QUEUE_FULL' });
+    t.mock.timers.tick(10_000);
     await Promise.all(waiting); release.resolve(); await first; await admissionsTurn();
     assert.equal(f.calls.factories.length, 1);
     const directory = path.join(f.dataDir, 'research/projects', p.projectId, 'core'), files = await fs.readdir(directory);
@@ -611,14 +613,18 @@ test('main Core queue caps waiting at sixteen and expired slots never dispatch o
 for (const cancellation of ['timeout', 'dispose']) test(`main Core ${cancellation} during dequeue authorization cannot dispatch late`, async t => {
   const entered = defer(), release = defer(), authorizing = defer(), authorizationRelease = defer();
   const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } }), p = await f.create();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const first = f.service.result({ projectId: p.projectId }, origin); let next, disposing, block = false;
   const list = f.sdk.sessions.list;
   f.sdk.sessions.list = async input => { if (block) { authorizing.resolve(); await authorizationRelease.promise; } return list(input); };
   try {
     await entered.promise;
     next = assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: cancellation === 'timeout' ? 'PROJECT_CORE_QUEUE_TIMEOUT' : 'PROJECT_CORE_QUEUE_CANCELLED' });
-    await admissionsTurn(); block = true; release.resolve(); await first; await authorizing.promise;
+    // Spend half the queue budget before authorization so its own timeout is still pending.
+    await admissionsTurn(); t.mock.timers.tick(5_000);
+    block = true; release.resolve(); await first; await authorizing.promise;
     if (cancellation === 'dispose') disposing = f.service.dispose();
+    else t.mock.timers.tick(5_000);
     await next; block = false; authorizationRelease.resolve(); await disposing; await admissionsTurn();
     assert.equal(f.calls.factories.length, 1);
     if (cancellation === 'dispose') await assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_DISPOSED' });

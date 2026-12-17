@@ -7,8 +7,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
@@ -30,79 +28,7 @@ import {
 } from '../packages/hana-math/action-registry.mjs';
 import { classifyToolError, ERROR_CATEGORIES } from '../packages/hana-math/error-catalog.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-const PYTHON = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
-
-function seedFacts(sharedRoot, projectId, specs, existingIds = {}) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = dict(req['existingIds'])
-for item in req['specs']:
-    preds = [ids[p] if p in ids else p for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author=item.get('author', 'worker-1'),
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=item.get('external_refs', []),
-        statement=item['statement'],
-        proof=item.get('proof', 'Complete synthetic proof.'),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync(PYTHON, ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs, existingIds }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
-
-function makeDirectCoreCaller(dataDir) {
-  return async function callCore(projectId, operation, args = {}) {
-    const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-wave1',
-        'author': 'wave1-test',
-        'role': 'main',
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-    const out = execFileSync(PYTHON, ['-B', '-c', script], {
-      env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-      input: JSON.stringify({ dataDir, projectId, operation, args }),
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    const parsed = JSON.parse(out);
-    if (parsed && parsed.ok === false && parsed.error) {
-      const err = new Error(parsed.error.message || parsed.error.code || 'CORE_ERROR');
-      err.code = parsed.error.code || 'CORE_ERROR';
-      err.coreError = parsed.error;
-      throw err;
-    }
-    return parsed.result;
-  };
-}
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 async function setupMathWorkspace(t, projectId, specs, {
   state = 'completed',
@@ -113,13 +39,11 @@ async function setupMathWorkspace(t, projectId, specs, {
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const dataDir = path.join(base, 'data');
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
   await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
   await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), `${goalStatement}\n`, 'utf8');
 
   const ids = seedFacts(sharedRoot, projectId, specs);
-  const callCore = makeDirectCoreCaller(dataDir);
+  const callCore = proofCoreCaller(dataDir, 'control-wave1', 'wave1-test');
   const completionFactIds = completionFactKeys ? completionFactKeys.map((k) => ids[k]) : [];
   const projectState = { state, goalStatement, completionFactIds };
   const resolveProjectState = async () => ({ ...projectState });
@@ -578,7 +502,7 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   const projIds = seedFacts(projShared, pid, [
     { key: 'Root', statement: 'Independent Crash Test Lemma.' },
   ]);
-  projCore = makeDirectCoreCaller(f.dataDir);
+  projCore = proofCoreCaller(f.dataDir, 'control-wave1', 'wave1-test');
 
   // Extract independent_result artifact on non-active project
   const { artifact: crashArt } = await f.service.proofArtifacts.extract({
@@ -978,7 +902,7 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
   await fs.mkdir(path.join(projShared, 'fact_graph', 'facts'), { recursive: true });
   await fs.mkdir(path.join(projShared, 'fact_graph', '_revoked'), { recursive: true });
   const projIds = seedFacts(projShared, pid, [{ key: 'Root', statement: 'B2 Root Lemma.' }]);
-  projCore = makeDirectCoreCaller(f.dataDir);
+  projCore = proofCoreCaller(f.dataDir, 'control-wave1', 'wave1-test');
 
   const { artifact: art } = await f.service.proofArtifacts.extract({
     projectId: pid,

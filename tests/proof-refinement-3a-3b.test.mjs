@@ -1,137 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
-import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import {
   detectFullGraphCycles,
   validateCandidateClosure,
   computeProofDiff,
 } from '../packages/hana-math/proof-refinement-diff.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-
-function runPythonCore(dataDir, request) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-ref3ab',
-        'author': 'refinement-test',
-        'role': 'main',
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, ...request }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-function seedFacts(sharedRoot, projectId, specs, existingIds = {}) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = dict(req.get('existingIds', {}))
-for item in req['specs']:
-    preds = [ids.get(p, p) for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author=item.get('author', 'worker-1'),
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=item.get('external_refs', []),
-        statement=item['statement'],
-        proof=item.get('proof', 'Detailed synthetic proof body.'),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs, existingIds }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
-
-async function setupWorkspace(projectId, specs, { state = 'paused', completionFactKeys = [] } = {}) {
-  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref3ab-'));
-  const dataDir = await fs.realpath(rawTmp);
-  const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
-  const ids = seedFacts(sharedRoot, projectId, specs);
-  const callCore = async (pid, op, args) => runPythonCore(dataDir, { projectId: pid, operation: op, args });
-  let currentState = state;
-  const completionFactIds = completionFactKeys.map((k) => ids[k]);
-  const resolveProjectState = async () => ({
-    state: currentState,
-    completionFactIds,
-    title: 'Synthetic Refinement Project',
-    problem: 'Prove synthetic target statement cleanly.',
-  });
-  const proofArtifacts = createProofArtifactService({
-    dataDir,
-    callCore,
-    resolveProjectState,
-  });
-  const proofRefinement = createProofRefinementService({
-    dataDir,
-    proofArtifacts,
-    callCore,
-    resolveProjectState,
-  });
-  return {
-    dataDir,
-    sharedRoot,
-    ids,
-    callCore,
-    proofArtifacts,
-    proofRefinement,
-    setState(next) { currentState = next; },
-    cleanup: () => fs.rm(rawTmp, { recursive: true, force: true }),
-  };
-}
+import { seedFacts } from './helpers/proof-core-fixture.mjs';
+import { refinementWorkspace } from './helpers/proof-refinement-fixture.mjs';
 
 test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumption, cycle, transitive Forbid, multi-family lineage conflict, original-proof error freeze & revoke)', async () => {
   const projectId = 'project-ref3a-neg';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base geometric axiom A.' },
     { key: 'B_heavy', preds: ['A'], statement: 'Heavy spectral intermediate lemma B.' },
     { key: 'C_old', preds: ['B_heavy'], statement: 'Main theorem C: geometric rigidity holds.' },
     { key: 'SibRoot', preds: ['A'], statement: 'Independent sibling theorem S.' },
     { key: 'SibRoot2', preds: ['A'], statement: 'Refined sibling theorem S2.' },
-  ], { state: 'paused' });
+  ]);
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot } = env;
@@ -443,12 +328,12 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
 
 test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-destructive), 9 structural Proof Diff categories, metrics, commentary, and graphOverlay', async () => {
   const projectId = 'project-ref3b-diff';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma A: $x^2 \\ge 0$.', external_refs: [{ citation: 'Ref-Base-1' }] },
     { key: 'B', preds: ['A'], statement: 'Heavy technical lemma B.', external_refs: [{ citation: 'Ref-Heavy-2' }] },
     { key: 'C', preds: ['B'], statement: 'Intermediate lemma C.' },
     { key: 'R_old', preds: ['C'], statement: 'Target Theorem: $\\theta$-graph rigidity holds.' },
-  ], { state: 'paused' });
+  ]);
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot, callCore } = env;

@@ -1,5 +1,6 @@
 const errors = {
   POOL_NAME_TAKEN: '这个罗马名已被使用。请另填一个，原记录没有改变。',
+  POOL_PROFILE_RETIRED: '这位研究员已退役。请重新读取研究员名单。',
   POOL_NAME_UNAVAILABLE: '名单中有无法确认的罗马名，请重新读取项目授权。',
   POOL_CONFLICT: '配置或授权已更改。请重新读取后核对。',
   POOL_INVALID_ROMAN_NAME: '请填写唯一的罗马名，使用拉丁字母、空格、连字符或撇号，最多 32 个字符。',

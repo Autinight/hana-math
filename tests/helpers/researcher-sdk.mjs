@@ -17,7 +17,7 @@ export function installResearcherFixture(sdk, agents) {
       const agent = { id: input.id, name: input.name, visibility: 'plugin_private', ownerPluginId: 'hana-math',
         state: 'active', deletedAt: null, plugin: { visibility: 'plugin_private', ownerPluginId: 'hana-math', kind: 'role', roleId: 'worker' } };
       agents.push(agent);
-      configs.set(input.id, {});
+      configs.set(input.id, { agent: { name: input.name } });
       profiles.set(input.id, { ...agent, memoryPolicy: { enabled: true } });
       for (const file of ['identity.md', 'AGENTS.md']) put(input.id, file, 'template');
       return { agent: { ...agent, roleId: 'worker' } };
@@ -28,7 +28,10 @@ export function installResearcherFixture(sdk, agents) {
       return configs.has(input.agentId) ? { config: structuredClone(configs.get(input.agentId)) } : config(input);
     },
     async updateConfig({ agentId, partial }) {
-      assert.ok(configs.has(agentId)); configs.set(agentId, structuredClone(partial)); return { ok: true };
+      const current = configs.get(agentId), patch = structuredClone(partial);
+      assert.ok(current);
+      configs.set(agentId, { ...current, ...patch, agent: { ...current.agent, ...patch.agent } });
+      return { ok: true };
     },
   });
   Object.assign(sdk.resources, {

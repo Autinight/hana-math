@@ -4,7 +4,7 @@
 // cascade pause/stop, abort (reclaim + abandon), and fact_revoke cascade reopen.
 // Uses real Python 3.12 Core (`hana_math_engine.research.dispatch`) with synthetic fixtures.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -28,25 +28,7 @@ async function resolvePython312() {
   return null;
 }
 
-async function runRealPythonCore(pythonBin, dataDir, request) {
-  const script = [
-    'import json, sys',
-    'from pathlib import Path',
-    'from hana_math_engine import research',
-    'req = json.loads(sys.stdin.read())',
-    'res = research.dispatch(Path(sys.argv[1]), req)',
-    'sys.stdout.write(json.dumps(res, ensure_ascii=False))',
-  ].join('\n');
-  const { stdout } = await exec(pythonBin, ['-c', script, dataDir], {
-    env: { ...process.env, PYTHONPATH: path.join(repo, 'engine/src') },
-    input: undefined,
-    maxBuffer: 4 * 1024 * 1024,
-  }).catch(err => { throw err; });
-  return JSON.parse(stdout);
-}
-
 // Helper using spawn with stdin so large JSON requests pass cleanly without argv limits.
-import { spawn } from 'node:child_process';
 function dispatchPythonCore(pythonBin, dataDir, request) {
   return new Promise((resolve, reject) => {
     const script = [
@@ -148,40 +130,8 @@ test('Phase 3 end-to-end: delegate, seed mounting, depth=1 guardrail, budget ext
   const pythonBin = await resolvePython312();
   if (!pythonBin) { t.skip('Python 3.12 not available'); return; }
 
-  let dataDirRef = null;
-  const f = await projectFixture(t, {
-    multiWorker: true,
-    coreCall: async (binding, operation, args) => {
-      const res = await dispatchPythonCore(pythonBin, dataDirRef, {
-        schemaVersion: 1,
-        requestId: crypto.randomUUID(),
-        operation,
-        context: { projectId: binding.projectId, runId: binding.runId, role: 'main', author: 'main' },
-        arguments: args,
-      });
-      if (!res.ok) {
-        throw Object.assign(new Error(res.error?.message || res.error?.code || 'core error'), {
-          code: 'RESEARCH_RUNTIME_REJECTED',
-          operation,
-          coreError: res.error,
-        });
-      }
-      return res.result;
-    },
-  });
-  dataDirRef = f.dataDir;
-
-  const tools = new Map();
-  const researchStub = Object.fromEntries(
-    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
-      .map(name => [name, async () => ({})]),
-  );
-  const reg = await registerMathResearch(
-    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
-    researchStub,
-    f.service,
-  );
-  t.after(() => reg.dispose());
+  const f = await subprojectFixture(t, pythonBin);
+  const tools = await registerSubprojectTools(t, f);
 
   // 1. Create parent project (Goal auto-starts active on setup!)
   const { projectId: parentId, status: parentState, context: parentMainCtx } = await f.create({ problem: 'Prove main theorem M.', workers: 2 });
@@ -367,7 +317,7 @@ function subprojectFixture(t, pythonBin, options = {}) {
   return projectFixture(t, {
     multiWorker: true,
     ...options,
-    coreCall: async (binding, operation, args, dataDir) => {
+    coreCall: async (binding, operation, args = {}, dataDir) => {
       const res = await dispatchPythonCore(pythonBin, dataDir, {
         schemaVersion: 1,
         requestId: crypto.randomUUID(),
@@ -568,45 +518,8 @@ test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject
   const pythonBin = await resolvePython312();
   if (!pythonBin) { t.skip('python3.12 not available'); return; }
 
-  let dataDirRef = null;
-  const dashboardReads = [];
-  const f = await projectFixture(t, {
-    multiWorker: true,
-    deferHistoricalWork: true,
-    recoveryIdle: true,
-    coreCall: async (binding, operation, args) => {
-      if (operation === 'dashboard_memory' || operation === 'dashboard_factgraph') {
-        dashboardReads.push({ projectId: binding.projectId, operation, args });
-      }
-      const res = await dispatchPythonCore(pythonBin, dataDirRef, {
-        schemaVersion: 1,
-        requestId: crypto.randomUUID(),
-        operation,
-        context: { projectId: binding.projectId, runId: binding.runId, role: 'main', author: 'main' },
-        arguments: args || {},
-      });
-      if (!res.ok) {
-        throw Object.assign(new Error(res.error?.message || res.error?.code || 'CORE_ERR'), {
-          code: 'RESEARCH_RUNTIME_REJECTED',
-          operation,
-          coreError: res.error,
-        });
-      }
-      return res.result;
-    },
-  });
-  dataDirRef = f.dataDir;
-  const tools = new Map();
-  const researchStub = Object.fromEntries(
-    ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
-      .map(name => [name, async () => ({})]),
-  );
-  const reg = await registerMathResearch(
-    { dataDir: f.dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
-    researchStub,
-    f.service,
-  );
-  t.after(() => reg.dispose());
+  const f = await subprojectFixture(t, pythonBin, { deferHistoricalWork: true, recoveryIdle: true });
+  const tools = await registerSubprojectTools(t, f);
 
   // 1. Create parent project with active Goal and delegate 2 subprojects.
   const parent = await f.create({ problem: 'Subproject resume & dashboard switcher E2E', workers: 2 });
@@ -650,19 +563,19 @@ test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject
   assert.equal(curSurfaceB.projectId, parentId);
 
   // Reading overview/factgraph with child generation dispatches Core reads bound to childNewId; stale parent generation is rejected before Core.
-  const readsBefore = dashboardReads.length;
+  const readsBefore = f.calls.core.length;
   await f.service.workspaceDashboard.read({ view: 'overview' }, curChild.generation, guard, 'surface-a');
   await f.service.workspaceDashboard.read({ view: 'factgraph' }, curChild.generation, guard, 'surface-a');
-  const childDispatched = dashboardReads.slice(readsBefore);
+  const childDispatched = f.calls.core.slice(readsBefore);
   assert.equal(childDispatched.length, 2);
-  assert.deepEqual(childDispatched.map(r => [r.projectId, r.operation]), [
+  assert.deepEqual(childDispatched.map(r => [r.binding.projectId, r.operation]), [
     [childNewId, 'dashboard_memory'],
     [childNewId, 'dashboard_factgraph'],
   ]);
-  const readsBeforeWrong = dashboardReads.length;
+  const readsBeforeWrong = f.calls.core.length;
   const wrongGen = await f.service.workspaceDashboard.read({ view: 'overview' }, curParent.generation, guard, 'surface-a');
   assert.equal(wrongGen.state, 'unavailable');
-  assert.equal(dashboardReads.length, readsBeforeWrong);
+  assert.equal(f.calls.core.length, readsBeforeWrong);
 
   // Switch surface-a back to parent.
   const backParent = await f.service.workspaceDashboard.select(parentId, guard, 'surface-a');
@@ -701,13 +614,7 @@ test('Phase 3 post-restart subproject recovery (new & legacy), parent subproject
   await fs.writeFile(legacyMetaPath, `${JSON.stringify(legacyMeta)}\n`, 'utf8');
 
   const restartedService = await f.open();
-  const restartedTools = new Map();
-  const reg2 = await registerMathResearch(
-    { dataDir: f.dataDir, tools: { register: async def => { restartedTools.set(def.name, def); return () => restartedTools.delete(def.name); } } },
-    researchStub,
-    restartedService,
-  );
-  t.after(() => reg2.dispose());
+  const restartedTools = await registerSubprojectTools(t, f);
 
   // After restart, root Main self-resumes historical parent Goal (even while streaming this tool turn).
   const streamingSessionIds = new Set();

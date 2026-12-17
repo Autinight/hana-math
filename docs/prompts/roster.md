@@ -4,7 +4,7 @@
 
 源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，实测范围见 [H01–H06](../checklist.md#h-宿主与隔离验收)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
 
-成员设置和 Austin 的授权经设置页 `/settings/researchers`。Director 通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
+Austin 可在设置页 `/settings/researchers` 管理人员与项目授权。经核实的 Director 可用 [math_researcher](#t58-math_researcher) 创建、核对、更新或退役私有研究员，通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
 ## A 能力说明
 
@@ -57,9 +57,7 @@ Use your existing project permissions. You cannot add researchers to a private r
 
 | 位置 | 条件 | 英文 |
 |---|---|---|
-| 成员设置 · 仅界面 | 新建 | Researcher {{romanName}} was created. No project access was granted. |
 | 成员设置 · 仅界面 | 复制 | A separate profile was created for {{romanName}}. The original work and access remain with the original researcher. |
-| 成员设置 · 仅界面 | 名称冲突 | That Roman name is already in use. Choose a different one. No profile was replaced. |
 | 成员设置 · 仅界面 | 成功改罗马名 | The calling name is now {{romanName}}. Earlier authorship and private notes remain with the same researcher. |
 | 成员设置 · 仅界面 | 只改显示名 | The display name was updated. The calling name is unchanged. |
 | 成员设置 · 仅界面 | 只改模型配置 | Settings saved for future starts. Existing runs retain their original selection. |
@@ -86,7 +84,66 @@ Use your existing project permissions. You cannot add researchers to a private r
 | 停接新任务 | 成员已变化 | The selection no longer matches the current roster. No change was confirmed. |
 | 旧档恢复 | 身份不可可靠对应 | The previous assignment could not be matched to its original owner. It was left separate. |
 
-成员设置行只供界面设计对照。面向 Austin 实际展示和答复按用户语言。`authorizedRows` 依读取权限选取 [M2](main.md#m2-团队和额度) 的逐人数据，若当轮只需核对保存结果就只报获准罗马名与总额。`Cost`、`Capacity` 均为正整数，余额可为 0。共享额度只给总额和余额，不附其他项目或分支的人员与任务。余额变化随原派工或结清回执给出，不另发唤醒消息。
+标有「仅界面」的行只供界面设计对照。面向 Austin 实际展示和答复按用户语言。`authorizedRows` 依读取权限选取 [M2](main.md#m2-团队和额度) 的逐人数据，若当轮只需核对保存结果就只报获准罗马名与总额。`Cost`、`Capacity` 均为正整数，余额可为 0。共享额度只给总额和余额，不附其他项目或分支的人员与任务。余额变化随原派工或结清回执给出，不另发唤醒消息。
+
+## T58 math_researcher
+
+只向经可信设置确认的 Director 开放。无需项目号。写入与设置页共用私有池、罗马名查重和模型校验。创建和更新时可用当前会话附件设置头像。改罗马名与复制仍在设置页操作。核对返回是否命中、罗马名、版本与点数，已退役时另标 retired。仅凭同名不能证明某次写入成功。
+
+### A 工具文档
+
+| 编号 | 工具名 | 面向谁 | Description（英文） |
+|---|---|---|---|
+| [T58](#t58-math_researcher) | `math_researcher` | 经核实的 Director | The verified Director can create, check, update or retire a private researcher by Roman name. Use math_staffing to grant project access. |
+
+### B 动作与参数
+
+| 所属工具 | 动作 | 输入 | 动作说明（英文） |
+|---|---|---|---|
+| `math_researcher` | `create` | 必填罗马名和模型 | Save a new profile from the Worker template. Returns the saved Roman name, revision and cost. |
+| `math_researcher` | `check` | 只收罗马名 | Supply only romanName. A match gives the current name, revision and cost, with retired set to true for a retired profile. |
+| `math_researcher` | `update` | 当前版本，至少一项改动 | Send expectedRevision and the fields to change. Omitted fields keep their values. Changes apply to future runs. |
+| `math_researcher` | `retire` | 只收罗马名和当前版本 | Send only romanName and expectedRevision. Once all work has settled, retirement removes the researcher from every project and reserves the name for the archived profile. |
+
+| 所属工具 | 参数路径 | 类型 | 必填 | 参数说明（英文） |
+|---|---|---|---|---|
+| `math_researcher` | `action` | 字符串 | 是 | Choose the profile operation. |
+| `math_researcher` | `expectedRevision` | 整数 | 更新和退役必填 | For update and retire, use the profile revision returned by check. Omit for create and check. |
+| `math_researcher` | `romanName` | 字符串 | 是 | Unique name used across projects. Use up to 32 characters with Latin letters, spaces, hyphens or apostrophes. Matching ignores case. |
+| `math_researcher` | `displayName` | 字符串 | 否 | Single-line name for the settings page. Defaults to the Roman name. |
+| `math_researcher` | `avatarFileId` | 字符串 | 否 | For create or update, give the file ID of a PNG, JPEG or WebP attachment in this session, up to 512 KiB. New profiles default to the Worker avatar. |
+| `math_researcher` | `description` | 字符串 | 否 | One line in English describing the mathematical work Main can assign. Defaults to the Worker brief. |
+| `math_researcher` | `identity` | 字符串 | 否 | The researcher's responsibility. Defaults to the Worker identity. |
+| `math_researcher` | `instructions` | 字符串 | 否 | Personal working instructions in place of the Worker duties. The shared writing and review standards are added automatically. |
+| `math_researcher` | `cost` | 整数 | 否 | Points reserved per run until settlement. Defaults to 1. |
+| `math_researcher` | `model` | 对象 | 新建必填 | Required for create. Copy provider and id from one entry in editor.models returned by math_settings get_role for worker. |
+| `math_researcher` | `model.provider` | 字符串 | 新建必填 | Provider key for the selected model. |
+| `math_researcher` | `model.id` | 字符串 | 新建必填 | Model ID under that provider. |
+| `math_researcher` | `thinkingLevel` | 字符串 | 否 | Choose one of the selected model's thinkingLevels. Changing models clears the previous level unless you supply a new one. |
+
+### C 情境回执
+
+| 所属工具 | 触发条件 | 英文回执 |
+|---|---|---|
+| `math_researcher` | 新建 | Researcher {{romanName}} was created. No project access was granted. |
+| `math_researcher` | 更新 | Researcher {{romanName}} was updated. Existing runs keep their original settings. |
+| `math_researcher` | 退役 | Researcher {{romanName}} was retired. All project access was revoked. The profile and name are preserved. |
+| `math_researcher` | 版本冲突 | The profile revision changed. Use check and review the current revision before deciding whether to proceed. |
+| `math_researcher` | 未找到 | No profile matches that Roman name. Verify the name with check. |
+| `math_researcher` | 已退役 | This profile is already retired. Its name remains reserved. |
+| `math_researcher` | 有未结算任务 | This researcher has unsettled work. Wait for settlement before retiring the profile. |
+| `math_researcher` | 名称冲突 | That Roman name is already in use. No profile was replaced. |
+| `math_researcher` | 无权访问 | Only the Director confirmed in Math settings can manage private researchers. |
+| `math_researcher` | 不合法的输入 | For check, give only action and romanName. For create, include model. For update, include expectedRevision and at least one field to change. For retire, give only action, romanName and expectedRevision. |
+| `math_researcher` | 罗马名无效 | Use at least one Latin letter and at most 32 characters. Only Latin letters, spaces, hyphens and apostrophes are allowed. |
+| `math_researcher` | 头像格式或大小无效 | The avatar must be a PNG, JPEG or WebP image up to 512 KiB. No profile was saved. |
+| `math_researcher` | 附件不可用或大小变化 | The avatar attachment could not be read consistently. Check its file ID in this session. No profile was saved. |
+| `math_researcher` | 简介无效 | Write the team description in English on one line. |
+| `math_researcher` | 重复规范 | Remove the shared writing and review standards from instructions. They are included automatically. |
+| `math_researcher` | 规范过长 | The identity or combined working instructions exceed the profile limit. Shorten the personal text before saving. |
+| `math_researcher` | 模型或强度不可用 | Check editor.models in math_settings get_role for worker. Choose an available provider and id together and omit thinkingLevel unless the model supports it. |
+| `math_researcher` | 写入结果不明 | The save could not be confirmed. Use check to inspect the name, revision and retirement status before deciding whether to retry. A match alone cannot identify this request. |
+| `math_researcher` | 核对失败 | The private pool could not be checked. Whether the name is in use remains unknown. |
 
 ## 接入位置与互斥选择
 

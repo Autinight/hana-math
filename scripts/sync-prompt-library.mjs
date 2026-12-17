@@ -131,6 +131,16 @@ select('research', {
   legacy: '{{slot}} · round',
 });
 select('roster', {
+  researcherAvatar: 'The avatar must be a PNG', researcherFile: 'The avatar attachment could not be read',
+  researcherCreated: 'Researcher {{romanName}} was created.', researcherTaken: 'That Roman name is already in use.',
+  researcherUpdated: 'Researcher {{romanName}} was updated.', researcherRetired: 'Researcher {{romanName}} was retired.',
+  researcherMissing: 'No profile matches that Roman name.', researcherConflict: 'The profile revision changed.',
+  researcherBusy: 'This researcher has unsettled work.', researcherInactive: 'This profile is already retired.',
+  researcherDenied: 'Only the Director confirmed', researcherInput: 'For check, give only',
+  researcherName: 'Use at least one Latin letter', researcherBrief: 'Write the team description',
+  researcherStandards: 'Remove the shared writing', researcherSize: 'The identity or combined',
+  researcherModel: 'Check editor.models in math_settings', researcherUnknown: 'The save could not be confirmed.',
+  researcherReadFailed: 'The private pool could not be checked.',
   roster: 'Record the exact roster', rosterRead: 'Check this project’s authorized', rosterList: 'Give only the exact Roman',
   capacity: 'Set a positive integer limit', rosterSuspended: 'Specify the affected researchers',
   expectedRevision: 'Return the revision from the current record', noRoster: 'The project has no confirmed roster',
@@ -175,7 +185,7 @@ for (const source of [...tables.map(table => 'tools/' + table), 'roster']) {
     const cells = row.slice(2, -2).split(' | ');
     const [first, second] = cells;
     const phrase = cells.at(-1);
-    if (source === 'roster' || cells.length === 2) {
+    if (cells.length === 2 || source === 'roster' && cells.length === 3) {
       phrases.add(phrase);
     } else if (first.startsWith('[T')) {
       tools[second.slice(1, -1)] = { $: phrase };
@@ -193,7 +203,7 @@ for (const source of [...tables.map(table => 'tools/' + table), 'roster']) {
     }
   }
 }
-assert.equal(Object.keys(tools).length, 57);
+assert.equal(Object.keys(tools).length, 58);
 function phrase(starts) {
   const found = [...phrases].filter(s => s.startsWith(starts));
   assert.equal(found.length, 1, starts);

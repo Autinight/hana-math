@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
@@ -13,88 +11,17 @@ import {
   ORIGINAL_PROJECT_READONLY_AUTHORITY,
   REFINEMENT_MEMORY_AUTHORITY,
 } from '../packages/hana-math/proof-refinement-service.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-
-function runPythonCore(dataDir, request) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-ref2a',
-        'author': 'refinement-test',
-        'role': 'main',
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, ...request }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-function seedFacts(sharedRoot, projectId, specs) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = {}
-for item in req['specs']:
-    preds = [ids[p] for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author='worker-1',
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=[],
-        statement=item['statement'],
-        proof=item.get('proof', 'Detailed synthetic proof body.'),
-        intuition=item.get('intuition', ''),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 async function setupWorkspace(projectId, specs, { state = 'paused' } = {}) {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref2a-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  await fs.mkdir(sharedRoot, { recursive: true });
   await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), '# Synthetic Refinement Problem\nProve Theta-Graph Rigidity cleanly.\n', 'utf8');
   const ids = seedFacts(sharedRoot, projectId, specs);
   let projectState = state;
-  const callCore = async (pid, op, args) => runPythonCore(dataDir, { projectId: pid, operation: op, args });
+  const callCore = proofCoreCaller(dataDir, 'control-ref2a');
   const resolveProjectState = async () => ({
     exists: true,
     state: projectState,
@@ -376,11 +303,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     assert.equal(loadedTask.task.handoff, 'Found pure geometric proof bypassing specBase.');
 
     // 8) Revoking a baseline fact blocks starting t2 (invalid baseline entry gate!)
-    runPythonCore(env.dataDir, {
-      projectId: pid,
-      operation: 'fact_revoke',
-      args: { fact_id: env.ids.specBase, reason: 'Revoked spectral base' },
-    });
+    await env.callCore(pid, 'fact_revoke', { fact_id: env.ids.specBase, reason: 'Revoked spectral base' });
     await assert.rejects(
       () => refReloaded.transitionTask({ projectId: pid, taskId: t2.taskId, toStatus: 'running' }),
       (err) => err.code === 'REFINEMENT_BASELINE_INVALID',

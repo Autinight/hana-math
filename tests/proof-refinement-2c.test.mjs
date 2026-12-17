@@ -1,105 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
-import { createResearchRuntime, scopedCallOptions } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { scopedCallOptions } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { formatToolUiSummary } from '../packages/hana-math/tool-ui-summary.mjs';
 import { normalizeToolInput } from '../packages/hana-math/tool-normalizer.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-const runFile = promisify(execFile);
-const PYTHON = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
-
-function seedFacts(sharedRoot, projectId, specs) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = {}
-for item in req['specs']:
-    preds = [ids[p] for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author='worker-1',
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=[],
-        statement=item['statement'],
-        proof=item.get('proof', 'Detailed synthetic proof body.'),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync(PYTHON, ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
-
-async function createPackagedRuntime(t) {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref2c-')));
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const packageRoot = path.join(base, 'package');
-  const dataDir = path.join(base, 'data');
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.cp(ENGINE_SRC, path.join(packageRoot, 'engine', 'src'), {
-    recursive: true,
-    filter: (source) => !source.includes('__pycache__') && !source.endsWith('.pyc'),
-  });
-  await fs.mkdir(path.join(packageRoot, 'runtime'), { recursive: true });
-  await fs.copyFile(
-    path.join(REPO_ROOT, 'packages/hana-math/runtime/research_entry.py'),
-    path.join(packageRoot, 'runtime/research_entry.py'),
-  );
-  await fs.mkdir(path.join(packageRoot, 'dependencies/python/bin'), { recursive: true });
-  await fs.writeFile(path.join(packageRoot, 'dependencies/python/bin/python3'), 'software runtime placeholder', { mode: 0o700 });
-  await fs.writeFile(path.join(packageRoot, 'dependencies/runtime.json'), JSON.stringify({
-    schemaVersion: 1,
-    platform: 'darwin',
-    arch: 'arm64',
-    pythonVersion: '3.12.14',
-    executable: 'dependencies/python/bin/python3',
-  }));
-  const states = new Map();
-  let seq = 0;
-  const sdk = {
-    dataDir,
-    runtime: {
-      async start(input) {
-        await runFile(PYTHON, input.args, { cwd: input.cwd, timeout: 20000, maxBuffer: 2 << 20 });
-        const runtimeId = String(++seq).padStart(8, '0');
-        const info = { runtimeId, state: 'exited', exitCode: 0, signal: null, runtime: 'command', profile: 'scoped', network: 'none' };
-        states.set(runtimeId, info);
-        return { ...info };
-      },
-      async get(id) { return { ...states.get(id) }; },
-      async watch() { throw new Error('exited fixture must not watch'); },
-      async stop(id) { return { ...states.get(id) }; },
-    },
-  };
-  const bridge = createResearchRuntime(sdk, {
-    packageRoot,
-    platform: 'darwin',
-    arch: 'arm64',
-    timeoutMs: 20000,
-    cleanupTimeoutMs: 3000,
-  });
-  t.after(() => bridge.dispose());
-  return { base, dataDir, bridge };
-}
+import { createPackagedRuntime } from './helpers/proof-runtime-fixture.mjs';
+import { seedFacts } from './helpers/proof-core-fixture.mjs';
 
 test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and Main merge block', async (t) => {
   const calls = [];
@@ -236,8 +146,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   const { dataDir, bridge } = await createPackagedRuntime(t);
   const projectId = 'project-ref2c-iso';
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  await fs.mkdir(sharedRoot, { recursive: true });
   await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), '# Original Completed Problem\nProve Target Theorem cleanly.\n', 'utf8');
 
   const ids = seedFacts(sharedRoot, projectId, [

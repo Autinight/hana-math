@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { PROJECT_CORE_OPERATIONS } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createProofArtifactService, GOAL_PROOF_FAMILY_ID } from '../packages/hana-math/proof-artifact-service.mjs';
 import {
   BUNDLE_POINT_IN_TIME_DISCLAIMER,
@@ -13,150 +13,54 @@ import {
   writeProofArtifactBundleDirectory,
   exportAndStageProofArtifact,
 } from '../packages/hana-math/proof-artifact-export.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-
-/** Invoke the real Python Core engine on a synthetic dataDir. */
-function runPythonCore(dataDir, request) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': req.get('runId', 'control-test01'),
-        'author': req.get('author', 'proof-artifact-test'),
-        'role': req.get('role', 'main'),
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, ...request }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-/** Seed a synthetic fact directly via Python Core FactGraph.add(). */
-function addSyntheticFact(sharedRoot, projectId, { statement, proof, predecessors = [], glossary = {}, externalRefs = [], author = 'worker-1' }) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-fid = fg.add(
-    problem_id=req['projectId'],
-    author=req['author'],
-    predecessors=req['predecessors'],
-    glossary_introduces=req['glossary'],
-    external_refs=req['externalRefs'],
-    statement=req['statement'],
-    proof=req['proof'],
-    intuition='Synthetic test intuition.',
-)
-sys.stdout.write(json.dumps({'factId': fid}))
-`;
-  const out = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, statement, proof, predecessors, glossary, externalRefs, author }),
-    encoding: 'utf8',
-  });
-  return JSON.parse(out).factId;
-}
+import { proofCoreCaller, proofPython, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 async function createSyntheticWorkspace(projectId, { state = 'paused', problemText = '# Synthetic Index-4 Rigidity\n' } = {}) {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-pa-test-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
   const projDir = path.join(dataDir, 'research', 'projects', projectId);
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  await fs.mkdir(sharedRoot, { recursive: true });
   await fs.mkdir(projDir, { recursive: true });
   await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), problemText, 'utf8');
   await fs.writeFile(path.join(projDir, 'project.json'), JSON.stringify({ projectId, title: 'Index-4 Rigidity' }), 'utf8');
   await fs.writeFile(path.join(projDir, 'goal.json'), JSON.stringify({ goalId: 'goal-1', state }), 'utf8');
 
-  // Build isomorphic Test A / B / C graph:
-  // 7-fact closure for theta_root, +1 extra root var_root sharing predecessor f_dirichlet (total union = 8 facts),
-  // +2 unrelated facts (onesided, genus1) that MUST NOT enter the closure.
-  const fDirichlet = addSyntheticFact(sharedRoot, projectId, {
-    statement: '支撑函数与 Dirichlet 谱性质 (Index-4 spectral base)',
-    proof: 'Spectral estimate via Rayleigh quotient.',
-    glossary: { '\\lambda_1': 'First Dirichlet eigenvalue of support function' },
-    externalRefs: [{ title: 'Fraser-Schoen 2016', author: 'A. Fraser and R. Schoen', year: 2016, doi: '10.1007/s00222-015-0604-x' }],
-  });
-  const fRadial = addSyntheticFact(sharedRoot, projectId, {
-    statement: '径向映射与嵌入性质',
-    proof: 'Radial projection yields embedded boundary.',
-    predecessors: [fDirichlet],
-  });
-  const fConvex = addSyntheticFact(sharedRoot, projectId, {
-    statement: '凸补盘与 Gauss 映射结构',
-    proof: 'Convex complementary disks govern Gauss map.',
-    predecessors: [fRadial],
-  });
-  const fSpecCount = addSyntheticFact(sharedRoot, projectId, {
-    statement: '闭 Gauss 覆盖谱计数',
-    proof: 'Eigenvalue multiplicity bound on closed cover.',
-    predecessors: [fDirichlet, fConvex],
-  });
-  const fGenusZero = addSyntheticFact(sharedRoot, projectId, {
-    statement: '一般属零指标下界与 Gauss 延拓',
-    proof: 'Genus-zero index lower bound via Gauss extension.',
-    predecessors: [fSpecCount, fConvex],
-  });
-  const fSixDomain = addSyntheticFact(sharedRoot, projectId, {
-    statement: 'Gauss 双覆盖六域定理',
-    proof: 'Double cover decomposes into six nodal domains.',
-    predecessors: [fGenusZero],
-    glossary: { '\\Theta': 'Theta-graph nodal decomposition of Gauss double cover' },
-  });
-  const fThetaRoot = addSyntheticFact(sharedRoot, projectId, {
-    statement: 'θ 图刚性与正高度合并端对',
-    proof: 'Theta-graph rigidity forces merged positive-height ends.',
-    predecessors: [fSixDomain],
-  });
-  const fVarRoot = addSyntheticFact(sharedRoot, projectId, {
-    statement: '支撑差界面变分公式',
-    proof: 'First variation of support difference across interface.',
-    predecessors: [fDirichlet],
-  });
-  // Unrelated branches
-  const fOnesided = addSyntheticFact(sharedRoot, projectId, {
-    statement: '单侧曲面辅助估计 (unrelated)',
-    proof: 'One-sided surface lemma.',
-  });
-  const fGenus1 = addSyntheticFact(sharedRoot, projectId, {
-    statement: '属一曲面局部引理 (unrelated)',
-    proof: 'Genus-1 local bound.',
-    predecessors: [fOnesided],
-  });
+  // Theta spans seven facts. The second root adds one, leaving two unrelated facts outside the union.
+  const facts = seedFacts(sharedRoot, projectId, [
+    { key: 'fDirichlet', statement: '支撑函数与 Dirichlet 谱性质 (Index-4 spectral base)',
+      proof: 'Spectral estimate via Rayleigh quotient.',
+      glossary: { '\\lambda_1': 'First Dirichlet eigenvalue of support function' },
+      external_refs: [{ title: 'Fraser-Schoen 2016', author: 'A. Fraser and R. Schoen', year: 2016, doi: '10.1007/s00222-015-0604-x' }] },
+    { key: 'fRadial', statement: '径向映射与嵌入性质',
+      proof: 'Radial projection yields embedded boundary.', preds: ['fDirichlet'] },
+    { key: 'fConvex', statement: '凸补盘与 Gauss 映射结构',
+      proof: 'Convex complementary disks govern Gauss map.', preds: ['fRadial'] },
+    { key: 'fSpecCount', statement: '闭 Gauss 覆盖谱计数',
+      proof: 'Eigenvalue multiplicity bound on closed cover.', preds: ['fDirichlet', 'fConvex'] },
+    { key: 'fGenusZero', statement: '一般属零指标下界与 Gauss 延拓',
+      proof: 'Genus-zero index lower bound via Gauss extension.', preds: ['fSpecCount', 'fConvex'] },
+    { key: 'fSixDomain', statement: 'Gauss 双覆盖六域定理',
+      proof: 'Double cover decomposes into six nodal domains.', preds: ['fGenusZero'],
+      glossary: { '\\Theta': 'Theta-graph nodal decomposition of Gauss double cover' } },
+    { key: 'fThetaRoot', statement: 'θ 图刚性与正高度合并端对',
+      proof: 'Theta-graph rigidity forces merged positive-height ends.', preds: ['fSixDomain'] },
+    { key: 'fVarRoot', statement: '支撑差界面变分公式',
+      proof: 'First variation of support difference across interface.', preds: ['fDirichlet'] },
+    // Unrelated branches
+    { key: 'fOnesided', statement: '单侧曲面辅助估计 (unrelated)',
+      proof: 'One-sided surface lemma.' },
+    { key: 'fGenus1', statement: '属一曲面局部引理 (unrelated)',
+      proof: 'Genus-1 local bound.', preds: ['fOnesided'] },
+  ].map(spec => ({ ...spec, intuition: 'Synthetic test intuition.' })));
 
-  const callCore = async (pid, op, args) => runPythonCore(dataDir, { projectId: pid, operation: op, args });
+  const callCore = proofCoreCaller(dataDir, 'control-test01', 'proof-artifact-test');
 
   return {
     dataDir,
     sharedRoot,
     callCore,
-    facts: { fDirichlet, fRadial, fConvex, fSpecCount, fGenusZero, fSixDomain, fThetaRoot, fVarRoot, fOnesided, fGenus1 },
+    facts,
     cleanup: () => fs.rm(dataDir, { recursive: true, force: true }),
   };
 }
@@ -462,11 +366,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
 
     // Revoke fDirichlet in live fact_graph via real Python Core!
     const hashBeforeRevoke = g1.artifact.contentHash;
-    runPythonCore(env.dataDir, {
-      projectId: pid,
-      operation: 'fact_revoke',
-      args: { fact_id: env.facts.fDirichlet, reason: 'Synthetic gap found in spectral lemma' },
-    });
+    await env.callCore(pid, 'fact_revoke', { fact_id: env.facts.fDirichlet, reason: 'Synthetic gap found in spectral lemma' });
 
     // Live currentValidity immediately flips to invalid while validationSnapshot & contentHash remain immutable!
     const afterRevoke = await svc.get({ projectId: pid, artifactId: g1.artifact.artifactId });
@@ -579,7 +479,7 @@ test('Phase 1C: physical standalone export bundle completeness, UTF-8, point-in-
     assert.equal(stagedCalls[0].deliverAs, 'attachment');
 
     // Verify ZIP archive integrity with Python stdlib zipfile
-    const zipEntriesJson = execFileSync('python3.12', ['-B', '-c', `
+    const zipEntriesJson = execFileSync(proofPython, ['-B', '-c', `
 import json, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     assert zf.testzip() is None
@@ -607,9 +507,8 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
 
 test('Phase 1 runtime allowlist regression: both project-core-access and research-runtime admit proof_artifact_extract & proof_artifact_check_validity', async () => {
   const { normalizeProjectCoreArguments } = await import('../packages/hana-math/project-core-access.mjs');
-  const runtimeSrc = await fs.readFile(path.join(REPO_ROOT, 'packages/hana-math/runtime/research-runtime.mjs'), 'utf8');
   for (const op of ['proof_artifact_extract', 'proof_artifact_check_validity']) {
-    assert.ok(runtimeSrc.includes(`'${op}'`), `research-runtime.mjs OPS allowlist must include ${op}`);
+    assert.ok(PROJECT_CORE_OPERATIONS.includes(op), op);
   }
   const fid = '0123456789abcdef';
   assert.deepEqual(
@@ -636,15 +535,10 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
     problemText: '# Problem\nThere exist infinitely many prime numbers.\n',
   });
   try {
-    const fAdd1 = addSyntheticFact(env.sharedRoot, pid, {
-      statement: '1 + 1 = 2',
-      proof: 'Peano arithmetic.',
-    });
-    const fAdd2 = addSyntheticFact(env.sharedRoot, pid, {
-      statement: '2 + 1 = 3',
-      proof: 'Follows from 1 + 1 = 2.',
-      predecessors: [fAdd1],
-    });
+    const { fAdd1, fAdd2 } = seedFacts(env.sharedRoot, pid, [
+      { key: 'fAdd1', statement: '1 + 1 = 2', proof: 'Peano arithmetic.', intuition: 'Synthetic test intuition.' },
+      { key: 'fAdd2', statement: '2 + 1 = 3', proof: 'Follows from 1 + 1 = 2.', preds: ['fAdd1'], intuition: 'Synthetic test intuition.' },
+    ]);
 
     let liveCompletionIds = [fAdd2];
     const svc = createProofArtifactService({

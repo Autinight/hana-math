@@ -1,0 +1,32 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createProofArtifactService } from '../../packages/hana-math/proof-artifact-service.mjs';
+import { createProofRefinementService } from '../../packages/hana-math/proof-refinement-service.mjs';
+import { proofCoreCaller, seedFacts } from './proof-core-fixture.mjs';
+
+export async function refinementWorkspace(projectId, specs, { completionFactKeys = [] } = {}) {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-refinement-'));
+  const dataDir = await fs.realpath(tmp);
+  const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
+  await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
+  const ids = seedFacts(sharedRoot, projectId, specs);
+  const callCore = proofCoreCaller(dataDir, 'control-refinement');
+  const completionFactIds = completionFactKeys.map(key => ids[key]);
+  const resolveProjectState = async () => ({
+    state: completionFactIds.length ? 'completed' : 'paused',
+    completionFactIds,
+    title: 'Synthetic Refinement Project',
+    problem: 'Prove synthetic target statement cleanly.',
+  });
+  const proofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
+  const proofRefinement = createProofRefinementService({ dataDir, proofArtifacts, callCore, resolveProjectState });
+  return {
+    dataDir, sharedRoot, ids, callCore, proofArtifacts, proofRefinement,
+    async cleanup() {
+      await proofRefinement.dispose();
+      await proofArtifacts.dispose();
+      await fs.rm(tmp, { recursive: true, force: true });
+    },
+  };
+}

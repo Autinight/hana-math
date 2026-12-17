@@ -13,7 +13,6 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -27,73 +26,10 @@ import { createProofArtifactService } from '../packages/hana-math/proof-artifact
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
 import { queryListItems } from '../packages/hana-math/id-resolver.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PKG_ROOT = path.join(REPO_ROOT, 'packages', 'hana-math');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-
-function runRealPythonCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'skill-contract-test' }) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-skill01',
-        'author': req.get('author', 'skill-contract-test'),
-        'role': req.get('role', 'main'),
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, projectId, operation, args, role, author }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-function seedRealCoreFact(sharedRoot, { projectId, statement, proof, predecessors = [], glossary = {}, externalRefs = [], author = 'worker-1' }) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-fid = fg.add(
-    problem_id=req['projectId'],
-    author=req['author'],
-    predecessors=req['predecessors'],
-    glossary_introduces=req['glossary'],
-    external_refs=req['externalRefs'],
-    statement=req['statement'],
-    proof=req['proof'],
-    intuition='Canonical synthetic skill-contract fact.',
-)
-sys.stdout.write(json.dumps({'factId': fid}))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, statement, proof, predecessors, glossary, externalRefs, author }),
-    encoding: 'utf8',
-  });
-  return JSON.parse(stdout).factId;
-}
 
 function walkSkillFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -157,10 +93,12 @@ async function setupRealContractEnv(t) {
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
   await fsp.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
   await fsp.writeFile(path.join(sharedRoot, 'fact_graph', 'glossary.json'), '{}\n', 'utf8');
-  const factId = seedRealCoreFact(sharedRoot, { projectId, statement, proof });
+  const { factId } = seedFacts(sharedRoot, projectId, [
+    { key: 'factId', statement, proof, intuition: 'Canonical synthetic skill-contract fact.' },
+  ]);
   assert.equal(factId, expectedFactId, 'Real Python Core compute_fact_id must match the canonical Skill fact_id');
 
-  const callCore = async (pid, op, args = {}) => runRealPythonCore(dataDir, { projectId: pid, operation: op, args });
+  const callCore = proofCoreCaller(dataDir, 'control-skill01', 'skill-contract-test');
 
   // Extract genuine closure, digests, and contentHash via REAL Python Core!
   const realExtracted = await callCore(projectId, 'proof_artifact_extract', {

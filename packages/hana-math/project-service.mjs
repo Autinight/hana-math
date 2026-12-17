@@ -280,7 +280,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     authorize, boundMain, horizonMain, horizonReceipt, horizonTarget,
     boundProjectId, handles, authorizeRecoveryActor, paperCreatorGuard, projectWorkerResultGuard, list,
   } = access;
-  const roster = createProjectRoster({ pool, directorAccess, get, projects, store, location, getGoals: () => goals, live, authorizeOperator });
+  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals: () => goals, live, openForBusiness, authorizeOperator });
   const coreQueue = createProjectCoreQueue({
     sdk,
     store,
@@ -1692,7 +1692,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   }
 
   return Object.freeze({ create, resumeSetup, checkMainMode, authorizeProofSource, teamCommand: dispatch.command, privateProjectList: roster.privateProjectList,
-    privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+    privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, researcher: roster.researcher,
+    authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
     projectWorkerResultGuard,
     verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, handlesExplorer, invokeExplorer, handlesRefiner, invokeRefiner, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,

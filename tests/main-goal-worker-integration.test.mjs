@@ -1120,6 +1120,81 @@ test('J01 D22 D44 Four points cover the original attempts through guidance, reas
   } finally { holdVerifier.resolve(); }
 });
 
+test('Director saves a private researcher before project creation and can check the name after restart', options, async t => {
+  const f = await fixture(t, { privatePool: true });
+  const call = args => f.tool('math_researcher', args);
+  const model = { provider: 'opaque-provider', id: 'saved-worker-model' };
+  const check = { action: 'check', romanName: 'iris' };
+  const fields = { romanName: 'Iris', model, cost: 2, displayName: '小林',
+    description: 'Checks endpoint estimates.', identity: 'You study sharp constants.', instructions: 'Test equality.' };
+  const avatar = await fs.readFile(path.join(repo, 'packages/hana-math/ui/assets/avatars/role-main.png'));
+  const create = { action: 'create', ...fields, avatarFileId: 'iris-avatar' };
+  f.sdk.resources.stat = async ref => {
+    assert.deepEqual(ref, { kind: 'session-file', fileId: ref.fileId, sessionPath: f.origin.sessionPath });
+    return { exists: true, size: ref.fileId === 'large' ? 512 * 1024 + 1 : avatar.length };
+  };
+  f.sdk.resources.read = async ref => {
+    assert.deepEqual(ref, { kind: 'session-file', fileId: 'iris-avatar', sessionPath: f.origin.sessionPath });
+    return { content: avatar };
+  };
+  assert.equal(good(await call(check)).found, false);
+  assert.equal((await call({ ...create, avatarFileId: 'large' })).details.error.code, 'SETTINGS_AVATAR_TOO_LARGE');
+  assert.equal((await call({ ...check, avatarFileId: 'iris-avatar' })).details.error.category, 'invalid_input');
+  for (const invalid of [{ ...create, profileId: 'other' }, { ...check, model }, { ...create, cost: 0 },
+    { ...create, model: { ...model, id: 'retired' } }, { ...create, thinkingLevel: 'unsupported' }]) {
+    assert.equal((await call(invalid)).details.error.category, 'invalid_input');
+  }
+  const { message, ...saved } = good(await call(create));
+  assert.deepEqual(saved, { created: true, romanName: 'Iris', revision: 1, cost: 2 });
+  assert.equal((await call({ ...create, romanName: 'IRIS', cost: 5 })).details.error.code, 'POOL_NAME_TAKEN');
+  await f.restart();
+  assert.deepEqual(good(await call(check)), { found: true, romanName: 'Iris', revision: 1, cost: 2 });
+  good(await call({ action: 'create', romanName: '  Dawn ', model }));
+  const { people, template } = await createPrivatePool(f.sdk).settings();
+  assert.equal(people.length, 2);
+  for (const [key, value] of Object.entries(fields)) assert.deepEqual(people[0][key], value);
+  assert.equal(people[0].avatarDataUrl, 'data:image/png;base64,' + avatar.toString('base64'));
+  assert.equal(people[1].avatarDataUrl, null);
+  assert.equal(people[1].displayName, 'Dawn');
+  assert.equal(people[1].instructions, template.instructions);
+  assert.equal(people[1].cost, 1);
+  const update = { action: 'update', romanName: 'iris', expectedRevision: 1, cost: 3 };
+  const retire = { action: 'retire', romanName: 'Iris', expectedRevision: 2 };
+  for (const invalid of [{ ...create, expectedRevision: 1 }, { ...check, action: 'update', cost: 3 },
+    { ...check, action: 'update', expectedRevision: 1 }, { ...retire, cost: 1 }, { ...check, action: 'retire' }]) {
+    assert.equal((await call(invalid)).details.error.category, 'invalid_input');
+  }
+  const pool = createPrivatePool(f.sdk);
+  const operator = { actor: 'operator', guard() {}, async recheck() {} };
+  const grant = { projectId: 'root', researchers: ['Iris'], capacity: 4, expectedRevision: 0 };
+  await pool.authorize(grant, operator);
+  await pool.authorize({ ...grant, projectId: 'child' }, { ...operator, parentProjectId: 'root' });
+  assert.equal(good(await call(update)).updated, true);
+  assert.deepEqual((await pool.settings()).people[0], { ...people[0], revision: 2, cost: 3 });
+  assert.equal((await pool.roster('child')).researchers[0].cost, 3);
+  assert.equal((await call(update)).details.error.code, 'POOL_CONFLICT');
+  assert.equal((await call({ ...retire, expectedRevision: 1 })).details.error.code, 'POOL_CONFLICT');
+  await pool.transaction(async ({ index, commit }) => {
+    index.reservations.run = { id: 'run', cost: 3, version: 1, person: people[0].profileId, projectId: 'child', root: 'root' };
+    await commit();
+  });
+  assert.equal((await call(retire)).details.error.code, 'POOL_PROFILE_BUSY');
+  assert.equal((await pool.roster('root')).remaining, 1);
+  await pool.transaction(async ({ index, commit }) => { delete index.reservations.run; await commit(); });
+  assert.equal(good(await call(retire)).retired, true);
+  await f.restart();
+  assert.deepEqual(good(await call(check)), { found: true, retired: true, romanName: 'Iris', revision: 3, cost: 3 });
+  assert.deepEqual((await pool.settings()).people, [people[1]]);
+  for (const projectId of ['root', 'child']) {
+    assert.deepEqual(await pool.roster(projectId), { revision: 3, capacity: 4, remaining: 4, researchers: [] });
+  }
+  assert.equal((await call({ ...update, expectedRevision: 3 })).details.error.code, 'POOL_PROFILE_RETIRED');
+  assert.equal((await call(create)).details.error.code, 'POOL_NAME_TAKEN');
+  await assert.rejects(pool.authorize({ ...grant, expectedRevision: 3 }, operator), { code: 'POOL_NAME_UNAVAILABLE' });
+  assert.equal(f.calls.tasks.length, 0);
+  assert.equal(f.privateSdk.created.length, 0);
+});
+
 test('D11 D41 C08 real registration separates team controls, strict null stop never falls through to all', options, async t => {
   const h = await privateIntegration(t);
   const { tools, main, strict, status, raw, pid } = h;
@@ -1153,11 +1228,12 @@ test('D11 D41 C08 real registration separates team controls, strict null stop ne
     ['math_team_explore', { action: 'spawn', task: 'try', model: { id: 'other', provider: 'other' } }],
     ['math_team_main', { action: 'spawn', task: 'try', researcher: 'Sage', decision }],
     ['math_team_main', { action: 'spawn', task: 'try', researcher: 'Iris', decision, thinkingLevel: 'low' }],
+    ['math_researcher', { action: 'check', romanName: 'Iris' }],
     ['math_staffing', { action: 'authorize', projectId: pid, researchers: ['Iris', 'Sage'], capacity: 4, expectedRevision: 1 }],
   ]) {
     const result = await raw(args, name);
     assert.equal(result.isError, true, name);
-    if (name === 'math_staffing') assert.equal(result.details.error.category, 'permission_denied');
+    if (name === 'math_staffing' || name === 'math_researcher') assert.equal(result.details.error.category, 'permission_denied');
   }
   assert.equal(h.calls.abort.length, 0);
   assert.equal(h.privateSdk.created.length, 0);
@@ -1183,7 +1259,7 @@ test('D14 E01 E02 first Worker send binds 557 characters to an exact instance, a
   assert.equal(sent.length, 1);
   assert.match(sent[0].text, /^Iris · round 1 of 1 · \d+ s per round · text-only mathematics\nAssignment 1\n/);
   assert.equal(sent[0].text.split(task).length, 2);
-  assert.doesNotMatch(sent[0].text, /opaque-provider|worker-1|person-|project-[a-f0-9-]{36}|orient via|fact_graph_map|bound subgoal|<location>/);
+  assert.doesNotMatch(sent[0].text, /机密|opaque-provider|worker-1|person-|project-[a-f0-9-]{36}|orient via|fact_graph_map|bound subgoal|<location>/);
   assert.match(sent[0].text, /Read PROBLEM.md and OPERATOR.md/);
   assert.equal(material.task, task);
   assert.equal(terminal.parentSessionId, h.main.sessionId);
@@ -1244,7 +1320,8 @@ test('C03 C04 D14 a Roman name equal to a Host id cannot redirect the Worker or 
   const root = await h.dispatch();
   assert.equal(root.status, 'completed', JSON.stringify(root));
   const agent = h.privateSdk.created[0];
-  assert.equal(agent.name, 'Iris');
+  assert.equal(agent.name, h.profiles.Iris.displayName);
+  assert.deepEqual(h.privateSdk.configs.get(agent.id).agent, { name: agent.name, latinName: 'Iris', latinNameSource: 'user' });
   assert.notEqual(agent.id, 'Iris');
   assert.equal(h.calls.create.filter(c => c.agentId === agent.id).length, 1);
   const add = h.calls.core.find(c => c.request.operation === 'gm_add');
@@ -1253,9 +1330,31 @@ test('C03 C04 D14 a Roman name equal to a Host id cannot redirect the Worker or 
   assert.equal(add.request.context.workerId, h.profiles.Iris.profileId);
   const memories = good(await h.raw({ limit: 1 }, 'gm_recent'));
   assert.equal(memories.entries[0].author, 'Iris');
-  assert.doesNotMatch(JSON.stringify(memories), /person-|hmr-/);
+  assert.doesNotMatch(JSON.stringify(memories), /机密|person-|hmr-/);
   assert.equal((await h.raw({ action: 'stop', runId: root.metadata.researchRunId }, 'math_research')).isError, true);
   await t.waitFor(async () => assert.ok((await h.status()).remaining === 2));
+});
+
+test('C03 C04 ready researchers keep their identity and model when pinning a legacy name or changing the display name', options, async t => {
+  const h = await privateIntegration(t);
+  const { configs, created } = h.privateSdk;
+  const prepare = displayName => h.research.prepareResearcher({ projectId: h.pid,
+    profile: { ...h.profiles.Iris, displayName }, assertAdmission: h.operator.guard });
+  const selection = await prepare('  Iris  ');
+  const { agentId } = selection;
+  assert.equal(created[0].name, 'Iris');
+  delete configs.get(agentId).agent.latinNameSource;
+  const update = t.mock.method(h.sdk.agents, 'updateConfig');
+  assert.deepEqual(await prepare('Iris'), selection);
+  assert.deepEqual(await prepare('  小林  '), selection);
+  assert.deepEqual(await prepare('小林'), selection);
+  assert.equal(created.length, 1);
+  assert.deepEqual(configs.get(agentId).models.chat, h.profiles.Iris.model);
+  configs.get(agentId).agent.latinName = 'Other';
+  await assert.rejects(prepare('小周'), { code: 'POOL_INSTANCE_UNCONFIRMED' });
+  assert.deepEqual(update.mock.calls.map(call => call.arguments[0]), ['Iris', '小林'].map(name => ({
+    agentId, partial: { agent: { name, latinName: 'Iris', latinNameSource: 'user' } },
+  })));
 });
 
 test('D31–33 D42–43 A → B → A uses one run and three bound assignments. Delayed handoff and stops cannot land on a replacement', options, async t => {

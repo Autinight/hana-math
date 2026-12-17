@@ -31,7 +31,7 @@ const previousToolName = {
 };
 const APP_ID = 'hana-math';
 export const PERSONA_MAX_BYTES = 128 * 1024;
-const AVATAR_LIMIT = 512 * 1024;
+export const AVATAR_LIMIT = 512 * 1024;
 const FIELDS = ['name', 'latinName', 'model', 'thinkingLevel', 'identity', 'agentsMd'];
 const FILES = { identity: 'identity.md', agentsMd: 'AGENTS.md' };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);

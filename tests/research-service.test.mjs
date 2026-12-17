@@ -2827,25 +2827,50 @@ async function observeSettlement(t, observe, { omitJobIdentity = false } = {}) {
   return (await import(toDataUrl(facadeSource, 'opaque-settlement-observer.mjs'))).createResearchService;
 }
 
+// Advance only when the service arms its one-second retry or between-round delay.
+// Disk writes and cancellation must finish in their normal order before the next retry.
+async function retryFixture(t, behavior) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const f = await fixture(t, behavior);
+  async function dispatchAndWait(run, duringDelay) {
+    const schedule = globalThis.setTimeout, delayMs = 1_000;
+    let waiting = deferred();
+    const timer = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+      const handle = schedule(fn, ms, ...args);
+      if (ms === delayMs) waiting.resolve();
+      return handle;
+    });
+    try {
+      await f.dispatch();
+      const finished = f.wait(run.runId);
+      for (;;) {
+        const status = await Promise.race([finished, waiting.promise]);
+        if (status) return status;
+        waiting = deferred();
+        await duringDelay?.();
+        t.mock.timers.tick(delayMs);
+      }
+    } finally { timer.mock.restore(); }
+  }
+  return { ...f, dispatchAndWait };
+}
+
 for (const replacement of [false, true]) test(`captured canonical scope cannot be detached or replaced, replacement=${replacement}`, async t => {
   let current, changed = false, reads = 0;
   const createService = await observeSettlement(t, (event, value) => { if (event === 'run') current = value; });
-  const busy = prepareBusy(); busy.operation = 'fact_get'; const schedule = globalThis.setTimeout;
-  const mock = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
-    const timer = schedule(fn, ms, ...args);
-    if (ms === 1000 && reads === 1 && !changed) { changed = true; current.roundScope = replacement ? { ...current.roundScope, controller: new AbortController() } : null; }
-    return timer;
+  const busy = prepareBusy(); busy.operation = 'fact_get';
+  const f = await retryFixture(t, { realContexts: true, createService, beforeCore: ({ operation }) => { if (operation === 'fact_get' && ++reads === 1) throw busy; } });
+  await f.prepareWorker('scope-replaced', 'worker-1'); const run = await f.service.startWorkerRun({ projectId: 'scope-replaced', workerId: 'worker-1',
+    workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
+  const status = await f.dispatchAndWait(run, () => {
+    assert.equal(reads, 1);
+    changed = true;
+    current.roundScope = replacement ? { ...current.roundScope, controller: new AbortController() } : null;
   });
-  try {
-    const f = await fixture(t, { realContexts: true, createService, beforeCore: ({ operation }) => { if (operation === 'fact_get' && ++reads === 1) throw busy; } });
-    await f.prepareWorker('scope-replaced', 'worker-1'); const run = await f.service.startWorkerRun({ projectId: 'scope-replaced', workerId: 'worker-1',
-      workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
-    await f.dispatch(); const status = await f.wait(run.runId);
-    assert.equal(changed, true); assert.equal(status.state, 'failed'); assert.equal(reads, 1); assert.equal(status.candidateSettlement.pending, true);
-    assert.deepEqual(status.verifiedFactIds, []); assert.equal(f.calls.core.filter(call => call.operation === 'fact_submit').length, 1);
-    assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 1);
-    assert.equal(f.calls.resumes.length, 0, 'invalid original scope must not resume the same worker SID');
-  } finally { mock.mock.restore(); }
+  assert.equal(changed, true); assert.equal(status.state, 'failed'); assert.equal(reads, 1); assert.equal(status.candidateSettlement.pending, true);
+  assert.deepEqual(status.verifiedFactIds, []); assert.equal(f.calls.core.filter(call => call.operation === 'fact_submit').length, 1);
+  assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 1);
+  assert.equal(f.calls.resumes.length, 0, 'invalid original scope must not resume the same worker SID');
 });
 
 for (const replacement of [false, true]) test(`confirmed closure cannot resume a detached/replaced worker scope, replacement=${replacement}`, async t => {
@@ -2880,10 +2905,10 @@ for (const sameError of [false, true]) test(`operational attestation excludes un
       injected.catch(() => {}); current.operations.add(injected); }
   }, { omitJobIdentity: process.env.SETTLEMENT_NEGATIVE_JOB_IDENTITY === '1' });
   const error = prepareBusy(); error.operation = 'fact_submit';
-  const f = await fixture(t, { realContexts: true, createService, coreError: { operation: 'fact_submit', error } }); await f.prepareWorker('job-attestation', 'worker-1');
+  const f = await retryFixture(t, { realContexts: true, createService, coreError: { operation: 'fact_submit', error } }); await f.prepareWorker('job-attestation', 'worker-1');
   const run = await f.service.startWorkerRun({ projectId: 'job-attestation', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
   try {
-    await f.dispatch(); const status = await f.wait(run.runId);
+    const status = await f.dispatchAndWait(run);
     assert.ok(injected); assert.equal(status.state, 'failed'); assert.equal(status.cleanupPending, true); assert.equal(status.lastRoundOutcome, null);
     const persisted = await f.store.readJson(`research/runs/${run.runId}/run.json`);
     for (const [source, errors] of [['status', status.cleanupErrors], ['persisted', persisted.cleanupErrors]]) {
@@ -2997,8 +3022,9 @@ const prepareBusy = () => Object.assign(new Error('opaque Core busy'), { code: '
 test('accepted canonical busy retries only the read once under the same candidate', async t => {
   let reads = 0;
   const error = prepareBusy(); error.operation = 'fact_get';
-  const f = await fixture(t, { beforeCore: ({ operation }) => { if (operation === 'fact_get' && ++reads === 1) throw error; } });
-  const run = await f.service.run({ problem: 'opaque canonical read retry' }, origin); await f.dispatch(); const status = await f.wait(run.runId);
+  const f = await retryFixture(t, { beforeCore: ({ operation }) => { if (operation === 'fact_get' && ++reads === 1) throw error; } });
+  const run = await f.service.run({ problem: 'opaque canonical read retry' }, origin);
+  const status = await f.dispatchAndWait(run);
   assert.equal(status.state, 'finished'); assert.equal(status.candidateSettlement, null); assert.deepEqual(status.verifiedFactIds, [fid]);
   assert.equal(reads, 2); assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 1);
   assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, 1);
@@ -3014,7 +3040,8 @@ for (const mode of ['second-busy', 'nonbusy', 'missing', 'revoked', 'malformed',
     if (['nonbusy', 'missing', 'revoked'].includes(mode)) { const error = prepareBusy(); error.operation = 'fact_get'; error.coreError.code = mode; throw error; }
     behavior.readReply = mode === 'malformed' ? { fact_id: fid, markdown: null } : { fact_id: 'f'.repeat(16), markdown: 'opaque wrong ID' };
   } };
-  const f = await fixture(t, behavior), run = await f.service.run({ problem: 'opaque canonical failure' }, origin); await f.dispatch(); const status = await f.wait(run.runId);
+  const f = await retryFixture(t, behavior), run = await f.service.run({ problem: 'opaque canonical failure' }, origin);
+  const status = await f.dispatchAndWait(run);
   assert.equal(status.state, 'failed'); assert.equal(status.candidateSettlement.pending, true); assert.equal(status.candidateSettlement.stage, 'canonical-readback');
   assert.equal(status.candidateSettlement.readbackRetryReserved, true); assert.deepEqual(status.verifiedFactIds, []); assert.equal(reads, mode === 'second-busy' ? 5 : 2);
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`); assert.equal((await f.store.readJson(meta.submissions[0].resultFile)).accepted, true);
@@ -3048,18 +3075,13 @@ for (const boundary of ['result-file', 'readback-stage']) test(`accepted evidenc
 
 for (const stage of ['delay', 'read', 'commit']) for (const action of ['force', 'graceful', 'total-deadline', 'round-deadline', ...(stage === 'commit' ? ['EIO', 'rename-then-EIO'] : [])]) test(`canonical settlement ${action} during ${stage}`, async t => {
   let f, run, reads = 0, acted = false, stopping, clock;
-  const busy = prepareBusy(); busy.operation = 'fact_get'; const rename = fs.rename, schedule = globalThis.setTimeout;
+  const busy = prepareBusy(); busy.operation = 'fact_get'; const rename = fs.rename;
   async function act() {
     if (acted) return; acted = true;
     const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
     if (action === 'force' || action === 'graceful') stopping = f.service.stopProjectWorker(meta.projectId, run.runId, { force: action === 'force' });
     else if (action.endsWith('deadline')) clock = t.mock.method(Date, 'now', () => (action === 'total-deadline' ? meta.deadlineAt : meta.roundDeadlineAt) + 1);
   }
-  const timerMock = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
-    const timer = schedule(fn, ms, ...args);
-    if (stage === 'delay' && ms === 1000 && reads === 1 && !acted) void act();
-    return timer;
-  });
   const renameMock = t.mock.method(fs, 'rename', async (from, to) => {
     if (stage === 'commit' && !acted && to.endsWith('/run.json') && reads === 2) {
       const packet = JSON.parse(await fs.readFile(from));
@@ -3072,7 +3094,7 @@ for (const stage of ['delay', 'read', 'commit']) for (const action of ['force', 
     return rename(from, to);
   }); syncBuiltinESMExports();
   try {
-    f = await fixture(t, { realContexts: true, beforeCore: async ({ operation }) => {
+    f = await retryFixture(t, { realContexts: true, beforeCore: async ({ operation }) => {
       if (operation !== 'fact_get') return;
       if (++reads === 1) throw busy;
       if (stage === 'read') await act();
@@ -3080,7 +3102,8 @@ for (const stage of ['delay', 'read', 'commit']) for (const action of ['force', 
     await f.prepareWorker('settlement-cancel', 'worker-1');
     run = await f.service.startWorkerRun({ projectId: 'settlement-cancel', workerId: 'worker-1', timeoutSeconds: 60,
       workerPolicy: { maxRounds: 1, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 1 } }, origin);
-    await f.dispatch(); const status = await f.wait(run.runId); if (stopping) await stopping;
+    const status = await f.dispatchAndWait(run, stage === 'delay' ? act : undefined);
+    if (stopping) await stopping;
     assert.equal(acted, true); assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 1);
     assert.equal(status.state, ['force', 'graceful'].includes(action) ? 'stopped' : 'failed');
     assert.equal(f.calls.resumes.length, 0, 'graceful stop settles verification cleanly and completes without resuming worker for another turn');
@@ -3093,7 +3116,7 @@ for (const stage of ['delay', 'read', 'commit']) for (const action of ['force', 
     assert.equal(reads, stage === 'delay' && action !== 'graceful' ? 1 : 2);
     const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
     assert.equal((await f.store.readJson(meta.submissions[0].resultFile)).accepted, true);
-  } finally { clock?.mock.restore(); timerMock.mock.restore(); renameMock.mock.restore(); syncBuiltinESMExports(); }
+  } finally { clock?.mock.restore(); renameMock.mock.restore(); syncBuiltinESMExports(); }
 });
 
 for (const mode of ['forged-code', 'wrong-operation', 'unknown-cleanup', 'closure-EIO', 'receipt-EIO', 'marker-removal-EIO', 'other-fence']) test(`submit settlement refuses ${mode}`, async t => {
@@ -3127,10 +3150,10 @@ for (const mode of ['forged-code', 'wrong-operation', 'unknown-cleanup', 'closur
     return rename(from, to);
   }); syncBuiltinESMExports();
   try {
-    f = await fixture(t, { realContexts: true, createService, coreError: { operation: 'fact_submit', error },
+    f = await retryFixture(t, { realContexts: true, createService, coreError: { operation: 'fact_submit', error },
       beforeCore: ({ operation }) => { if (mode === 'other-fence' && operation === 'fact_submit') { current.meta.indeterminate = true; injected = true; } } }); await f.prepareWorker('settlement-denied', 'worker-1');
     const run = await f.service.startWorkerRun({ projectId: 'settlement-denied', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
-    await f.dispatch(); const status = await f.wait(run.runId);
+    const status = await f.dispatchAndWait(run);
     assert.equal(status.state, 'failed'); assert.equal(status.candidateSettlement.pending, true); assert.notEqual(status.submissions[0].state, 'not-recorded');
     assert.deepEqual(status.verifiedFactIds, []); assert.equal(f.calls.starts.filter(s => s.role === 'worker').length, 1);
     assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, mode === 'closure-EIO' ? 5 : 1); if (mode.includes('EIO') || mode === 'other-fence') assert.equal(injected, true);
@@ -3139,12 +3162,12 @@ for (const mode of ['forged-code', 'wrong-operation', 'unknown-cleanup', 'closur
 
 for (const configured of [false, true]) for (const verdict of [GOOD, BAD]) test(`submit busy settles operationally without changing ${verdict.verdict}, configured=${configured}`, async t => {
   const error = prepareBusy(); error.operation = 'fact_submit'; const times = [];
-  const f = await fixture(t, { realContexts: configured, allRounds: true, report: verdict,
+  const f = await retryFixture(t, { realContexts: configured, allRounds: true, report: verdict,
     coreError: { operation: 'fact_submit', error }, beforeCore: ({ operation }) => { if (operation === 'fact_submit') times.push(Date.now()); } });
   let run;
   if (configured) { await f.prepareWorker('settlement-operational', 'worker-1'); run = await f.service.startWorkerRun({ projectId: 'settlement-operational', workerId: 'worker-1', workerPolicy: { maxRounds: 3, roundTimeoutSeconds: 60, roundDelaySeconds: 1, maxConsecutiveFailures: 2 } }, origin); }
   else run = await f.service.run({ problem: 'opaque operational closure' }, origin);
-  await f.dispatch(); const status = await f.wait(run.runId);
+  const status = await f.dispatchAndWait(run);
   assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, false); assert.equal(status.cleanupPending, false);
   assert.equal(status.candidateSettlement, null); assert.deepEqual(status.verifiedFactIds, []);
   assert.equal(status.submissions.length, configured ? 2 : 1);

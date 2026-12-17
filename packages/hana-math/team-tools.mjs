@@ -1,4 +1,5 @@
 // Global SDK tool declarations must stay distinct from legacy slot controls.
+import { sessionFileId } from './session-attachments.mjs';
 import { readCursorSchema } from './read-pages.mjs';
 import { line } from './messages.mjs';
 import { validateAgainstRawSchema } from './action-registry.mjs';
@@ -28,7 +29,7 @@ export function localSubgoalSchema(subgoal) {
   });
 }
 
-export function teamTools(main, goal, subgoal, explore) {
+export function teamTools(main, goal, subgoal, explore, modelSelection) {
   return {
     math_team_main: tool({
       ...omit(main, ['workerId', 'model', 'thinkingLevel']),
@@ -54,6 +55,12 @@ export function teamTools(main, goal, subgoal, explore) {
       projectId: text, expectedRevision: { ...positive, minimum: 0 },
       researchers: names, capacity, suspended: names, cursor: readCursorSchema,
     }, ['action', 'projectId']),
+    math_researcher: tool({
+      action: { type: 'string', enum: ['create', 'check', 'update', 'retire'] },
+      expectedRevision: positive,
+      romanName: text, displayName: text, avatarFileId: sessionFileId, description: text, identity: text, instructions: text,
+      cost: positive, ...modelSelection,
+    }, ['action', 'romanName']),
   };
 }
 

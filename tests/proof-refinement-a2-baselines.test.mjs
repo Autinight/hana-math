@@ -1,1008 +1,297 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import test from 'node:test';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
+const projectId = 'proj-a2-baseline';
+const targetStatement = 'Target theorem T holds for all synthetic n >= 1.';
+const helper = {
+  key: 'dep',
+  statement: 'Helper lemma H holds for all synthetic n >= 1.',
+  proof: 'Proof of helper lemma H.',
+};
 
-function runPythonCore(dataDir, request) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-a2-baselines',
-        'author': 'refinement-baseline-test',
-        'role': 'main',
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, ...request }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-function seedFacts(sharedRoot, projectId, specs, existingIds = {}) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = dict(req.get('existingIds', {}))
-for item in req['specs']:
-    preds = [ids.get(p, p) for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author=item.get('author', 'worker-1'),
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=item.get('external_refs', []),
-        statement=item['statement'],
-        proof=item.get('proof', 'Complete synthetic proof.'),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs, existingIds }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
-
-async function setupWorkspace(projectId, specs, {
-  state = 'paused',
-  completionFactKeys = [],
-  wrapCallCore = null,
-  wrapProofArtifacts = null,
-  verifyGoalCoverage = null,
-  onDiscoveryReviewCreated = null,
+async function prepareReview(t, decision, {
+  goalProof = false,
+  conclusion = { statement: targetStatement, proof: 'Direct refined proof of theorem T using helper lemma H.' },
+  wrapCallCore, verifyGoalCoverage, onDiscoveryReviewCreated,
 } = {}) {
-  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-a2-base-'));
-  const dataDir = await fs.realpath(rawTmp);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-a2-base-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const dataDir = await fs.realpath(tmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
+  const refinementDir = path.join(dataDir, 'proof-refinement', projectId);
   await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
-  const ids = seedFacts(sharedRoot, projectId, specs);
-  const completionFactIds = completionFactKeys.map((k) => ids[k]);
+  const { base } = seedFacts(sharedRoot, projectId, [
+    { key: 'base', statement: targetStatement, proof: 'Original proof of T.' },
+  ]);
   const resolveProjectState = async () => ({
-    state,
-    completionFactIds,
+    state: goalProof ? 'completed' : 'paused',
+    completionFactIds: goalProof ? [base] : [],
     title: 'Synthetic A2 Baseline Project',
     problem: 'Prove the synthetic target theorem cleanly.',
   });
 
-  const makeServices = ({
-    customCallCore = null,
-    customWrapArtifacts = null,
-    customVerifyGoalCoverage = verifyGoalCoverage,
-    customOnDiscoveryReviewCreated = onDiscoveryReviewCreated,
-  } = {}) => {
-    const rawCallCore = async (pid, op, args) => runPythonCore(dataDir, { projectId: pid, operation: op, args });
-    const callCore = customCallCore ? customCallCore(rawCallCore) : rawCallCore;
-    const rawProofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
-    const proofArtifacts = customWrapArtifacts ? customWrapArtifacts(rawProofArtifacts) : rawProofArtifacts;
+  // Only the first instance has fault injection. A restart reopens the same files.
+  function open({ wrapCallCore, verifyGoalCoverage, onDiscoveryReviewCreated } = {}) {
+    const raw = proofCoreCaller(dataDir, 'control-a2-baselines', 'refinement-baseline-test');
+    const callCore = wrapCallCore ? wrapCallCore(raw) : raw;
+    const options = { dataDir, callCore, resolveProjectState };
+    const proofArtifacts = { ...createProofArtifactService(options) };
     const proofRefinement = createProofRefinementService({
-      dataDir,
-      proofArtifacts,
-      callCore,
-      resolveProjectState,
-      ...(customVerifyGoalCoverage ? { verifyGoalCoverage: customVerifyGoalCoverage } : {}),
-      ...(customOnDiscoveryReviewCreated ? { onDiscoveryReviewCreated: customOnDiscoveryReviewCreated } : {}),
+      ...options, proofArtifacts, verifyGoalCoverage, onDiscoveryReviewCreated,
     });
-    return { callCore, rawProofArtifacts, proofArtifacts, proofRefinement };
-  };
+    return { proofArtifacts, proofRefinement };
+  }
 
-  const initial = makeServices({
-    customCallCore: wrapCallCore,
-    customWrapArtifacts: wrapProofArtifacts,
+  const { proofArtifacts, proofRefinement } = open({ wrapCallCore, verifyGoalCoverage, onDiscoveryReviewCreated });
+  const { artifact } = await proofArtifacts.extract({
+    projectId, rootFactIds: [base], targetStatement,
+    artifactKind: goalProof ? 'goal_proof' : 'independent_result',
+    title: 'Base Proof', description: 'Initial synthetic proof.',
+    setCanonical: goalProof,
+    ...(goalProof ? { concludingFactId: base } : {}),
   });
+  const objective = 'Simplify proof using helper lemma H';
+  const { branch } = await proofRefinement.createBranch({
+    projectId, baseArtifactId: artifact.artifactId, name: 'a2-baseline-branch', objective,
+  });
+  const { branchId } = branch;
+  const { task } = await proofRefinement.createTask({ projectId, branchId, type: 'rebuild', objective });
+  const { taskId } = task;
+  const { dep, root } = seedFacts(sharedRoot, projectId, [helper, { key: 'root', preds: ['dep'], ...conclusion }]);
+  for (const factId of [dep, root]) {
+    await proofRefinement.recordBranchFact({ projectId, branchId, factId });
+  }
 
+  const prepare = (commentary) => proofRefinement.prepareCandidateReview({
+    projectId, branchId, taskId, candidateRootFactIds: [root], targetStatement, concludingFactId: root, commentary,
+  });
+  const approval = (review) => ({
+    projectId, taskId, decision, confirmed: true,
+    expectedReviewId: review.reviewId, expectedReviewDigest: review.reviewDigest,
+  });
+  const review = await prepare('Cleaner two-step derivation.');
   return {
-    dataDir,
-    sharedRoot,
-    ids,
-    resolveProjectState,
-    makeServices,
-    ...initial,
-    cleanup: () => fs.rm(rawTmp, { recursive: true, force: true }),
+    proofArtifacts, proofRefinement, open, prepare, approval,
+    input: approval(review), candidate: review.candidateReview,
+    baseId: artifact.artifactId, dep, taskId, branchId, refinementDir, sharedRoot,
+    artifactDir: path.join(dataDir, 'proof-artifacts', projectId),
+    reviewDir: path.join(refinementDir, 'discovery-reviews'),
   };
 }
 
-async function prepareRefinedCandidate(ws, projectId, {
-  artifactKind = 'independent_result',
-  baseRootKey = 'baseRoot',
-  targetStatement = 'Target theorem T holds for all synthetic n >= 1.',
-  candidateSpecs = [
-    {
-      key: 'dep',
-      statement: 'Helper lemma H holds for all synthetic n >= 1.',
-      proof: 'Proof of helper lemma H.',
-    },
-    {
-      key: 'candRoot',
-      preds: ['dep'],
-      statement: 'Target theorem T holds for all synthetic n >= 1.',
-      proof: 'Direct refined proof of theorem T using helper lemma H.',
-    },
-  ],
-  concludingFactKey = 'candRoot',
-} = {}) {
-  const baseExtracted = await ws.proofArtifacts.extract({
-    projectId,
-    rootFactIds: [ws.ids[baseRootKey]],
-    artifactKind,
-    targetStatement,
-    title: 'Base Proof',
-    description: 'Initial synthetic proof.',
-    setCanonical: artifactKind === 'goal_proof',
-    ...(artifactKind === 'goal_proof' ? { concludingFactId: ws.ids[baseRootKey] } : {}),
-  });
-  const baseArtifact = baseExtracted.artifact;
-
-  const { branch } = await ws.proofRefinement.createBranch({
-    projectId,
-    baseArtifactId: baseArtifact.artifactId,
-    name: 'a2-baseline-branch',
-    objective: 'Simplify proof using helper lemma H',
-  });
-  const { task } = await ws.proofRefinement.createTask({
-    projectId,
-    branchId: branch.branchId,
-    type: 'rebuild',
-    objective: 'Simplify proof using helper lemma H',
-  });
-
-  const newIds = seedFacts(ws.sharedRoot, projectId, candidateSpecs, ws.ids);
-  for (const spec of candidateSpecs) {
-    await ws.proofRefinement.recordBranchFact({
-      projectId,
-      branchId: branch.branchId,
-      factId: newIds[spec.key],
-    });
-  }
-
-  const prepared = await ws.proofRefinement.prepareCandidateReview({
-    projectId,
-    branchId: branch.branchId,
-    taskId: task.taskId,
-    candidateRootFactIds: [newIds[concludingFactKey]],
-    targetStatement,
-    concludingFactId: newIds[concludingFactKey],
-    commentary: 'Cleaner two-step derivation.',
-  });
-
-  return {
-    baseArtifact,
-    branch,
-    task,
-    newIds,
-    prepared,
-  };
+async function artifacts({ proofArtifacts }) {
+  return (await proofArtifacts.list({ projectId, refreshValidity: false })).artifacts;
 }
 
-async function readJson(filePath) {
-  return JSON.parse(await fs.readFile(filePath, 'utf8'));
+async function assertState(ws, taskStatus, branchStatus, { proofRefinement } = ws) {
+  const { taskId, branchId } = ws;
+  assert.equal((await proofRefinement.getTask({ projectId, taskId })).task.status, taskStatus);
+  assert.equal((await proofRefinement.getBranch({ projectId, branchId })).branch.status, branchStatus);
 }
 
-async function listJsonFiles(dirPath) {
-  try {
-    const entries = await fs.readdir(dirPath);
-    return entries.filter((f) => f.endsWith('.json')).sort();
-  } catch (err) {
-    if (err?.code === 'ENOENT') return [];
-    throw err;
-  }
-}
-
-// ============================================================================
-// Phase 2.4 — A2a Baselines: Review Snapshot vs Published Content
-// ============================================================================
-
-test('Phase 2.4 A2a (control): unchanged candidate publishes identical contentHash on merge_promote', async () => {
-  const projectId = 'proj-a2a-control';
-  const ws = await setupWorkspace(projectId, [
-    { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original long proof of T.' },
-  ]);
-  try {
-    const { task, prepared } = await prepareRefinedCandidate(ws, projectId);
-    const merged = await ws.proofRefinement.applyUserDecision({
-      projectId,
-      taskId: task.taskId,
-      decision: 'merge_promote',
-      confirmed: true,
-      expectedReviewId: prepared.reviewId,
-      expectedReviewDigest: prepared.reviewDigest,
-    });
-    assert.equal(merged.artifact.contentHash, prepared.candidateReview.candidateContentHash);
-    assert.equal(merged.task.result.contentHash, prepared.candidateReview.candidateContentHash);
-    assert.equal(merged.task.status, 'merged');
-    assert.equal(merged.branch.status, 'merged');
-  } finally {
-    await ws.cleanup();
-  }
+// A2a — review snapshot vs published content.
+test('A2a merge_promote publishes the reviewed content hash', async t => {
+  const ws = await prepareReview(t, 'merge_promote');
+  const merged = await ws.proofRefinement.applyUserDecision(ws.input);
+  assert.equal(merged.artifact.contentHash, ws.candidate.candidateContentHash);
+  assert.equal(merged.task.result.contentHash, ws.candidate.candidateContentHash);
+  assert.equal(merged.task.status, 'merged');
+  assert.equal(merged.branch.status, 'merged');
 });
 
-test('Wave 5B A2a (merge_promote without attestation): post-review external_refs mutation rejected with REFINEMENT_REVIEW_STALE + changedFactIds, then succeeds after prepareCandidateReview refresh', async () => {
-  const projectId = 'proj-a2a-merge-diverge';
+test('A2a save_alternative keeps the original goal proof canonical', async t => {
+  const ws = await prepareReview(t, 'save_alternative', { goalProof: true });
+  const saved = await ws.proofRefinement.applyUserDecision(ws.input);
+  assert.equal(saved.artifact.artifactKind, 'independent_result');
+  assert.equal(saved.task.status, 'saved_alternative');
+  assert.equal(saved.branch.status, 'open');
+  assert.equal(saved.canonicalArtifactId, ws.baseId);
+});
+
+async function rejectReferenceDrift(t, decision, options) {
+  let extracts = 0;
+  let readdedId;
   let armed = false;
-  let extractCountInDecision = 0;
-  let mutateTarget = null;
-  let readdedId = null;
-
-  const ws = await setupWorkspace(projectId, [
-    { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original long proof of T.' },
-  ], {
-    wrapCallCore: (raw) => async (pid, op, args) => {
-      const res = await raw(pid, op, args);
-      if (armed && op === 'proof_artifact_extract') {
-        extractCountInDecision += 1;
-        if (extractCountInDecision === 1 && mutateTarget) {
-          const updated = seedFacts(mutateTarget.sharedRoot, pid, [
-            {
-              key: 'depMutated',
-              statement: 'Helper lemma H holds for all synthetic n >= 1.',
-              proof: 'Proof of helper lemma H.',
-              external_refs: [{ title: 'Post-review synthetic reference' }],
-            },
-          ]);
-          readdedId = updated.depMutated;
-        }
+  const ws = await prepareReview(t, decision, {
+    ...options,
+    wrapCallCore: raw => async (pid, op, args) => {
+      const result = await raw(pid, op, args);
+      // Change only the predecessor's references between preflight and the locked extraction.
+      if (armed && op === 'proof_artifact_extract' && ++extracts === 1) {
+        readdedId = seedFacts(ws.sharedRoot, pid, [
+          { ...helper, external_refs: [{ title: 'Post-review synthetic reference' }] },
+        ]).dep;
       }
-      return res;
+      return result;
     },
   });
+  armed = true;
+  await assert.rejects(ws.proofRefinement.applyUserDecision(ws.input), err => {
+    assert.equal(err.code, 'REFINEMENT_REVIEW_STALE');
+    assert.deepEqual(err.details.changedFactIds, [ws.dep]);
+    assert.equal(err.details.expectedContentHash, ws.candidate.candidateContentHash);
+    assert.notEqual(err.details.actualContentHash, ws.candidate.candidateContentHash);
+    return true;
+  });
+  armed = false;
+  assert.equal(extracts, 2);
+  assert.equal(readdedId, ws.dep, 'changing references preserves the Fact ID');
+  assert.deepEqual((await artifacts(ws)).map(a => a.artifactId), [ws.baseId]);
+  await assertState(ws, 'review_ready', 'open');
+  return ws;
+}
 
-  try {
-    const { branch, task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId);
-    mutateTarget = { sharedRoot: ws.sharedRoot };
-    armed = true;
-
-    let caught = null;
-    await assert.rejects(
-      () => ws.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      }),
-      (err) => {
-        caught = err;
-        return err?.code === 'REFINEMENT_REVIEW_STALE';
-      },
-    );
-
-    assert.equal(extractCountInDecision, 2);
-    assert.equal(readdedId, newIds.dep, 're-adding identical math with new external_refs preserves Fact ID');
-    assert.deepEqual(caught.details?.changedFactIds, [newIds.dep], 'stale error must identify the exact changed fact');
-    assert.equal(caught.details?.expectedContentHash, prepared.candidateReview.candidateContentHash);
-    assert.notEqual(caught.details?.actualContentHash, prepared.candidateReview.candidateContentHash);
-    assert.equal((await ws.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 1);
-    assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-
-    // Refresh review snapshot (no Verifier re-run) and re-confirm -> publishes exact matched hash!
-    armed = false;
-    const refreshed = await ws.proofRefinement.prepareCandidateReview({
-      projectId,
-      branchId: branch.branchId,
-      taskId: task.taskId,
-      candidateRootFactIds: [newIds.candRoot],
-      targetStatement: 'Target theorem T holds for all synthetic n >= 1.',
-      concludingFactId: newIds.candRoot,
-      commentary: 'Refreshed after external_refs update.',
-    });
-    const merged = await ws.proofRefinement.applyUserDecision({
-      projectId,
-      taskId: task.taskId,
-      decision: 'merge_promote',
-      confirmed: true,
-      expectedReviewId: refreshed.reviewId,
-      expectedReviewDigest: refreshed.reviewDigest,
-    });
-    assert.equal(merged.artifact.contentHash, refreshed.candidateReview.candidateContentHash);
-    assert.equal(merged.task.status, 'merged');
-  } finally {
-    await ws.cleanup();
-  }
+test('A2a merge_promote rejects changed external_refs until a fresh review is confirmed', async t => {
+  const ws = await rejectReferenceDrift(t, 'merge_promote');
+  const refreshed = await ws.prepare('Refreshed after external_refs update.');
+  const merged = await ws.proofRefinement.applyUserDecision(ws.approval(refreshed));
+  assert.equal(merged.artifact.contentHash, refreshed.candidateReview.candidateContentHash);
+  assert.equal(merged.task.status, 'merged');
 });
 
-test('Wave 5B A2a (save_alternative): rejects post-review external_refs mutation with changedFactIds while allowing unchanged goal_proof -> independent_result conversion', async () => {
-  // Part 1: independent_result base with post-review external_refs drift -> REFINEMENT_REVIEW_STALE
-  {
-    const projectId = 'proj-a2a-alt-diverge';
-    let armed = false;
-    let extractCountInDecision = 0;
-    let mutateTarget = null;
-    let readdedId = null;
-
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original long proof of T.' },
-    ], {
-      wrapCallCore: (raw) => async (pid, op, args) => {
-        const res = await raw(pid, op, args);
-        if (armed && op === 'proof_artifact_extract') {
-          extractCountInDecision += 1;
-          if (extractCountInDecision === 1 && mutateTarget) {
-            const updated = seedFacts(mutateTarget.sharedRoot, pid, [
-              {
-                key: 'depMutated',
-                statement: 'Helper lemma H holds for all synthetic n >= 1.',
-                proof: 'Proof of helper lemma H.',
-                external_refs: [{ title: 'Post-review alternative reference' }],
-              },
-            ]);
-            readdedId = updated.depMutated;
-          }
-        }
-        return res;
-      },
-    });
-
-    try {
-      const { baseArtifact, task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId);
-      mutateTarget = { sharedRoot: ws.sharedRoot };
-      armed = true;
-
-      let caught = null;
-      await assert.rejects(
-        () => ws.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'save_alternative',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => {
-          caught = err;
-          return err?.code === 'REFINEMENT_REVIEW_STALE';
-        },
-      );
-
-      assert.equal(extractCountInDecision, 2);
-      assert.equal(readdedId, newIds.dep);
-      assert.deepEqual(caught.details?.changedFactIds, [newIds.dep]);
-      const listed = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
-      assert.equal(listed.artifacts.length, 1);
-      assert.equal(listed.artifacts[0].artifactId, baseArtifact.artifactId);
-      assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-    } finally {
-      await ws.cleanup();
-    }
-  }
-
-  // Part 2: unchanged goal_proof saved as independent_result alternative succeeds cleanly
-  {
-    const projectId = 'proj-a2a-alt-kind-conv';
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original goal proof of T.' },
-    ], {
-      state: 'completed',
-      completionFactKeys: ['baseRoot'],
-    });
-    try {
-      const { baseArtifact, task, prepared } = await prepareRefinedCandidate(ws, projectId, {
-        artifactKind: 'goal_proof',
-        targetStatement: 'Target theorem T holds for all synthetic n >= 1.',
-      });
-      const saved = await ws.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'save_alternative',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-      assert.equal(saved.artifact.artifactKind, 'independent_result');
-      assert.equal(saved.task.status, 'saved_alternative');
-      assert.equal(saved.branch.status, 'open');
-      assert.equal(saved.canonicalArtifactId, baseArtifact.artifactId);
-    } finally {
-      await ws.cleanup();
-    }
-  }
+test('A2a save_alternative rejects changed external_refs', async t => {
+  await rejectReferenceDrift(t, 'save_alternative');
 });
 
-test('Phase 2.4 A2a (merge_promote with verifierCoverageAttestation): post-review non-concluding external_refs mutation rejected as REFINEMENT_REVIEW_STALE', async () => {
-  const projectId = 'proj-a2a-attested-reject';
-  let armed = false;
-  let extractCountInDecision = 0;
-  let mutateTarget = null;
-  let readdedId = null;
-  let verifierCalls = 0;
-
-  const ws = await setupWorkspace(projectId, [
-    { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original goal proof of T.' },
-  ], {
-    state: 'completed',
-    completionFactKeys: ['baseRoot'],
-    verifyGoalCoverage: async () => {
-      verifierCalls += 1;
-      return {
-        verdict: 'correct',
-        verifierSessionId: 'verifier-sess-a2a-1',
-        summary: 'Synthetic verifier confirmed concluding fact covers target theorem T.',
-      };
-    },
-    wrapCallCore: (raw) => async (pid, op, args) => {
-      const res = await raw(pid, op, args);
-      if (armed && op === 'proof_artifact_extract') {
-        extractCountInDecision += 1;
-        if (extractCountInDecision === 1 && mutateTarget) {
-          // Mutate NON-concluding predecessor external_refs so concludingFactSha256 stays valid,
-          // isolating proofArtifacts.extract's expectedContentHash check.
-          const updated = seedFacts(mutateTarget.sharedRoot, pid, [
-            {
-              key: 'depMutated',
-              statement: 'Helper lemma H holds for all synthetic n >= 1.',
-              proof: 'Proof of helper lemma H.',
-              external_refs: [{ title: 'Post-review attested predecessor reference' }],
-            },
-          ]);
-          readdedId = updated.depMutated;
-        }
-      }
-      return res;
+test('A2a merge_promote rejects changed external_refs even with verifier coverage attestation', async t => {
+  const verifyGoalCoverage = t.mock.fn(async () => ({
+    verdict: 'correct',
+    verifierSessionId: 'verifier-sess-a2a-1',
+    summary: 'Synthetic verifier confirmed concluding fact covers target theorem T.',
+  }));
+  const ws = await rejectReferenceDrift(t, 'merge_promote', {
+    goalProof: true, verifyGoalCoverage,
+    conclusion: {
+      statement: 'For every synthetic integer n >= 1, target theorem T holds cleanly.',
+      proof: 'Refined goal proof of T from helper lemma H.',
     },
   });
-
-  try {
-    const { task, newIds, prepared } = await prepareRefinedCandidate(ws, projectId, {
-      artifactKind: 'goal_proof',
-      targetStatement: 'Target theorem T holds for all synthetic n >= 1.',
-      candidateSpecs: [
-        {
-          key: 'dep',
-          statement: 'Helper lemma H holds for all synthetic n >= 1.',
-          proof: 'Proof of helper lemma H.',
-        },
-        {
-          key: 'candRoot',
-          preds: ['dep'],
-          // Slightly rephrased concluding statement (not in completionFactIds) triggers verifyGoalCoverage
-          statement: 'For every synthetic integer n >= 1, target theorem T holds cleanly.',
-          proof: 'Refined goal proof of T from helper lemma H.',
-        },
-      ],
-    });
-    assert.equal(verifierCalls, 1, 'goal_proof refinement with rephrased concluding fact should invoke verifyGoalCoverage');
-    assert.equal(prepared.candidateReview.hasVerifierCoverageAttestation, true);
-
-    mutateTarget = { sharedRoot: ws.sharedRoot };
-    armed = true;
-
-    await assert.rejects(
-      () => ws.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      }),
-      (err) => err?.code === 'REFINEMENT_REVIEW_STALE',
-    );
-
-    assert.equal(extractCountInDecision, 2);
-    assert.equal(readdedId, newIds.dep);
-
-    const listed = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listed.artifacts.length, 1, 'no new artifact should be published when expectedContentHash fails');
-    const taskAfter = await ws.proofRefinement.getTask({ projectId, taskId: task.taskId });
-    assert.equal(taskAfter.task.status, 'review_ready');
-  } finally {
-    await ws.cleanup();
-  }
+  assert.equal(verifyGoalCoverage.mock.callCount(), 1);
+  assert.equal(ws.candidate.hasVerifierCoverageAttestation, true);
 });
 
-// ============================================================================
-// Phase 2.4 — A2b Baselines: Failure Injection Across Commit Steps & Restart Retry
-// ============================================================================
+// A2b — interrupt each commit step and retry the original confirmation after restart.
+async function readIndex(dir) {
+  return JSON.parse(await fs.readFile(path.join(dir, 'index.json'), 'utf8'));
+}
 
-for (const decision of ['merge_promote', 'save_alternative']) {
-  test(`Phase 2.4 A2b FP1 (${decision}): failure before proof-artifacts/index.json commit rolls back orphan artifact and retries cleanly after restart`, async () => {
-    const projectId = `proj-a2b-fp1-${decision.replace(/_/g, '-')}`;
-    let extractCalls = 0;
+async function jsonFiles(dir) {
+  return (await fs.readdir(dir)).filter(name => name.endsWith('.json')).sort();
+}
+
+async function failSaveAfterReview(t, decision, subdir) {
+  const ws = await prepareReview(t, decision, {
+    onDiscoveryReviewCreated: () => fs.chmod(dir, 0o500),
+  });
+  const dir = path.join(ws.refinementDir, subdir);
+  try {
+    await assert.rejects(ws.proofRefinement.applyUserDecision(ws.input), { code: 'EACCES' });
+  } finally {
+    await fs.chmod(dir, 0o700);
+  }
+  return ws;
+}
+
+async function retry(ws, restarted, taskStatus, branchStatus) {
+  const result = await restarted.proofRefinement.applyUserDecision(ws.input);
+  assert.equal(result.task.status, taskStatus);
+  assert.equal(result.branch.status, branchStatus);
+  await assertState(ws, taskStatus, branchStatus, restarted);
+  const index = await readIndex(ws.refinementDir);
+  assert.equal(index.tasks[ws.taskId].status, taskStatus);
+  assert.equal(index.branches[ws.branchId].status, branchStatus);
+  assert.equal((await artifacts(restarted)).length, 2);
+  assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
+  return result;
+}
+
+for (const [decision, taskStatus, branchStatus] of [
+  ['merge_promote', 'merged', 'merged'],
+  ['save_alternative', 'saved_alternative', 'open'],
+]) {
+  test(`A2b FP1 ${decision} rolls back an orphan artifact before the index commit`, async t => {
+    const ws = await prepareReview(t, decision);
+    const dir = path.join(ws.artifactDir, 'artifacts');
+    const { extract } = ws.proofArtifacts;
     let guardCalls = 0;
-    let filesBeforeSaveIndex = 0;
-    let artDir = null;
-
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-    ], {
-      wrapProofArtifacts: (raw) => ({
-        ...raw,
-        extract: async (input) => {
-          extractCalls += 1;
-          if (extractCalls === 2) {
-            return raw.extract(input, () => {
-              guardCalls += 1;
-              // Guard #1 runs before atomicWriteJson(artFile); guard #2 runs right after
-              // artFile is written and right before saveIndex(index.json) -> fs.unlink(artFile).
-              if (guardCalls === 2) {
-                filesBeforeSaveIndex = fsSync.readdirSync(artDir).filter((f) => f.endsWith('.json')).length;
-                const err = new Error('Injected FP1 failure before proof-artifacts index commit');
-                err.code = 'INJECTED_FP1';
-                throw err;
-              }
-            });
-          }
-          return raw.extract(input);
-        },
-      }),
+    ws.proofArtifacts.extract = input => extract(input, () => {
+      if (++guardCalls === 2) {
+        assert.equal(fsSync.readdirSync(dir).filter(name => name.endsWith('.json')).length, 2);
+        throw Object.assign(new Error('Failure before artifact index commit'), { code: 'INJECTED_FP1' });
+      }
     });
-    artDir = path.join(ws.dataDir, 'proof-artifacts', projectId, 'artifacts');
+    await assert.rejects(ws.proofRefinement.applyUserDecision(ws.input), { code: 'INJECTED_FP1' });
+    assert.equal(guardCalls, 2);
+    assert.equal((await jsonFiles(dir)).length, 1);
+    assert.deepEqual(Object.keys((await readIndex(ws.artifactDir)).artifacts), [ws.baseId]);
+    assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0);
+    await assertState(ws, 'review_ready', 'open');
+    await retry(ws, ws.open(), taskStatus, branchStatus);
+  });
 
-    try {
-      const { baseArtifact, branch, task, prepared } = await prepareRefinedCandidate(ws, projectId);
-      await assert.rejects(
-        () => ws.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision,
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'INJECTED_FP1',
-      );
-      assert.equal(guardCalls, 2, 'guard must fire both before artFile write and before saveIndex');
-      assert.equal(filesBeforeSaveIndex, 2, 'new artifact file must exist on disk before saveIndex fails');
-
-      // Verify clean rollback on disk: only base artifact exists, orphan file unlinked, 0 discovery reviews, task still review_ready
-      assert.equal((await listJsonFiles(artDir)).length, 1, 'orphan artifact file must be unlinked on FP1 failure');
-      const artIdx = await readJson(path.join(ws.dataDir, 'proof-artifacts', projectId, 'index.json'));
-      assert.deepEqual(Object.keys(artIdx.artifacts), [baseArtifact.artifactId]);
-      assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0);
-      assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-      assert.equal((await ws.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'open');
-
-      // Simulate restart with fresh services and retry the exact same decision
-      const restarted = ws.makeServices();
-      const retried = await restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision,
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-
-      const listedAfter = await restarted.proofArtifacts.list({ projectId, refreshValidity: false });
-      assert.equal(listedAfter.artifacts.length, 2, 'clean retry after FP1 produces exactly 1 new artifact');
-      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-      assert.equal(retried.task.status, decision === 'merge_promote' ? 'merged' : 'saved_alternative');
-      assert.equal(retried.branch.status, decision === 'merge_promote' ? 'merged' : 'open');
-    } finally {
-      await ws.cleanup();
+  test(`A2b FP2 ${decision} reuses the committed artifact after a discovery review write failure`, async t => {
+    const ws = await prepareReview(t, decision);
+    const { extract } = ws.proofArtifacts;
+    ws.proofArtifacts.extract = async input => {
+      const result = await extract(input);
+      await fs.writeFile(ws.reviewDir, 'fp2-blocker');
+      return result;
+    };
+    await assert.rejects(ws.proofRefinement.applyUserDecision(ws.input), { code: 'REFINEMENT_UNSAFE_PATH' });
+    const listed = await artifacts(ws);
+    assert.equal(listed.length, 2);
+    const committed = listed.find(a => a.artifactId !== ws.baseId);
+    await assertState(ws, 'review_ready', 'open');
+    if (decision === 'merge_promote') {
+      assert.equal(committed.isFamilyCurrent, true);
+      await ws.proofArtifacts.restore({ projectId, artifactId: ws.baseId, target: 'family' });
     }
+
+    await fs.unlink(ws.reviewDir);
+    const restarted = ws.open();
+    const result = await retry(ws, restarted, taskStatus, branchStatus);
+    assert.equal(result.artifact.artifactId, committed.artifactId);
+    if (decision === 'merge_promote') {
+      const base = (await artifacts(restarted)).find(a => a.artifactId === ws.baseId);
+      assert.equal(base.isFamilyCurrent, true, 'retry preserves a subsequent change to the family head');
+    }
+  });
+
+  test(`A2b FP3 ${decision} reuses the unindexed discovery review after a task write failure`, async t => {
+    const ws = await failSaveAfterReview(t, decision, 'tasks');
+    const before = await jsonFiles(ws.reviewDir);
+    assert.equal(before.length, 1);
+    assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0);
+    await retry(ws, ws.open(), taskStatus, branchStatus);
+    assert.deepEqual(await jsonFiles(ws.reviewDir), before);
+  });
+
+  test(`A2b FP5 ${decision} repairs an outdated refinement index`, async t => {
+    const ws = await failSaveAfterReview(t, decision, '.');
+    assert.equal((await readIndex(ws.refinementDir)).tasks[ws.taskId].status, 'review_ready');
+    await retry(ws, ws.open(), taskStatus, branchStatus);
   });
 }
 
-test('Wave 5A A2b FP2 (save_alternative): failure during Discovery Review write after index commit recovers idempotently without duplicating artifact', async () => {
-  const projectId = 'proj-a2b-fp2-alt';
-  let extractCalls = 0;
-  let blockerPath = null;
-
-  const ws = await setupWorkspace(projectId, [
-    { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-  ], {
-    wrapProofArtifacts: (raw) => ({
-      ...raw,
-      extract: async (input) => {
-        extractCalls += 1;
-        const result = await raw.extract(input);
-        if (extractCalls === 2) {
-          // Proof artifact index already committed; block discovery-reviews dir creation with a regular file
-          await fs.writeFile(blockerPath, 'fp2-blocker', 'utf8');
-        }
-        return result;
-      },
-    }),
-  });
-  blockerPath = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
-
-  try {
-    const { baseArtifact, task, prepared } = await prepareRefinedCandidate(ws, projectId);
-    await assert.rejects(
-      () => ws.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'save_alternative',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      }),
-      (err) => err?.code === 'REFINEMENT_UNSAFE_PATH',
-    );
-
-    const listedMid = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listedMid.artifacts.length, 2);
-    const committedAlt = listedMid.artifacts.find((a) => a.artifactId !== baseArtifact.artifactId);
-    assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'review_ready');
-
-    await fs.unlink(blockerPath);
-    const restarted = ws.makeServices();
-    const retried = await restarted.proofRefinement.applyUserDecision({
-      projectId,
-      taskId: task.taskId,
-      decision: 'save_alternative',
-      confirmed: true,
-      expectedReviewId: prepared.reviewId,
-      expectedReviewDigest: prepared.reviewDigest,
+test('A2b FP4 merge_promote repairs a failed branch write only for the original decision and digest', async t => {
+  const ws = await failSaveAfterReview(t, 'merge_promote', 'branches');
+  await assertState(ws, 'merged', 'open');
+  const restarted = ws.open();
+  for (const change of [{ decision: 'save_alternative' }, { expectedReviewDigest: '0'.repeat(64) }]) {
+    await assert.rejects(restarted.proofRefinement.applyUserDecision({ ...ws.input, ...change }), {
+      code: 'REFINEMENT_REVIEW_REQUIRED',
     });
-
-    const listedAfter = await restarted.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listedAfter.artifacts.length, 2, 'idempotent retry must NOT duplicate alternative artifact');
-    assert.equal(retried.artifact.artifactId, committedAlt.artifactId);
-    assert.equal(retried.task.status, 'saved_alternative');
-    assert.equal(retried.branch.status, 'open');
-    assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-  } finally {
-    await ws.cleanup();
   }
-});
-
-test('Wave 5A A2b FP2 (merge_promote): failure during Discovery Review write recovers idempotently without REFINEMENT_BASELINE_CONFLICT and preserves subsequent pointer changes', async () => {
-  const projectId = 'proj-a2b-fp2-merge';
-  let extractCalls = 0;
-  let blockerPath = null;
-
-  const ws = await setupWorkspace(projectId, [
-    { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-  ], {
-    wrapProofArtifacts: (raw) => ({
-      ...raw,
-      extract: async (input) => {
-        extractCalls += 1;
-        const result = await raw.extract(input);
-        if (extractCalls === 2) {
-          await fs.writeFile(blockerPath, 'fp2-blocker', 'utf8');
-        }
-        return result;
-      },
-    }),
-  });
-  blockerPath = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
-
-  try {
-    const { baseArtifact, branch, task, prepared } = await prepareRefinedCandidate(ws, projectId);
-    await assert.rejects(
-      () => ws.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      }),
-      (err) => err?.code === 'REFINEMENT_UNSAFE_PATH',
-    );
-
-    const listedMid = await ws.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listedMid.artifacts.length, 2);
-    const mergedArt = listedMid.artifacts.find((a) => a.artifactId !== baseArtifact.artifactId);
-    assert.equal(mergedArt.isFamilyCurrent, true, 'family head already switched on disk');
-
-    // Simulate a subsequent family pointer restore back to baseArtifact before retry.
-    await ws.proofArtifacts.restore({ projectId, artifactId: baseArtifact.artifactId, target: 'family' });
-
-    await fs.unlink(blockerPath);
-    const restarted = ws.makeServices();
-    const retried = await restarted.proofRefinement.applyUserDecision({
-      projectId,
-      taskId: task.taskId,
-      decision: 'merge_promote',
-      confirmed: true,
-      expectedReviewId: prepared.reviewId,
-      expectedReviewDigest: prepared.reviewDigest,
-    });
-
-    assert.equal(retried.artifact.artifactId, mergedArt.artifactId);
-    assert.equal(retried.task.status, 'merged');
-    assert.equal(retried.branch.status, 'merged');
-    assert.equal((await restarted.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'merged');
-    assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'merged');
-    assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-
-    // Subsequent pointer change (restore back to baseArtifact) must NOT be overwritten by retry!
-    const listedAfter = await restarted.proofArtifacts.list({ projectId, refreshValidity: false });
-    assert.equal(listedAfter.artifacts.length, 2);
-    const baseAfter = listedAfter.artifacts.find((a) => a.artifactId === baseArtifact.artifactId);
-    assert.equal(baseAfter.isFamilyCurrent, true, 'retry must preserve subsequent family head pointer');
-  } finally {
-    await ws.cleanup();
-  }
-});
-
-test('Wave 5A A2b FP3 (saveTask failure after Discovery Review write): both merge_promote and save_alternative reuse existing discovery review and converge without duplicates', async () => {
-  // 3a: merge_promote
-  {
-    const projectId = 'proj-a2b-fp3-merge';
-    let tasksDir = null;
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-    ], {
-      onDiscoveryReviewCreated: async () => {
-        await fs.chmod(tasksDir, 0o500);
-      },
-    });
-    tasksDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'tasks');
-
-    try {
-      const { branch, task, prepared } = await prepareRefinedCandidate(ws, projectId);
-      await assert.rejects(
-        () => ws.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'merge_promote',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'EACCES',
-      );
-      await fs.chmod(tasksDir, 0o700);
-
-      const drDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
-      const drFilesBefore = await listJsonFiles(drDir);
-      assert.equal(drFilesBefore.length, 1, 'discovery review JSON file already persisted on disk');
-      assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0, 'index.json not updated yet');
-
-      const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
-      const retried = await restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-
-      assert.equal(retried.task.status, 'merged');
-      assert.equal(retried.branch.status, 'merged');
-      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
-      assert.deepEqual(await listJsonFiles(drDir), drFilesBefore, 'retry must reuse the existing discovery review file on disk');
-      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-      assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'merged');
-    } finally {
-      await fs.chmod(tasksDir, 0o700).catch(() => {});
-      await ws.cleanup();
-    }
-  }
-
-  // 3b: save_alternative
-  {
-    const projectId = 'proj-a2b-fp3-alt';
-    let tasksDir = null;
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-    ], {
-      onDiscoveryReviewCreated: async () => {
-        await fs.chmod(tasksDir, 0o500);
-      },
-    });
-    tasksDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'tasks');
-
-    try {
-      const { task, prepared } = await prepareRefinedCandidate(ws, projectId);
-      await assert.rejects(
-        () => ws.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'save_alternative',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'EACCES',
-      );
-      await fs.chmod(tasksDir, 0o700);
-
-      const drDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'discovery-reviews');
-      const drFilesBefore = await listJsonFiles(drDir);
-      assert.equal(drFilesBefore.length, 1, 'discovery review JSON file already persisted on disk');
-
-      const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
-      const retried = await restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'save_alternative',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-      assert.equal(retried.task.status, 'saved_alternative');
-      assert.equal(retried.branch.status, 'open');
-      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
-      assert.deepEqual(await listJsonFiles(drDir), drFilesBefore, 'retry must reuse the existing discovery review file on disk');
-      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-    } finally {
-      await fs.chmod(tasksDir, 0o700).catch(() => {});
-      await ws.cleanup();
-    }
-  }
-});
-
-test('Wave 5A A2b FP4 (saveBranch failure), FP5 (saveIndex failure), replay idempotence, and non-reuse across different decisions/snapshots', async () => {
-  // FP4: saveTask succeeds, saveBranch fails on merge_promote
-  {
-    const projectId = 'proj-a2b-fp4-merge';
-    let branchesDir = null;
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-    ], {
-      onDiscoveryReviewCreated: async () => {
-        await fs.chmod(branchesDir, 0o500);
-      },
-    });
-    branchesDir = path.join(ws.dataDir, 'proof-refinement', projectId, 'branches');
-
-    try {
-      const { branch, task, prepared } = await prepareRefinedCandidate(ws, projectId);
-      await assert.rejects(
-        () => ws.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'merge_promote',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'EACCES',
-      );
-      await fs.chmod(branchesDir, 0o700);
-
-      assert.equal((await ws.proofRefinement.getTask({ projectId, taskId: task.taskId })).task.status, 'merged');
-      assert.equal((await ws.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'open');
-
-      const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
-
-      // Different decision or different snapshot digest MUST NOT reuse the merge_promote receipt!
-      await assert.rejects(
-        () => restarted.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'save_alternative',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'REFINEMENT_REVIEW_REQUIRED',
-      );
-      await assert.rejects(
-        () => restarted.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: 'merge_promote',
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: '0'.repeat(64),
-        }),
-        (err) => err?.code === 'REFINEMENT_REVIEW_REQUIRED',
-      );
-
-      // Exact same decision & snapshot converges branch + index cleanly
-      const retried = await restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-      assert.equal(retried.task.status, 'merged');
-      assert.equal(retried.branch.status, 'merged');
-      assert.equal((await restarted.proofRefinement.getBranch({ projectId, branchId: branch.branchId })).branch.status, 'merged');
-      const rawIdx = await readJson(path.join(ws.dataDir, 'proof-refinement', projectId, 'index.json'));
-      assert.equal(rawIdx.tasks[task.taskId].status, 'merged');
-      assert.equal(rawIdx.branches[branch.branchId].status, 'merged');
-
-      // Replaying an already-settled identical decision is a pure idempotent no-op
-      const historyLenBefore = retried.task.statusHistory.length;
-      const replayed = await restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision: 'merge_promote',
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-      assert.equal(replayed.artifact.artifactId, retried.artifact.artifactId);
-      assert.equal(replayed.task.statusHistory.length, historyLenBefore);
-      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
-      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-    } finally {
-      await fs.chmod(branchesDir, 0o700).catch(() => {});
-      await ws.cleanup();
-    }
-  }
-
-  // FP5: saveIndex fails after saveTask (+ saveBranch for merge_promote)
-  for (const decision of ['merge_promote', 'save_alternative']) {
-    const projectId = `proj-a2b-fp5-${decision.replace(/_/g, '-')}`;
-    let projDir = null;
-    const ws = await setupWorkspace(projectId, [
-      { key: 'baseRoot', statement: 'Target theorem T holds for all synthetic n >= 1.', proof: 'Original proof of T.' },
-    ], {
-      onDiscoveryReviewCreated: async () => {
-        await fs.chmod(projDir, 0o500);
-      },
-    });
-    projDir = path.join(ws.dataDir, 'proof-refinement', projectId);
-
-    try {
-      const { branch, task, prepared } = await prepareRefinedCandidate(ws, projectId);
-      await assert.rejects(
-        () => ws.proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision,
-          confirmed: true,
-          expectedReviewId: prepared.reviewId,
-          expectedReviewDigest: prepared.reviewDigest,
-        }),
-        (err) => err?.code === 'EACCES',
-      );
-      await fs.chmod(projDir, 0o700);
-
-      const rawIdxBefore = await readJson(path.join(projDir, 'index.json'));
-      assert.equal(rawIdxBefore.tasks[task.taskId].status, 'review_ready', 'index.json still lags behind saved task file');
-
-      const restarted = ws.makeServices({ customOnDiscoveryReviewCreated: null });
-      const retried = await restarted.proofRefinement.applyUserDecision({
-        projectId,
-        taskId: task.taskId,
-        decision,
-        confirmed: true,
-        expectedReviewId: prepared.reviewId,
-        expectedReviewDigest: prepared.reviewDigest,
-      });
-
-      const expectedTaskStatus = decision === 'merge_promote' ? 'merged' : 'saved_alternative';
-      const expectedBranchStatus = decision === 'merge_promote' ? 'merged' : 'open';
-      assert.equal(retried.task.status, expectedTaskStatus);
-      assert.equal(retried.branch.status, expectedBranchStatus);
-      const rawIdxAfter = await readJson(path.join(projDir, 'index.json'));
-      assert.equal(rawIdxAfter.tasks[task.taskId].status, expectedTaskStatus);
-      assert.equal(rawIdxAfter.branches[branch.branchId].status, expectedBranchStatus);
-      assert.equal((await restarted.proofArtifacts.list({ projectId, refreshValidity: false })).artifacts.length, 2);
-      assert.equal((await restarted.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 1);
-    } finally {
-      await fs.chmod(projDir, 0o700).catch(() => {});
-      await ws.cleanup();
-    }
-  }
+  const retried = await retry(ws, restarted, 'merged', 'merged');
+  const historyLength = retried.task.statusHistory.length;
+  const replayed = await retry(ws, restarted, 'merged', 'merged');
+  assert.equal(replayed.artifact.artifactId, retried.artifact.artifactId);
+  assert.equal(replayed.task.statusHistory.length, historyLength);
 });

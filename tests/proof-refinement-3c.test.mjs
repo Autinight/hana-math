@@ -3,116 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofRefinementController } from '../packages/hana-math/ui/dashboard/refinement-view.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { normalizeToolInput } from '../packages/hana-math/tool-normalizer.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { refinementWorkspace } from './helpers/proof-refinement-fixture.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
 const PREFIX = '/workspace-monitor';
-
-function runPythonCore(dataDir, request) {
-  const script = `
-import json, sys, uuid
-from pathlib import Path
-from hana_math_engine import research
-req = json.loads(sys.stdin.read())
-res = research.dispatch(Path(req['dataDir']), {
-    'schemaVersion': 1,
-    'requestId': str(uuid.uuid4()),
-    'operation': req['operation'],
-    'arguments': req.get('args', {}),
-    'context': {
-        'projectId': req['projectId'],
-        'runId': 'control-ref3c',
-        'author': 'refinement-test',
-        'role': 'main',
-    },
-})
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
-`;
-  const stdout = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ dataDir, ...request }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.ok === false) {
-    const err = new Error(parsed.error?.message || parsed.error?.code || 'core_error');
-    err.coreError = parsed.error;
-    err.code = parsed.error?.code;
-    throw err;
-  }
-  return parsed.result;
-}
-
-function seedFacts(sharedRoot, projectId, specs, existingIds = {}) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = dict(req.get('existingIds', {}))
-for item in req['specs']:
-    preds = [ids.get(p, p) for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author=item.get('author', 'worker-1'),
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=item.get('external_refs', []),
-        statement=item['statement'],
-        proof=item.get('proof', 'Complete synthetic proof.'),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync('python3.12', ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs, existingIds }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
-
-async function setupWorkspace(projectId, specs, { state = 'paused', completionFactKeys = [] } = {}) {
-  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref3c-'));
-  const dataDir = await fs.realpath(rawTmp);
-  const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
-  const ids = seedFacts(sharedRoot, projectId, specs);
-  const callCore = async (pid, op, args) => runPythonCore(dataDir, { projectId: pid, operation: op, args });
-  let currentState = state;
-  const completionFactIds = completionFactKeys.map((k) => ids[k]);
-  const resolveProjectState = async () => ({
-    state: currentState,
-    completionFactIds,
-    title: 'Synthetic Merge Project',
-    problem: 'Prove target theorem cleanly.',
-  });
-  const proofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
-  const proofRefinement = createProofRefinementService({ dataDir, proofArtifacts, callCore, resolveProjectState });
-  return {
-    dataDir,
-    sharedRoot,
-    ids,
-    callCore,
-    proofArtifacts,
-    proofRefinement,
-    setState(next) { currentState = next; },
-    cleanup: () => fs.rm(rawTmp, { recursive: true, force: true }),
-  };
-}
 
 function requestStamp(principal = {}, context = {}) {
   return Object.freeze({
@@ -209,11 +109,11 @@ function createFakeDom() {
 
 test('Phase 3C: Revoke-vs-Merge concurrency race is blocked live under lock with Canonical Pointer intact', async () => {
   const projectId = 'project-ref3c-race';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Shared foundational lemma A.' },
     { key: 'B', preds: ['A'], statement: 'Heavy intermediate lemma B.' },
     { key: 'C_old', preds: ['B'], statement: 'Target theorem T.' },
-  ], { state: 'paused' });
+  ]);
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot, callCore } = env;
@@ -286,8 +186,6 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref3c-b2-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', 'facts'), { recursive: true });
-  await fs.mkdir(path.join(sharedRoot, 'fact_graph', '_revoked'), { recursive: true });
   await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
 
   try {
@@ -310,8 +208,9 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
     let releaseBarrier = null;
     const barrierGate = new Promise((resolve) => { releaseBarrier = resolve; });
 
+    const callCore = proofCoreCaller(dataDir, 'control-ref3c');
     const barrierCallCore = async (pid, op, args) => {
-      const result = runPythonCore(dataDir, { projectId: pid, operation: op, args });
+      const result = await callCore(pid, op, args);
       if (armBarrier && op === 'proof_artifact_extract') {
         extractCountDuringMerge += 1;
         if (extractCountDuringMerge === 2) {
@@ -380,7 +279,7 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
 
     // Concurrent real fact_revoke runs while Core receipt is paused (must NOT deadlock!)
     await withFactMutationLock(projectId, async () => {
-      runPythonCore(dataDir, { projectId, operation: 'fact_revoke', args: { fact_id: extra.D_cand_only, reason: 'Flaw in candidate prerequisite D' } });
+      await callCore(projectId, 'fact_revoke', { fact_id: extra.D_cand_only, reason: 'Flaw in candidate prerequisite D' });
     });
 
     // Now deliver the unmodified valid Core receipt!
@@ -401,11 +300,11 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
 
 test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/reviewDigest; swapping candidate A -> B invalidates stale confirmation for both Merge and Save Alternative', async () => {
   const projectId = 'project-ref3c-b3-stale';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma A.' },
     { key: 'B', preds: ['A'], statement: 'Original middle lemma B.' },
     { key: 'R_old', preds: ['B'], statement: 'Theorem R.' },
-  ], { state: 'paused' });
+  ]);
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot } = env;
@@ -503,12 +402,12 @@ test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/rev
 
 test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save Alternative, Continue/Pause/Abandon, and atomic switch fault-injection rollback', async () => {
   const projectId = 'project-ref3c-decisions';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma A.' },
     { key: 'B', preds: ['A'], statement: 'Redundant lemma B.' },
     { key: 'G_old', preds: ['B'], statement: 'Every even integer >= 4 has a clean decomposition.' },
     { key: 'I_old', preds: ['B'], statement: 'Independent corollary I.' },
-  ], { state: 'completed', completionFactKeys: ['G_old'] });
+  ], { completionFactKeys: ['G_old'] });
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot, dataDir } = env;
@@ -741,11 +640,11 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
 
 test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof Diff, inline confirm, Refinement Graph overlay, strict Prune vs Revoke isolation)', async () => {
   const projectId = 'project-ref3c-ui';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma $A$.' },
     { key: 'B', preds: ['A'], statement: 'Heavy lemma $B$.' },
     { key: 'C_old', preds: ['B'], statement: 'Main theorem $\\theta$.' },
-  ], { state: 'paused' });
+  ]);
 
   const prevDoc = globalThis.document;
   try {
@@ -1054,11 +953,11 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
     context: ctx,
   });
   // M1 check: verify real prepare_review payload with real Core { source, target } edges passes research-tools jsonValue cleanly (zero undefined fields!)
-  const realEnv = await setupWorkspace('project-ref3c-m1-tool', [
+  const realEnv = await refinementWorkspace('project-ref3c-m1-tool', [
     { key: 'A', statement: 'Base A.' },
     { key: 'B', preds: ['A'], statement: 'Middle B.' },
     { key: 'R_old', preds: ['B'], statement: 'Root R.' },
-  ], { state: 'paused' });
+  ]);
   try {
     const { ids: m1Ids, proofArtifacts: m1Pa, proofRefinement: m1Pr, sharedRoot: m1Shared } = realEnv;
     const { artifact: m1v1 } = await m1Pa.extract({
@@ -1132,11 +1031,11 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
 
 test('Phase 3C legacy compatibility: refinement merge accepts historical goal_proof lacking explicit coversOriginalGoal field when targetCoverageVerified is true', async () => {
   const projectId = 'project-ref3c-legacy-goal';
-  const env = await setupWorkspace(projectId, [
+  const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base Axiom A.' },
     { key: 'B', preds: ['A'], statement: 'Intermediate Lemma B.' },
     { key: 'R_old', preds: ['B'], statement: 'Main Goal Theorem.' },
-  ], { state: 'completed', completionFactKeys: ['R_old'] });
+  ], { completionFactKeys: ['R_old'] });
 
   try {
     const { dataDir, sharedRoot, ids, proofArtifacts, proofRefinement } = env;

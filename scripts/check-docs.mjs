@@ -11,6 +11,7 @@ const LIVE = [
   'docs/README.md',
   'docs/development.md',
   'docs/roadmap.md',
+  'docs/confirmed-fixes.md',
   'docs/architecture/runtime.md',
   'docs/architecture/projects.md',
   'docs/architecture/research.md',

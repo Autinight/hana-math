@@ -315,6 +315,7 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (summary) parts.push(summary);
       break;
     }
+    case 'math_researcher':
     case 'math_staffing':
     case 'math_settings':
     case 'math_horizons':

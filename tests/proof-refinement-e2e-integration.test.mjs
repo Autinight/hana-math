@@ -11,24 +11,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { packagedProofCore } from './helpers/proof-runtime-fixture.mjs';
+import { seedFacts } from './helpers/proof-core-fixture.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
 const APP = 'hana-math';
-const PYTHON = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
-const runFile = promisify(execFile);
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -46,61 +40,8 @@ async function snapshotDir(dirPath) {
   return out;
 }
 
-function seedFacts(sharedRoot, projectId, specs) {
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.core.factgraph import FactGraph
-req = json.loads(sys.stdin.read())
-fg = FactGraph(Path(req['sharedRoot']))
-ids = {}
-for item in req['specs']:
-    preds = [ids[p] for p in item.get('preds', [])]
-    fid = fg.add(
-        problem_id=req['projectId'],
-        author='worker-1',
-        predecessors=preds,
-        glossary_introduces=item.get('glossary', {}),
-        external_refs=[],
-        statement=item['statement'],
-        proof=item.get('proof', 'Detailed synthetic proof body.'),
-    )
-    ids[item['key']] = fid
-sys.stdout.write(json.dumps(ids))
-`;
-  const out = execFileSync(PYTHON, ['-B', '-c', script], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    input: JSON.stringify({ sharedRoot, projectId, specs }),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return JSON.parse(out);
-}
-
 async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref-e2e-')));
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const packageRoot = path.join(base, 'package');
-  const dataDir = path.join(base, 'data');
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.cp(ENGINE_SRC, path.join(packageRoot, 'engine', 'src'), {
-    recursive: true,
-    filter: (src) => !src.includes('__pycache__') && !src.endsWith('.pyc'),
-  });
-  await fs.mkdir(path.join(packageRoot, 'runtime'), { recursive: true });
-  await fs.copyFile(
-    path.join(REPO_ROOT, 'packages/hana-math/runtime/research_entry.py'),
-    path.join(packageRoot, 'runtime/research_entry.py'),
-  );
-  await fs.mkdir(path.join(packageRoot, 'dependencies/python/bin'), { recursive: true });
-  await fs.writeFile(path.join(packageRoot, 'dependencies/python/bin/python3'), 'software runtime placeholder', { mode: 0o700 });
-  await fs.writeFile(path.join(packageRoot, 'dependencies/runtime.json'), JSON.stringify({
-    schemaVersion: 1,
-    platform: 'darwin',
-    arch: 'arm64',
-    pythonVersion: '3.12.14',
-    executable: 'dependencies/python/bin/python3',
-  }));
+  const { dataDir, packageRoot, runtime } = await packagedProofCore(t);
 
   const model = { provider: 'fixture', id: 'scripted' };
   const mainAgent = {
@@ -136,11 +77,9 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   const handlers = new Map();
   const completions = new Map();
   const toolSelections = new Map();
-  const runtimeStates = new Map();
   const mainSessionSends = [];
   const refinerSessionSends = [];
   let seq = 0;
-  let rtSeq = 0;
 
   function emitBus(event, sessionPath) {
     for (const [id, entry] of busSubs) {
@@ -181,18 +120,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
         ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },
-    runtime: {
-      async start(input) {
-        await runFile(PYTHON, input.args, { cwd: input.cwd, timeout: 20000, maxBuffer: 2 << 20 });
-        const runtimeId = String(++rtSeq).padStart(8, '0');
-        const info = { runtimeId, state: 'exited', exitCode: 0, signal: null, runtime: 'command', profile: 'scoped', network: 'none' };
-        runtimeStates.set(runtimeId, info);
-        return { ...info };
-      },
-      async get(id) { return { ...runtimeStates.get(id) }; },
-      async watch() { throw new Error('exited fixture must not watch'); },
-      async stop(id) { return { ...runtimeStates.get(id) }; },
-    },
+    runtime,
     sessions: {
       async create(opts) {
         const id = `sess-${++seq}`;

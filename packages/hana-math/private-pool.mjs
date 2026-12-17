@@ -31,6 +31,10 @@ function roman(value) {
   return name;
 }
 const canonical = name => name.normalize('NFKC').replaceAll('’', "'").toLowerCase();
+function profileIdByName(index, romanName) {
+  const key = canonical(romanName);
+  return Object.keys(index.people).find(id => canonical(index.people[id].romanName) === key);
+}
 const fields = ['romanName', 'displayName', 'description', 'identity', 'instructions', 'cost', 'model', 'thinkingLevel', 'avatarDataUrl'];
 const defaults = Object.freeze({ description: template.description, identity: template.identity, instructions: template.duty,
   cost: 1, thinkingLevel: null, avatarDataUrl: null });
@@ -61,6 +65,7 @@ function validateIndex(index) {
   const names = new Set();
   for (const [id, person] of Object.entries(index.people)) {
     valid(isResearcherId(id) && positive(person?.revision) && /^[a-f0-9]{64}$/.test(person.sha256));
+    valid(person.retired === undefined || person.retired === true);
     const key = canonical(roman(person.romanName));
     valid(!names.has(key)); names.add(key);
   }
@@ -74,14 +79,14 @@ function validateIndex(index) {
     }
     valid(g.root === [...visited].at(-1) && g.capacity === index.grants[g.root].capacity);
     for (const m of g.members) {
-      valid(isResearcherId(m.id) && positive(m.revision) && m.revision <= index.people[m.id]?.revision && typeof m.accepting === 'boolean'
+      valid(isResearcherId(m.id) && positive(m.revision) && m.revision <= index.people[m.id]?.revision && !index.people[m.id].retired && typeof m.accepting === 'boolean'
         && typeof m.membership === 'string' && /^[a-f0-9-]{36}$/.test(m.membership));
       if (g.parent) valid(index.grants[g.parent].members.some(s => s.id === m.id));
     }
   }
   for (const [id, lease] of Object.entries(index.reservations)) {
     valid(lease?.id === id && positive(lease.cost) && positive(lease.version) && isResearcherId(lease.person)
-      && index.people[lease.person] && Object.hasOwn(index.grants, lease.projectId)
+      && index.people[lease.person] && !index.people[lease.person].retired && Object.hasOwn(index.grants, lease.projectId)
       && index.grants[lease.projectId].root === lease.root);
   }
   for (const grant of Object.values(index.grants)) valid(balance(index, grant.root).remaining >= 0);
@@ -174,7 +179,7 @@ export function createPrivatePool(sdk) {
   async function settings() {
     const [profiles, catalog] = await Promise.all([
       transaction(async ({ index, load }) => ({
-        people: await Promise.all(Object.keys(index.people).map(id => load(id))),
+        people: await Promise.all(Object.keys(index.people).filter(id => !index.people[id].retired).map(id => load(id))),
         suspended: index.suspended,
       })),
       models().catch(() => null),
@@ -187,38 +192,65 @@ export function createPrivatePool(sdk) {
     };
   }
 
+  function checkProfile(romanName) {
+    const name = roman(romanName);
+    return transaction(async ({ index, load }) => {
+      const id = profileIdByName(index, name);
+      if (!id) return { found: false };
+      const profile = await load(id);
+      return { found: true, romanName: profile.romanName, revision: profile.revision, cost: profile.cost,
+        ...(index.people[id].retired && { retired: true }) };
+    });
+  }
+
   function saveProfile(input, authority) {
-    keys(input, ['profileId', 'copyFrom', 'expectedRevision', 'changes']);
-    const { profileId, copyFrom, expectedRevision, changes } = structuredClone(input);
+    const director = authority?.actor === 'director';
+    keys(input, [...(director ? ['targetName', 'retire'] : ['profileId', 'copyFrom']), 'expectedRevision', 'changes']);
+    const { profileId: selected, copyFrom, expectedRevision, changes, targetName, retire } = structuredClone(input);
     keys(changes, fields);
-    requirePool(!(profileId && copyFrom) && authority?.actor === 'operator' && typeof authority.guard === 'function', 'POOL_ACCESS_DENIED');
+    requirePool(!(selected && copyFrom) && typeof authority?.guard === 'function', 'POOL_ACCESS_DENIED');
+    if (director) {
+      requirePool(typeof authority.recheck === 'function', 'POOL_ACCESS_DENIED');
+      if (expectedRevision === 0) {
+        requirePool(!retire && targetName === undefined);
+        if (!Object.hasOwn(changes, 'displayName')) changes.displayName = roman(changes.romanName);
+      } else requirePool(positive(expectedRevision) && !Object.hasOwn(changes, 'romanName'));
+    } else requirePool(authority.actor === 'operator', 'POOL_ACCESS_DENIED');
     return transaction(async ({ index, load, commit }) => {
       authority.guard();
+      const profileId = director && expectedRevision ? profileIdByName(index, roman(targetName)) : selected;
+      if (director && expectedRevision) requirePool(profileId, 'POOL_UNKNOWN_PROFILE');
       const from = profileId ?? copyFrom;
+      requirePool(!index.people[from]?.retired, 'POOL_PROFILE_RETIRED');
       const current = from === undefined ? null : await load(from);
       requirePool((current?.revision ?? 0) === expectedRevision, 'POOL_CONFLICT');
+      if (retire) requirePool(!Object.values(index.reservations).some(lease => lease.person === profileId), 'POOL_PROFILE_BUSY');
       const id = profileId ?? 'person-' + randomUUID().replaceAll('-', '');
       const revision = profileId ? current.revision + 1 : 1;
       const { profileId: _, revision: __, ...base } = current ?? defaults;
       if (!profileId) requirePool(Object.hasOwn(changes, 'romanName'), 'POOL_INVALID_ROMAN_NAME');
       const config = { ...base, ...changes };
-      const select = !profileId || config.model?.id !== current.model.id || config.model?.provider !== current.model.provider
-        || config.thinkingLevel !== current.thinkingLevel;
+      const modelChanged = !profileId || config.model?.id !== current.model.id || config.model?.provider !== current.model.provider;
+      if (director && modelChanged && !Object.hasOwn(changes, 'thinkingLevel')) config.thinkingLevel = null;
+      const select = modelChanged || config.thinkingLevel !== current.thinkingLevel;
       const next = validateConfig(config, select ? await models() : null);
-      requirePool(!Object.entries(index.people).some(([other, row]) =>
-        id !== other && canonical(row.romanName) === canonical(next.romanName)), 'POOL_NAME_TAKEN');
+      const owner = profileIdByName(index, next.romanName);
+      requirePool(!owner || id === owner, 'POOL_NAME_TAKEN');
       const profile = { profileId: id, revision, ...next };
       const bytes = JSON.stringify(profile);
       requirePool(Buffer.byteLength(bytes) <= 2 * 1024 * 1024, 'POOL_PROFILE_TOO_LARGE');
       const sha256 = digest(bytes), path = profilePath(id, sha256);
       try { await store.write(path, bytes); }
       catch (error) { if (error.code !== 'EEXIST' || digest(await store.read(path)) !== sha256) throw error; }
-      index.people[id] = { revision, romanName: next.romanName, sha256 };
-      const rosterChanged = profileId && ['romanName', 'cost', 'description'].some(key => next[key] !== current[key]);
+      index.people[id] = { revision, romanName: next.romanName, sha256, ...(retire && { retired: true }) };
+      const rosterChanged = retire || profileId && ['romanName', 'cost', 'description'].some(key => next[key] !== current[key]);
       const affected = rosterChanged ? Object.entries(index.grants).filter(([, g]) => g.members.some(m => m.id === id)) : [];
-      for (const [, g] of affected) g.revision++;
+      for (const [, g] of affected) {
+        if (retire) g.members = g.members.filter(m => m.id !== id);
+        g.revision++;
+      }
       await commit(authority);
-      for (const [projectId] of affected) changed(projectId, current.romanName === next.romanName ? 'member' : 'roster', id);
+      for (const [projectId] of affected) changed(projectId, retire || current.romanName !== next.romanName ? 'roster' : 'member', id);
       return profile;
     });
   }
@@ -264,7 +296,7 @@ export function createPrivatePool(sdk) {
       const points = parent ? index.grants[root].capacity : capacity;
       requirePool(positive(points), 'POOL_INVALID_CAPACITY');
       const members = researchers.map((name, i) => {
-        const matches = Object.entries(index.people).filter(([, p]) => p.romanName === name);
+        const matches = Object.entries(index.people).filter(([, p]) => !p.retired && p.romanName === name);
         requirePool(matches.length === 1, 'POOL_NAME_UNAVAILABLE');
         const [id, profile] = matches[0];
         if (profileIds) requirePool(profileIds[i] === id, 'POOL_CONFLICT');
@@ -314,7 +346,7 @@ export function createPrivatePool(sdk) {
     });
   }
 
-  return Object.freeze({ settings, saveProfile, authorize, roster, authorizedNames, transaction, team, subscribe });
+  return Object.freeze({ settings, saveProfile, checkProfile, authorize, roster, authorizedNames, transaction, team, subscribe });
 }
 
 export function publicResearcher({ romanName, description, cost, accepting, active }) {

@@ -61,7 +61,7 @@ function parseDraft(input, pool) {
 
 function inspectRoster(pool, draft, projectId) {
   return pool.transaction(({ index }) => {
-    const byName = new Map(Object.entries(index.people).map(([id, person]) => [person.romanName, id]));
+    const byName = new Map(Object.entries(index.people).filter(([, p]) => !p.retired).map(([id, person]) => [person.romanName, id]));
     const selected = draft.researchers.map(name => byName.get(name));
     if (selected.includes(undefined) || draft.profileIds && !same(selected, draft.profileIds)) fail('ROSTER_CHANGED');
     if (projectId) {

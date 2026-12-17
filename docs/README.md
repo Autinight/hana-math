@@ -4,7 +4,7 @@ Hana Math 让研究员自行选择数学路线，由引擎核对人员授权、�
 
 ## 设计和验证计划
 
-先读[仓库规范](../AGENTS.md)和[开发说明](development.md)。[施工清单](checklist.md#给执行者)按任务号保留证据和空缺。[提示词仓库](prompts/README.md)维护角色、消息、技能、声明与回执。按[测试取舍](development.md#重构与测试取舍)选择回归。
+先读[仓库规范](../AGENTS.md)和[开发说明](development.md)。[已确认的待修问题](confirmed-fixes.md)列出复现条件和完成标准。[施工清单](checklist.md#给执行者)按任务号保留验收证据。[提示词仓库](prompts/README.md)维护角色、消息、技能、声明与回执。按[测试取舍](development.md#重构与测试取舍)选择回归。
 
 | 次序 | 要交付的行为 | 实施依据与取稿入口 |
 |---|---|---|

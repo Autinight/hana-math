@@ -2,6 +2,7 @@
 // setup over public SDK fixtures with an empty temporary App-data directory.
 // This is not a real Host, session, permission, runtime or model acceptance test.
 import test from 'node:test';
+import { projectResearchTools } from './helpers/research-tool-names.mjs';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -72,11 +73,7 @@ test('production index and project dependencies import and register through the 
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
-  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', 'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing',
-    'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read', 'math_explore', 'fact_submit', 'fact_search',
-    'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
-    'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report', 'math_material_read', 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement',
-    'math_coverage_report', 'math_timed_assign', 'math_timed_subgoal', 'math_timed_memory', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors',
+  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', ...projectResearchTools,
     'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_writer_file', 'paper_review_file', 'paper_citation_file', 'paper_reader_file',
     'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
     'start_refinement', 'submit_refinement_review', 'create_paper_from_artifact', 'fork_project_from_proof', 'manage_proof_artifact', 'decide_refinement_review',
@@ -101,6 +98,11 @@ test('production index and project dependencies import and register through the 
   assert.ok(calls.some(([name]) => name === 'tasks.registerHandler'));
   assert.equal(calls.some(([name]) => name === 'bus.request'), false, 'Setup must not query a session');
   await awaitBusinessReady(tools.get('math_context'));
+  for (const args of [{ action: 'check' }, { action: 'create', model: { provider: 'fixture', id: 'fixture' } },
+    { action: 'update', expectedRevision: 1, cost: 2 }, { action: 'retire', expectedRevision: 1 }]) {
+    const result = await tools.get('math_researcher').execute({ ...args, romanName: 'Iris', context: origin });
+    assert.equal(result.details.error.code, 'HORIZONS_ACCESS_DENIED');
+  }
   const denied = await tools.get('math_horizons_write').execute({ action: 'create', kind: 'inspiration', body: 'Unbound author', idempotencyKey: 'do-not-store' });
   assert.equal(denied.isError, true);
   assert.doesNotMatch(JSON.stringify(denied), /Unbound author/);

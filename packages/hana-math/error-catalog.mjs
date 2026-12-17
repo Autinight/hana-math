@@ -98,6 +98,16 @@ const poolMessages = {
   POOL_DECISION_STALE: ['recoverable_state', 'decisionRequired'],
 };
 
+const researcherInputs = {
+  RESEARCH_TOOL_INVALID_INPUT: 'researcherInput', PROJECT_INVALID_INPUT: 'researcherInput',
+  POOL_INVALID_INPUT: 'researcherInput', POOL_INVALID_COST: 'researcherInput',
+  INVALID_AVATAR: 'researcherAvatar', SETTINGS_AVATAR_TOO_LARGE: 'researcherAvatar',
+  SETTINGS_FILE_UNAVAILABLE: 'researcherFile', SETTINGS_FILE_CHANGED: 'researcherFile',
+  POOL_INVALID_ROMAN_NAME: 'researcherName', POOL_DESCRIPTION_REQUIRED: 'researcherBrief',
+  POOL_DUPLICATE_STANDARDS: 'researcherStandards', POOL_PERSONA_TOO_LARGE: 'researcherSize',
+  INVALID_MODEL: 'researcherModel', MODEL_NOT_AVAILABLE: 'researcherModel', INVALID_THINKING_LEVEL: 'researcherModel',
+};
+
 const goalRecovery = Object.freeze({
   MAIN_CONTROL_WORKER_STOP_UNCONFIRMED: 'Check math_goal status and the original workerStopReconciliation targets. External operators can use math_project reconcile_runs in inspect mode on those runIds. Do not create a replacement Main to retry recovery.',
   PROJECT_MAIN_HANDOFF_PENDING: 'Project already committed a new Main. Check math_goal status and use resume without newMain to finish that handoff.',
@@ -117,6 +127,18 @@ const goalRecovery = Object.freeze({
  * optional machine-readable `recovery`, and safe allowlisted `details`).
  */
 export function classifyToolError(code, { cause = null, args = null, toolName = null, action = args?.action } = {}) {
+  if (toolName === 'math_researcher') {
+    if (Object.hasOwn(researcherInputs, code))
+      return { category: 'invalid_input', retryable: false, message: lines[researcherInputs[code]] };
+    const state = { POOL_NAME_TAKEN: 'researcherTaken', POOL_CONFLICT: 'researcherConflict',
+      POOL_UNKNOWN_PROFILE: 'researcherMissing', POOL_PROFILE_RETIRED: 'researcherInactive', POOL_PROFILE_BUSY: 'researcherBusy' };
+    if (Object.hasOwn(state, code))
+      return { category: 'recoverable_state', retryable: false, message: lines[state[code]] };
+    if (['HORIZONS_ACCESS_DENIED', 'POOL_ACCESS_DENIED', 'PROJECT_OPERATOR_DENIED', 'CALLER_UNBOUND', 'HOST_CONTEXT_REQUIRED'].includes(code))
+      return { category: 'permission_denied', retryable: false, message: lines.researcherDenied };
+    if (action) return { category: 'recoverable_state', retryable: false,
+      message: action === 'check' ? lines.researcherReadFailed : lines.researcherUnknown };
+  }
   if (Object.hasOwn(poolMessages, code)) {
     const [category, key, child] = poolMessages[code];
     const message = code === 'POOL_DECISION_STALE' && action === 'stop' ? lines.staleStop

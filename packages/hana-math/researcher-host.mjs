@@ -37,7 +37,7 @@ async function persona(sdk, agentId, key, expected, initialize, guard) {
   check(update.version && sha(resourceBytes(ok(await sdk.resources.read(ref)).content)) === expected.digest, 'POOL_PERSONA_UNCONFIRMED');
 }
 
-export async function researcherStatus(sdk, selection, { refinement = false } = {}) {
+async function inspectResearcher(sdk, selection, { refinement = false }) {
   const { agentId, model, prompts } = selection;
   check(/^hmr-[a-f0-9]{40}$/.test(agentId) && prompts, 'POOL_INSTANCE_UNCONFIRMED');
   await byId(sdk, agentId);
@@ -51,9 +51,14 @@ export async function researcherStatus(sdk, selection, { refinement = false } = 
     && config?.agent?.latinName === selection.romanName, 'POOL_INSTANCE_UNCONFIRMED');
   await byId(sdk, agentId);
   const enabled = config.extensions?.app?.[app];
-  return { role: 'worker', agentId, appEnabled: enabled?.enabled !== false,
+  const status = { role: 'worker', agentId, appEnabled: enabled?.enabled !== false,
     resolvedMode: config.tool_call_mode, disabledTools: researchAppToolNames('worker', { refinement, privatePool: true })
       .filter(name => (enabled?.tools?.[name] ?? enabled?.tools?.[researchOperations[name]]) === false) };
+  return { status, config };
+}
+
+export async function researcherStatus(sdk, selection, options = {}) {
+  return (await inspectResearcher(sdk, selection, options)).status;
 }
 
 export async function prepareResearcher(sdk, { projectId, profile, assertAdmission, refinement = false }) {
@@ -62,6 +67,7 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
   assertAdmission();
   const { profileId, romanName, model, thinkingLevel } = profile;
   check(isResearcherId(profileId), 'POOL_UNKNOWN_PROFILE');
+  const names = { name: profile.displayName.trim(), latinName: romanName, latinNameSource: 'user' };
   validateWorkerSelection({ model, ...(thinkingLevel && { thinkingLevel }) }, ok(await sdk.models.listAvailable()).models);
   const body = researcherPrompts(profile);
   const prompts = Object.fromEntries(Object.entries(body).map(([key, value]) => [key, sha(value)]));
@@ -79,7 +85,7 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     assertAdmission();
     await store.write(path, JSON.stringify({ ...marker, state: 'creating' }));
     assertAdmission();
-    const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: romanName, importMemory: false }));
+    const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
     check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
     await byId(sdk, agentId);
     await store.write(path, JSON.stringify({ ...marker, state: 'initializing' }), true);
@@ -90,15 +96,19 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     assertAdmission();
     ok(await sdk.agents.update({ agentId, memoryPolicy: { enabled: false } }));
     assertAdmission();
-    ok(await sdk.agents.updateConfig({ agentId, partial: { agent: { latinName: romanName }, tool_call_mode: 'full',
+    ok(await sdk.agents.updateConfig({ agentId, partial: { agent: names, tool_call_mode: 'full',
       models: { chat: model, ...(thinkingLevel && { chat_thinking_level: thinkingLevel }) } } }));
     for (const [key, value] of Object.entries(body)) {
       await persona(sdk, agentId, key, { digest: prompts[key], value }, true, assertAdmission);
     }
   }
-  const status = await researcherStatus(sdk, selection, { refinement });
+  const { status, config } = await inspectResearcher(sdk, selection, { refinement });
   check(status.appEnabled && !status.disabledTools.length && status.resolvedMode === 'full', 'ROLE_TOOLS_DISABLED');
   assertAdmission();
-  if (prior?.state !== 'ready') await store.write(path, JSON.stringify({ ...marker, state: 'ready' }), true);
+  if (prior?.state !== 'ready') {
+    await store.write(path, JSON.stringify({ ...marker, state: 'ready' }), true);
+  } else if (config.agent.name !== names.name || config.agent.latinNameSource !== names.latinNameSource) {
+    ok(await sdk.agents.updateConfig({ agentId, partial: { agent: names } }));
+  }
   return selection;
 }

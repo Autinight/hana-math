@@ -8,7 +8,7 @@
 
 [外部操作权限](../../packages/hana-math/project/access.mjs)和[操作署名](../../packages/hana-math/operator-identity.mjs)分开核对。普通助手和经核实的 Director 都可跨会话查阅项目、调整模式或管理 Goal。旧记录中的 `creator` 表示外部操作权限。项目可读、知道姓名、复制配置或成为新 Main 都不能扩大人员名单。
 
-新项目采用 [App 私有池](../../packages/hana-math/private-pool.mjs)。在 Math 设置中由用户授权，或由当前确认的 Director 经 `math_staffing` 更新。稳定身份、唯一罗马名、界面显示名和模型各司其职。只改显示名不变更授权或发给团队。新配置不改变在途工作。父子共用点数，子项目只使用明确授予且父题仍允许的子集。精炼还须满足自己的任务人数上限。
+新项目采用 [App 私有池](../../packages/hana-math/private-pool.mjs)。经设置页确认的 Director 可在建项前用 [math_researcher](../prompts/roster.md#t58-math_researcher) 创建研究员。按罗马名核对后，可带档案版本更新资料或退役。退役要求任务已结算，在一次提交中移除所有项目授权并保留原名与档案。项目名单另由用户在 Math 设置中授权，或由 Director 经 `math_staffing` 更新。稳定身份、唯一罗马名、界面显示名和模型各司其职。只改显示名不变更授权或发给团队。新配置不改变在途工作。父子共用点数，子项目只使用明确授予且父题仍允许的子集。精炼还须满足自己的任务人数上限。
 
 `math_project create` 缺省首次启动，需有明确授权名单和正整数 Capacity。`startGoal: false` 允许先建工作区再授权。名单明确为 `[]` 允许 Main 独立工作。项目就绪且没有 Goal 后由外部操作者通过 `math_goal start` 给出 `authorized: true`。首次启用前重验该项目名单。`resume_setup` 仅处理首次唤醒前可确认的初始化失败。
 
