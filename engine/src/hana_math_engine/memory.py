@@ -688,23 +688,26 @@ def build_wrong_verification_note(
         lines.append('Source ID: ' + truncate_utf8(source_id.strip(), 128))
     summary = report.get('summary')
     if isinstance(summary, str) and summary.strip():
-        lines.append('Summary: ' + truncate_utf8(summary.strip(), 1500))
+        lines.append('Summary: ' + summary)
     issue_lines: List[str] = []
     for kind_label, key in (('critical', 'critical_errors'), ('gap', 'gaps')):
         items = report.get(key)
         if isinstance(items, list):
-            for item in items[:16]:
+            for item in items:
                 if isinstance(item, dict):
-                    loc = truncate_utf8(str(item.get('location', '')).strip(), 200)
-                    msg = truncate_utf8(str(item.get('issue', '')).strip(), 800)
-                    reason = f" [{item['reason']}]" if 'reason' in item else ''
+                    loc = str(item.get('location', ''))
+                    msg = str(item.get('issue', ''))
+                    reason = f" [{item['reason']}]" if item.get('reason') else ''
                     issue_lines.append(f'- [{kind_label}]{reason} {loc}: {msg}')
     if issue_lines:
         lines.append('Issues:\n' + '\n'.join(issue_lines))
     hints = result.get('repair_hints')
     if isinstance(hints, str) and hints.strip():
-        lines.append('Repair hints: ' + truncate_utf8(hints.strip(), 2000))
-    note_text = truncate_utf8('\n'.join(lines), LOCAL_WRONG_NOTE_MAX_BYTES)
+        lines.append('Repair hints: ' + hints)
+    note_text = '\n'.join(lines)
+    if len(note_text.encode()) > LOCAL_WRONG_NOTE_MAX_BYTES:
+        notice = '\nThis note is incomplete. Consult the review for this submission before using it.'
+        note_text = truncate_utf8(note_text, LOCAL_WRONG_NOTE_MAX_BYTES - len(notice.encode())) + notice
     return {
         'requestId': request['requestId'],
         'author': ctx['author'],

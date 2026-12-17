@@ -366,7 +366,7 @@ export function createProjectReferenceReader({
   const ctxStore = store || createContextStore(dataDir);
   const readQuery = createProjectReadQuery({ sdk, dataDir, store: ctxStore, createCore, readCore });
 
-  async function getMounted(currentProjectId) {
+  async function getMounted(currentProjectId, { allowUnregistered = false } = {}) {
     if (typeof resolveMounted === 'function') {
       const list = await resolveMounted(currentProjectId);
       check(Array.isArray(list), 'PROJECT_REFERENCE_UNAVAILABLE', 'Could not confirm mounted projects.');
@@ -375,7 +375,9 @@ export function createProjectReferenceReader({
     try {
       const meta = await ctxStore.readJson(`research/projects/${currentProjectId}/project.json`);
       return Array.isArray(meta?.referenceProjects) ? meta.referenceProjects : [];
-    } catch {
+    } catch (error) {
+      // Standalone legacy run workspaces can predate the project registry.
+      if (allowUnregistered && error?.code === 'ENOENT') return [];
       throw fail('PROJECT_REFERENCE_UNAVAILABLE', 'Could not confirm mounted projects.');
     }
   }

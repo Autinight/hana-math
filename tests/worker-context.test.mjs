@@ -191,7 +191,7 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   const def = f.available.get(TOOL);
   assert.deepEqual(def.sessionPermission, { readOnly: true });
   assert.equal(def.parameters.additionalProperties, false);
-  assert.deepEqual(def.parameters.properties.section.enum, ['assignment', 'guidance', 'glossary']);
+  assert.deepEqual(def.parameters.properties.section.enum, ['assignment', 'guidance', 'glossary', 'review']);
   assert.deepEqual(def.parameters.required, ['section']);
   assert.equal(def.parameters.properties.symbol.maxLength, 128);
   assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes(TOOL)));

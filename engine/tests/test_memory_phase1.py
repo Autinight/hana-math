@@ -125,6 +125,23 @@ class Phase1MemoryTests(unittest.TestCase):
         found_tex = self.call('local_memory_search', {'query': '\\zeta'}, worker='worker-1')['result']
         self.assertEqual(found_tex['count'], 1)
 
+    def test_private_note_preserves_all_issues_or_marks_partial(self):
+        request = {'arguments': {}, 'requestId': 'synthetic', 'context': {'author': 'Iris'}}
+        gaps = [{'location': f'Equation ({i})', 'issue': f'  missing case {i}', 'reason': None} for i in range(22)]
+        gaps[3]['issue'] += '未' * 320
+        result = {'verification_report': {'summary': 'summary', 'gaps': gaps}, 'repair_hints': 'final hint'}
+        text = mem.build_wrong_verification_note(request, result)['text']
+        self.assertIn(gaps[3]['issue'], text)
+        self.assertIn('Equation (21)', text)
+        self.assertNotIn('[None]', text)
+        self.assertIn('final hint', text)
+        self.assertNotIn('note is incomplete', text)
+        gaps[3]['issue'] += '🧮' * 3000
+        partial = mem.build_wrong_verification_note(request, result)['text']
+        self.assertLessEqual(len(partial.encode()), mem.LOCAL_WRONG_NOTE_MAX_BYTES)
+        self.assertIn('note is incomplete', partial)
+        self.assertNotIn('\ufffd', partial)
+
     def test_wrong_local_note_skips_gracefully_when_local_memory_at_cap(self):
         private = self.data / 'context/projects/project-a/workers/worker-1/local_memory'
         private.mkdir(parents=True)

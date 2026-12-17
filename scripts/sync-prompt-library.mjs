@@ -72,6 +72,15 @@ select('main', {
   changes: 'The authorized roster has changed', limitChange: 'The point limit changed',
   update: 'Roster update.', suspended: '{{romanName}} is unavailable',
 });
+select('research', {
+  passed: 'Independent review passed.', rejected: 'The submitted proof did not pass',
+  notRecorded: 'Review passed but no Fact', rejectedWrite: 'The proof did not pass review.',
+  interrupted: 'The review was interrupted.', premise: 'A premise changed', uncertain: 'Registration is unconfirmed.',
+  reviewSummary: 'Review summary —', issue: '{{location}} —', unresolved: 'The reviewer could not settle',
+  repair: 'Suggested repair —', readReview: 'This feedback is incomplete here.',
+  unavailableReview: 'This feedback is incomplete. The full review', noIssues: 'No issue details or repair',
+  legacy: '{{slot}} · round',
+});
 select('roster', {
   roster: 'Record the exact roster', rosterRead: 'Check this project’s authorized', rosterList: 'Give only the exact Roman',
   capacity: 'Set a positive integer limit', rosterSuspended: 'Specify the affected researchers',

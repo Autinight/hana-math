@@ -148,7 +148,7 @@ async function fixture(t, behavior = {}) {
         if (session.aborted) return;
       }
       const report = behavior.report ?? REPORT;
-      good(await tool('math_verification_report', report, session.context)); text = JSON.stringify(report);
+      good(await tool('math_verification_report', report, session.context)); text = 'Review submitted.';
     }
     if (session.aborted) return;
     session.streaming = false;
@@ -1242,3 +1242,246 @@ test('D32 D33 candidate review and notes retain the answering version across rea
   assert.ok(prompt.includes(log.submissions[0].factId));
   assert.equal((await h.status()).remaining, 2);
 });
+
+for (const reason of [undefined, null, 'incomplete', 'mixed']) {
+  test('E07 X04 gap at equation (3), same session and recovery, classification ' + reason, options, async t => {
+    const gap = { location: 'Equation (3)', issue: 'The equality in (3) assumes $x>0$.\n  The endpoint is missing.' };
+    if (reason !== undefined && reason !== 'mixed') gap.reason = reason;
+    const critical = reason === 'mixed' ? [
+      { location: 'A', issue: 'The implication is reversed.', reason: 'incorrect' },
+      { location: 'B', issue: 'Check source page $4$.', reason: 'unresolved' },
+    ] : [];
+    const report = { verdict: 'wrong', verification_report: { summary: 'Endpoint unproved.', critical_errors: critical, gaps: [gap] },
+      repair_hints: 'Prove the endpoint separately.\n  Keep $x=0$.' };
+    const h = await privateIntegration(t, { report, workerTurn: async (session, tool) => {
+      if (session.workerIndex === 1 && session.turn === 1) {
+        const response = good(await tool('fact_submit', { statement: 'Equation (3) holds for all $x\\ge 0$.',
+          proof: 'Apply the displayed equality after division by $x$.', predecessors: [], glossary_introduces: {} }, session.context));
+        assert.equal(response.pending, true);
+      }
+      if (session.workerIndex === 2) good(await tool('math_worker_handoff', { status: 'blocked', summary: 'The endpoint is not yet proved.' }, session.context));
+    } }, { maxRounds: 2, roundDelaySeconds: 0 });
+    await h.command('spawn', { task: 'Check the endpoint in (3).' });
+    const result = await h.dispatch();
+    const log = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', result.metadata.researchRunId, 'run.json')));
+    assert.equal(log.submissions[0]?.state, 'rejected', JSON.stringify(log.error));
+    assert.deepEqual(log.verifiedFactIds, []);
+    const saved = JSON.parse(await fs.readFile(path.join(h.dataDir, log.submissions[0].reportFile)));
+    if (reason === null) delete gap.reason;
+    assert.deepEqual(saved, report);
+    const [one, two] = log.sessions.filter(s => s.role === 'worker').map(s => s.sessionId);
+    const responses = h.calls.send.filter(s => s.sessionId === one || s.sessionId === two);
+    assert.deepEqual(responses.map(s => s.sessionId), [one, one, two]);
+    for (const { text } of responses.slice(1)) {
+      for (const term of [report.verification_report.summary, gap.location, gap.issue, report.repair_hints, ...critical.map(c => c.issue)]) {
+        assert.equal(text.split(term).length, 2, text);
+      }
+      assert.equal(text.includes('Classification: incomplete.'), reason === 'incomplete');
+      assert.equal(text.includes('This is not a refutation.'), reason === 'mixed');
+      assert.ok(!text.includes('person-'));
+    }
+    assert.ok(!responses[1].text.includes('Check the endpoint in (3).'));
+    assert.ok(responses[2].text.includes('Check the endpoint in (3).'));
+  });
+}
+
+test('E07 a long review continues only for its author, attempt and unchanged source', options, async t => {
+  const gaps = ['A', 'B', 'C'].map((letter, i) => ({
+    location: 'Step ' + (i + 1), issue: letter.repeat((i < 2 ? 245 : 24) * 1024) + ' ∀x 🧮', reason: 'unresolved',
+  }));
+  const report = { verdict: 'wrong', verification_report: { summary: 'No endpoint justification.', critical_errors: [], gaps },
+    repair_hints: 'Use the endpoint lemma.' };
+  let id, pages = 0, observed;
+  const h = await privateIntegration(t, { report, workerTurn: async (session, tool) => {
+    try {
+      if (session.turn === 1) {
+        id = good(await tool('fact_submit', { statement: 'The endpoint is continuous.',
+          proof: 'Apply the continuity criterion at the endpoint.', predecessors: [], glossary_introduces: {} }, session.context)).submissionId;
+        return;
+      }
+      const text = h.calls.send.filter(s => s.sessionId === session.sessionId).at(-1).text;
+      assert.ok(text.includes('This feedback is incomplete here.'));
+      assert.ok(text.includes(id) && Buffer.byteLength(text) <= 512 * 1024);
+      const read = (options = {}, ctx = session.context) => tool('math_worker_context',
+        { section: 'review', submissionId: id, ...options }, ctx);
+      assert.equal((await read({ submissionId: 'submission-' + randomUUID() })).isError, true);
+      assert.equal((await read({}, h.main.context)).isError, true);
+      let cursor, total = '', first, version;
+      do {
+        const result = await read(cursor ? { cursor } : {});
+        const p = good(result);
+        assert.ok(Buffer.byteLength(result.content[0].text) <= 32768);
+        assert.equal(p.fragment.group, 'review');
+        assert.equal(p.fragment.encoding, 'text');
+        assert.equal(p.fragment.start, [...total].length);
+        assert.equal(p.submissionId, id);
+        total += p.fragment.text;
+        cursor = p.nextCursor;
+        first ??= cursor;
+        version ??= p.readVersion;
+        assert.equal(version, p.readVersion);
+        assert.ok(++pages < 40);
+      } while (cursor);
+      assert.ok(total.includes(report.verification_report.summary) && total.includes(report.repair_hints));
+      for (const { location, issue } of gaps) assert.ok(total.includes(location + ' — ' + issue));
+      const root = h.calls.tasks.findLast(a => a.scope === 'session' && a.metadata?.researchRunId);
+      const run = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', root.metadata.researchRunId, 'run.json')));
+      const file = path.join(h.dataDir, run.submissions[0].reportFile);
+      const before = await fs.readFile(file, 'utf8');
+      try {
+        await fs.writeFile(file, before.replace('Step 2', 'Step 9'));
+        assert.equal((await read({ cursor: first })).isError, true);
+        assert.equal((await read()).isError, true);
+      } finally { await fs.writeFile(file, before); }
+      good(await tool('math_worker_handoff', { status: 'blocked', summary: 'The endpoint remains unresolved.' }, session.context));
+    } catch (e) { observed = e; throw e; }
+  } });
+  await h.command('spawn', { task: 'Check all endpoint arguments.' });
+  const result = await h.dispatch();
+  if (observed) throw observed;
+  const log = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', result.metadata.researchRunId, 'run.json')));
+  assert.equal(log.submissions[0]?.state, 'rejected', JSON.stringify(log.error));
+  assert.ok(pages > 16, JSON.stringify(log.error));
+  assert.equal(log.handoff.status, 'blocked');
+});
+
+test('E02 E03 offline Pi request copies of the 557-character legacy and private Worker tasks',
+  { ...options, skip: !process.env.HANA_SERVER_ROOT && 'requires matching local Pi distribution' }, async t => {
+    const { offlineRequests } = await import('./helpers/pi-requests.mjs');
+    const task = 'For every $x\\ge0$, prove (3).\n  除非 $x=0$。'.padEnd(553, 'x') + '末句 Ω';
+    assert.equal(task.length, 557);
+    for (const legacy of [true, false]) {
+      let requests, error;
+      const behavior = { workerTurn: async (session, tool) => {
+        try {
+          const { text } = h.calls.send.find(s => s.sessionId === session.sessionId);
+          const name = 'math_worker_context';
+          const definition = h.tools.get(name);
+          requests = await offlineRequests({ text, tools: [{ name, label: name, description: definition.description,
+            parameters: definition.parameters, execute: (_, args) => tool(name, args, session.context) }],
+          calls: [{ name, arguments: { section: 'assignment' } }] });
+          good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Need the endpoint case.' }, session.context));
+        } catch (e) { error = e; throw e; }
+      } };
+      const h = legacy ? await fixture(t, behavior) : await privateIntegration(t, behavior);
+      if (legacy) {
+        h.sdk.capabilities = { get: async () => ({ capabilities: [{ capability: 'app/tools.expose-to-model', enforcement: 'hard', status: 'session' }] }) };
+        const p = await h.create({ maxRounds: 1, roundDelaySeconds: 0 });
+        good(await h.tool('math_assign', { task }, p.ctx));
+        const run = good(await h.tool('math_project', { action: 'start', projectId: p.projectId }, p.ctx));
+        await h.dispatch(row => row.payload?.runId === run.runId);
+        await h.wait('task:' + run.taskId);
+      } else {
+        await h.command('spawn', { task });
+        await h.dispatch();
+      }
+      if (error) throw error;
+      assert.equal(requests.length, 2);
+      const visible = message => typeof message.content === 'string' ? message.content.includes(task) : message.content.some(block => block.type === 'text' &&
+        (message.role === 'toolResult' ? JSON.parse(block.text).task?.trimEnd() === task : block.text.includes(task)));
+      const first = 1 + requests.findIndex(({ messages }) => messages.some(visible));
+      assert.equal(first, legacy ? 2 : 1);
+      assert.ok(visible(requests[1].messages.at(-1)));
+      assert.equal(requests[1].messages.at(-1).toolCallId, 'call-1');
+      t.diagnostic(`${legacy ? 'legacy' : 'private'}: first complete task in offline Pi request ${first}`);
+    }
+  });
+
+test('E02 complete 128 KiB assignment first send and authorized tool pages have independent budgets', options, async t => {
+  const task = '🧮'.repeat(32767) + 'end.';
+  let first, restored = '', pages = 0, error;
+  const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+    try {
+      first = h.calls.send.find(s => s.sessionId === session.sessionId).text;
+      let cursor;
+      do {
+        const result = await tool('math_worker_context', { section: 'assignment', cursor: cursor ?? null }, session.context);
+        const page = good(result);
+        assert.ok(Buffer.byteLength(result.content[0].text) <= 32768);
+        assert.equal(page.fragment.group, 'task');
+        assert.equal(page.fragment.start, [...restored].length);
+        restored += page.fragment.text;
+        cursor = page.nextCursor;
+        assert.ok(++pages <= 6);
+      } while (cursor);
+      good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Need the endpoint case.' }, session.context));
+    } catch (e) { error = e; throw e; }
+  } });
+  assert.equal((await h.strict({ action: 'spawn', researcher: 'Iris', decision: (await h.status()).researchers[0].decision,
+    task: task + '!' })).isError, true);
+  const result = await h.command('spawn', { task });
+  assert.equal(result.state, 'accepted');
+  const root = await h.dispatch();
+  if (error) throw error;
+  assert.equal(root.status, 'completed');
+  assert.ok(Buffer.byteLength(first) > 128 * 1024 && Buffer.byteLength(first) <= 512 * 1024);
+  assert.equal(first.split(task).length, 2);
+  assert.ok(pages > 4 && restored === task);
+});
+
+for (const route of ['known', 'keyword', 'definition']) {
+  test('E04 E05 E06 same assignment via ' + route + ', only premises used go to review', options, async t => {
+    const task = 'For every real $x$, show that $|x|=0$ implies $x=0$.';
+    const statement = 'For real $x$, $|x|=0$ implies $x=0$.';
+    const lemma = 'For real $x$, the absolute value satisfies $|x|^2=x^2$.';
+    const proof = 'By definition, $|x|$ is either $x$ or $-x$. Both have square $x^2$.';
+    let parent, verified, error;
+    const h = await privateIntegration(t, { workerTurn: async (session, tool) => {
+      try {
+        const use = async (name, args) => good(await tool(name, args, session.context));
+        const prompt = h.calls.send.filter(s => s.sessionId === session.sessionId).at(-1).text;
+        const seed = session.workerIndex === 1;
+        if (session.turn === 2) {
+          const [id] = prompt.match(/\b[0-9a-f]{16}\b/);
+          if (seed) parent = id; else verified = id;
+          assert.doesNotMatch(prompt, /Read PROBLEM|fact_graph_map/);
+          await use('math_worker_handoff', { status: 'completed', summary: 'See the verified statement.', fact_ids: [id] });
+          return;
+        }
+        assert.doesNotMatch(prompt, /fact_graph_map|gm_recent|fact_search|orient via/);
+        if (!seed) assert.ok(prompt.includes(task));
+        const predecessors = [];
+        if (!seed && route !== 'definition') {
+          let id = parent;
+          if (route === 'keyword') {
+            const unknown = await use('math_worker_context', { section: 'glossary', symbol: 'SyntheticPhi' });
+            assert.equal(unknown.project, null); assert.equal(unknown.global, null);
+            const empty = await use('fact_search', { query: 'noSuchSyntheticSymbol' });
+            assert.deepEqual(empty.results, []);
+            const hits = await use('fact_search', { query: 'absolute value' });
+            id = hits.results[0].fact_id;
+            assert.equal(id, parent);
+          }
+          const result = await use('fact_get', { fact_id: id });
+          assert.ok(result.markdown.includes(lemma) && result.markdown.includes(proof));
+          predecessors.push(id);
+        }
+        const candidate = seed ? { statement: lemma, proof } : { statement, proof: predecessors.length
+          ? `Since $x$ is real, Fact ${parent} gives $x^2=|x|^2=0$. Thus $x=0$ in the real field.`
+          : 'By definition $|x|=x$ if $x\\geq 0$ and $|x|=-x$ otherwise. Either equality forces $x=0$.' };
+        const receipt = await use('fact_submit', { ...candidate, glossary_introduces: {}, predecessors });
+        assert.equal(receipt.pending, true);
+        assert.equal(receipt.accepted, false);
+      } catch (e) { error = e; throw e; }
+    } });
+    for (const next of ['Show the square identity.', task]) {
+      const grant = await h.command('spawn', { task: next });
+      assert.equal(grant.state, 'accepted');
+      const root = await h.dispatch();
+      if (error) throw error;
+      assert.equal(root.status, 'completed');
+      await t.waitFor(async () => (await h.status()).remaining === 2, { timeout: 3000 });
+    }
+    assert.ok(parent && verified && parent !== verified);
+    const reviews = h.calls.send.filter(s => h.hosts.get(s.sessionId).agentId === 'saved-verifier');
+    assert.equal(reviews.length, 2);
+    assert.notEqual(reviews[0].sessionId, reviews[1].sessionId);
+    assert.ok(reviews[1].text.includes(statement));
+    const predecessors = JSON.parse(reviews[1].text.split('Canonical predecessors\n')[1].split('\n')[0]);
+    assert.deepEqual(predecessors.map(p => p.fact_id), route === 'definition' ? [] : [parent]);
+    const workerReads = h.calls.tools.map(c => c.name);
+    assert.equal(workerReads.includes('fact_get'), route !== 'definition');
+    assert.equal(workerReads.includes('fact_search'), route === 'keyword');
+    assert.ok(!workerReads.includes('fact_graph_map'));
+  });
+}

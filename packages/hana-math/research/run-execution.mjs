@@ -4,7 +4,9 @@ import { isResearcherId } from '../project-workers.mjs';
 import { readPages } from '../read-pages.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { recordHandoff, boundedSummary } from './handoff.mjs';
-import { message } from '../messages.mjs';
+import { withReview } from '../verification-report.mjs';
+import { referenceText } from '../project/roster.mjs';
+import { line, message } from '../messages.mjs';
 import { normalizeWorkerDispatch, validateWorkerSelection, workerDisplayTitle, DEFAULT_WORKER_DISPLAY_TITLE } from '../worker-selection.mjs';
 import { normalizeWorkerLabel } from '../project-workers.mjs';
 import { extractSnippet } from '../session-naming.mjs';
@@ -18,7 +20,7 @@ import { assertResearchOwner } from '../research-bindings.mjs';
 import { validTerminalEnd } from '../terminal-dashboard-read.mjs';
 import { factPageOptions, validateFactPage, isCanonicalFact, factGetRequest } from '../fact-page.mjs';
 import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_CORE, validWorkerContextInput, workerContextToolEnabled, readWorkerAssignment, checkedWorkerContextResult } from '../worker-context.mjs';
-import { REFERENCE_READ_TOOL, formatReferenceProjectsPrompt } from '../project-references.mjs';
+import { REFERENCE_READ_TOOL } from '../project-references.mjs';
 import {
   HANDLER,
   TASK_TERMINAL,
@@ -32,7 +34,6 @@ import {
   FID,
   SUBGOAL_ID,
   SESSION_ERROR_OPERATIONS,
-  mapping,
   copy,
   object,
   failure,
@@ -144,6 +145,7 @@ export function createResearchRunExecution({
     tryHandleCoverageReport,
     handleFactSubmit,
     handleVerificationReport,
+    readReview,
     handleSubmissionAttemptError,
   } = verification;
 
@@ -214,7 +216,7 @@ export function createResearchRunExecution({
           r.current = entry;
           r.acceptingDirections = true;
           advice = direction;
-          const resumed = await step(r, () => handle.resume([review && JSON.stringify(review), advice?.text].filter(Boolean).join('\n\n')));
+          const resumed = await step(r, () => handle.resume(withReview('', review, { meta: r.meta, advice: advice?.text })));
           check(resumed?.accepted === true && resumed.sessionId === entry.sessionId && resumed.modelTurn === modelTurn + 1,
             'SESSION_RESUME_INVALID');
           continue;
@@ -243,7 +245,7 @@ export function createResearchRunExecution({
         const resumed = await step(r, () => {
           assertRound(scopeOwner); candidateFencesClear(r);
           r.current = entry;
-          return handle.resume(`${r.meta.executionPolicy ? '' : `${mapping}\n`}Actual verification feedback for this mathematical round (not proof of the entire problem):\n${JSON.stringify(feedback)}\nContinue in this same worker session. A registered pending candidate requires ending the current Hana model turn to await feedback; this does not end the mathematical round. End without a new candidate to finish this mathematical round.`);
+          return handle.resume(withReview('', feedback, { meta: r.meta }));
         });
         check(resumed?.accepted === true && resumed.sessionId === entry.sessionId && resumed.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
       }
@@ -368,6 +370,7 @@ export function createResearchRunExecution({
     if (r.meta.refinementScope) return r.refinementTask;
     const task = await step(r, () => store.read(`${worker.relative}/TASK.md`));
     check(task.toString('utf8').trim().length > 0, 'MAIN_ASSIGNMENT_MISSING');
+    return task.toString('utf8');
   }
 
   async function researchTurns(r, worker) {
@@ -380,15 +383,9 @@ export function createResearchRunExecution({
       const result = await researchRound(r, async () => {
         await phase(r, 'working');
         const brief = await workerAssignment(r, worker);
-        let operationalExplanation = '';
-        if (feedback?.kind === 'operational_failure' && feedback.code === 'CANDIDATE_CORE_BUSY') {
-          if (feedback.verification_verdict === 'correct') operationalExplanation = '\nNo canonical fact was registered. The independent verifier passed this candidate, but this is not a mathematical rejection or a reusable fact. Only if you legitimately retain or can reconstruct the candidate text, recheck current predecessor facts and make an explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
-          else if (feedback.verification_verdict === 'wrong') operationalExplanation = '\nNo canonical fact was registered. The prior verification did not pass; operational non-registration does not overturn that wrong verdict. Revise using available feedback or propose a new candidate; do not resubmit it unchanged. Any revised candidate still requires explicit normal submission through the original precheck and verifier gates. This new round does not provide or recover candidate text.';
-        }
-        // The role supplies its standing instructions. Send the round kickoff without a mapping preamble.
         if (r.meta.privateAssignment && !r.meta.refinementScope) {
           const refs = await referenceReader.getMounted(r.meta.projectId);
-          let prompt = [assignmentText(r.meta, brief, refs), feedback && JSON.stringify(feedback)].filter(Boolean).join('\n\n');
+          let prompt = withReview(assignmentText(r.meta, brief, refs), feedback, { meta: r.meta, recovery: true });
           let change;
           while (true) {
             const result = await controlledWorkerRound(r, worker, prompt, change);
@@ -398,31 +395,25 @@ export function createResearchRunExecution({
             const next = await directions.replace(r, change, await referenceReader.getMounted(r.meta.projectId), () => assertRound(owner));
             feedback = null;
             await phase(r, 'working');
-            prompt = [next, result.previous && JSON.stringify(result.previous)].filter(Boolean).join('\n\n');
+            prompt = withReview(next, result.previous, { meta: r.meta });
           }
         }
-        const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
-        const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
-        const sgTag = typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? ` | subgoal: ${r.meta.subgoalId}` : '';
-        const refTag = r.meta.refinementScope ? ` | refinement-branch: ${r.meta.refinementScope.branchId}` : '';
-        return controlledWorkerRound(r, worker, r.meta.refinementScope ? [
-          `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'}${refTag} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Proof Refinement Mode (closure-isolated, text-only).`,
-          brief,
-          ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
-          'On fact_submit pending, end this turn to await verifier feedback. Once your refinement target is proved (with verified fact_ids) or blocked, call math_worker_handoff to finish cleanly.',
-        ].join('\n') : [
-          `Project ${r.meta.projectId} | ${r.meta.workerId ?? 'worker-1'}${sgTag} | round ${n}/${policy.maxRounds || 'unlimited'} (timeout ${policy.roundTimeoutSeconds}s). Mathematics is text-only.`,
-          `Read ./PROBLEM.md & ./OPERATOR.md (in cwd), then orient via math_worker_context({section:"assignment"}), math_worker_context({section:"guidance"}), ${sgTag ? `math_subgoal_read({action:"get", subgoalId:"${r.meta.subgoalId}"}), ` : ''}fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.`,
-          ...(refBlock ? [refBlock] : []),
-          ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}${operationalExplanation}`] : []),
-          'On fact_submit pending, end this turn to await verifier feedback in this session. Once your subgoal is proved (with verified fact_ids), blocked, or needs splitting, call math_worker_handoff to finish cleanly and wake Main.',
-        ].join('\n'));
+        const mountedRefs = r.meta.refinementScope ? [] : await referenceReader.getMounted(r.meta.projectId, { allowUnregistered: true });
+        const prefix = legacyWorkerOpening(r, brief, mountedRefs, policy.maxRounds || 'unlimited', `${policy.roundTimeoutSeconds} s per round`);
+        return controlledWorkerRound(r, worker, withReview(prefix, feedback, { meta: r.meta, recovery: true }));
       });
       feedback = result ?? r.roundFeedback ?? feedback;
       if (r.meta.stopRequested || r.handoffRequested) return;
       check(!policy.maxConsecutiveFailures || r.meta.consecutiveFailures < policy.maxConsecutiveFailures, 'CONSECUTIVE_ROUND_FAILURES');
       if (!policy.maxRounds || n < policy.maxRounds) await researchDelay(r, policy.roundDelaySeconds);
     }
+  }
+
+  function legacyWorkerOpening(r, brief, refs, limit, timeLimit) {
+    const slot = r.meta.workerId;
+    if (r.meta.refinementScope) return [`Proof refinement · branch ${r.meta.refinementScope.branchId} · round ${r.meta.round} of ${limit} · ${timeLimit} · text-only mathematics`, brief].join('\n\n');
+    const header = line('legacy', { slot, round: r.meta.round, roundLimit: limit, timeLimit });
+    return [header, r.meta.subgoalId && `Bound subgoal ${r.meta.subgoalId}`, referenceText(refs)].filter(Boolean).join('\n');
   }
 
   async function workerTurns(r, worker) {
@@ -432,23 +423,10 @@ export function createResearchRunExecution({
       r.meta.round = n; r.roundSubmission = null; r.roundFeedback = null;
       await phase(r, 'working');
       const brief = await workerAssignment(r, worker);
-      const mountedRefs = await referenceReader.getMounted(r.meta.projectId).catch(() => []);
-      const refBlock = formatReferenceProjectsPrompt(mountedRefs, { role: 'worker' });
-      const prompt = r.meta.mode !== 'project-worker' ? [
-        message('B2', { turn: n, deadline: new Date(r.meta.deadlineAt).toISOString() }),
-        ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
-      ].join('\n') : r.meta.refinementScope ? [
-        `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Proof Refinement Mode (closure-isolated, text-only).`,
-        brief,
-        ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
-        'On fact_submit pending, end this turn to await verification feedback; end without a submission only when done with this turn.',
-      ].join('\n') : [
-        `Worker ${r.meta.mode === 'project-worker' ? 'round' : 'turn'} ${n}/3 | Mathematics is text-only.`,
-        'Read ./PROBLEM.md & ./OPERATOR.md (in cwd), call math_worker_context({section:"assignment"}) and math_worker_context({section:"guidance"}), then orient with fact_graph_map, fact_search({query}), fact_get({fact_id}), and gm_recent.',
-        ...(refBlock ? [refBlock] : []),
-        ...(feedback ? [`Latest feedback:\n${JSON.stringify(feedback)}`] : []),
-        'On fact_submit pending, end this turn to await verification feedback; end without a submission only when done with this turn.',
-      ].join('\n');
+      const prefix = r.meta.mode === 'project-worker'
+        ? legacyWorkerOpening(r, brief, await referenceReader.getMounted(r.meta.projectId, { allowUnregistered: true }), 3, `deadline ${new Date(r.meta.deadlineAt).toISOString()}`)
+        : message('B2', { turn: n, deadline: new Date(r.meta.deadlineAt).toISOString() });
+      const prompt = withReview(prefix, feedback, { meta: r.meta, recovery: true });
       if (r.meta.mode === 'project-worker') {
         feedback = await controlledWorkerRound(r, worker, prompt) ?? feedback;
         if (r.handoffRequested) return;
@@ -985,6 +963,7 @@ export function createResearchRunExecution({
         const authorizeRead = async () => {
           live();
           assertInvocation(r, await bindings.authorize(name, hostContext), entry);
+          if (r.meta.privateAssignment) await confirmAssignment(sdk, r.meta);
           live();
           const [enabled, capabilities, selected, task] = await Promise.all([
             workerToolStillEnabled(r, name),
@@ -1000,6 +979,16 @@ export function createResearchRunExecution({
         await authorizeRead();
         const { cursor, ...selection } = args;
         let retire, value;
+        if (args.section === 'review') {
+          const load = () => step(r, () => readReview(r, binding, args.submissionId));
+          const value = await load();
+          return readPages([name, binding.projectId, binding.workerId, binding.runId, binding.assignmentVersion,
+            r.meta.refinementScope?.branchId, args.submissionId], args, () => value, async () => {
+            await authorizeRead();
+            check((await load()).review === value.review, 'WORKER_REVIEW_UNAVAILABLE');
+            live();
+          });
+        }
         if (args.section === 'assignment') {
           value = r.meta.privateAssignment ? await step(r, () => exactAssignment(store, r.meta, binding.cwd, live))
             : r.meta.refinementScope

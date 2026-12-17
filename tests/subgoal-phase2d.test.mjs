@@ -560,8 +560,8 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   for (const name of mainGraphTools)
     assert.equal(workerSelection.toolNames.includes(name), ['fact_closure', 'fact_diff'].includes(name), name);
   const workerKickoffText = sent.get(workerSession.sessionId)?.text ?? '';
-  assert.match(workerKickoffText, /\| subgoal: sg-step-1 \|/);
-  assert.match(workerKickoffText, /math_subgoal_read\(\{action:"get", subgoalId:"sg-step-1"\}\)/);
+  assert.match(workerKickoffText, /Bound subgoal sg-step-1/);
+  assert.match(workerKickoffText, /check current guidance and any bound subgoal/);
 
   // 4. Inside worker turn:
   // (a) Worker calling math_subgoal directly is denied
@@ -621,7 +621,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   assert.equal(verifierSelection.toolNames.includes('fact_get'), false, 'Verifier must stay isolated');
   assert.equal(verifierSelection.toolNames.includes('fact_search'), false, 'Verifier must stay isolated');
   for (const name of mainGraphTools) assert.equal(verifierSelection.toolNames.includes(name), false, `Verifier must NOT receive ${name}`);
-  assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary path: .*\/shared\/fact_graph\/glossary\.json\nCanonical predecessor paths:/m);
+  assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary\n.*\/shared\/fact_graph\/glossary\.json\nCanonical predecessors\n/m);
 
   // Verifier calling graph_neighbors, fact_graph_map, or fact_get is denied
   assert.equal((await available.get('fact_graph_map').execute({ context: verifierContext })).isError, true);

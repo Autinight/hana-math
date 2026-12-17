@@ -398,7 +398,7 @@ async function integration(t, scenario) {
           const first = calls.python.filter(call => call.request.operation === 'fact_submit');
           assert.equal(first.length, 1); assert.equal(first[0].envelope.result.accepted, true);
           const parent = first[0].envelope.result.fact_id;
-          assert.ok(prompt.includes(parent)); assert.match(prompt, /"accepted":true/);
+          assert.ok(prompt.includes(parent)); assert.match(prompt, /Independent review passed\. Fact [0-9a-f]{16} is registered\./);
           chainCandidate = { ...CORRECTED_CANDIDATE, predecessors: [parent] };
           const pending = good(await tool('fact_submit', chainCandidate, ctx)); assert.equal(pending.pending, true);
           const duplicate = await tool('fact_submit', chainCandidate, ctx);
@@ -410,10 +410,14 @@ async function integration(t, scenario) {
           if (projectWorker) assert.equal(workers[0].sessionId, session.sessionId);
           else assert.notEqual(workers[0].sessionId, session.sessionId);
           assert.equal(workers[0].cwd, session.cwd);
-          assert.match(prompt, /"accepted":false/); assert.match(prompt, /"verdict":"wrong"/);
+          assert.match(prompt, /The submitted proof did not pass independent review\./);
           assert.ok(prompt.includes(WRONG_REPORT.repair_hints), 'second worker must receive the precise verifier repair hints');
-          const feedback = JSON.parse(prompt.split('\n').find(line => line.startsWith('{') && line.includes('"submissionId"')));
-          assert.deepEqual(feedback.verification_report, WRONG_REPORT.verification_report);
+          const { summary, critical_errors, gaps } = WRONG_REPORT.verification_report;
+          assert.ok(prompt.includes('Review summary — ' + summary));
+          for (const { location, issue, reason } of [...critical_errors, ...gaps]) {
+            assert.ok(prompt.includes(location + ' — ' + issue + (reason ? ' Classification: ' + reason + '.' : '')));
+          }
+          assert.match(prompt, /This is not a refutation/);
           assert.match(note.entries[1].text, /unresolved.*C:.*Unavailable source/);
           const submits = calls.python.filter((call) => call.request.operation === 'fact_submit');
           assert.equal(submits.length, 1);
@@ -434,11 +438,11 @@ async function integration(t, scenario) {
           assert.deepEqual(await fs.readdir(path.join(paths.shared.factGraph, 'facts')), []);
           finalText = JSON.stringify(repaired);
         } else if (toolWrongContradictoryFinal) {
-          assert.match(prompt, /"accepted":false/); assert.match(prompt, /"verdict":"wrong"/);
+          assert.match(prompt, /The submitted proof did not pass independent review\./);
           assert.ok(prompt.includes(WRONG_REPORT.repair_hints));
           finalText = JSON.stringify({ noNewCandidate: true });
         } else {
-          assert.match(prompt, /"accepted":true/);
+          assert.match(prompt, /Independent review passed\. Fact [0-9a-f]{16} is registered\./);
           finalText = JSON.stringify({ noNewCandidate: true });
         }
       }

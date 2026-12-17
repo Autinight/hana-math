@@ -530,9 +530,10 @@ function validate(name, input, projects = false) {
     }
   } else if (name === WORKER_CONTEXT_TOOL) {
     if (input.cursor === null) delete input.cursor;
+    if (input.submissionId === null) delete input.submissionId;
     if (input.section !== 'glossary' && (input.symbol == null || input.symbol === '')) delete input.symbol;
     check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
-      'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.');
+      'Invalid math_worker_context input: use {section:"assignment"}, {section:"guidance"}, {section:"review", submissionId:"..."}, or {section:"glossary", symbol:"..."}.');
   } else if (name === 'gm_search' || name === 'fact_search') {
     const limit = name === 'gm_search' ? 'limit_per_kind' : 'limit';
     const searchHint = name === 'gm_search'
@@ -890,7 +891,7 @@ const graphMode = { type: ['string', 'null'], enum: [...graphModes, null] };
 const schemas = {
   math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
   gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: { ...nil(str()), description: 'Proof or construction text (string or null). Required non-empty for conclusion, example, counterexample, proof_attempt, or verifiable:true.' }, verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
-  [WORKER_CONTEXT_TOOL]: obj({ cursor: readCursorSchema, section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
+  [WORKER_CONTEXT_TOOL]: obj({ cursor: readCursorSchema, submissionId: nil({ type: 'string', pattern: '^submission-[0-9a-f-]{36}$' }), section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
   gm_search: obj({ cursor: coreCursor, query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: nil(int(1, ITEMS)), include_verified: { type: ['boolean', 'null'], description: 'Include entries already promoted and marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, ['query']),
   gm_recent: obj({ limit: nil(int(1, 50)), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: ['boolean', 'null'], description: 'Include entries already marked verified (default false).' }, include_folded: { type: ['boolean', 'null'], description: 'Include entries attached to solved or abandoned subgoals (default false).' } }, []),
   gm_get: obj({ cursor: coreCursor, id: { ...fidSchema, minLength: 16, maxLength: 16 } }, ['id']),
@@ -1233,7 +1234,7 @@ const descriptions = {
   math_research: 'Run bounded research with saved roles (user authorization, <=900s, <=3 worker turns). status/result inspect without restarting; pending/finished does not prove the problem. stop terminates; setup_status/set_tool_mode read or save role mode.',
   math_project: 'Manage projects from any external Hana assistant session. Main: math_project_main + math_goal_main. Check role_status & operator_read. create(operatorProfile) starts unless startGoal:false. Only Main may call math_assign, math_project worker_models, or math_project start. No timeoutSeconds: no total timeout; multi-worker start requires workerId. Stop at round boundary unless force:true. External assistants: set_max_rounds, set_research_mode(projectId,researchMode), configure_workers (expand 1..7, workerLabels, enabledWorkerIds), attach/detach_reference, dashboard_follow/dashboard_unfollow (local Σ across restarts, not Preview), dashboard_snapshot/overview, ipc_usage, verification_reads and finalize. summary is for external assistants, as are summary_status, summary_result, and summary_stop. result: preview pages (same asOf; never mix observations) or factId for full proof. Short IDs: list(query,limit:5). Stopped workers: check math_goal status workerStopReconciliation.targets first. doctor reads loaded project/Goal/run/Core diagnostics. External operators: explicit repair only. recheck may remove schedules, abort sessions, fail tasks or clear recovery fences. reconcile_runs: inspect or apply to stopped-generation runIds only. Do not abort active work or overwrite unresolved outcomes.',
   gm_add: 'Bound main and worker only. Publish a finding to shared global memory (claim + evidence). Verifiable kinds require non-empty evidence; define new symbols in glossary.',
-  [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, or {section:"glossary", symbol:"..."}.',
+  [WORKER_CONTEXT_TOOL]: 'Bound worker only. Read {section:"assignment"}, {section:"guidance"}, {section:"review", submissionId:"..."}, or {section:"glossary", symbol:"..."}.',
   gm_search: "Find shared notes by subject. Matches are grouped by kind and include previews and note IDs. Read the evidence with gm_get.",
   gm_recent: 'Bound main, refiner (read-only), and research worker only. List recent global-memory summaries newest-first (limit default 20 max 50; filters: kinds, author, subgoal, before_id, include_verified, include_folded). Call gm_get({id}) for full text.',
   gm_get: "Read a shared note by ID, including its claim, evidence, links and status. A long entry starts on the first response.",

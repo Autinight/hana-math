@@ -3,7 +3,7 @@ import { readCursorSchema } from './read-pages.mjs';
 
 export const WORKER_CONTEXT_TOOL = 'math_worker_context';
 export const WORKER_CONTEXT_CORE = 'worker_context';
-export const WORKER_CONTEXT_SECTIONS = Object.freeze(['assignment', 'guidance', 'glossary']);
+export const WORKER_CONTEXT_SECTIONS = Object.freeze(['assignment', 'guidance', 'glossary', 'review']);
 export const WORKER_CONTEXT_SYMBOL_LIMIT = 128;
 export const WORKER_CONTEXT_SYMBOL_PATTERN = '^(?![\\s\\S]*[\\u0000-\\u001f\\u007f])[\\s\\S]*\\S';
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
@@ -26,6 +26,8 @@ export function validWorkerContextInput(raw) {
   if (cursor != null && (typeof cursor !== 'string' || cursor.length > readCursorSchema.maxLength
     || !new RegExp(readCursorSchema.pattern).test(cursor))) return false;
   if (!object(value) || !WORKER_CONTEXT_SECTIONS.includes(value.section)) return false;
+  if (value.section === 'review') return exact(value, ['section', 'submissionId'])
+    && typeof value.submissionId === 'string' && /^submission-[0-9a-f-]{36}$/.test(value.submissionId);
   if (value.section !== 'glossary') {
     if (exact(value, ['section'])) return true;
     return exact(value, ['section', 'symbol']) && (value.symbol === null || value.symbol === '');
