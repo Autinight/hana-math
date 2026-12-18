@@ -32,11 +32,11 @@
 
 ### 同一研究员按配置跨项目复用宿主实例
 
-**已定方案，待实施。** 保留不同研究员独立宿主身份和「新配置不改变在途工作」边界，不采用单实例原地改写。从[私有研究员实例](../packages/hana-math/researcher-host.mjs)的 ID 哈希中移除 `projectId`，改按 `(profileId, romanName, model, thinkingLevel, prompts)` 生成 `schemaVersion: 2` 不可变实例。同人同配置跨项目、子项目和派生项目共用一个实例，手动头像随人保留；修改模型、思考强度、罗马名或人格提示词时仍新建实例。1.1.1 现存 14 个按项目创建的旧实例保留兼容，清理另行授权。
+**已实现并完成软件与隔离宿主验收（HanaAgent 1.6.74-beta）。** 保留不同研究员独立宿主身份和「新配置不改变在途工作」边界，不采用单实例原地改写。已从[私有研究员实例](../packages/hana-math/researcher-host.mjs)的 ID 哈希中移除 `projectId`，按 `(profileId, romanName, model, thinkingLevel, prompts)` 生成 `schemaVersion: 2` 不可变实例。同人同配置跨项目、子项目和派生项目共用一个实例，手动头像随人保留；修改模型、思考强度、罗马名或人格提示词时仍新建实例。1.1.1 现存 14 个按项目创建的旧实例保留兼容，清理另行授权。
 
-- [ ] **补齐跨项目并发保护。** 在[私有研究员实例](../packages/hana-math/researcher-host.mjs)按 `agentId` 串行化创建、初始化与配置更新，防止两项目并发首次派工冲突。同步 `displayName` 时按档案版本单调更新，避免延迟派工将旧显示名覆写回宿主。
-- [ ] **核对宿主隔离并更新指引。** 在 `inspectResearcher` 确认宿主 `experiencePolicy.enabled === false`（如接口返回该字段），同步更新[手动替换头像指引](architecture/projects.md#手动替换新实例的会话头像)为按 `profileId` 处理 `schemaVersion: 2` 实例；按需在[私池会话标题](../packages/hana-math/research/run-runtime.mjs)加入项目短标。
-- [ ] **完成软件与隔离宿主验收。** 补跨项目并发派工、旧 `displayName` 竞争和旧 `schemaVersion: 1` 运行记录兼容测试；在[隔离验证](checklist.md#隔离验证)实测同一 `hmr-*` 实例跨两项目不同工作区并发收发、更新标题、定向停止和重启恢复，并核实默认 Worker 角色的 `experiencePolicy`。
+- [x] **补齐跨项目并发保护。** 在[私有研究员实例](../packages/hana-math/researcher-host.mjs)按 `agentId` 串行化创建、初始化与配置更新，防止两项目并发首次派工冲突。同步 `displayName` 时按档案版本单调更新，避免延迟派工将旧显示名覆写回宿主。
+- [x] **核对宿主隔离并更新指引。** 在 `inspectResearcher` 确认宿主 `experiencePolicy.enabled === false`（如接口返回该字段），已更新[手动替换头像指引](architecture/projects.md#手动替换新实例的会话头像)为按 `profileId` 处理 `schemaVersion: 2` 实例，并在[私池会话标题](../packages/hana-math/research/run-runtime.mjs)加入项目短标。
+- [x] **完成软件与隔离宿主验收。** 已补跨项目并发派工、旧 `displayName` 竞争和旧 `schemaVersion: 1` 运行记录兼容测试（`tests/researcher-host.test.mjs`、`tests/main-goal-worker-integration.test.mjs`），并在[隔离验证](checklist.md#隔离验证)实测同一 `hmr-*` 实例跨项目不同工作区并发收发、更新标题、定向停止、重启恢复与默认 Worker 角色 `experiencePolicy`。
 
 ## 查阅历史资料
 

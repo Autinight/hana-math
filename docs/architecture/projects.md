@@ -16,9 +16,9 @@
 
 ## 手动替换新实例的会话头像
 
-Hana Math 1.1.0 在[派工准备](../../packages/hana-math/researcher-host.mjs)时才按需创建私有实例。新实例继承包内 Worker 头像。HanaAgent 1.6.60-beta 的 App SDK 没有头像写入接口。以下是获用户授权后由助手执行的**一次性操作**，不会自动覆盖后续实例。
+[派工准备](../../packages/hana-math/researcher-host.mjs)时才按需创建私有实例。`schemaVersion: 2` 实例按 `(profileId, romanName, model, thinkingLevel, prompts)` 跨项目、子项目和派生项目复用；修改这些配置仍会新建实例。新实例继承包内 Worker 头像，当前 App SDK 没有头像写入接口。以下是获用户授权后由助手执行的**一次性操作**，不会自动覆盖后续新建的实例。
 
-1. **找新实例。** 以 Hana Math 数据目录下的 `research/private-pool/` 为根（本机默认 `~/.hanako/app-data/hana-math/research/private-pool/`），只读核对 `instances/<agentId>.json`。只处理目标项目中状态为 `ready`、文件名与记录 ID 相符的 `hmr-*` 实例。核实宿主实例仍在用，归属 `hana-math`、私有、角色为 `worker`。同一人可有多个实例，不能按名字选人。尚未派工就等实例建好，不另开任务。
+1. **找新实例。** 以 Hana Math 数据目录下的 `research/private-pool/` 为根（本机默认 `~/.hanako/app-data/hana-math/research/private-pool/`），只读核对 `instances/<agentId>.json`。按目标研究员的 `profileId` 筛出 `schemaVersion: 2`、状态为 `ready`、文件名与记录 `agentId` 相符的 `hmr-*` 实例（不再按 `projectId` 过滤；历史上按项目生成的 `schemaVersion: 1` 记录保留兼容，仅在用户明确要求补换旧实例时处理）。核实宿主实例仍在用，归属 `hana-math`、私有、角色为 `worker`。同一人改过配置时可有多个实例，不能只按名字选人。尚未派工就等实例建好，不另开任务。
 2. **取当前头像。** 用记录的 `profileId` 查 `index.json` 中的 `people[profileId]`，按 `sha256` 读取 `profiles/<profileId>/<sha256>.json`。核对文件摘要、档案 ID、版本及罗马名。无自定义头像、已退役或身份不符时跳过。将 `avatarDataUrl` 解码为对应格式的临时图片，放在会话可访问的本地工作目录，不提交或打包。
 3. **仅替换默认图。** 将实例现有头像与已安装包的 `roles/worker/avatar.png` 比对。已有其他头像时不覆盖，除非用户明确要求。逐个调用 Hana 的 `agent_manager`，参数为 `{"action":"set_avatar","id":"<完整 agentId>","avatar":{"path":"<临时图片绝对路径>"}}`。不直接写宿主文件，不改 Worker 模板，不重建实例。
 4. **按实例验收。** 只读核对宿主实例的 `avatars/agent.jpg`，或查看对应会话头像。不能直接比较原 PNG 和成品的哈希。此版 `set_avatar` 用宿主自带的 `sharp` 转码，可对源图执行 `sharp(bytes).rotate().resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality: 85 }).toBuffer()`，再逐字节比对。报告已核实、跳过和失败的实例；未看到会话界面时，不声称侧栏已刷新。
@@ -83,6 +83,6 @@ Hana Math 1.1.0 在[派工准备](../../packages/hana-math/researcher-host.mjs)�
 
 ```sh
 node --test tests/project-assistant-access.test.mjs tests/horizons-dialogue.test.mjs
-node --test tests/project-service.test.mjs tests/main-goal-worker-integration.test.mjs tests/phase5-wave5c-stability.test.mjs
+node --test tests/researcher-host.test.mjs tests/project-service.test.mjs tests/main-goal-worker-integration.test.mjs tests/phase5-wave5c-stability.test.mjs
 node --test tests/project-succession-phase*.test.mjs tests/revocation-precedence-phase0.test.mjs
 ```
