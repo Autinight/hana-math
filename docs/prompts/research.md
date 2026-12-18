@@ -103,7 +103,7 @@ Submit one formal judgment through {{reportTool}}. If a system failure prevents 
 
 ```text
 Independent proof review.
-Does the submitted argument establish the statement as written? Read the statement and proof below, the project glossary and every listed canonical predecessor. Compare each use with its actual hypotheses and conclusion. Accept standard notation and unambiguous local definitions. Check external theorems against their sources, including standing assumptions and the specific passage relied on. The author’s other notes are outside this review.
+Does the submitted argument establish the statement as written? Read the statement and proof below, the project glossary and every listed canonical predecessor. Check the precise statement and applicability of each result used. Verify nonstandard results against their original sources. Accept standard notation and unambiguous local definitions. The author’s other notes are outside this review.
 
 Project glossary
 {{glossaryLocation}}
@@ -117,7 +117,7 @@ Candidate proof · {{proofBytes}} UTF-8 bytes
 {{proof}}
 ```
 
-不把 `intuition`、`source_id`、`glossary_introduces`、`external_refs`、原项目问题、派工、操作者偏好或作者私记交给 Verifier。必要定义与引文由作者写进正文。独立检查不能仅凭记忆或搜索片段。确实无法取得外部依据与工具本身运行异常在 V3、T10 分开处理。
+不把 `intuition`、`source_id`、`glossary_introduces`、`external_refs`、原项目问题、派工、操作者偏好或作者私记交给 Verifier。必要定义与引文由作者写进正文。所有结果均核对陈述和适用性；非标准结果须核对原文，不能仅凭记忆或搜索片段。确实无法取得外部依据与工具本身运行异常在 V3、T10 分开处理。
 
 ## V2 目标覆盖核验
 

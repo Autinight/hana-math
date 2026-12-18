@@ -312,7 +312,7 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.match(submission.description, /independent review.*If pending, end your turn\. Only confirmed registration establishes a Fact\./);
   assert.match(submission.parameters.properties.source_id.description, /shared note ID.*arXiv/);
   assert.match(submission.parameters.properties.external_refs.description, /original keys and values.*reviewer sees only citations written into the argument/);
-  assert.match(submission.parameters.properties.proof.description, /external theorem.*source precisely.*assumptions hold/);
+  assert.match(submission.parameters.properties.proof.description, /Justify each application of a theorem and cite nonstandard results precisely/);
   const indexSearch = f.tools.get('search_arxiv_theorems');
   assert.match(indexSearch.description, /semantic search.*arXiv.*theorems.*lemmas.*definitions/i);
   assert.match(indexSearch.description, /mathematical statements.*available arXiv and theorem IDs/);

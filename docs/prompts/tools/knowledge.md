@@ -138,7 +138,7 @@
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
 | `fact_submit` | `statement` | 字符串 | 是 | State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion. |
-| `fact_submit` | `proof` | 字符串 | 是 | Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold. |
+| `fact_submit` | `proof` | 字符串 | 是 | Give the complete argument. Define new notation in the statement or proof. Justify each application of a theorem and cite nonstandard results precisely. |
 | `fact_submit` | `predecessors` | 字符串数组 | 否·可空 | List each verified local Fact used directly in the argument once, by its full ID. Leave empty for a self-contained proof with no project premises. |
 | `fact_submit` | `glossary_introduces` | 对象 | 否·可空 | Map new symbols to single-line definitions. Symbol names cannot contain colons or line breaks. The reviewer does not receive this map. |
 | `fact_submit` | `intuition` | 字符串 | 否·可空 | Optional explanation of the idea. Keep every indispensable step in the proof. |

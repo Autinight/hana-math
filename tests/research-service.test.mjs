@@ -3230,6 +3230,7 @@ test('configured research rounds send concise native kickoff with registered wor
   assert.equal(verifiers.length, 2);
   for (const { prompt } of verifiers) {
     assert.ok(prompt.startsWith('Independent proof review.\nSubmit one formal judgment through math_verification_report.'), prompt.slice(0, 120));
+    assert.match(prompt, /Check the precise statement and applicability of each result used\. Verify nonstandard results against their original sources\./);
     assert.doesNotMatch(prompt, mappingPreamble);
     assert.doesNotMatch(prompt, /<location>/);
   }

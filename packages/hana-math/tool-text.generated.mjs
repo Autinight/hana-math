@@ -413,7 +413,7 @@ export default {
   "fact_submit": {
     "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
-    "proof": "Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold.",
+    "proof": "Give the complete argument. Define new notation in the statement or proof. Justify each application of a theorem and cite nonstandard results precisely.",
     "predecessors": "List each verified local Fact used directly in the argument once, by its full ID. Leave empty for a self-contained proof with no project premises.",
     "glossary_introduces": "Map new symbols to single-line definitions. Symbol names cannot contain colons or line breaks. The reviewer does not receive this map.",
     "intuition": "Optional explanation of the idea. Keep every indispensable step in the proof.",
@@ -1490,7 +1490,7 @@ export default {
   "branch_fact_submit": {
     "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
-    "proof": "Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold.",
+    "proof": "Give the complete argument. Define new notation in the statement or proof. Justify each application of a theorem and cite nonstandard results precisely.",
     "predecessors": "List the full IDs of directly used branch Facts once each. Every dependency in each chain must be allowed in this branch.",
     "glossary_introduces": "Map new symbols to single-line definitions. Symbol names cannot contain colons or line breaks. The reviewer does not receive this map.",
     "intuition": "Optional explanation of the idea. Keep every indispensable step in the proof.",
