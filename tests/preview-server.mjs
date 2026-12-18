@@ -3,6 +3,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import researcherTemplate from '../packages/hana-math/researcher-template.generated.mjs';
 
 const ui = path.resolve(fileURLToPath(new URL('../packages/hana-math/ui/', import.meta.url)));
 const mime = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -33,7 +34,7 @@ const project = { projectId: 'demo', title: '等周不等式' };
 let roster = { revision: 1, capacity: 3, profileIds: ['iris', 'rowan'], suspended: [] };
 function researchers(init) {
   if (!init.body) return Response.json({ ok: true, people, template, models, projects: [project],
-    writing: 'Write mathematical notation in TeX.', standards: 'Work in English and use text only.' });
+    writing: ${JSON.stringify(researcherTemplate.writing)}, standards: ${JSON.stringify(researcherTemplate.standards)} });
   const input = JSON.parse(init.body);
   if (input.action === 'profile') {
     const source = people.find(p => p.profileId === (input.profileId || input.copyFrom));
@@ -99,7 +100,7 @@ const server = http.createServer(async (req, res) => {
       const source = await readFile(path.join(ui, 'panel.html'), 'utf8');
       const fixtureTheme = '<style id="isolated-fixture-theme">:root{color-scheme:light;--bg:#f7f3eb;--bg-card:#fffdf9;--bg-input:#fffdf9;--text:#3b342b;--text-light:#7b7469;--text-muted:#847d73;--border:#d5cec2;--accent:#668da0;--accent-hover:#557b8d;--accent-light:#dce9ed;--accent-rgb:102,141,160;--overlay-subtle:rgba(35,30,24,.035);--overlay-medium:rgba(35,30,24,.08);--overlay-light:rgba(35,30,24,.03);--shadow:rgba(35,30,24,.14)}</style>';
       const document = source.replace('</head>', fixtureTheme + '</head>')
-        .replace(/<script\b[^>]*src=["'][^"']*panel\.js["'][^>]*>\s*<\/script>/i, '<script type="module">' + fixtureScript + '</script>')
+        .replace(/<script\b[^>]*src=["'][^"']*panel\.js["'][^>]*>\s*<\/script>/i, () => '<script type="module">' + fixtureScript + '</script>')
         .replace('<title>Math</title>', '<title>Math · isolated software fixture</title>');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(document);

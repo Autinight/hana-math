@@ -81,7 +81,7 @@ function message({ actor, mode, requestId }, body, target) {
   const modeLine = mode === 'discussion' ? 'Discuss the question without changing the research plan.'
     : 'Apply this research instruction within the project’s existing authority. Report what you could carry out and any obstacle.';
   const [template] = templates.D1;
-  const text = target.privatePool ? template.replace('math_project_main', 'math_team_main') : template;
+  const text = target.privatePool ? template : template.replace('math_team_main', 'math_project_main');
   return substitute(text, { senderRole, mode, requestId, modeLine, body }, 'D1');
 }
 

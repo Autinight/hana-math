@@ -3,7 +3,7 @@ export default {
   "math_project": {
     "$": "Set up or manage a persistent research project, inspect its results or request a progress report. Use math_goal for scheduling.",
     "action=operator_read": "Read saved preferences for future projects.",
-    "action=operator_save": "Save only preferences the operator agreed to share across authorized local conversations and with Main and Workers on future projects. Exclude credentials and transcripts.",
+    "action=operator_save": "Save operator-approved preferences to share with future projects.",
     "action=ipc_usage": "Inspect remaining capacity for the App’s research exchanges across projects. This does not clean up files.",
     "action=set_max_rounds": "Set the round limit for subsequent Worker starts.",
     "action=set_research_mode": "Change the strategy Main should use when assessing routes.",
@@ -104,11 +104,11 @@ export default {
     "action=doctor": "Inspect persistent blockers and missing evidence without attempting a repair.",
     "action=result": "Browse a consistent page of Fact previews or stage one complete Fact.",
     "action=horizons_search": "Find up to ten currently shared mathematical leads by topic.",
-    "action=horizons_nominate": "Nominate a reusable idea or correct an earlier nomination with its provenance.",
+    "action=horizons_nominate": "Nominate a reusable idea, stating what carries over beyond this project and under which assumptions, or correct an earlier nomination with its provenance.",
     "action=horizons_reviews": "Read a project refinement retrospective or browse the available reports.",
     "action=horizons_reply": "Answer one original request. Distinguish a discussion from an instruction you acted on.",
-    "action=spawn": "Give one complete assignment to an available researcher on this project’s roster. Acceptance reserves their Cost against Capacity. Check the outcome before assuming work has started.",
-    "action=steer": "Send advice to the current run. To change the objective, explicitly request reassignment with a complete replacement task. The change takes effect only when confirmed.",
+    "action=spawn": "Give one complete assignment to an available researcher on this project’s roster. Acceptance reserves their Cost against Capacity.",
+    "action=steer": "Send advice to an active run, or set reassign to true with a complete replacement task to replace the objective.",
     "action": "Select the operation for the current project.",
     "projectId": "The current project is supplied by the binding.",
     "query": "Mathematical terms identifying the topic to look up in shared summaries.",
@@ -222,11 +222,11 @@ export default {
     "$": "Recover the assignment, read a review, check current guidance or look up a symbol in the available glossaries.",
     "section=assignment": "Read the complete assignment and any bound subgoal for the work you are answering.",
     "section=guidance": "Read Main’s latest guidance, including supporting text.",
-    "section=review": "Read a complete report only for a rejected or not-recorded submission on this assignment with verdict wrong. Wait for feedback on pending submissions. Use the registered Fact after acceptance.",
+    "section=review": "Read the full review for a rejected submission on this assignment.",
     "section=glossary": "Compare the project and global definitions of the same symbol.",
     "section": "Select the assignment, review, guidance or glossary entry needed now.",
     "symbol": "For glossary only, give the exact symbol as indexed, including its case.",
-    "submissionId": "For review, use the ID from feedback on the current assignment. A complete report with verdict wrong is required.",
+    "submissionId": "For review, the submissionId from a rejection notice on the current assignment.",
     "cursor": "Continue the same section with the position returned for this version."
   },
   "math_local_memory": {
@@ -242,7 +242,7 @@ export default {
     "cursor": "For read, use a search hit’s start position or a page’s continuation within that note. Leave offset unused."
   },
   "math_worker_handoff": {
-    "$": "Record completion, an obstacle or the need to split a task. A reply alone does not record a handoff. Do not use during review.",
+    "$": "Record a final handoff as completed, blocked or needs_split. A plain reply does not record a handoff.",
     "status=completed": "Identify how the cited results establish the entire assignment.",
     "status=blocked": "Explain the obstruction and what remains possible.",
     "status=needs_split": "Explain why the task needs dividing and identify the separate questions.",
@@ -251,7 +251,7 @@ export default {
     "fact_ids": "Distinct full IDs of verified, usable Facts supporting this handoff. Supply at least one for completed. Optional for the other outcomes."
   },
   "math_verification_report": {
-    "$": "Record a single independent verdict for the assigned audit. The report is bound to the current review.",
+    "$": "Submit your verdict and findings for this audit.",
     "verdict=correct": "The evidence establishes the claim. Leave both issue lists empty.",
     "verdict=wrong": "The evidence falls short. Identify at least one specific issue.",
     "verification_report": "Assess the assigned question. In either issue list, incorrect identifies a false step, incomplete a missing justification and unresolved insufficient evidence.",
@@ -264,7 +264,7 @@ export default {
     "verification_report.gaps[].location": "Identify the exact statement or inference that needs support.",
     "verification_report.gaps[].issue": "Specify the missing argument or evidence and its consequence.",
     "verification_report.gaps[].reason": "Optional classification of the gap. Use unresolved when the evidence cannot settle the point.",
-    "verdict": "Decide the assigned question from the supplied evidence. A failure of the review system is outside this verdict.",
+    "verdict": "Final judgment on the claim under review.",
     "repair_hints": "For wrong, explain what to correct, prove or substantiate. For correct, use an empty string."
   },
   "math_subgoal": {
@@ -343,8 +343,8 @@ export default {
     "cursor": "Continue a long result from the same mount, operation and version."
   },
   "math_explore": {
-    "$": "Ask a read-only Explorer to test a mathematical idea or follow up on an earlier consultation. Advice remains provisional.",
-    "action=spawn": "Open a consultation for one mathematical question.",
+    "$": "Consult Explorer to synthesize project records and literature, compare competing proof routes, and advise on macro direction. Advice is provisional, not proof.",
+    "action=spawn": "Open a consultation on a strategic or route-level question.",
     "action=reply": "Ask a follow-up in the same consultation when canReply is true.",
     "action=status": "Check progress and whether a consultation can take a follow-up.",
     "action=result": "Read the latest available response and its turn number.",
@@ -352,7 +352,7 @@ export default {
     "action=list": "List this project’s consultations and their states.",
     "action": "Select a consultation operation.",
     "exploreId": "The consultation returned by spawn. Required for reply and result. For status or stop, omission selects all.",
-    "task": "A mathematical question with the assumptions needed to assess it, or the follow-up for reply.",
+    "task": "The strategic question, competing routes or context to assess, or the follow-up for reply.",
     "label": "A short label identifying the topic of a new consultation.",
     "subgoalId": "An optional subgoal to focus the new consultation on.",
     "model": "For an authorized launch override, choose the Explorer model. Otherwise use the saved selection.",
@@ -382,9 +382,9 @@ export default {
     "kind": "Choose the type of finding.",
     "claim": "State the point of the note and its scope.",
     "evidence": "Give the argument, construction or observations. Required for checkable findings, including any entry marked verifiable.",
-    "verifiable": "Defaults to true for conclusion, example, counterexample and proof_attempt. Reserve false for judgments.",
+    "verifiable": "Defaults to true for conclusion, example, counterexample and proof_attempt, and false for other kinds. True entries require evidence.",
     "glossary": "Map symbols to single-line definitions. Keep colons and line breaks out of symbol names.",
-    "links": "Optional links to related research records. Preserve the supplied keys and values. subgoal — A Worker note inherits the subgoal of the assignment being answered. Supply an explicit sg-… ID for another link or null for no link."
+    "links": "Optional links to related research records. subgoal — A Worker note inherits the subgoal of the assignment being answered. Supply an explicit sg-… ID for another link or null for no link."
   },
   "gm_search": {
     "$": "Find shared notes by subject. Matches are grouped by kind and include previews and note IDs. Read the evidence with gm_get.",
@@ -411,14 +411,14 @@ export default {
     "cursor": "Leave unused to start at the beginning. Pass the returned position to continue this note."
   },
   "fact_submit": {
-    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact.",
+    "$": "Submit a statement and its complete proof for independent review. If pending is true, end this turn. Cite the new Fact only after registration is confirmed.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
     "proof": "Give the complete argument. Define new notation in the statement or proof. Justify each application of a theorem and cite nonstandard results precisely.",
-    "predecessors": "List each verified local Fact used directly in the argument once, by its full ID. Leave empty for a self-contained proof with no project premises.",
+    "predecessors": "Full IDs of verified local Facts used directly in the proof, each listed once.",
     "glossary_introduces": "Map new symbols to single-line definitions. Symbol names cannot contain colons or line breaks. The reviewer does not receive this map.",
     "intuition": "Optional explanation of the idea. Keep every indispensable step in the proof.",
     "source_id": "The shared note ID developed by this submission, if any. Paper and arXiv identifiers belong in citations.",
-    "external_refs": "Supply each bibliographic record with its original keys and values. The reviewer sees only citations written into the argument. key — A stable bibliography key for this work. authors — Names in publication order. title — The title as published. arxiv — The source’s arXiv identifier, including the version if relevant. year — Year of the edition cited. venue — Publication venue of that edition. doi — The DOI assigned to this publication. cited_for — The result or passage used and its location."
+    "external_refs": "Bibliographic records for external sources. The reviewer sees only citations written into the proof. key — A stable bibliography key for this work. authors — Names in publication order. title — The title as published. arxiv — The source’s arXiv identifier, including the version if relevant. year — Year of the edition cited. venue — Publication venue of that edition. doi — The DOI assigned to this publication. cited_for — The result or passage used and its location."
   },
   "fact_get": {
     "$": "Read a verified local Fact by ID, including its statement, proof and direct premises. Long records start on the first response.",
@@ -556,7 +556,7 @@ export default {
     "detail": "Supply supporting reasoning for a note or the evidence for a reported error.",
     "workerId": "For a stop, this Worker must match the targeted run.",
     "workerTask": "Directions for the work in the plan. Defaults to the objective.",
-    "runId": "For a specific stop, copy the intended active runId from task_get even if only one run is active. Never substitute a later run.",
+    "runId": "For stop_worker, copy the intended active runId from task_get even when only one run is active.",
     "timeoutSeconds": "Optional time limit for this run only, from 60 to 2147483 seconds.",
     "model": "Override the saved Worker selection for this run where authorized.",
     "model.provider": "The provider of the chosen model.",
@@ -613,7 +613,7 @@ export default {
     "branchName": "Optional name for the proposed refinement branch. Keep the recorded name on recovery.",
     "reason": "Record the reason for rejecting this proposal.",
     "theme": "The requested focus for polish. Defaults to structure. Choose prose or custom for other directions.",
-    "revisionScope": "For polish, give the plan (prose defaults to prose_only, otherwise math). To reuse a review at delivery, prose_only requires a matching normalized body and citation_only requires every file except .bib to match. Use math for other or uncertain changes. Null defaults to math.",
+    "revisionScope": "Planned scope for polish: prose_only for wording/layout edits, citation_only for bibliography/citation edits, or math for mathematical, structural or uncertain changes. Defaults to prose_only when theme is prose, otherwise math.",
     "instructions": "Supply the specific direction for resuming work or revising the frozen paper.",
     "version": "For delivery, give the exact version, such as v2. Specify the working revision to check it. Null prefers the current frozen version, then the latest.",
     "includeArchived": "Include archived papers in list or in a cross-paper proposal search. Defaults to false.",
@@ -683,7 +683,7 @@ export default {
     "dir": "For list, a workspace-relative directory. Null lists the workspace from its root.",
     "path": "For read, write or patch, use a relative file path from this paper, including the version where applicable.",
     "content": "For write, give the whole file exactly as it should be saved.",
-    "oldText": "For patch, copy a nonempty passage exactly once, without line-number prefixes.",
+    "oldText": "For patch, a nonempty passage that occurs once in the file, without line-number prefixes.",
     "newText": "The complete replacement for oldText. An empty string removes the selected passage.",
     "startLine": "First line to read, counting from 1. Defaults to the first line.",
     "endLine": "Last line to read, inclusive. Defaults to the end of the file.",
@@ -703,7 +703,7 @@ export default {
     "issues[].id": "For a new finding use REF- followed by a positive integer without leading zeros, unused in this or any earlier round of this version.",
     "issues[].severity": "Use must-fix for a defect that prevents acceptance, should-fix for an important improvement or minor for a local correction.",
     "issues[].category": "Choose the main defect in the argument, hypotheses, self-containment, notation, structure or clarity.",
-    "issues[].location": "Locate the passage in the manuscript using the file and a direct quotation. Leave source project identifiers out.",
+    "issues[].location": "Locate the passage in the manuscript by file and direct quotation.",
     "issues[].location.file": "Give the manuscript file containing the passage.",
     "issues[].location.startLine": "The first affected line, counted from 1.",
     "issues[].location.endLine": "The last affected line, at or after the start line.",
@@ -736,7 +736,7 @@ export default {
     "auditIssues[].suggestion": "Suggest a correction to the attribution, wording or supporting reference.",
     "entries": "Supply up to 200 changed sources. An audit with no metadata changes can use an empty list.",
     "entries[].key": "Use the exact bibliography key to add or update.",
-    "entries[].status": "Use verified, mismatch, unverified or hallucinated according to the evidence. Only a separate user decision can establish user_accepted.",
+    "entries[].status": "Use verified, mismatch, unverified or hallucinated according to the evidence.",
     "entries[].role": "Identify the source as the problem’s origin, a prior result, a method or a direct dependency.",
     "entries[].motivation": "Explain the specific mathematical purpose of including the source.",
     "entries[].verifiedNote": "Locate what you read and state what it establishes. Begin with \"abstract-only:\" if only the abstract was available.",
@@ -774,7 +774,7 @@ export default {
     "mode": "For Reader, select skeleton-check, delivery-checkup or post-revision-checkup to match the assigned version and purpose.",
     "version": "The manuscript version for the assignment or whole batch. Defaults to the Editor’s active version.",
     "section": "Identify the part of the argument assigned to the writer.",
-    "factIds": "Give the full IDs of the pivotal source results for this writing task. Keep source identifiers out of blind assignments.",
+    "factIds": "For a writer assignment, full IDs of the pivotal source Facts; leave null for other roles.",
     "files": "List the manuscript paths assigned to the writer.",
     "round": "For Referee or a citation audit, use the next round for this role and version, at most two. Null lets the service assign it. Leave null for pre_draft or revision source updates.",
     "authorResponse": "For a later blind review, give the response to each prior finding with manuscript locations.",
@@ -800,7 +800,7 @@ export default {
     "items[].stage": "The Citation stage for this item only.",
     "items[].mode": "The reading mode for this Reader assignment.",
     "items[].section": "The section for this writer within the shared manuscript version.",
-    "items[].factIds": "Select the pivot Facts for this writer’s part of the argument. Leave null for blind review.",
+    "items[].factIds": "For a writer item, full IDs of the pivotal source Facts; leave null for other roles.",
     "items[].files": "Select paths for this writer that no other concurrent assignment will edit.",
     "items[].round": "For Referee or a citation audit only, use the next round for this role and version, subject to the same limit as a single request.",
     "items[].authorResponse": "Responses relevant to this later Referee assignment, with the affected manuscript locations."
@@ -826,7 +826,7 @@ export default {
     "workerTask": "Optional mathematical directions for the planned work. Defaults to the objective.",
     "type": "Choose replace, bypass, consolidate or rebuild to describe the intended change. Defaults to bypass.",
     "idempotencyKey": "Optional identifier for this operation. Reuse only with the original inputs to recover the same request.",
-    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
+    "detail": "Return a summary by default, or full for the available records."
   },
   "submit_refinement_review": {
     "$": "Submit verified candidate roots for review against the original target and branch constraints. An independent coverage check may follow.",
@@ -843,7 +843,7 @@ export default {
     "replacementMap[].assumptionsConfirmed": "Set true only after accounting for each additional premise. This acknowledgment cannot establish goal coverage.",
     "replacementMap[].downstreamRebuiltFactIds": "Identify verified results rebuilt to handle the changed implication.",
     "replacementMap[].note": "Explain why the revised argument can use this replacement.",
-    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
+    "detail": "Return a summary by default, or full for the available records."
   },
   "create_paper_from_artifact": {
     "$": "Create a paper workspace pinned to one valid Proof Artifact and its content hash. Later pointer changes leave the manuscript’s source fixed.",
@@ -853,7 +853,7 @@ export default {
     "brief": "Give the Editor the intended audience, emphasis and scope of the paper.",
     "autoDraft": "Request an Editor session after creation. Defaults to true and requires the writing roles to be ready. Use false for a workspace alone.",
     "idempotencyKey": "Optional identifier for this operation. Reuse only with the original inputs to recover the same request.",
-    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
+    "detail": "Return a summary by default, or full for the available records."
   },
   "fork_project_from_proof": {
     "$": "Start a new workspace for the same question or derive an independent problem from a verified proof. The mounted dependency graph is read-only.",
@@ -869,7 +869,7 @@ export default {
     "confirmSupersede": "Set true only with explicit authorization to make the previous generation read-only for research.",
     "startGoal": "Request a separate Goal in the new project. Defaults to false.",
     "idempotencyKey": "Optional identifier for this operation. Reuse only with the original inputs to recover the same request.",
-    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write.",
+    "detail": "Return a summary by default, or full for the available records.",
     "researchers": "Give only the exact Roman names authorized for this project. An empty list means no researcher may receive an assignment.",
     "capacity": "Set a positive integer limit on points in use at once across the project and its children. This is not a Worker count."
   },
@@ -893,7 +893,7 @@ export default {
     "setCanonical": "Set true only to make this extraction canonical. Defaults to false even for the first version.",
     "target": "For restore, family changes only that family’s current version. The default, canonical, changes both the family and the project selection.",
     "confirm": "For restore, set true only after explicit approval of the change.",
-    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write.",
+    "detail": "Return a summary by default, or full for the available records.",
     "cursor": "For list or get, pass nextCursor with the same project, action, version and detail. Start with null. Never repeat a write to read more."
   },
   "decide_refinement_review": {
@@ -911,7 +911,7 @@ export default {
     "promoteCanonical": "For merge_promote only, set true to select the new canonical version or false to leave the current selection. Null follows whether the baseline was canonical.",
     "confirm": "Set true only after explicit approval to merge, save separately or abandon.",
     "reason": "Record the decision’s rationale or the mathematical direction for further work.",
-    "detail": "Return a summary by default. Choose full for the available records. When a write returns nextRead, follow that read without repeating the write."
+    "detail": "Return a summary by default, or full for the available records."
   },
   "math_horizons": {
     "$": "Find an idea, research direction, nomination or candidate question across projects. Open one record for its history and a current check of the evidence attached to its claims.",
@@ -948,7 +948,7 @@ export default {
     "shared": "Set true to expose this version’s summary to Mains across projects. Defaults to false on each new version.",
     "claims": "Include up to eight distinct claims quoted exactly from this body. On revision, supply the claims and references for this version again.",
     "claims[].statement": "Copy the full assertion including its qualifications exactly as it appears in the record.",
-    "claims[].proofs": "Supply up to four project references. A valid Fact must match the full claim, a component of the literal form \"(P) ∧ (Q)\", or the negation \"¬(P)\" of a claim \"P\". A component supports only its own part. An empty list gives no evidence.",
+    "claims[].proofs": "Supply up to four project references. A valid Fact must match the full claim, a component of the literal form \"(P) ∧ (Q)\", or the negation \"¬(P)\" of a claim \"P\". A component supports only its own part.",
     "claims[].proofs[].projectId": "The original project that owns the cited Fact, even after a change of workspace.",
     "claims[].proofs[].artifactId": "To cite a fixed version, give both its ID and contentHash. Leave both null for a direct Fact reference.",
     "claims[].proofs[].contentHash": "The full 64-character lowercase hexadecimal content hash of that version.",
@@ -958,7 +958,7 @@ export default {
     "expectedVersion": "For revise or annotate, use the version you actually read.",
     "reason": "Explain what the revision changes and why.",
     "note": "Explain the mathematical connection between this idea and direction.",
-    "idempotencyKey": "Use a unique key per change. Reuse it only with the original request’s author identity and inputs. After an identity change, inspect the archive record instead of resubmitting.",
+    "idempotencyKey": "Unique key for this write; reuse it only when retrying the identical request.",
     "candidateGoalId": "For an annotation on a candidate question, supply its ID alone.",
     "type": "Choose reasoning for a deduction, assessment for an evaluation or investigation for a documented inquiry.",
     "scope": "State what was checked and the limits of the inquiry. Required for an investigation.",
@@ -985,7 +985,7 @@ export default {
     "body": "State the full question for a candidate. On review, optional final wording is allowed only for Accepted or Merged.",
     "sourceInspirationIds": "Identify up to 64 ideas actually used in forming this question.",
     "sourceAspirationIds": "Identify up to 64 long-term directions actually used.",
-    "idempotencyKey": "Use a unique key per change. Reuse it only with the original request’s author identity and inputs. After an identity change, check the original nomination or candidate instead of resubmitting."
+    "idempotencyKey": "Unique key for this write; reuse it only when retrying the identical request."
   },
   "math_horizons_sources": {
     "$": "Trace a lead to its original project, inspect a discovery review or check a specific Fact or proof version. Record what became of an individual contribution.",
@@ -1005,7 +1005,7 @@ export default {
     "contentHash": "The full 64-character lowercase hexadecimal content hash of that version.",
     "factId": "The full 16-character lowercase hexadecimal ID of the source Fact.",
     "inspirationId": "For recorded, identify the idea incorporating this contribution. Leave null for skipped.",
-    "idempotencyKey": "For decide_contribution, use a unique key per decision. Reuse it only with the original request’s author identity and inputs. If the identity changes, read the original review instead of repeating the decision.",
+    "idempotencyKey": "For decide_contribution, a unique key for this write; reuse it only when retrying the identical request.",
     "contributionId": "Use the full hc- identifier from the review. A position in the list cannot identify a contribution.",
     "decision": "Choose recorded when incorporation is documented or skipped when this contribution is being set aside.",
     "reason": "Explain the disposition of this contribution.",
@@ -1024,7 +1024,7 @@ export default {
     "mode": "Choose discussion for advice or instruction for a requested research action.",
     "body": "Give the mathematical question or concrete direction, including the necessary context for a follow-up.",
     "requestId": "For check, copy the full request ID from the receipt or reply notice.",
-    "idempotencyKey": "For ask, use a unique key per request. Reuse it only in the original session with the same author identity and inputs. After an identity change, use check in that session if authorized. Do not resend.",
+    "idempotencyKey": "For ask, a unique key for this write; reuse it only when retrying the identical request.",
     "cursor": "Continue an incomplete record using the position supplied for this version."
   },
   "math_horizons_handoff": {
@@ -1045,7 +1045,7 @@ export default {
     "mode": "Choose an independent project or a new problem derived from an existing proof.",
     "sourceArtifactId": "For derivation, the exact proof version to mount.",
     "contentHash": "For derivation, the complete 64-character lowercase hexadecimal hash of that same version.",
-    "idempotencyKey": "For prepare only, use a unique key tied to the original author. Reuse it only with the same identity and inputs. After an identity change, use links and check the original handoff instead of preparing again.",
+    "idempotencyKey": "For prepare, a unique key for this write; reuse it only when retrying the identical request.",
     "workers": "For prepare, select 1–7 Workers under the existing project configuration.",
     "referenceProjectIds": "For create only, select up to eight distinct projects for read-only reference. Leave null for none.",
     "researchers": "Give only the exact Roman names authorized for this project. An empty list means no researcher may receive an assignment.",
@@ -1059,12 +1059,12 @@ export default {
     "action=core_check": "Check whether the packaged mathematical Core can start and answer its diagnostic.",
     "action=prepare": "Prepare a dedicated diagnostic context from a synthetic problem, preferences and assignment. Keep the returned ID with its preparation receipt.",
     "action=inspect": "Inspect the integrity and role-specific files of a prepared context.",
-    "action=probe": "Verify the synthetic context’s origin and the user’s authorization for this background model call. Test file reading with the selected role’s saved model only, without overrides or chat fallback.",
+    "action=probe": "Run an authorized file-reading probe on a prepared synthetic context using the selected role’s saved model.",
     "action=probe_status": "Read the saved results, reading evidence and cleanup state for this probe.",
     "action=probe_stop": "Request termination of this diagnostic and check any outstanding cleanup.",
     "action=tool_metrics": "Inspect aggregate tool use and recent error categories without exposing input or result text.",
     "action": "Select a setup, integrity, model-read or usage diagnostic.",
-    "projectId": "Omit on prepare for a new ID. For inspect or probe, use only an ID traced to a synthetic diagnostic preparation, never a research project or a path. The ID alone cannot establish its origin.",
+    "projectId": "Omit on prepare for a new ID. For inspect or probe, use only an ID from a synthetic diagnostic preparation, never a research project or path.",
     "problem": "Supply a complete synthetic problem for the diagnostic workspace.",
     "operatorProfile": "Supply synthetic operator preferences for this test only.",
     "workerTask": "Give a synthetic assignment written solely for this diagnostic.",
@@ -1104,7 +1104,7 @@ export default {
     "changes.identity": "The complete replacement identity for this role. Preserve any custom text outside the authorized change.",
     "changes.agentsMd": "The complete replacement working instructions for this role. Preserve any custom text outside the authorized change.",
     "compilerPath": "For save_tex or test_tex, use an absolute path or an empty string for automatic detection. Null on test_tex tests the saved setting.",
-    "fileId": "For restore, use a trusted JSON attachment from the current session, at most 16 MiB. A checksum alone cannot establish authorship."
+    "fileId": "For restore, a trusted JSON attachment from the current session, up to 16 MiB."
   },
   "math_dashboard_view": {
     "$": "Bind or release one visible Hana Math .hanamathboard Preview for a single project. A binding lasts at most 15 minutes and grants no access to other views.",
@@ -1118,7 +1118,7 @@ export default {
     "expectedRevision": "The numeric page revision from the same inspection."
   },
   "math_researcher": {
-    "$": "The verified Director can create, check, update or retire a private researcher by Roman name. Use math_staffing to grant project access.",
+    "$": "Create, check, update or retire a private researcher by Roman name. Use math_staffing to grant project access.",
     "action=create": "Save a new profile from the Worker template. Returns the saved Roman name, revision and cost.",
     "action=check": "Supply only romanName. A match gives the current name, revision and cost, with retired set to true for a retired profile.",
     "action=update": "Send expectedRevision and the fields to change. Omitted fields keep their values. Changes apply to future runs.",
@@ -1150,14 +1150,14 @@ export default {
     "cursor": "On read, pass nextCursor for the same project. Leave it unused on authorize."
   },
   "math_material_read": {
-    "$": "Read an assigned file by relative path. Main and Worker can use \"skills\" to list methods. While hasMore, repeat the path with nextCursor as cursor.",
+    "$": "Read an assigned file by relative path. Main and Worker can use \"skills\" to list methods.",
     "path": "Use a file name from your assignment or a path returned by the method directory.",
     "cursor": "To continue a long file, copy nextCursor and keep the path unchanged."
   },
   "math_legacy_workers": {
     "$": "Manage numbered Worker slots for an existing legacy project.",
     "action=operator_read": "Read saved preferences for future projects.",
-    "action=operator_save": "Save only preferences the operator agreed to share across authorized local conversations and with Main and Workers on future projects. Exclude credentials and transcripts.",
+    "action=operator_save": "Save operator-approved preferences to share with future projects.",
     "action=ipc_usage": "Inspect remaining capacity for the App’s research exchanges across projects. This does not clean up files.",
     "action=set_max_rounds": "Set the round limit for subsequent Worker starts.",
     "action=set_research_mode": "Change the strategy Main should use when assessing routes.",
@@ -1247,7 +1247,7 @@ export default {
     "mode": "Choose whether to inspect the selected runs or apply a repair."
   },
   "math_team_main": {
-    "$": "Coordinate authorized researchers, inspect current work and consult shared research leads.",
+    "$": "Manage project researchers, inspect current work, and interact with Research Horizons.",
     "action=status": "Check this project’s authorized roster, assignments and unsettled work, and the available point balance.",
     "action=start": "Launch the confirmed task saved on the selected enabled slot.",
     "action=stop": "Request a stop for one named researcher or explicitly for all project Workers. The Goal remains scheduled if it was active.",
@@ -1255,11 +1255,11 @@ export default {
     "action=doctor": "Inspect persistent blockers and missing evidence without attempting a repair.",
     "action=result": "Browse a consistent page of Fact previews or stage one complete Fact.",
     "action=horizons_search": "Find up to ten currently shared mathematical leads by topic.",
-    "action=horizons_nominate": "Nominate a reusable idea or correct an earlier nomination with its provenance.",
+    "action=horizons_nominate": "Nominate a reusable idea, stating what carries over beyond this project and under which assumptions, or correct an earlier nomination with its provenance.",
     "action=horizons_reviews": "Read a project refinement retrospective or browse the available reports.",
     "action=horizons_reply": "Answer one original request. Distinguish a discussion from an instruction you acted on.",
-    "action=spawn": "Give one complete assignment to an available researcher on this project’s roster. Acceptance reserves their Cost against Capacity. Check the outcome before assuming work has started.",
-    "action=steer": "Send advice to the current run. To change the objective, explicitly request reassignment with a complete replacement task. The change takes effect only when confirmed.",
+    "action=spawn": "Give one complete assignment to an available researcher on this project’s roster. Acceptance reserves their Cost against Capacity.",
+    "action=steer": "Send advice to an active run, or set reassign to true with a complete replacement task to replace the objective.",
     "action": "Select the operation for the current project.",
     "projectId": "The current project is supplied by the binding.",
     "query": "Mathematical terms identifying the topic to look up in shared summaries.",
@@ -1387,7 +1387,7 @@ export default {
     "cursor": "Continue a long record or list with the returned position and unchanged selection."
   },
   "math_coverage_report": {
-    "$": "Record a single independent verdict for the assigned audit. The report is bound to the current review.",
+    "$": "Submit your verdict and findings for this audit.",
     "verdict=correct": "The evidence establishes the claim. Leave both issue lists empty.",
     "verdict=wrong": "The evidence falls short. Identify at least one specific issue.",
     "verification_report": "Assess the assigned question. In either issue list, incorrect identifies a false step, incomplete a missing justification and unresolved insufficient evidence.",
@@ -1400,7 +1400,7 @@ export default {
     "verification_report.gaps[].location": "Identify the exact statement or inference that needs support.",
     "verification_report.gaps[].issue": "Specify the missing argument or evidence and its consequence.",
     "verification_report.gaps[].reason": "Optional classification of the gap. Use unresolved when the evidence cannot settle the point.",
-    "verdict": "Decide the assigned question from the supplied evidence. A failure of the review system is outside this verdict.",
+    "verdict": "Final judgment on the claim under review.",
     "repair_hints": "For wrong, explain what to correct, prove or substantiate. For correct, use an empty string."
   },
   "math_timed_assign": {
@@ -1480,22 +1480,22 @@ export default {
     "$": "Recover this run’s refinement assignment, read a review or look up a symbol in the available glossaries.",
     "section=assignment": "Read this run’s branch assignment and its task constraints.",
     "section=guidance": "Read Main’s latest guidance, including supporting text.",
-    "section=review": "Read a complete report only for a rejected or not-recorded submission on this assignment with verdict wrong. Wait for feedback on pending submissions. Use the registered Fact after acceptance.",
+    "section=review": "Read the full review for a rejected submission on this assignment.",
     "section=glossary": "Compare the project and global definitions of the same symbol.",
     "section": "Select this assignment, a review or a glossary entry.",
     "symbol": "For glossary only, give the exact symbol as indexed, including its case.",
-    "submissionId": "For review, use the ID from feedback on the current assignment. A complete report with verdict wrong is required.",
+    "submissionId": "For review, the submissionId from a rejection notice on the current assignment.",
     "cursor": "Continue the same section with the position returned for this version."
   },
   "branch_fact_submit": {
-    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact.",
+    "$": "Submit a statement and its complete proof for independent review. If pending is true, end this turn. Cite the new Fact only after registration is confirmed.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
     "proof": "Give the complete argument. Define new notation in the statement or proof. Justify each application of a theorem and cite nonstandard results precisely.",
     "predecessors": "List the full IDs of directly used branch Facts once each. Every dependency in each chain must be allowed in this branch.",
     "glossary_introduces": "Map new symbols to single-line definitions. Symbol names cannot contain colons or line breaks. The reviewer does not receive this map.",
     "intuition": "Optional explanation of the idea. Keep every indispensable step in the proof.",
     "source_id": "The shared note ID developed by this submission, if any. Paper and arXiv identifiers belong in citations.",
-    "external_refs": "Supply each bibliographic record with its original keys and values. The reviewer sees only citations written into the argument. key — A stable bibliography key for this work. authors — Names in publication order. title — The title as published. arxiv — The source’s arXiv identifier, including the version if relevant. year — Year of the edition cited. venue — Publication venue of that edition. doi — The DOI assigned to this publication. cited_for — The result or passage used and its location."
+    "external_refs": "Bibliographic records for external sources. The reviewer sees only citations written into the proof. key — A stable bibliography key for this work. authors — Names in publication order. title — The title as published. arxiv — The source’s arXiv identifier, including the version if relevant. year — Year of the edition cited. venue — Publication venue of that edition. doi — The DOI assigned to this publication. cited_for — The result or passage used and its location."
   },
   "branch_fact_graph_map": {
     "$": "Map visible Facts and their directed dependencies. The default is structure; full adds the registered statements.",
@@ -1517,8 +1517,8 @@ export default {
     "cursor": "Continue with the same starting point, view, radius and filters."
   },
   "math_team_explore": {
-    "$": "Ask a read-only Explorer to test a mathematical idea or follow up on an earlier consultation. Advice remains provisional.",
-    "action=spawn": "Open a consultation for one mathematical question.",
+    "$": "Consult Explorer to synthesize project records and literature, compare competing proof routes, and advise on macro direction. Advice is provisional, not proof.",
+    "action=spawn": "Open a consultation on a strategic or route-level question.",
     "action=reply": "Ask a follow-up in the same consultation when canReply is true.",
     "action=status": "Check progress and whether a consultation can take a follow-up.",
     "action=result": "Read the latest available response and its turn number.",
@@ -1526,7 +1526,7 @@ export default {
     "action=list": "List this project’s consultations and their states.",
     "action": "Select a consultation operation.",
     "exploreId": "The consultation returned by spawn. Required for reply and result. For status or stop, omission selects all.",
-    "task": "A mathematical question with the assumptions needed to assess it, or the follow-up for reply.",
+    "task": "The strategic question, competing routes or context to assess, or the follow-up for reply.",
     "label": "A short label identifying the topic of a new consultation.",
     "subgoalId": "An optional subgoal to focus the new consultation on.",
     "model": "For an authorized launch override, choose the Explorer model. Otherwise use the saved selection.",
@@ -1599,7 +1599,7 @@ export default {
     "detail": "Supply supporting reasoning for a note or the evidence for a reported error.",
     "workerId": "Choose a project Worker for run_worker when several are configured. For a stop this value must match the targeted run.",
     "workerTask": "The complete mathematical assignment for the selected branch Worker.",
-    "runId": "For a specific stop, copy the intended active runId from task_get even if only one run is active. Never substitute a later run.",
+    "runId": "For stop_worker, copy the intended active runId from task_get even when only one run is active.",
     "timeoutSeconds": "Optional time limit for this run only, from 60 to 2147483 seconds.",
     "model": "Override the saved Worker selection for this run where authorized.",
     "model.provider": "The provider of the chosen model.",
@@ -1635,7 +1635,7 @@ export default {
     "action=task_transition": "Update the task state. This does not create a review or publish a proof. Leave abandonment to the external decision maker.",
     "action=context_layer": "Inspect the relevant proof or source material. Without taskId, branch defaults can omit task-specific restrictions.",
     "action=branch_memory_add": "Leave a working note in this branch only.",
-    "action=run_worker": "Assign work within the branch restrictions to an authorized researcher. Ask for one Fact. Its confirmed registration after independent review ends the run without a handoff. Count active and pending runs against the task limit and the researcher’s Cost against shared points.",
+    "action=run_worker": "Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run without a handoff.",
     "action=stop_worker": "Request a stop for a particular refinement run. The original Goal is unchanged.",
     "action=prepare_review": "Prepare a review of the verified candidate roots with optional commentary. Use this entry when the review needs a title or a qualitative assessment.",
     "action=report_error": "Flag a possible error in the original proof and freeze affected work for independent assessment.",
@@ -1684,7 +1684,7 @@ export default {
     "detail": "Supply supporting reasoning for a note or the evidence for a reported error.",
     "workerId": "Choose a project Worker for run_worker when several are configured. For a stop this value must match the targeted run.",
     "workerTask": "The complete mathematical assignment for the selected branch Worker.",
-    "runId": "For a specific stop, copy the intended active runId from task_get even if only one run is active. Never substitute a later run.",
+    "runId": "For stop_worker, copy the intended active runId from task_get even when only one run is active.",
     "timeoutSeconds": "Optional time limit for this run only, from 60 to 2147483 seconds.",
     "model": "Override the saved Worker selection for this run where authorized.",
     "model.provider": "The provider of the chosen model.",
@@ -1717,7 +1717,7 @@ export default {
     "dir": "For list, a workspace-relative directory. Null lists the workspace from its root.",
     "path": "A permitted path relative to this paper’s workspace.",
     "content": "For write, give the whole file exactly as it should be saved.",
-    "oldText": "For patch, copy a nonempty passage exactly once, without line-number prefixes.",
+    "oldText": "For patch, a nonempty passage that occurs once in the file, without line-number prefixes.",
     "newText": "The complete replacement for oldText. An empty string removes the selected passage.",
     "startLine": "First line to read, counting from 1. Defaults to the first line.",
     "endLine": "Last line to read, inclusive. Defaults to the end of the file.",
@@ -1734,7 +1734,7 @@ export default {
     "dir": "For list, a workspace-relative directory. Null lists the workspace from its root.",
     "path": "A permitted path relative to this paper’s workspace.",
     "content": "For write, give the whole file exactly as it should be saved.",
-    "oldText": "For patch, copy a nonempty passage exactly once, without line-number prefixes.",
+    "oldText": "For patch, a nonempty passage that occurs once in the file, without line-number prefixes.",
     "newText": "The complete replacement for oldText. An empty string removes the selected passage.",
     "startLine": "First line to read, counting from 1. Defaults to the first line.",
     "endLine": "Last line to read, inclusive. Defaults to the end of the file.",
@@ -1751,7 +1751,7 @@ export default {
     "dir": "For list, a workspace-relative directory. Null lists the workspace from its root.",
     "path": "A permitted path relative to this paper’s workspace.",
     "content": "For write, give the whole file exactly as it should be saved.",
-    "oldText": "For patch, copy a nonempty passage exactly once, without line-number prefixes.",
+    "oldText": "For patch, a nonempty passage that occurs once in the file, without line-number prefixes.",
     "newText": "The complete replacement for oldText. An empty string removes the selected passage.",
     "startLine": "First line to read, counting from 1. Defaults to the first line.",
     "endLine": "Last line to read, inclusive. Defaults to the end of the file.",
@@ -1768,7 +1768,7 @@ export default {
     "dir": "For list, a workspace-relative directory. Null lists the workspace from its root.",
     "path": "For read, write or patch, use a relative file path from this paper, including the version where applicable.",
     "content": "For write, give the whole file exactly as it should be saved.",
-    "oldText": "For patch, copy a nonempty passage exactly once, without line-number prefixes.",
+    "oldText": "For patch, a nonempty passage that occurs once in the file, without line-number prefixes.",
     "newText": "The complete replacement for oldText. An empty string removes the selected passage.",
     "startLine": "First line to read, counting from 1. Defaults to the first line.",
     "endLine": "Last line to read, inclusive. Defaults to the end of the file.",
@@ -1780,7 +1780,7 @@ export default {
     "action=prepare": "Pin the open question, source evidence and the exact roster and Capacity already authorized for this project. Preparing a handoff cannot add researchers or authorize a Goal start.",
     "action=execute": "Create the prepared project or reconcile its existing receipt, without requesting a Goal start.",
     "action=check": "Reconcile the original project request, its proof binding when applicable and the observed project state.",
-    "action=start": "Start a ready, idle project only if the user authorized this start. Recheck the candidate, sources and the exact saved roster and Capacity against the handoff. Honor clear prior authorization without asking again.",
+    "action=start": "Start a ready, idle project when user-authorized. This action rechecks the candidate, sources, roster and Capacity against the handoff.",
     "action=links": "Recover handoff IDs across sessions. Use the candidate ID to include unfinished requests with no confirmed project link.",
     "mode=create": "Create an independent workspace. Reference projects provide reading material only.",
     "mode=derive_new_goal": "Derive a different problem with the verified closure of one pinned proof as its read-only basis.",
@@ -1793,7 +1793,7 @@ export default {
     "mode": "Choose an independent project or a new problem derived from an existing proof.",
     "sourceArtifactId": "For derivation, the exact proof version to mount.",
     "contentHash": "For derivation, the complete 64-character lowercase hexadecimal hash of that same version.",
-    "idempotencyKey": "For prepare only, use a unique key tied to the original author. Reuse it only with the same identity and inputs. After an identity change, use links and check the original handoff instead of preparing again.",
+    "idempotencyKey": "For prepare, a unique key for this write; reuse it only when retrying the identical request.",
     "workers": "For prepare, select 1–7 Workers under the existing project configuration.",
     "referenceProjectIds": "For create only, select up to eight distinct projects for read-only reference. Leave null for none.",
     "researchers": "Give only the exact Roman names authorized for this project. An empty list means no researcher may receive an assignment.",

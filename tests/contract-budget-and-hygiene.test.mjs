@@ -52,11 +52,15 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
     totalAgentsBytes += agentsBytes;
     assert.ok(agentsBytes <= maxBytes, `role ${role} prompts.agents ${agentsBytes}B exceeds budget ${maxBytes}B`);
     assert.doesNotMatch(JSON.stringify(card.prompts), /\p{Script=Han}/u, `Built-in ${role} instructions must be in English`);
-    assert.match(card.prompts.agents, /(?:Work in English internally|Write internal communications in English)/);
-    assert.equal(card.prompts.agents.match(/Write mathematical notation in TeX/g)?.length, 1);
-    assert.match(card.prompts.agents, /including individual symbols.*\$\.\.\.\$.*\$\$\.\.\.\$\$/);
-    assert.match(card.prompts.agents, /Preserve original problem text, quotations and historical records verbatim/);
+    const [, writing, standards] = card.prompts.agents.split('\n\n');
+    assert.equal(writing, 'Write all mathematical notation in TeX.\nIn Markdown, use $...$ inline and $$...$$ for displays.');
+    assert.equal(card.prompts.agents.split(writing).length, 2);
+    if (role.startsWith('paper-')) assert.match(standards, /Write internal communications in English/);
+    else assert.equal(standards, 'Use English for internal communication and research records.\nTreat the statements of verified Facts as established theorems.');
     assert.equal(card.prompts.agents.includes(card.prompts.identity), false);
+    const factRule = 'Treat the statements of verified Facts as established theorems.';
+    assert.equal(card.prompts.agents.split(factRule).length - 1, role.startsWith('paper-') ? 0 : 1, role);
+    if (role === 'worker') assert.doesNotMatch(card.prompts.agents, /Check the statement and proof of each project Fact/);
     assert.doesNotMatch(raw, LEGACY_BANNED_RE, `role ${role} card contains legacy residue`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.agents)), `role ${role} current agents SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
     assert.ok(profileSrc.includes(sha256Trim(card.prompts.identity)), `role ${role} current identity SHA missing from KNOWN_BUILTIN_PROMPT_SHAS`);
@@ -69,9 +73,8 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
   assert.equal(fs.existsSync(path.join(pkgRoot, 'roles/verifier/skills')), false, 'verifier/skills must be inlined and removed');
   const verifierCard = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'roles/verifier/card.json'), 'utf8'));
   assert.equal(verifierCard.skills, undefined);
-  assert.match(verifierCard.prompts.agents, /Check definitions, quantifiers, hypotheses, boundary cases/);
+  assert.match(verifierCard.prompts.agents, /Judge the claim as stated\./);
   assert.match(verifierCard.prompts.agents, /Never supply an omitted argument/);
-  assert.match(verifierCard.prompts.agents, /false step, a missing justification and insufficient evidence/);
   const prompts = templates;
   for (const [variant, expected] of [['V1', 'math_verification_report'], ['V2', 'math_coverage_report']]) {
     const fields = Object.fromEntries([...prompts[variant][0].matchAll(/\{\{(\w+)\}\}/g)].map(([, k]) => [k, 'fixture']));

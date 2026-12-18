@@ -1,7 +1,7 @@
 interface:
-  display_name: "Verify Proof"
-  short_description: "Verify a result and write it as a fact via fact_submit"
-  default_prompt: "Use $verify-proof to verify a result and, on acceptance, write it as a fact via fact_submit (glossary precheck, independent verification, and confirmed fact ID on acceptance)."
+  display_name: "Proof self-check"
+  short_description: "Find hidden assumptions in a draft"
+  default_prompt: "Use $verify-proof to test the draft against the exact claim before review."
 
 policy:
   allow_implicit_invocation: true

@@ -1,7 +1,7 @@
 interface:
-  display_name: "Diagnose Failures"
-  short_description: "Classify proof failures and Verifier rejections into repairs or obstructions"
-  default_prompt: "Use $diagnose-failures to pinpoint the root cause of a stuck step or Verifier rejection."
+  display_name: "Diagnose a gap"
+  short_description: "Locate the first unsupported step"
+  default_prompt: "Use $diagnose-failures to identify what would repair the disputed inference."
 
 policy:
   allow_implicit_invocation: true

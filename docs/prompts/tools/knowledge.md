@@ -10,7 +10,7 @@
 | [T17](#t17-gm_search) | `gm_search` | 有公共记忆读取权的角色 | Find shared notes by subject. Matches are grouped by kind and include previews and note IDs. Read the evidence with gm_get. |
 | [T18](#t18-gm_recent) | `gm_recent` | 有公共记忆读取权的角色 | Browse shared note previews from newest to oldest. Filter by author, kind or subgoal and open a note by ID with gm_get. |
 | [T19](#t19-gm_get) | `gm_get` | 有公共记忆读取权的角色 | Read a shared note by ID, including its claim, evidence, links and status. A long entry starts on the first response. |
-| [T20](#t20-fact_submit) | `fact_submit` | Worker，含限时和精炼 | Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact. |
+| [T20](#t20-fact_submit) | `fact_submit` | Worker，含限时和精炼 | Submit a statement and its complete proof for independent review. If pending is true, end this turn. Cite the new Fact only after registration is confirmed. |
 | [T21](#t21-fact_get) | `fact_get` | 有当前图读取权的角色 | Read a verified local Fact by ID, including its statement, proof and direct premises. Long records start on the first response. |
 | [T22](#t22-fact_search) | `fact_search` | 有当前图读取权的角色 | Search verified Facts by mathematical terms. Results rank matching IDs and statements. Use fact_get to inspect a proof. |
 
@@ -39,9 +39,9 @@
 | `gm_add` | `kind` | 字符串 | 是 | Choose the type of finding. |
 | `gm_add` | `claim` | 字符串 | 是 | State the point of the note and its scope. |
 | `gm_add` | `evidence` | 字符串 | 否·可空 | Give the argument, construction or observations. Required for checkable findings, including any entry marked verifiable. |
-| `gm_add` | `verifiable` | 布尔 | 否·可空 | Defaults to true for conclusion, example, counterexample and proof_attempt. Reserve false for judgments. |
+| `gm_add` | `verifiable` | 布尔 | 否·可空 | Defaults to true for conclusion, example, counterexample and proof_attempt, and false for other kinds. True entries require evidence. |
 | `gm_add` | `glossary` | 对象 | 否·可空 | Map symbols to single-line definitions. Keep colons and line breaks out of symbol names. |
-| `gm_add` | `links` | 对象 | 否·可空 | Optional links to related research records. Preserve the supplied keys and values. |
+| `gm_add` | `links` | 对象 | 否·可空 | Optional links to related research records. |
 | `gm_add` | ◇`links.subgoal` | 字符串或空 | 否 | A Worker note inherits the subgoal of the assignment being answered. Supply an explicit sg-… ID for another link or null for no link. |
 
 ### C 情境回执
@@ -139,11 +139,11 @@
 |---|---|---|---|---|
 | `fact_submit` | `statement` | 字符串 | 是 | State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion. |
 | `fact_submit` | `proof` | 字符串 | 是 | Give the complete argument. Define new notation in the statement or proof. Justify each application of a theorem and cite nonstandard results precisely. |
-| `fact_submit` | `predecessors` | 字符串数组 | 否·可空 | List each verified local Fact used directly in the argument once, by its full ID. Leave empty for a self-contained proof with no project premises. |
+| `fact_submit` | `predecessors` | 字符串数组 | 否·可空 | Full IDs of verified local Facts used directly in the proof, each listed once. |
 | `fact_submit` | `glossary_introduces` | 对象 | 否·可空 | Map new symbols to single-line definitions. Symbol names cannot contain colons or line breaks. The reviewer does not receive this map. |
 | `fact_submit` | `intuition` | 字符串 | 否·可空 | Optional explanation of the idea. Keep every indispensable step in the proof. |
 | `fact_submit` | `source_id` | 字符串 | 否·可空 | The shared note ID developed by this submission, if any. Paper and arXiv identifiers belong in citations. |
-| `fact_submit` | `external_refs` | 对象数组 | 否·可空 | Supply each bibliographic record with its original keys and values. The reviewer sees only citations written into the argument. |
+| `fact_submit` | `external_refs` | 对象数组 | 否·可空 | Bibliographic records for external sources. The reviewer sees only citations written into the proof. |
 | `fact_submit` | ◇`external_refs[].key` | 字符串 | 否 | A stable bibliography key for this work. |
 | `fact_submit` | ◇`external_refs[].authors` | 字符串数组 | 否 | Names in publication order. |
 | `fact_submit` | ◇`external_refs[].title` | 字符串 | 否 | The title as published. |
@@ -158,9 +158,9 @@
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
 | `fact_submit` | 预检拒绝 | The candidate did not reach independent review. {{precheckDetail}} |
-| `fact_submit` | 前件已变 | A cited premise changed. Recheck the registered statement and proof before offering a revised argument. |
+| `fact_submit` | 前件已变 | A cited premise changed. Check whether its current statement still supports your argument. |
 | `fact_submit` | 越过分支 | This proof uses a dependency outside the permitted branch. Rework the argument or identify the needed premise for the Refiner. |
-| `fact_submit` | pending 为真，持久或分支 | Submitted for independent review. End your turn. |
+| `fact_submit` | pending 为真，持久或分支 | Submitted for independent review. No new Fact has been registered yet. End this turn and await the review result. |
 | `fact_submit` | pending 为真，限时替换 | Submitted for review, not yet registered. End this turn. If another Worker turn remains, it will receive the available feedback. |
 | `fact_submit` | 送审后本轮再调工具（含交卷） | No further tool calls are available this turn. |
 | `fact_submit` | 送审结果不明 | Submission is unconfirmed. End this turn without resubmitting or handing in the assignment. |

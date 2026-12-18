@@ -6,7 +6,7 @@
 
 | 编号 | 工具名 | 面向谁 | Description（英文） |
 |---|---|---|---|
-| [T02](#t02-math_project_main) | `math_project_main` | 本项目持久 Main | Coordinate authorized researchers, inspect current work and consult shared research leads. |
+| [T02](#t02-math_project_main) | `math_project_main` | 本项目持久 Main | Manage project researchers, inspect current work, and interact with Research Horizons. |
 | [T03](#t03-math_goal) | `math_goal` | 外部助手、Director，兼容旧 Main 的既有分发 | Start authorized Goal scheduling or inspect, pause, resume or stop an existing Goal. Pausing leaves current Worker runs in progress. |
 | [T04](#t04-math_goal_main) | `math_goal_main` | 已绑定 Goal 的持久 Main | Check or control the current Goal, confirm completed reviews or record a solution. Ending a reply leaves scheduling unchanged. |
 | [T05](#t05-math_assign) | `math_assign` | 旧持久 Main 或限时规划 Main | Save the complete task for a legacy Worker slot. Starting the assigned work is a separate action. |
@@ -40,11 +40,11 @@
 | `math_project_main` | `doctor` | 本项目 | Inspect persistent blockers and missing evidence without attempting a repair. |
 | `math_project_main` | `result` | 本项目，可选 `factId` | Browse a consistent page of Fact previews or stage one complete Fact. |
 | `math_project_main` | `horizons_search` | `query` | Find up to ten currently shared mathematical leads by topic. |
-| `math_project_main` | `horizons_nominate` | `body`、`idempotencyKey` | Nominate a reusable idea or correct an earlier nomination with its provenance. |
+| `math_project_main` | `horizons_nominate` | `body`、`idempotencyKey` | Nominate a reusable idea, stating what carries over beyond this project and under which assumptions, or correct an earlier nomination with its provenance. |
 | `math_project_main` | `horizons_reviews` | 可选 `reviewId` 或分页 | Read a project refinement retrospective or browse the available reports. |
 | `math_project_main` | `horizons_reply` | `requestId`、`body` | Answer one original request. Distinguish a discussion from an instruction you acted on. |
-| `math_project_main` | ＋`spawn` | `researcher`、`task` | Give one complete assignment to an available researcher on this project’s roster. Acceptance reserves their Cost against Capacity. Check the outcome before assuming work has started. |
-| `math_project_main` | ＋`steer` | `researcher`、`guidance` 或明确 `reassign` 加 `task` | Send advice to the current run. To change the objective, explicitly request reassignment with a complete replacement task. The change takes effect only when confirmed. |
+| `math_project_main` | ＋`spawn` | `researcher`、`task` | Give one complete assignment to an available researcher on this project’s roster. Acceptance reserves their Cost against Capacity. |
+| `math_project_main` | ＋`steer` | `researcher`、`guidance` 或明确 `reassign` 加 `task` | Send advice to an active run, or set reassign to true with a complete replacement task to replace the objective. |
 
 ### B2 参数
 
@@ -109,7 +109,7 @@
 | `math_project_main` | spawn 受理且已预占 | Assignment {{assignmentLabel}} accepted for {{romanName}}. Startup is pending. Available capacity {{remaining}} / {{capacity}}. |
 | `math_project_main` | spawn 同次已确认启动且未报过预占 | {{romanName}} started {{assignmentLabel}}. Available capacity {{remaining}} / {{capacity}}. |
 | `math_project_main` | 先前已通知预占，现启动已确认 | {{romanName}} started {{assignmentLabel}}. |
-| `math_project_main` | 额度不足 | The cost for {{romanName}} is {{cost}}. Available points are {{remaining}} / {{capacity}}. Nothing was started or queued. Issue a new assignment only if it is still useful later. |
+| `math_project_main` | 额度不足 | The cost for {{romanName}} is {{cost}}. Available points are {{remaining}} / {{capacity}}. Nothing was started or queued. |
 | `math_project_main` | 已授权但不可用，不能透露原因 | {{romanName}} is unavailable for this assignment. Nothing was started or queued. |
 | `math_project_main` | 本项目在途且可指导 | {{romanName}} is working on {{assignmentLabel}}. Use steer for that assignment. |
 | `math_project_main` | 停止中或待结清 | {{romanName}} is unavailable for new work. Settlement remains pending. |

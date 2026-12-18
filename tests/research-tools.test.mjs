@@ -309,9 +309,9 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   const memory = f.tools.get('math_local_memory').description;
   assert.match(memory, /private working notes.*persistent project.*across runs/);
   const submission = f.tools.get('fact_submit');
-  assert.match(submission.description, /independent review.*If pending, end your turn\. Only confirmed registration establishes a Fact\./);
+  assert.match(submission.description, /independent review.*If pending is true, end this turn\. Cite the new Fact only after registration is confirmed\./);
   assert.match(submission.parameters.properties.source_id.description, /shared note ID.*arXiv/);
-  assert.match(submission.parameters.properties.external_refs.description, /original keys and values.*reviewer sees only citations written into the argument/);
+  assert.match(submission.parameters.properties.external_refs.description, /Bibliographic records.*reviewer sees only citations written into the proof/);
   assert.match(submission.parameters.properties.proof.description, /Justify each application of a theorem and cite nonstandard results precisely/);
   const indexSearch = f.tools.get('search_arxiv_theorems');
   assert.match(indexSearch.description, /semantic search.*arXiv.*theorems.*lemmas.*definitions/i);
@@ -1297,10 +1297,10 @@ test('Main declares the Horizons key limit and review list paging', async t => {
 
 test('Main distinguishes a transferable discovery from the project conclusion, with the action on its tool', async t => {
   const card = JSON.parse(await fs.readFile(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
-  assert.match(card.prompts.agents, /discovery matters beyond the project.*under which assumptions/);
   assert.doesNotMatch(card.prompts.agents, /idempotencyKey|horizons_nominate/);
   const main = (await fixture(t, { nativeProjects: true })).tools.get('math_project_main');
   assert.ok(main.parameters.properties.action.enum.includes('horizons_nominate'));
+  assert.match(main.parameters.properties.action.description, /horizons_nominate — .*carries over beyond this project and under which assumptions/);
   assert.ok(main.parameters.properties.idempotencyKey);
 });
 

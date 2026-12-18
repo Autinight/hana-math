@@ -89,7 +89,7 @@
 | `math_horizons_write` | `shared` | 布尔 | 是·可空 | Set true to expose this version’s summary to Mains across projects. Defaults to false on each new version. |
 | `math_horizons_write` | `claims` | 对象数组 | 是·可空 | Include up to eight distinct claims quoted exactly from this body. On revision, supply the claims and references for this version again. |
 | `math_horizons_write` | `claims[].statement` | 字符串 | 是 | Copy the full assertion including its qualifications exactly as it appears in the record. |
-| `math_horizons_write` | `claims[].proofs` | 对象数组 | 是 | Supply up to four project references. A valid Fact must match the full claim, a component of the literal form "(P) ∧ (Q)", or the negation "¬(P)" of a claim "P". A component supports only its own part. An empty list gives no evidence. |
+| `math_horizons_write` | `claims[].proofs` | 对象数组 | 是 | Supply up to four project references. A valid Fact must match the full claim, a component of the literal form "(P) ∧ (Q)", or the negation "¬(P)" of a claim "P". A component supports only its own part. |
 | `math_horizons_write` | `claims[].proofs[].projectId` | 字符串 | 是 | The original project that owns the cited Fact, even after a change of workspace. |
 | `math_horizons_write` | `claims[].proofs[].artifactId` | 字符串 | 是·可空 | To cite a fixed version, give both its ID and contentHash. Leave both null for a direct Fact reference. |
 | `math_horizons_write` | `claims[].proofs[].contentHash` | 字符串 | 是·可空 | The full 64-character lowercase hexadecimal content hash of that version. |
@@ -99,7 +99,7 @@
 | `math_horizons_write` | `expectedVersion` | 整数 | 是·可空 | For revise or annotate, use the version you actually read. |
 | `math_horizons_write` | `reason` | 字符串 | 是·可空 | Explain what the revision changes and why. |
 | `math_horizons_write` | `note` | 字符串 | 是·可空 | Explain the mathematical connection between this idea and direction. |
-| `math_horizons_write` | `idempotencyKey` | 字符串 | 是·可空 | Use a unique key per change. Reuse it only with the original request’s author identity and inputs. After an identity change, inspect the archive record instead of resubmitting. |
+| `math_horizons_write` | `idempotencyKey` | 字符串 | 是·可空 | Unique key for this write; reuse it only when retrying the identical request. |
 | `math_horizons_write` | `candidateGoalId` | 字符串 | 是·可空 | For an annotation on a candidate question, supply its ID alone. |
 | `math_horizons_write` | `type` | 字符串 | 是·可空 | Choose reasoning for a deduction, assessment for an evaluation or investigation for a documented inquiry. |
 | `math_horizons_write` | `scope` | 字符串 | 是·可空 | State what was checked and the limits of the inquiry. Required for an investigation. |
@@ -157,7 +157,7 @@
 | `math_horizons_curate` | `body` | 字符串 | 是·可空 | State the full question for a candidate. On review, optional final wording is allowed only for Accepted or Merged. |
 | `math_horizons_curate` | `sourceInspirationIds` | 字符串数组 | 是·可空 | Identify up to 64 ideas actually used in forming this question. |
 | `math_horizons_curate` | `sourceAspirationIds` | 字符串数组 | 是·可空 | Identify up to 64 long-term directions actually used. |
-| `math_horizons_curate` | `idempotencyKey` | 字符串 | 是·可空 | Use a unique key per change. Reuse it only with the original request’s author identity and inputs. After an identity change, check the original nomination or candidate instead of resubmitting. |
+| `math_horizons_curate` | `idempotencyKey` | 字符串 | 是·可空 | Unique key for this write; reuse it only when retrying the identical request. |
 
 ### C 情境回执
 
@@ -202,7 +202,7 @@
 | `math_horizons_sources` | `contentHash` | 字符串 | 是·可空 | The full 64-character lowercase hexadecimal content hash of that version. |
 | `math_horizons_sources` | `factId` | 字符串 | 是·可空 | The full 16-character lowercase hexadecimal ID of the source Fact. |
 | `math_horizons_sources` | `inspirationId` | 字符串 | 是·可空 | For recorded, identify the idea incorporating this contribution. Leave null for skipped. |
-| `math_horizons_sources` | `idempotencyKey` | 字符串 | 是·可空 | For decide_contribution, use a unique key per decision. Reuse it only with the original request’s author identity and inputs. If the identity changes, read the original review instead of repeating the decision. |
+| `math_horizons_sources` | `idempotencyKey` | 字符串 | 是·可空 | For decide_contribution, a unique key for this write; reuse it only when retrying the identical request. |
 | `math_horizons_sources` | `contributionId` | 字符串 | 是·可空 | Use the full hc- identifier from the review. A position in the list cannot identify a contribution. |
 | `math_horizons_sources` | `decision` | 字符串 | 是·可空 | Choose recorded when incorporation is documented or skipped when this contribution is being set aside. |
 | `math_horizons_sources` | `reason` | 字符串 | 是·可空 | Explain the disposition of this contribution. |
@@ -258,7 +258,7 @@
 | `math_horizons_dialogue` | `mode` | 字符串 | 是·可空 | Choose discussion for advice or instruction for a requested research action. |
 | `math_horizons_dialogue` | `body` | 字符串 | 是·可空 | Give the mathematical question or concrete direction, including the necessary context for a follow-up. |
 | `math_horizons_dialogue` | `requestId` | 字符串 | 是·可空 | For check, copy the full request ID from the receipt or reply notice. |
-| `math_horizons_dialogue` | `idempotencyKey` | 字符串 | 是·可空 | For ask, use a unique key per request. Reuse it only in the original session with the same author identity and inputs. After an identity change, use check in that session if authorized. Do not resend. |
+| `math_horizons_dialogue` | `idempotencyKey` | 字符串 | 是·可空 | For ask, a unique key for this write; reuse it only when retrying the identical request. |
 
 ### C 情境回执
 
@@ -284,7 +284,7 @@
 | 适用条件或替换位置 | 英文文案 |
 |---|---|
 | 新模式替换 prepare | Pin the open question, source evidence and the exact roster and Capacity already authorized for this project. Preparing a handoff cannot add researchers or authorize a Goal start. |
-| 新模式替换 start | Start a ready, idle project only if the user authorized this start. Recheck the candidate, sources and the exact saved roster and Capacity against the handoff. Honor clear prior authorization without asking again. |
+| 新模式替换 start | Start a ready, idle project when user-authorized. This action rechecks the candidate, sources, roster and Capacity against the handoff. |
 
 ### B1 动作与取值
 
@@ -311,7 +311,7 @@
 | `math_horizons_handoff` | `mode` | 字符串 | 是·可空 | Choose an independent project or a new problem derived from an existing proof. |
 | `math_horizons_handoff` | `sourceArtifactId` | 字符串 | 是·可空 | For derivation, the exact proof version to mount. |
 | `math_horizons_handoff` | `contentHash` | 字符串 | 是·可空 | For derivation, the complete 64-character lowercase hexadecimal hash of that same version. |
-| `math_horizons_handoff` | `idempotencyKey` | 字符串 | 是·可空 | For prepare only, use a unique key tied to the original author. Reuse it only with the same identity and inputs. After an identity change, use links and check the original handoff instead of preparing again. |
+| `math_horizons_handoff` | `idempotencyKey` | 字符串 | 是·可空 | For prepare, a unique key for this write; reuse it only when retrying the identical request. |
 | `math_horizons_handoff` | `workers` | 整数 | 是·可空 | For prepare, select 1–7 Workers under the existing project configuration. |
 | `math_horizons_handoff` | `referenceProjectIds` | 字符串数组 | 是·可空 | For create only, select up to eight distinct projects for read-only reference. Leave null for none. |
 

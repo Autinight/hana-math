@@ -89,7 +89,7 @@ test('persisted active role instance supplies the edited name without leaking pr
   assert.doesNotMatch(JSON.stringify(result), /SECRET|config|plugin_private/);
 });
 
-test('native CharacterCards enforce structural invariants, text-only boundary, and verifier verdict gate without upstream Danus files', () => {
+test('native CharacterCards enforce structural invariants, shared notation, and verifier verdict gate without upstream Danus files', () => {
   assert.deepEqual(fs.readdirSync(path.join(app, 'roles')).sort(), [
     'explorer', 'main',
     'paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer',
@@ -101,13 +101,13 @@ test('native CharacterCards enforce structural invariants, text-only boundary, a
     assert.ok(card.prompts.identity.trim().length > 0);
     assert.ok(card.prompts.agents.trim().length > 0);
     assert.ok(card.prompts.agents.endsWith('\n'));
-    assert.match(card.prompts.agents, /text-only/i);
+    assert.match(card.prompts.agents, /Write all mathematical notation in TeX\./);
     assert.equal(Object.hasOwn(card, 'memory'), false); assert.equal(Object.hasOwn(card, 'identity'), false);
     assert.doesNotMatch(JSON.stringify(card), /\/Users\//);
   }
   const verifier = cards.find(({ id }) => id === 'verifier').card.prompts.agents;
-  assert.match(verifier, /audit type and scope only from the trusted opening request/);
-  assert.match(verifier, /Locate each defect and explain its consequence/);
+  assert.match(verifier, /Judge the claim as stated\./);
+  assert.match(verifier, /Never supply an omitted argument on the author’s behalf\./);
 });
 
 test('registration is awaited; only role editors and optional TeX settings accompany /panel', async () => {

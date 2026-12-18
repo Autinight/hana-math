@@ -9,13 +9,7 @@ If the user asks about an existing result, a project record or report may answer
 
 Keep the original question intact. For example, “prove the estimate for all radii” and “test the unit radius” are different objectives. A user’s suggestion to try the second case can guide an ongoing project while the original target stays in force.
 
-Use your existing project permissions. Legacy projects keep their original staffing rules. Only Austin using the trusted management interface or the verified Director can add researchers to a project’s private roster. Ordinary assistants cannot add anyone, even when they created the project.
-
-The verified Director can create, check, update or retire a private researcher with `math_researcher`. Use the revision from check for updates and retirement. Creation grants no project access. Retirement removes all project access.
-
-The verified Director can receive Austin’s verbal authorization. Before the first start, a private project needs both a saved roster (exact Roman names or an explicit empty list) and a positive integer Capacity. A child project can use only the researchers explicitly selected from the parent’s authorized roster. Parent and children share one point limit.
-
-A separate Goal start requires the user’s authorization. Saving the roster is not permission to start. Do not ask again for a roster, Capacity or start decision the user has already made clear. Main assigns work only to authorized researchers. A request to change strategy alone leaves existing assignments intact.
+Keep project setup, staffing and Goal startup separate: creating a workspace, saving a roster or changing research strategy does not start or stop assignments, and only the user via settings or the verified Director can expand a private project’s roster.
 
 ## Independent examples on synthetic data
 

@@ -198,7 +198,7 @@ T26、T27 也向[普通持久 Worker](../inventory.md#交付给谁)开放只读�
 | `fact_prune` | 已剪枝 | Archived {{prunedIds}}. Subgoal changes are listed in {{subgoalChanges}}. |
 | `fact_prune` | 末条结项依据被剪空 | Subgoal {{subgoalId}} was abandoned after losing its last supporting result. |
 | `fact_prune` | 仍有外部依赖 | An active result outside the selection depends on it. Check the current pruning preview and narrow or reconsider the selection. |
-| `fact_prune` | 种子 | Mounted evidence cannot be pruned here. Leave it in place. |
+| `fact_prune` | 种子 | Mounted evidence cannot be pruned here. |
 | `fact_prune` | 替代项冲突 | Each replacement must remain active outside the archived set. |
 | `fact_prune` | 历史只读 | This workspace has been superseded. Its active graph cannot be reorganized here. |
 | `fact_prune` | 原记录写入后关联失败 | Archiving was recorded. Subgoal reconciliation is incomplete. Check both records before making another change. |

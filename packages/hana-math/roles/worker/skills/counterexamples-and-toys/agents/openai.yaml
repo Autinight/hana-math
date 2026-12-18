@@ -1,7 +1,7 @@
 interface:
-  display_name: "Counterexamples & Toys"
-  short_description: "Probe conjectures with small and extremal hand-worked cases"
-  default_prompt: "Use $counterexamples-and-toys to test your conjecture on boundary/small cases or build a counterexample."
+  display_name: "Test cases"
+  short_description: "Probe a claim with a hand-worked example"
+  default_prompt: "Use $counterexamples-and-toys to separate a possible counterexample from a failure of the proposed method."
 
 policy:
   allow_implicit_invocation: true

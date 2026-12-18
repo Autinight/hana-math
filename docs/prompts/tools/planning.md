@@ -9,7 +9,7 @@
 | [T11](#t11-math_subgoal) | `math_subgoal` | Main，限时仅本地动作 | Organize mathematical objectives and their dependencies. A persistent parent can delegate an objective to a child project and import selected conclusions. |
 | [T12](#t12-math_subgoal_read) | `math_subgoal_read` | Worker、Explorer，排除分支 Worker | Inspect a subgoal and its dependencies or browse the project’s subgoal directory without changing it. |
 | [T13](#t13-math_reference_read) | `math_reference_read` | 已获挂载读取权的 Main、Worker、Explorer | Consult a mounted project’s documents, proofs or shared notes as read-only background. A reference Fact ID cannot be a local proof dependency. |
-| [T14](#t14-math_explore) | `math_explore` | 持久 Main | Ask a read-only Explorer to test a mathematical idea or follow up on an earlier consultation. Advice remains provisional. |
+| [T14](#t14-math_explore) | `math_explore` | 持久 Main | Consult Explorer to synthesize project records and literature, compare competing proof routes, and advise on macro direction. Advice is provisional, not proof. |
 | [T15](#t15-search_arxiv_theorems) | `search_arxiv_theorems` | 有 Matlas 权限的研究角色及 Editor、Citation | Semantic search over arXiv theorems, lemmas and definitions. Returns matching mathematical statements with available arXiv and theorem IDs. |
 
 ## T11 math_subgoal
@@ -215,7 +215,7 @@
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_explore` | `spawn` | `task` | Open a consultation for one mathematical question. |
+| `math_explore` | `spawn` | `task` | Open a consultation on a strategic or route-level question. |
 | `math_explore` | `reply` | `exploreId`、`task` | Ask a follow-up in the same consultation when canReply is true. |
 | `math_explore` | `status` | 可选 `exploreId` | Check progress and whether a consultation can take a follow-up. |
 | `math_explore` | `result` | `exploreId` | Read the latest available response and its turn number. |
@@ -228,7 +228,7 @@
 |---|---|---|---|---|
 | `math_explore` | `action` | 字符串 | 是 | Select a consultation operation. |
 | `math_explore` | `exploreId` | 字符串 | 否·可空 | The consultation returned by spawn. Required for reply and result. For status or stop, omission selects all. |
-| `math_explore` | `task` | 字符串 | 否·可空 | A mathematical question with the assumptions needed to assess it, or the follow-up for reply. |
+| `math_explore` | `task` | 字符串 | 否·可空 | The strategic question, competing routes or context to assess, or the follow-up for reply. |
 | `math_explore` | `label` | 字符串 | 否·可空 | A short label identifying the topic of a new consultation. |
 | `math_explore` | `subgoalId` | 字符串 | 否·可空 | An optional subgoal to focus the new consultation on. |
 | `math_explore` | `model` | 对象 | 否·可空 | For an authorized launch override, choose the Explorer model. Otherwise use the saved selection. |
@@ -283,7 +283,7 @@
 
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
-| `search_arxiv_theorems` | 成功 | Indexed statements and available arXiv and theorem IDs follow. Verify the source passage before relying on it. |
+| `search_arxiv_theorems` | 成功 | Indexed statements and available arXiv and theorem IDs follow. Check the source passage and its standing assumptions before citing a nonstandard result. |
 | `search_arxiv_theorems` | 空且无错误 | The index returned no matches for this query. |
 | `search_arxiv_theorems` | 网络或服务错误 | The index request failed. No conclusion about matching sources is available. |
 | `search_arxiv_theorems` | 定位缺项 | The index did not supply a complete locator for this item. Verify its identity before citing it. |

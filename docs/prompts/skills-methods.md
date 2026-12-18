@@ -118,8 +118,4 @@ If the passage is unavailable, identify the exact assertion left unchecked. A di
 | `diagnose-failures` | Diagnose a gap | Locate the first unsupported step | Use $diagnose-failures to identify what would repair the disputed inference. |
 | `literature-check` | Check a source | Match a theorem to its application | Use $literature-check to compare the relevant source passage with the claim we need. |
 
-研究会话通过 T58 按需打开随包方法。工具说明已提供目录入口，不重复注入路径或固定次序。模型只传目录返回的相对名称。
-
-```text
-Use math_material_read with path "skills" to list the methods available to you. To open one, use its returned path. If it is unavailable, continue without it.
-```
+研究会话通过 T58 按需打开随包方法。[T58 `math_material_read`](roster.md#受限材料读取) 已提供 `"skills"` 目录入口，不另发重复提示句。模型只传目录返回的相对名称。

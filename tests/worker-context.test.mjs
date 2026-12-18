@@ -194,7 +194,7 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   assert.deepEqual(def.parameters.properties.section.enum, ['assignment', 'guidance', 'glossary', 'review']);
   assert.deepEqual(def.parameters.required, ['section']);
   assert.equal(def.parameters.properties.symbol.maxLength, 128);
-  assert.match(def.parameters.properties.submissionId.description, /current assignment.*wrong/i);
+  assert.match(def.parameters.properties.submissionId.description, /rejection notice on the current assignment/i);
   assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes(TOOL)));
   assert.ok(f.selections.get(session.sessionId).toolNames.includes(alias));
   assert.ok(f.calls.get.includes(session.sessionId));

@@ -13,30 +13,30 @@
 
 ## R1 普通 Worker 首条消息
 
-新模式直接放入本次实际绑定的委托。`subgoalTag` 有绑定才插入 ` · subgoal {{subgoalId}}`，无绑定时删去 `Check the objective and dependencies of the bound subgoal.`。`roundLimit` 无上限写 `unlimited`。首行不带本项目 UUID、槽位或选模配置。已给题不要求重新领取。
+新模式直接放入本次实际绑定的委托。`subgoalTag` 有绑定才插入 ` · subgoal {{subgoalId}}`。`roundLimit` 无上限写 `unlimited`。首行不带本项目 UUID、槽位或选模配置。已给题不要求重新领取。
 
 ```text
 {{romanName}}{{subgoalTag}} · round {{round}} of {{roundLimit}} · {{timeoutSeconds}} s per round · text-only mathematics
 Assignment {{assignmentVersion}}
 {{task}}
 
-Read PROBLEM.md and OPERATOR.md. Check Main’s current guidance. Check the objective and dependencies of the bound subgoal.
+PROBLEM.md holds the full original problem if needed.
 ```
 
 `task` 来自已核对的不可变题版。`TASK.md` 只是已存副本，不能反推已接收版本。总时限另给 `Run deadline {{deadline}}.`。送审与交卷分别由 [T20](tools/knowledge.md#t20-fact_submit)、[T09](tools/study.md#t09-math_worker_handoff) 说明。缺工具先修正可见集，不用教程代替入口。`assignmentVersion` 和下文 `assignmentLabel` 指本次可辨认的委托版本，不能只用可能重复的题名，更不要求模型回填后台票据。
 
 | 条件 | 英文增补或替换段 |
 |---|---|
-| 仅私池，接在 R1 或改派 R2 正文后，精炼接在 [Q3](refinement.md#q3-分支-worker-首轮与接续) 首行后 | Aim for one Fact, even if it settles only part of the problem. You may revise a rejected proof. This run ends automatically once your first Fact passes independent review and its registration is confirmed. No handoff is needed. |
+| 仅私池，接在 R1 正文后，精炼接在 [Q3](refinement.md#q3-分支-worker-首轮与接续) 首行后 | Aim for one Fact, even if it settles only part of the assignment. You may revise a rejected submission. Once your first Fact passes review and is registered, this run ends automatically with no handoff needed. |
 | 确实超过首发能力，能核对同版续读，替换委托正文 | This assignment continues beyond the message limit. Read assignment {{assignmentVersion}} in full through math_worker_context before using it. |
 | 无可靠交付，拒绝启动，回 Main | The complete assignment could not be delivered to {{romanName}}. No work started. |
 | 旧持久项目只能取题，替换整块，按实际策略给轮次和时限 | {{slot}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics. Read PROBLEM.md and OPERATOR.md. Recover this run’s assignment through math_worker_context and check current guidance and any bound subgoal. |
 
-生成时将私池专用行装入 R1 和改派 R2；Q3 由运行时按私池绑定选用。旧项目能直接交题就提供当前委托、去掉取题句，不加私池专用行。只有确认未开工才回报未启动，受理不明走 [T02](tools/control.md)。
+生成时将私池专用行装入 R1；Q3 由运行时按私池绑定选用。同会话改派 R2 不重复拼接私池行。旧项目能直接交题就提供当前委托、去掉取题句，不加私池专用行。只有确认未开工才回报未启动，受理不明走 [T02](tools/control.md)。
 
 ## R2 在途变更
 
-普通建议只发第一块。原工具批次结束、已送候选按原版处理、运行仍可继续且确认切换后才发第二块。首条 Fact 已确认登记则不切换，后续另派。每次改派都有新题版，包括改回同一题。新绑定或绑定变更时给出子目标行并追加 `Check the new subgoal’s objective and dependencies.`；无绑定用 `No subgoal is bound.`。换题不改变既有截止点。不明、停止或已换人时只回报 Main，不给下一次运行转发。
+普通建议只发第一块。原工具批次结束、已送候选按原版处理、运行仍可继续且确认切换后才发第二块。首条 Fact 已确认登记则不切换，后续另派。每次改派都有新题版，包括改回同一题。新绑定或绑定变更时给出子目标行；无绑定用 `No subgoal is bound.`。换题不改变既有截止点。不明、停止或已换人时只回报 Main，不给下一次运行转发。
 
 ```text
 Suggestion for assignment {{assignmentVersion}}. The objective is unchanged.
@@ -48,7 +48,7 @@ Assignment {{newVersion}} replaces {{oldVersion}}.
 Bound subgoal {{subgoalId}}
 {{newTask}}
 
-Check which earlier results still apply under these assumptions. Keep reports on earlier work with the assignment they concern.
+Check whether any earlier work still applies under the new assumptions.
 ```
 
 ## R3 可用资料
@@ -66,7 +66,6 @@ These projects supply background through math_reference_read. Their Fact IDs can
 | 仅选择了索引、确有外部查证需要 | The theorem index provides leads. Full source access has not been confirmed. |
 | 允许原生查源且出现节选 | This is an excerpt. Check the relevant passage and its standing assumptions in the source before citing it. |
 | 来源未能读到 | The requested passage could not be retrieved. Its contents remain unverified. |
-| 仅 Main，首次需要只读咨询且 T14 未说明时 | Ask Explorer through math_explore for an independent assessment of a proposed route. |
 | 未配置、身份不确定或不支持 | Explorer is unavailable for this request. You can continue the research without a consultation. |
 
 查源补救随失败或截断回执给出，不常驻。保留真实网络授权和材料读取范围，不给未授权的替代渠道。移除 `nativeExplorationGuidance` 中全局代理、线程和模型选择配方。旧线程只保留历史归属，不重放。Explorer 独立于 Worker 名单。
@@ -83,7 +82,7 @@ Registered Fact IDs for this work — {{factIdsOrNone}}.
 
 | 恢复证据 | 只取适用状态 |
 |---|---|
-| 压缩或换题后题版不清，T07 可用 | If the assignment is unclear, recover the current assignment through math_worker_context before reporting a result. |
+| 压缩或换题后题版不清，T07 可用 | If the assignment is unclear, recover the current assignment through {{contextTool}} before reporting a result. |
 | 确认仍待审 | Independent review is still pending. End this turn without a new submission or handoff. |
 | 已收到停止要求 | A stop has been requested for this assignment. Do not start new work. |
 
@@ -103,7 +102,7 @@ Submit one formal judgment through {{reportTool}}. If a system failure prevents 
 
 ```text
 Independent proof review.
-Does the submitted argument establish the statement as written? Read the statement and proof below, the project glossary and every listed canonical predecessor. Check the precise statement and applicability of each result used. Verify nonstandard results against their original sources. Accept standard notation and unambiguous local definitions. The author’s other notes are outside this review.
+Does the submitted argument establish the statement as written? Read the submission, the project glossary and every listed predecessor. Check each inference and the applicability of every result used. Verify nonstandard external results against reliable sources. Accept standard notation and unambiguous local definitions. The author’s other notes are outside this review.
 
 Project glossary
 {{glossaryLocation}}
@@ -117,7 +116,7 @@ Candidate proof · {{proofBytes}} UTF-8 bytes
 {{proof}}
 ```
 
-不把 `intuition`、`source_id`、`glossary_introduces`、`external_refs`、原项目问题、派工、操作者偏好或作者私记交给 Verifier。必要定义与引文由作者写进正文。所有结果均核对陈述和适用性；非标准结果须核对原文，不能仅凭记忆或搜索片段。确实无法取得外部依据与工具本身运行异常在 V3、T10 分开处理。
+不把 `intuition`、`source_id`、`glossary_introduces`、`external_refs`、原项目问题、派工、操作者偏好或作者私记交给 Verifier。必要定义与引文由作者写进正文。前件按[学术契约](../design/role-writing-contract.md#已核验-fact-的学术契约)使用。非标准外部结果须核对可靠文献中实际使用的版本。确实无法取得外部依据与工具本身运行异常在 V3、T10 分开处理。
 
 ## V2 目标覆盖核验
 
@@ -125,7 +124,7 @@ Candidate proof · {{proofBytes}} UTF-8 bytes
 
 ```text
 Independent Goal coverage check.
-Read only STATEMENT.md, PROOF.md and DEFINITIONS.json. STATEMENT.md gives the original target. PROOF.md contains the already verified conclusion of Fact {{factId}}. Use both indexes in DEFINITIONS.json only to interpret terminology.
+Read STATEMENT.md, PROOF.md and DEFINITIONS.json. STATEMENT.md gives the original target. PROOF.md contains the already verified conclusion of Fact {{factId}}. Use both indexes in DEFINITIONS.json only to interpret terminology.
 
 Does that conclusion alone imply the entire target? A stronger result suffices if the implication holds in every required case. No other indexed result is a premise.
 ```
@@ -176,7 +175,7 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 
 ```text
 Planning turn for a bounded run ending at {{deadline}}.
-Read PROBLEM.md and OPERATOR.md. Consider any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_timed_assign.
+Read PROBLEM.md and any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_timed_assign.
 ```
 
 ## B2 限时 Worker
@@ -185,7 +184,7 @@ Read PROBLEM.md and OPERATOR.md. Consider any initial suggestion in TASK.md. Cho
 
 ```text
 Bounded run · turn {{turn}} of 3 · deadline {{deadline}} · text-only mathematics
-Read PROBLEM.md and OPERATOR.md. Check the assignment and any guidance through math_worker_context. Work on the assigned objective within the remaining time.
+Read PROBLEM.md and fetch your assignment through math_worker_context.
 ```
 
 ## B3 限时总结
@@ -193,7 +192,7 @@ Read PROBLEM.md and OPERATOR.md. Check the assignment and any guidance through m
 正常进入总结时新 Main 会话只收一次 B3，不重放 B1 或开放 T05。按[限时交卷](../design/worker-validation.md#优先修复)在安全结束后跳过后续 Worker 轮次。`assignment` 取规划实派原文，绝不取启动建议。`handoffBlock` 取下方两块之一。交卷状态、摘要和当时所附编号与本次运行仍有效的成果分开，附卷后失效的编号另标 `No longer valid for this summary — {{invalidatedIds}}.`，不得继续作依据。这是交卷时的证据与运行现状两个集合，即使恰好相同也不相互替代。无法确认末态、停止、超时、清理异常各按真实终态报告。
 
 ```text
-Final summary only. Read PROBLEM.md and OPERATOR.md. Check the registered statements against the original target. State what was established and what remains open. Do not assign work or begin new research.
+Final summary only. Read PROBLEM.md, compare the registered statements against the original target, and state what was established and what remains open.
 Worker assignment
 {{assignment}}
 

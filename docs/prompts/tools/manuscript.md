@@ -60,7 +60,7 @@
 | `math_paper` | `branchName` | 字符串 | 是·可空 | Optional name for the proposed refinement branch. Keep the recorded name on recovery. |
 | `math_paper` | `reason` | 字符串 | 是·可空 | Record the reason for rejecting this proposal. |
 | `math_paper` | `theme` | 字符串 | 是·可空 | The requested focus for polish. Defaults to structure. Choose prose or custom for other directions. |
-| `math_paper` | `revisionScope` | 字符串 | 是·可空 | For polish, give the plan (prose defaults to prose_only, otherwise math). To reuse a review at delivery, prose_only requires a matching normalized body and citation_only requires every file except .bib to match. Use math for other or uncertain changes. Null defaults to math. |
+| `math_paper` | `revisionScope` | 字符串 | 是·可空 | Planned scope for polish: prose_only for wording/layout edits, citation_only for bibliography/citation edits, or math for mathematical, structural or uncertain changes. Defaults to prose_only when theme is prose, otherwise math. |
 | `math_paper` | `instructions` | 字符串 | 是·可空 | Supply the specific direction for resuming work or revising the frozen paper. |
 | `math_paper` | `version` | 字符串 | 是·可空 | For delivery, give the exact version, such as v2. Specify the working revision to check it. Null prefers the current frozen version, then the latest. |
 | `math_paper` | `includeArchived` | 布尔 | 是·可空 | Include archived papers in list or in a cross-paper proposal search. Defaults to false. |
@@ -262,7 +262,7 @@
 | `paper_file` | `dir` | 字符串 | 是·可空 | For list, a workspace-relative directory. Null lists the workspace from its root. |
 | `paper_file` | `path` | 字符串 | 是·可空 | For read, write or patch, use a relative file path from this paper, including the version where applicable. |
 | `paper_file` | `content` | 字符串 | 是·可空 | For write, give the whole file exactly as it should be saved. |
-| `paper_file` | `oldText` | 字符串 | 是·可空 | For patch, copy a nonempty passage exactly once, without line-number prefixes. |
+| `paper_file` | `oldText` | 字符串 | 是·可空 | For patch, a nonempty passage that occurs once in the file, without line-number prefixes. |
 | `paper_file` | `newText` | 字符串 | 是·可空 | The complete replacement for oldText. An empty string removes the selected passage. |
 | `paper_file` | `startLine` | 整数 | 是·可空 | First line to read, counting from 1. Defaults to the first line. |
 | `paper_file` | `endLine` | 整数 | 是·可空 | Last line to read, inclusive. Defaults to the end of the file. |

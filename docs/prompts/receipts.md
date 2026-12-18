@@ -134,7 +134,7 @@
 
 | 条件 | 英文 |
 |---|---|
-| 首次需要定位外部来源，确有搜索与原文读取 | Use web_search to locate a source and web_fetch to read the relevant passage. Read authorized local material with read. |
+| 首次需要定位外部来源，确有搜索与原文读取 | Use web_search to locate a source and web_fetch to read the relevant passage. |
 | 仅有搜索片段 | These matches locate possible sources. The cited theorem and its hypotheses have yet to be checked. |
 | 实际是报错页或抽取失败 | The returned text does not contain the requested source passage. Its contents remain unverified. |
 | 提取不全且确有字符分页 | Continue this document at the returned character position. Check the theorem statement and standing assumptions together. |

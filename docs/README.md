@@ -18,7 +18,7 @@
 | 工具注册、角色权限、写入超时或 Core 通信 | [共享运行时](architecture/runtime.md) · [Python 接口合同](../engine/CONTRACTS.md) |
 | 私有研究员、授权与停接 | [设置界面](../packages/hana-math/ui/assets/researchers.mjs) · [项目授权](../packages/hana-math/project/roster.mjs) · [私有实例](../packages/hana-math/researcher-host.mjs) · [手动替换新实例的会话头像](architecture/projects.md#手动替换新实例的会话头像) |
 | 项目启动、恢复、暂停、换 Main 或派生新项目 | [项目与 Goal](architecture/projects.md) |
-| Worker 接题、核验、交卷和 Beat，记忆、子目标与下钻 | [研究运行时](architecture/research.md) |
+| Worker 接题、核验、交卷和 Beat，记忆、子目标与下钻 | [研究运行时](architecture/research.md) · [已核验 Fact 的学术契约](design/role-writing-contract.md#已核验-fact-的学术契约) |
 | 事实剪枝与撤销、证明版本、精炼审核与发布 | [证明版本与精炼](architecture/proofs.md) · [分支文案](prompts/refinement.md) |
 | 进展报告、报告归档与恢复 | [报告服务](../packages/hana-math/project-report-service.mjs) · [归档与恢复测试](../tests/human-summary.test.mjs) · [读回契约](../tests/report-readout-contract.test.mjs) · [辅助文案](prompts/auxiliary.md) |
 | 研究看板、实时跟踪与快照归档 | [看板入口](../packages/hana-math/project/workspace-dashboard.mjs) · [快照归档](../packages/hana-math/workspace-snapshot-archive.mjs) · [快照测试](../tests/dashboard-snapshot.test.mjs) |

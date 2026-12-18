@@ -132,7 +132,7 @@ test('native explorer card enforces read-only boundaries without granting write 
   assert.match(contract.binding.adapterIdentitySha256, /^[a-f0-9]{64}$/);
   assert.equal(explorerCard.skills, undefined);
   assert.deepEqual(Object.keys(RESEARCH_ROLE_TOOLS), ['main', 'worker', 'verifier']); assert.deepEqual(Object.keys(RESEARCH_IO_TOOLS), ['main', 'worker', 'verifier']);
-  assert.match(explorerCard.prompts.agents, /text-only/i);
+  assert.match(explorerCard.prompts.agents, /route-level judgment/);
   const f = fixture(); f.add(ownAgent('hana-math-explorer', 'explorer', { memoryPolicy: { enabled: false } }));
   f.store.set('profile.role.explorer', { agentId: 'hana-math-explorer' });
   const status = await f.service.getRoleToolStatus('explorer'); assert.deepEqual(status.businessTools, []); assert.deepEqual(status.disabledTools, []);

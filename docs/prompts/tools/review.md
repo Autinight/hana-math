@@ -26,7 +26,7 @@
 | `paper_review_submit` | `issues[].id` | 字符串 | 是 | For a new finding use REF- followed by a positive integer without leading zeros, unused in this or any earlier round of this version. |
 | `paper_review_submit` | `issues[].severity` | 字符串 | 是 | Use must-fix for a defect that prevents acceptance, should-fix for an important improvement or minor for a local correction. |
 | `paper_review_submit` | `issues[].category` | 字符串 | 是 | Choose the main defect in the argument, hypotheses, self-containment, notation, structure or clarity. |
-| `paper_review_submit` | `issues[].location` | 对象 | 是 | Locate the passage in the manuscript using the file and a direct quotation. Leave source project identifiers out. |
+| `paper_review_submit` | `issues[].location` | 对象 | 是 | Locate the passage in the manuscript by file and direct quotation. |
 | `paper_review_submit` | `issues[].location.file` | 字符串 | 是 | Give the manuscript file containing the passage. |
 | `paper_review_submit` | `issues[].location.startLine` | 整数 | 是·可空 | The first affected line, counted from 1. |
 | `paper_review_submit` | `issues[].location.endLine` | 整数 | 是·可空 | The last affected line, at or after the start line. |
@@ -47,7 +47,7 @@
 | `paper_review_submit` | 已记录 | Blind review recorded for {{version}}, round {{round}}. Verdict {{verdict}}. Open must-fix issues {{openMustFixIdsOrNone}}. |
 | `paper_review_submit` | 存疑基础论证 | The possible underlying gap was flagged for the Editor. No source-project finding was made. |
 | `paper_review_submit` | 标识不合法或重复 | Use a distinct REF identifier with a positive number for each issue. |
-| `paper_review_submit` | 定位缺失 | Identify the manuscript file and quote the passage at issue. Omit source-project IDs. |
+| `paper_review_submit` | 定位缺失 | Identify the manuscript file and quote the passage at issue. |
 | `paper_review_submit` | 遗留项遗漏 | Account for these earlier open issues in resolutions. {{issueIds}} |
 | `paper_review_submit` | 稿件已变 | The reviewed manuscript and current files differ. Report the change to the Editor before submitting a verdict. |
 | `paper_review_submit` | 仅有口头评语 | A structured review for this version and round has not been confirmed. |
@@ -82,7 +82,7 @@
 | `paper_ledger_update` | `auditIssues[].suggestion` | 字符串 | 是·可空 | Suggest a correction to the attribution, wording or supporting reference. |
 | `paper_ledger_update` | `entries` | 对象数组 | 是·可空 | Supply up to 200 changed sources. An audit with no metadata changes can use an empty list. |
 | `paper_ledger_update` | `entries[].key` | 字符串 | 是 | Use the exact bibliography key to add or update. |
-| `paper_ledger_update` | `entries[].status` | 字符串 | 是 | Use verified, mismatch, unverified or hallucinated according to the evidence. Only a separate user decision can establish user_accepted. |
+| `paper_ledger_update` | `entries[].status` | 字符串 | 是 | Use verified, mismatch, unverified or hallucinated according to the evidence. |
 | `paper_ledger_update` | `entries[].role` | 字符串 | 是·可空 | Identify the source as the problem’s origin, a prior result, a method or a direct dependency. |
 | `paper_ledger_update` | `entries[].motivation` | 字符串 | 是·可空 | Explain the specific mathematical purpose of including the source. |
 | `paper_ledger_update` | `entries[].verifiedNote` | 字符串 | 是·可空 | Locate what you read and state what it establishes. Begin with "abstract-only:" if only the abstract was available. |
@@ -152,7 +152,7 @@
 | `paper_dispatch` | `mode` | 字符串 | 是·可空 | For Reader, select skeleton-check, delivery-checkup or post-revision-checkup to match the assigned version and purpose. |
 | `paper_dispatch` | `version` | 字符串 | 是·可空 | The manuscript version for the assignment or whole batch. Defaults to the Editor’s active version. |
 | `paper_dispatch` | `section` | 字符串 | 是·可空 | Identify the part of the argument assigned to the writer. |
-| `paper_dispatch` | `factIds` | 字符串数组 | 是·可空 | Give the full IDs of the pivotal source results for this writing task. Keep source identifiers out of blind assignments. |
+| `paper_dispatch` | `factIds` | 字符串数组 | 是·可空 | For a writer assignment, full IDs of the pivotal source Facts; leave null for other roles. |
 | `paper_dispatch` | `files` | 字符串数组 | 是·可空 | List the manuscript paths assigned to the writer. |
 | `paper_dispatch` | `round` | 整数 | 是·可空 | For Referee or a citation audit, use the next round for this role and version, at most two. Null lets the service assign it. Leave null for pre_draft or revision source updates. |
 | `paper_dispatch` | `authorResponse` | 字符串 | 是·可空 | For a later blind review, give the response to each prior finding with manuscript locations. |
@@ -178,7 +178,7 @@
 | `paper_dispatch` | `items[].stage` | 字符串 | 是·可空 | The Citation stage for this item only. |
 | `paper_dispatch` | `items[].mode` | 字符串 | 是·可空 | The reading mode for this Reader assignment. |
 | `paper_dispatch` | `items[].section` | 字符串 | 是·可空 | The section for this writer within the shared manuscript version. |
-| `paper_dispatch` | `items[].factIds` | 字符串数组 | 是·可空 | Select the pivot Facts for this writer’s part of the argument. Leave null for blind review. |
+| `paper_dispatch` | `items[].factIds` | 字符串数组 | 是·可空 | For a writer item, full IDs of the pivotal source Facts; leave null for other roles. |
 | `paper_dispatch` | `items[].files` | 字符串数组 | 是·可空 | Select paths for this writer that no other concurrent assignment will edit. |
 | `paper_dispatch` | `items[].round` | 整数 | 是·可空 | For Referee or a citation audit only, use the next round for this role and version, subject to the same limit as a single request. |
 | `paper_dispatch` | `items[].authorResponse` | 字符串 | 是·可空 | Responses relevant to this later Referee assignment, with the affected manuscript locations. |

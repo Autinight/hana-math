@@ -36,7 +36,7 @@
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
 | `math_project` | `operator_read` | 无 | Read saved preferences for future projects. |
-| `math_project` | `operator_save` | `answers` | Save only preferences the operator agreed to share across authorized local conversations and with Main and Workers on future projects. Exclude credentials and transcripts. |
+| `math_project` | `operator_save` | `answers` | Save operator-approved preferences to share with future projects. |
 | `math_project` | `ipc_usage` | `projectId` | Inspect remaining capacity for the App’s research exchanges across projects. This does not clean up files. |
 | `math_project` | `set_max_rounds` | `projectId`、`maxRounds` | Set the round limit for subsequent Worker starts. |
 | `math_project` | `set_research_mode` | `projectId`、`researchMode` | Change the strategy Main should use when assessing routes. |
@@ -188,7 +188,7 @@
 | `math_project` | `finalize` · 无依据 | The requested selection could not be verified. Check the current Facts. |
 | `math_project` | `summary` 成功 | Report {{reportId}} requested. Use summary_status to follow it. |
 | `math_project` | `summary` · `PROJECT_SUMMARY_BUSY`，有获准可见的阻塞报告编号 | No new report was accepted. Check the existing report {{reportId}} with summary_status before requesting another. |
-| `math_project` | `summary` · `PROJECT_SUMMARY_BUSY`，无获准可见的阻塞报告编号 | No new report was accepted. No report ID is available for an authorized status check. Check the original receipt. Do not guess an ID, stop a task or resubmit. |
+| `math_project` | `summary` · `PROJECT_SUMMARY_BUSY`，无获准可见的阻塞报告编号 | No new report was accepted because another report is active. Check the original receipt for its reportId before acting. |
 | `math_project` | 项目记录或旧身份无法确认 | The project record or its Worker identities could not be confirmed. Check the original project before resuming. No slot was remapped. |
 | `math_project` | `summary_status` 成功，含原报告失败、中止或中断 | Report {{reportId}} has recorded state {{state}}. Task settlement: {{taskSettlement}}. Delivery: {{delivery}}. |
 | `math_project` | `summary_status` · 无可读记录 | The report status could not be read. Check the report ID and project together. The report outcome is unknown. |

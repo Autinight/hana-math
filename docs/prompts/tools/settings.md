@@ -23,7 +23,7 @@
 | `math_context` | `core_check` | 无 | Check whether the packaged mathematical Core can start and answer its diagnostic. |
 | `math_context` | `prepare` | `problem`、`operatorProfile`、`workerTask` | Prepare a dedicated diagnostic context from a synthetic problem, preferences and assignment. Keep the returned ID with its preparation receipt. |
 | `math_context` | `inspect` | `projectId` | Inspect the integrity and role-specific files of a prepared context. |
-| `math_context` | `probe` | `projectId`、`role`，明确授权 | Verify the synthetic context’s origin and the user’s authorization for this background model call. Test file reading with the selected role’s saved model only, without overrides or chat fallback. |
+| `math_context` | `probe` | `projectId`、`role`，明确授权 | Run an authorized file-reading probe on a prepared synthetic context using the selected role’s saved model. |
 | `math_context` | `probe_status` | `probeId` | Read the saved results, reading evidence and cleanup state for this probe. |
 | `math_context` | `probe_stop` | `probeId` | Request termination of this diagnostic and check any outstanding cleanup. |
 | `math_context` | `tool_metrics` | 可选工具、动作、错误类别、时间窗、条数 | Inspect aggregate tool use and recent error categories without exposing input or result text. |
@@ -33,7 +33,7 @@
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
 | `math_context` | `action` | 字符串 | 是 | Select a setup, integrity, model-read or usage diagnostic. |
-| `math_context` | `projectId` | 字符串 | 否 | Omit on prepare for a new ID. For inspect or probe, use only an ID traced to a synthetic diagnostic preparation, never a research project or a path. The ID alone cannot establish its origin. |
+| `math_context` | `projectId` | 字符串 | 否 | Omit on prepare for a new ID. For inspect or probe, use only an ID from a synthetic diagnostic preparation, never a research project or path. |
 | `math_context` | `problem` | 字符串 | 否 | Supply a complete synthetic problem for the diagnostic workspace. |
 | `math_context` | `operatorProfile` | 字符串 | 否 | Supply synthetic operator preferences for this test only. |
 | `math_context` | `workerTask` | 字符串 | 否 | Give a synthetic assignment written solely for this diagnostic. |
@@ -118,7 +118,7 @@
 | `math_settings` | `changes.identity` | 字符串 | 是·可空 | The complete replacement identity for this role. Preserve any custom text outside the authorized change. |
 | `math_settings` | `changes.agentsMd` | 字符串 | 是·可空 | The complete replacement working instructions for this role. Preserve any custom text outside the authorized change. |
 | `math_settings` | `compilerPath` | 字符串 | 是·可空 | For save_tex or test_tex, use an absolute path or an empty string for automatic detection. Null on test_tex tests the saved setting. |
-| `math_settings` | `fileId` | 字符串 | 是·可空 | For restore, use a trusted JSON attachment from the current session, at most 16 MiB. A checksum alone cannot establish authorship. |
+| `math_settings` | `fileId` | 字符串 | 是·可空 | For restore, a trusted JSON attachment from the current session, up to 16 MiB. |
 
 ### C 情境回执
 

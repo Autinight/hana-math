@@ -9,8 +9,8 @@
 | [T06](#t06-math_research) | `math_research` | 原发起会话的外部助手 | Start an authorized, time-limited investigation or inspect an existing run. A finished run can leave the problem open. |
 | [T07](#t07-math_worker_context) | `math_worker_context` | Worker，分支按范围裁剪 | Recover the assignment, read a review, check current guidance or look up a symbol in the available glossaries. |
 | [T08](#t08-math_local_memory) | `math_local_memory` | 当前 Worker | Keep private working notes or find an earlier argument. In a persistent project your notes stay with you across runs. |
-| [T09](#t09-math_worker_handoff) | `math_worker_handoff` | 当前 Worker | Record completion, an obstacle or the need to split a task. A reply alone does not record a handoff. Do not use during review. |
-| [T10](#t10-math_verification_report) | `math_verification_report` | 独立 Verifier | Record a single independent verdict for the assigned audit. The report is bound to the current review. |
+| [T09](#t09-math_worker_handoff) | `math_worker_handoff` | 当前 Worker | Record a final handoff as completed, blocked or needs_split. A plain reply does not record a handoff. |
+| [T10](#t10-math_verification_report) | `math_verification_report` | 独立 Verifier | Submit your verdict and findings for this audit. |
 
 ## T06 math_research
 
@@ -82,7 +82,7 @@
 |---|---|---|---|
 | `math_worker_context` | `section` = `assignment` | `section` | Read the complete assignment and any bound subgoal for the work you are answering. |
 | `math_worker_context` | `section` = `guidance` | `section` | Read Main’s latest guidance, including supporting text. |
-| `math_worker_context` | `section` = `review` | `section`、`submissionId` | Read a complete report only for a rejected or not-recorded submission on this assignment with verdict wrong. Wait for feedback on pending submissions. Use the registered Fact after acceptance. |
+| `math_worker_context` | `section` = `review` | `section`、`submissionId` | Read the full review for a rejected submission on this assignment. |
 | `math_worker_context` | `section` = `glossary` | `section`、`symbol` | Compare the project and global definitions of the same symbol. |
 
 ### B2 参数
@@ -91,7 +91,7 @@
 |---|---|---|---|---|
 | `math_worker_context` | `section` | 字符串 | 是 | Select the assignment, review, guidance or glossary entry needed now. |
 | `math_worker_context` | `symbol` | 字符串 | 否·可空 | For glossary only, give the exact symbol as indexed, including its case. |
-| `math_worker_context` | ＋`submissionId` | 字符串 | 否 | For review, use the ID from feedback on the current assignment. A complete report with verdict wrong is required. |
+| `math_worker_context` | ＋`submissionId` | 字符串 | 否 | For review, the submissionId from a rejection notice on the current assignment. |
 | `math_worker_context` | ＋`cursor` | 字符串 | 否 | Continue the same section with the position returned for this version. |
 
 ### C 情境回执
@@ -223,14 +223,14 @@
 | `math_verification_report` | `verification_report.gaps[].location` | 字符串 | 是 | Identify the exact statement or inference that needs support. |
 | `math_verification_report` | `verification_report.gaps[].issue` | 字符串 | 是 | Specify the missing argument or evidence and its consequence. |
 | `math_verification_report` | `verification_report.gaps[].reason` | 字符串 | 否·可空 | Optional classification of the gap. Use unresolved when the evidence cannot settle the point. |
-| `math_verification_report` | `verdict` | 字符串 | 是 | Decide the assigned question from the supplied evidence. A failure of the review system is outside this verdict. |
+| `math_verification_report` | `verdict` | 字符串 | 是 | Final judgment on the claim under review. |
 | `math_verification_report` | `repair_hints` | 字符串 | 是 | For wrong, explain what to correct, prove or substantiate. For correct, use an empty string. |
 
 ### C 情境回执
 
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
-| `math_verification_report` | written 为真 | Report recorded. Reply only “Report submitted.” |
+| `math_verification_report` | written 为真 | Report recorded. End your turn. |
 | `math_verification_report` | 报告矛盾 | The verdict conflicts with the findings or repair guidance. The report was rejected. |
 | `math_verification_report` | 已拒绝且唯一机会耗尽，替换一般拒绝 | The only submission attempt was rejected. Report the failure without sending another verdict. |
 | `math_verification_report` | 重复 | This audit already has a submission attempt. Do not send a second report. |

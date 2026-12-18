@@ -2408,7 +2408,7 @@ test('generated bounded-run prompts and defaults are English; supplied input sta
     assert.doesNotMatch(input.prompt, /\p{Script=Han}/u);
     if (input.role === 'worker') {
       assert.match(input.prompt, /^Bounded run · turn [1-3] of 3 .*text-only mathematics/);
-      assert.match(input.prompt, /assignment and any guidance through math_worker_context/);
+      assert.match(input.prompt, /fetch your assignment through math_worker_context/);
       assert.doesNotMatch(input.prompt, /fact_graph_map|gm_recent|Hana Math bounded-run adapter/);
     } else if (input.role === 'main') {
       assert.match(input.prompt, input.toolNames.includes('math_timed_assign') ? /^Planning turn for a bounded run/ : /^Final summary only/);
@@ -2671,7 +2671,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       assert.equal(await fs.readFile(path.join(input.cwd, 'TASK.md'), 'utf8'), task + '\n');
       assert.ok(!input.prompt.includes(task)); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
       assert.match(input.prompt, /^Bounded run .*text-only mathematics/);
-      assert.ok(input.prompt.includes('assignment and any guidance through math_worker_context'));
+      assert.ok(input.prompt.includes('fetch your assignment through math_worker_context'));
       assert.ok(!input.prompt.includes('Continue your current assignment using prior progress in this run cwd'));
       assert.doesNotMatch(input.prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|\bHana Math bounded-run adapter\b|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
       assert.ok(input.prompt.includes(`turn ${workerIndex} of 3`));
@@ -3230,7 +3230,7 @@ test('configured research rounds send concise native kickoff with registered wor
   assert.equal(verifiers.length, 2);
   for (const { prompt } of verifiers) {
     assert.ok(prompt.startsWith('Independent proof review.\nSubmit one formal judgment through math_verification_report.'), prompt.slice(0, 120));
-    assert.match(prompt, /Check the precise statement and applicability of each result used\. Verify nonstandard results against their original sources\./);
+    assert.match(prompt, /Read the submission, the project glossary and every listed predecessor\. Check each inference and the applicability of every result used\. Verify nonstandard external results against reliable sources\./);
     assert.doesNotMatch(prompt, mappingPreamble);
     assert.doesNotMatch(prompt, /<location>/);
   }

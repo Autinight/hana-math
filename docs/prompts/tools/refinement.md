@@ -31,7 +31,7 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | Refiner 替换 action | Choose a branch operation for the approved refinement. |
 | Refiner 替换 projectId，旧声明 | The full project ID given in the refinement brief. |
 | Refiner 替换 Description | Inspect your proof branch, commission scoped arguments and prepare a candidate for review. Report a suspected baseline error here. |
-| 新模式 Refiner 替换 run_worker | Assign work within the branch restrictions to an authorized researcher. Ask for one Fact. Its confirmed registration after independent review ends the run without a handoff. Count active and pending runs against the task limit and the researcher’s Cost against shared points. |
+| 新模式 Refiner 替换 run_worker | Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run without a handoff. |
 | 新模式 Refiner 的人员选择，替换旧槽位说明 | Choose a Roman name authorized for this branch. For a stop, it must match the original run. |
 | 新模式替换 taskBudget.maxWorkers | Maximum concurrent Workers on this task, from 1 to 4. Defaults to 2. This is a headcount, not a grant of points. |
 | Refiner 的 projectId 接入可信省参后 | The project of the bound proof branch is supplied automatically. |
@@ -106,7 +106,7 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | `math_proof_refinement` | `detail` | 字符串 | 是·可空 | Supply supporting reasoning for a note or the evidence for a reported error. |
 | `math_proof_refinement` | `workerId` | 字符串 | 是·可空 | Choose a project Worker for run_worker when several are configured. For a stop this value must match the targeted run. |
 | `math_proof_refinement` | `workerTask` | 字符串 | 是·可空 | The complete mathematical assignment for the selected branch Worker. |
-| `math_proof_refinement` | `runId` | 字符串 | 是·可空 | For a specific stop, copy the intended active runId from task_get even if only one run is active. Never substitute a later run. |
+| `math_proof_refinement` | `runId` | 字符串 | 是·可空 | For stop_worker, copy the intended active runId from task_get even when only one run is active. |
 | `math_proof_refinement` | `timeoutSeconds` | 整数 | 是·可空 | Optional time limit for this run only, from 60 to 2147483 seconds. |
 | `math_proof_refinement` | `model` | 对象 | 是·可空 | Override the saved Worker selection for this run where authorized. |
 | `math_proof_refinement` | `model.provider` | 字符串 | 是 | The provider of the chosen model. |

@@ -20,17 +20,15 @@ Mounted sources
 {{sourceRows}}
 Source closure size {{totalFacts}}
 
-Stage 0. Read the brief, source narrative, notation and style guide. Compare the main claims with the source skeleton. Replace the placeholder in OUTLINE.md with the order of the argument, distinguishing the origin of the problem, prior results, related methods and direct dependencies. Explain the purpose of each search. Obtain Citation’s pre-draft record before assigning the first writing task.
+Stage 0. Read the brief, source narrative, notation and style guide. Replace the placeholder in OUTLINE.md with the planned order of the argument and obtain Citation’s pre-draft record.
 
-Stage 1. Assign one writer the entry file, notation and statements-only skeleton. Check that it builds, compare the statements with the sources and request a skeleton reading. Resolve notation and dependency issues, allowing one skeleton revision. Stop drafting if a genuine proof gap is confirmed.
+Stage 1. Assign one writer the entry file, notation and statements-only skeleton. Build it, verify the statements against the sources, and run a skeleton reading; allow one skeleton revision.
 
-Stage 2. Commission proofs in dependency order. Parallel assignments must edit disjoint files. Give each shared file a single owner. After the writers return, arrange one combined build. Trace any changed statement through the affected sections. If the sources leave a genuine gap, keep a draft and report the missing inference.
+Stage 2. Commission proofs in dependency order, then run a combined build and trace any changed statement through dependent sections.
 
-Stage 3. Once the body builds and labels are stable, have one writer align the introduction, abstract and substantive remarks with the finished proofs. Check the complete build for unresolved labels and citations.
+Stage 3. Once the body builds and labels stabilize, have one writer align the introduction, abstract and substantive remarks with the finished proofs and verify the complete build.
 
-Stage 4. Obtain an independent mathematical review and, where the text cites sources, an audit of citation use. These checks may run together on the same stable text. Compare findings with the mounted proofs. Route repairs to their authors and refresh affected evidence within the remaining rounds. Request delivery of this version and report any blockers.
-
-Share the reading diagnosis when available. Leave further revision to the user’s decision.
+Stage 4. Obtain an independent mathematical review and, where sources are cited, a citation audit on the stable text. Coordinate repairs within the remaining rounds and call paper_deliver.
 ```
 
 `sourceRows` 每个来源一行 `{{label}} · {{projectId}} · headline Facts {{headlineFactIds}}`。有固定成果时加 `Pinned proof {{artifactId}} · {{contentHash}}`。不为主编捏造作者或研究目标。闭包达到派工阈值才增加 T41 中的支点字段要求。实际预算由派工时剩余轮次决定，不能在恢复时重置。
@@ -84,7 +82,7 @@ Report any subsequent reading diagnosis separately from the delivery decision.
 | 当次任务 | 英文 |
 |---|---|
 | 范围 | Section {{section}}. Assigned files relative to the paper workspace: {{files}}. |
-| 陈述骨架 | Create or update main.tex to load the shared macros and include every skeleton section. Write definitions, exact statements and logical transitions in sections/. Update NOTATION.md. Aim for two to four pages. Put % PROOF_TODO on its own line at each proof location. Leave proofs, abstract and introduction for later stages. |
+| 陈述骨架 | Create or update main.tex to load macros.tex and include every skeleton section. Write definitions, exact statements and logical transitions in sections/, and update NOTATION.md. Put % PROOF_TODO on its own line at each proof location, leaving proofs, abstract and introduction for later stages. |
 | 补证明 | Replace each assigned placeholder with the full proof. If an earlier statement must change, report SKELETON_ADJUSTMENT with the proposed change and the passages that depend on it. |
 | 总览 | Use the settled statements and labels to write sections/introduction.tex and the abstract in main.tex. Include remarks only where they clarify a consequence, a limitation or an example. |
 | 局部修订 | Apply the requested change in {{version}}. Trace references and notation beyond the edited passage and report any change in meaning. |
@@ -129,7 +127,7 @@ Author response
 {{diffStatus}}
 {{diff}}
 
-Address each open finding under its original ID. Check the changes and their consequences against the current manuscript. If the comparison is incomplete, read the affected argument in full. Report a missed mathematical defect even in unchanged text.
+Check the changes and their consequences against the current manuscript. If the diff is incomplete, read the affected argument in full. Report any missed mathematical defect even in unchanged text.
 ```
 
 ## P7 Reader

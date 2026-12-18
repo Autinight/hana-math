@@ -1314,7 +1314,8 @@ test('D14 E01 E02 first Worker send binds 557 characters to an exact instance, a
   assert.match(sent[0].text, /^Iris · round 1 of 1 · \d+ s per round · text-only mathematics\nAssignment 1\n/);
   assert.equal(sent[0].text.split(task).length, 2);
   assert.doesNotMatch(sent[0].text, /机密|opaque-provider|worker-1|person-|project-[a-f0-9-]{36}|orient via|fact_graph_map|bound subgoal|<location>/);
-  assert.match(sent[0].text, /Read PROBLEM.md and OPERATOR.md/);
+  assert.match(sent[0].text, /PROBLEM\.md holds the full original problem/);
+  assert.doesNotMatch(sent[0].text, /OPERATOR\.md/);
   assert.equal(material.task, task);
   assert.equal(terminal.parentSessionId, h.main.sessionId);
   assert.equal(h.calls.tasks.filter(a => a.metadata?.researchRunId && a.scope === 'session').length, 1);
@@ -2738,7 +2739,7 @@ test('F01 F02 F04 F09 the first Fact settles its own run; a fresh assignment can
     assert.deepEqual([refused.pending, refused.precheck.passed], [false, false]);
     const submitted = good(await use('fact_submit', candidate));
     assert.deepEqual([submitted.pending, submitted.accepted], [true, false]);
-    assert.match(submitted.nextAction, /End your turn/);
+    assert.match(submitted.nextAction, /End this turn/);
     const review = await h.wait('verifier-send');
     assert.equal(review.agentId, 'saved-verifier');
     assert.equal((await h.status()).researchers[0].status, 'verifying');

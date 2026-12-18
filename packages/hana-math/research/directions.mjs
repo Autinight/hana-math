@@ -89,8 +89,7 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     const prompt = substitute(templates.R2[1].replace('Bound subgoal {{subgoalId}}', subgoal), {
       newVersion: next.version, oldVersion: input.version, newTask: input.task, subgoalId: next.subgoalId,
     }, 'R2');
-    return [prompt, next.subgoalId && 'Check the new subgoal’s objective and dependencies.', referenceText(refs)]
-      .filter(Boolean).join('\n\n');
+    return [prompt, referenceText(refs)].filter(Boolean).join('\n\n');
   }
   return { steerProjectWorker, take, replace, detach };
 }

@@ -20,7 +20,7 @@ Austin 可在设置页 `/settings/researchers` 管理人员与项目授权。经
 「核对」「保存」可在一次提交内完成。经核实的 Director 接收 Austin 口头指定的名单与 `Capacity`。新模式从首次加入成员起，只有 Austin 本人通过可信管理入口或经核实的 Director 能扩大授权名单。普通助手保留原有项目管理权，`creator` 身份、换绑、复制、改角色、改配置或恢复都不授予增权资格。Main 只调度已授权人员。下句只在普通助手办理首次组队或独立启动时给一次，已由[外部 Skill](skills-app.md#research-studio)说明则省略。
 
 ```text
-Use your existing project permissions. You cannot add researchers to a private roster. Only Austin using the trusted management interface or the verified Director can do so. The exact roster and Capacity must be saved before startup. A separate Goal start needs the user’s authorization. Do not ask again for authorization already given.
+You cannot add researchers to a private roster; only the user via settings or the verified Director can do so. A saved roster and Capacity are required before startup, and a separate Goal start needs explicit authorization.
 ```
 
 | 位置 | 动作或输入 | 英文 |
@@ -94,7 +94,7 @@ Use your existing project permissions. You cannot add researchers to a private r
 
 | 编号 | 工具名 | 面向谁 | Description（英文） |
 |---|---|---|---|
-| [T58](#t58-math_researcher) | `math_researcher` | 经核实的 Director | The verified Director can create, check, update or retire a private researcher by Roman name. Use math_staffing to grant project access. |
+| [T58](#t58-math_researcher) | `math_researcher` | 经核实的 Director | Create, check, update or retire a private researcher by Roman name. Use math_staffing to grant project access. |
 
 ### B 动作与参数
 
@@ -179,7 +179,7 @@ Use your existing project permissions. You cannot add researchers to a private r
 
 | 位置 | 英文 |
 |---|---|
-| Description | Read an assigned file by relative path. Main and Worker can use "skills" to list methods. While hasMore, repeat the path with nextCursor as cursor. |
+| Description | Read an assigned file by relative path. Main and Worker can use "skills" to list methods. |
 | `path` | Use a file name from your assignment or a path returned by the method directory. |
 | `cursor` | To continue a long file, copy nextCursor and keep the path unchanged. |
 | 拒绝 | This file is outside the assigned materials. |

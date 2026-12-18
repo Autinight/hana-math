@@ -74,8 +74,7 @@ export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard)
 
 export function assignmentText(meta, task, refs) {
   const a = meta.privateAssignment, policy = meta.executionPolicy.workerPolicy;
-  const template = meta.subgoalId ? templates.R1[0] : templates.R1[0].replace(' Check the objective and dependencies of the bound subgoal.', '');
-  return [substitute(template, { romanName: a.romanName,
+  return [substitute(templates.R1[0], { romanName: a.romanName,
     subgoalTag: meta.subgoalId ? ' · subgoal ' + meta.subgoalId : '', round: meta.round,
     roundLimit: policy.maxRounds || 'unlimited', timeoutSeconds: policy.roundTimeoutSeconds,
     assignmentVersion: a.version, task }, 'R1'),

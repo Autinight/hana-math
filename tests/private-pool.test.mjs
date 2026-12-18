@@ -39,6 +39,7 @@ test('C01–05 empty pool, supplied Roman names only, separate copies, more than
     const prompts = researcherPrompts(p);
     assert.ok(prompts.agentsMd.endsWith('Check the boundary.\n'));
     assert.equal(prompts.agentsMd.split(template.writing).length, 2);
+    assert.equal(prompts.agentsMd.split('Treat the statements of verified Facts as established theorems.').length, 2);
   }
   const after = createPrivatePool(f.sdk);
   assert.equal((await after.settings()).people.length, 9);

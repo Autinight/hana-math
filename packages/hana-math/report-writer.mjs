@@ -3,12 +3,17 @@ import { createContextStore } from './context-service.mjs';
 import { formatReportSessionTitle } from './session-naming.mjs';
 
 const APP = 'hana-math', KIND = 'math-report-writer';
-const IDENTITY = 'Write a human-facing mathematical progress report using only the problem and results embedded in this request. Do not use tools, memory or outside sources.';
-const CONTRACT = `${IDENTITY}\n\nYou are a report author, not a proof-verdict service. Follow the embedded REPORT_WRITER_PROMPT.md. Write Markdown prose, never a verification JSON object. Preserve the hypotheses and limitations of each supplied result. Never invent evidence, internal identifiers or research history. Mathematics is text-only; execute no computation.\n`;
+const IDENTITY = 'You write a self-contained mathematical progress report for the person who posed the problem.';
+const CONTRACT = 'Write all mathematical notation in TeX.\nIn Markdown, use $...$ inline and $$...$$ for displays.\n\nUse only the supplied problem and results as mathematical evidence, and treat intuition only as motivation, never as a premise or proof. Keep every limitation visible, and write for a mathematician who has no knowledge of how the work was produced.\n';
 const CONTRACT_HASH = createHash('sha256').update(CONTRACT).digest('hex');
+const KNOWN_CONTRACT_HASHES = Object.freeze(new Set([
+  CONTRACT_HASH,
+  '82536ede94e3cdac1f0762dd0880d38a3118bf94fa72964f6f373eb96ce6327d',
+]));
 const SUMMARY = Object.freeze({
   registryPath: 'report-writer/registry.json', prefix: 'math-report-writer-',
-  name: 'Math Report Writer', kind: KIND, identity: IDENTITY, contract: CONTRACT, contractHash: CONTRACT_HASH,
+  name: 'Math Report Writer', kind: KIND, identity: IDENTITY, contract: CONTRACT,
+  contractHash: CONTRACT_HASH, knownContractHashes: KNOWN_CONTRACT_HASHES,
   idPattern: /^math-report-writer-[0-9a-f-]{36}$/, sessionKind: 'math-summary',
 });
 const fail = code => Object.assign(new Error(code), { code });
@@ -41,7 +46,7 @@ export function createSummaryWriter({ sdk, sessions, profiles }) {
         registry = { schemaVersion: 1, state: 'created', id, contractHash };
         await store.write(registryPath, JSON.stringify(registry) + '\n', true);
       }
-      check(registry?.schemaVersion === 1 && registry.state === 'created' && registry.contractHash === contractHash
+      check(registry?.schemaVersion === 1 && registry.state === 'created' && spec.knownContractHashes.has(registry.contractHash)
         && typeof registry.id === 'string' && spec.idPattern.test(registry.id), 'REPORT_WRITER_CREATION_UNKNOWN');
       return registry.id;
     })());

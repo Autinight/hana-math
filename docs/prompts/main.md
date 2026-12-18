@@ -19,14 +19,12 @@
 Project {{projectId}}
 Research objective
 {{objective}}
-
-Read PROBLEM.md and OPERATOR.md before planning.
 ```
 
-`objective` 取原始目标或明确给定的题目，标题不能代替条件。无独立目标字段用原题全文。可直接定位的状态查询由 T02、T04 的动作说明提供，不在每条启动消息重复。项目只完成初始化、尚无 Goal 时不发首拍。若已有独立交互入口但未启调度，末句改为下句，不推荐未挂载工具。
+`objective` 取原始目标或明确给定的题目，标题不能代替条件。无独立目标字段用原题全文。可直接定位的状态查询由 T02、T04 的动作说明提供，不在每条启动消息重复。项目只完成初始化、尚无 Goal 时不发首拍。若已有独立交互入口但未启调度，另附下句，不推荐未挂载工具。
 
 ```text
-Read PROBLEM.md and OPERATOR.md before planning. Scheduled reviews have not started.
+Scheduled reviews have not started.
 ```
 
 ## M2 团队和额度
@@ -34,7 +32,7 @@ Read PROBLEM.md and OPERATOR.md before planning. Scheduled reviews have not star
 首发用表头和逐人行。只从已确认授权生成。字段顺序为罗马名、[简介](roles.md#团队简介)、启动点数和当前状态。末行余额可为 0，已扣除同一份 Capacity 下父子项目和精炼尚未结清的占用。共享点数不共享名单或任务。状态、在途、交卷和退出只报本项目获准内容；其他范围的占用至多体现为余额或不可用，不给任务或指导入口。核验或清理中不能写成可用。
 
 ```text
-Assign one Fact per run, only to researchers authorized for this project. Confirmed registration of the first verified Fact ends the run without a handoff. Check what remains open and decide whether to assign more work.
+Assign one Fact per run. Once a researcher’s first verified Fact is registered, that run ends automatically without a handoff.
 {{romanName}} — {{brief}} — Cost {{cost}} — {{availability}}
 Available capacity {{remaining}} / {{capacity}}
 ```
@@ -48,7 +46,7 @@ Available capacity {{remaining}} / {{capacity}}
 | 旧称已不可见，发当前完整授权表 | The authorized roster has changed. Use the current list below. |
 | 子题 Main 首次收到名单，父题在 T11 说明 | This roster is limited to the researchers selected for this child project who remain authorized by the parent. Parent and children share one Capacity. |
 | 单独更改总额度，附当时余额 | The point limit changed. Available capacity {{remaining}} / {{capacity}}. |
-| 已设置研究轮次 | Worker limits per run. Rounds {{roundLimit}}. Time per round {{seconds}} s. Delay between rounds {{delay}} s. Consecutive failure limit {{failureLimit}}. |
+| 已设置研究轮次 | Worker run limit: {{roundLimit}} rounds, {{seconds}} s per round. |
 
 无轮数上限和无连续失败停机线分别写 `unlimited`、`disabled`。缺授权、配置失效或身份不明时走[项目回执](tools/project.md)，不把空名单替代缺授权，不发启动消息。一次交卷或启动已交代状态改变的，不再另发状态更新。后台模型或显示名变化不发团队简介。
 
@@ -60,7 +58,7 @@ Available capacity {{remaining}} / {{capacity}}
 Project {{projectId}} · Goal {{goalId}} · generation {{generation}}
 {{strategy}}
 {{dueLines}}
-Acknowledge the review points you have completed through math_goal_main.
+Acknowledge completed reviews through math_team_goal.
 ```
 
 | 插入点 | 英文 |
@@ -80,7 +78,7 @@ Acknowledge the review points you have completed through math_goal_main.
 | 从暂停恢复 | Scheduling has resumed. Check what changed during the pause. |
 | 历史恢复，需要核对旧运行 | Research has resumed after an interruption. Check outstanding work and settlement before starting new work. |
 | 已提交换任，新会话 | You are now responsible for this project. Review outstanding work and open decisions before changing course. |
-| 同会话压缩后缺少必要状态 | Use math_project_main status to recover current work and math_goal_main status to check outstanding reviews. |
+| 同会话压缩后缺少必要状态 | Use math_team_main status to recover current work and math_team_goal status to check outstanding reviews. |
 | 交付有据、处理未确认 | Processing remains unconfirmed for the following results. Check for action already taken before acting again. |
 | 存在在途或待结算 | Work in progress or awaiting settlement — {{currentWork}} |
 | 欠审查列表经核实为空且恢复需说明 | No review is currently due for Goal {{goalId}}, generation {{generation}}. |
@@ -171,7 +169,7 @@ Parent project {{parentProjectId}} · subgoal {{subgoalId}}
 
 | 场合 | 英文 |
 |---|---|
-| 子题启动，保留 M1 的实际目标，另加本句 | This is subgoal {{subgoalId}} of {{parentProjectId}}. Identify verified conclusions the parent can use, or report a counterexample or precise obstruction. Further delegation is unavailable. |
+| 子题启动，保留 M1 的实际目标，另加本句 | This is subgoal {{subgoalId}} of {{parentProjectId}}. Identify verified conclusions the parent can use, or report a counterexample or precise obstruction. |
 | 有种子 | Mounted seed Facts are read-only local premises. Their IDs are {{seedIds}}. |
 | 无种子 | No parent Facts were mounted. |
 | 父题来信 | Guidance from the parent Main for {{subgoalId}} · {{message}} |
@@ -187,7 +185,7 @@ Parent project {{parentProjectId}} · subgoal {{subgoalId}}
 ```text
 Research Horizons · {{senderRole}} · {{mode}} · request {{requestId}}
 {{modeLine}}
-Reply once through math_project_main horizons_reply for this request. Distinguish actions taken from requests still pending.
+Reply once through math_team_main horizons_reply for this request.
 
 {{body}}
 ```

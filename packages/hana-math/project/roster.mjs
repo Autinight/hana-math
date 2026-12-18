@@ -17,7 +17,7 @@ export function reviewText(projectId, mode, info, { combined = false } = {}) {
   const { generation, goalId, auditAt, controlAt } = info;
   const dueLines = [controlAt != null && line('control', { controlAt }), auditAt != null && line('audit', { auditAt })]
     .filter(Boolean).join('\n');
-  const text = message('M3', { projectId, goalId, generation, strategy: line(mode), dueLines }).replace('through math_goal_main.', 'through math_team_goal.');
+  const text = message('M3', { projectId, goalId, generation, strategy: line(mode), dueLines });
   return (combined ? text.slice(text.indexOf('Goal ')) : text).split('\n').slice(0, dueLines ? undefined : 2).join('\n');
 }
 
@@ -177,8 +177,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
       parentProjectId && (subprojectMeta.seedFactIds.length
         ? line('childSeeds', { seedIds: subprojectMeta.seedFactIds.join(', ') }) : line('noSeeds')),
       parentProjectId && line('child'),
-      policy && line('limits', { roundLimit: policy.maxRounds || 'unlimited', seconds: policy.roundTimeoutSeconds,
-        delay: policy.roundDelaySeconds, failureLimit: policy.maxConsecutiveFailures || 'disabled' }),
+      policy && line('limits', { roundLimit: policy.maxRounds || 'unlimited', seconds: policy.roundTimeoutSeconds }),
       referenceText(referenceProjects),
       info && reviewText(projectId, researchMode, info, { combined: true })].filter(Boolean).join('\n\n');
   }

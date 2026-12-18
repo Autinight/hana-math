@@ -80,6 +80,9 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '106c4d4acec862eb117ca66b40824a6556e577dfab1a7d845ae325363d908669',
       '9d25e667799ba164edb2eb7e0452e7f64690484c82aa1959649ba2a006cf76f2',
       'd41747e858c1bd9ffe9df6a9628ea9dc3b47e50faf6a2d4f19a3ddb3d71dcdc6',
+      '6b32ee4e871fdb5c7885fe2a0115ad5a43ca46de5df8b8a5018ec3509d19293d',
+      '4ee1aebdceac800a8848287b040b020f80922c279323f011efa57abea77a3caf',
+      'a0783ee3ba857c1385533987c4b5590499a606e35dc36fb184d2b45c8a56d00b',
     ]),
   }),
   refiner: Object.freeze({
@@ -94,6 +97,9 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '047735de96460cfd1e40009b47a9a6623a81e88ecb83ec3b750f8727dab2211b',
       '3d2bfb165bff933723c826fe7f268ea2faa5f386519bcaddb3f032c6e202a8f6',
       '3d58acd1c2309c6d4f65f5a839e3d5762b39f5b9687f1292a5db64641c229dce',
+      'd5e549d2e6f6ec3a8900f8f18c9142c92ebbbff217dd1bf9e54bb1bb46c250fc',
+      'beb4a274e3c5f6576e9ce070e806efca67182c8f299f16183a1d0e55cf7521bb',
+      'caadb574d4df19fc96a4386a3b72c55546c2bd864577bd1f5a97f547511b9773',
     ]),
   }),
   worker: Object.freeze({
@@ -118,6 +124,9 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '727c5454d28e01a16a9a4a1dc951d788fced1f944c6d6fbc6ac080ad45efea3c',
       'd717980ba1dc4d30c5cd847eb41e56efb5c5fe55c9ed3f9765b8cea8fd4372ab',
       'aa26fc3aa2900e16cc7cde90036c7d9c7ca0c059b7a9ec0ce153a7b156cbbcc5',
+      '40bdc130075c3f5bfdcad393181123a256699e08bf8329c68815b28d0a6da2fd',
+      'a5ef6b47364ce8b4a1cd2c71a3d9ab1801efe61e5cd5daeee1e2254c8e508a80',
+      'a5ddbacc51ecdd173479b370841fba8a26ad9f8a47fc518164fe7de071c187d3',
     ]),
   }),
   verifier: Object.freeze({
@@ -136,6 +145,9 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '5ae8d3ef1519c05db3ddbcfe7817a2b50bafc2361743aa4cd42586571f250b62',
       '9ff4a5b352a0ef7bf17214ab482bf96d02861d15a87d17e77ba0d09fb3c9bfe7',
       '4f4ec62342c5f79aaf7b48d3fdb847c40ae07d7d898b8a95d661da3e449ae755',
+      '245e707836a3c3048b27b08cc65c488b507b37398bd2578a5fdef6bb4ca3de45',
+      '0424f260d7414c8935f573306be9031d5721ef0081249a9727711aecc1091804',
+      'eae23d9ff340568d02632dd4faf6782f4f54ff4b007a177d517f9b655e97898e',
     ]),
   }),
   explorer: Object.freeze({
@@ -144,6 +156,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'd9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624',
       'bcac655308ea50116b6eff8c6c4ff5b3a0531aa462222639d1de43b5150dee22',
       'c8a1cd0fc295a7343da492888c78cf5304c98da5466254cf48f139107d0d5a45',
+      '16bb62d69feb4cbd38db2858b28ffb4a6f649c33b653a16e095e48a1d3a40c1f',
     ]),
     agentsMd: new Set([
       'd82fd7cda58d8b8403f32702301ee9ce71fc2b41f3c3c58543c55f7c2edcbd32',
@@ -151,6 +164,9 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'a40b6b5094bdcd00fd341569ad51f58f1699c9d88540ab60e3fb8fe49e0daf5e',
       '31337a9691f0dd774bd2cf55540ae7ef8da49049a6ad3eae2365479a7b54e779',
       'da7e3b4917f9be4b9322606d299ef4800c8f6b747e5dd47c5e84cb5d9845ad28',
+      '4cee9de5da9c891e11313b5c9f9401730c9a57464a24cc519632be422df1fd15',
+      '13e413646a9198997773dfc64450e40f91534e3672e0834ac2d437a6ff9904dc',
+      '5a29840b07d7da39734b58eae7676f27436bc51f5ac3dfa91cd996e33796b59b',
     ]),
   }),
   'paper-editor': Object.freeze({
@@ -166,6 +182,8 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '8170a264213de6bd6e2a93ef4374197ea494a072cda6c437bb988eb597b1b28c',
       '3e0026c07db345bc453b6b80b87a66b410613f3c7f2cb4bc0493cb88026e1bb4',
       '4db6ca034e8e68d42786ccfd5607ae1747d28a0cc152e6344f185165b30a1ab0',
+      '581d5660fffac19fbb38ac2c71e5119850e3ac288236298aaa430661e8789ad6',
+      'bec773bbe8096b6dacdf874e0deec165a76ac55758753027aa8ba8960ead017b',
     ]),
   }),
   'paper-writer': Object.freeze({
@@ -180,6 +198,8 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '468956c17b9c626551223ecac7cbab70d1b69f8b75f8dd9d87f4b9e5ec0edb8f',
       '6e9911f4adc3a49ea1553b59c64d74e8e602250bef42a1c3177fd0113905a46a',
       'd8f5fa798a1c9490ac09d2d9157f884463e73aa50ffbca60f4f6d0a7c048a5ed',
+      'e6d789c08146ea352e66ae018ddc1a946f3b4e2e885b6689d8620b344380935f',
+      '085a2dffd7a83730d451069c2d30d1d44aa90ec4afd47bd9f5f6161113f460dd',
     ]),
   }),
   'paper-referee': Object.freeze({
@@ -194,6 +214,8 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       'caf154ff35478e0dcf706817528fe8c53b5f1fd1cc05c00d64e3f59382963ba3',
       '6e6528889fc3bf629a9ee1e4912be76a1755e037802d983c0f944b7ac4b7bd26',
       '990be626221c2ec9fc51124b40f74b4bd1cc7a9f83fcf966bc74af5418c58d2c',
+      'a31528142d3c6bb1f1617886f918d396d8069fd22a0c97e939580eb65975ee8a',
+      '7e5f04390be1e2bfda205829e647a28a39ed4a1f39a2b1d24fae47d1496d7d05',
     ]),
   }),
   'paper-citation': Object.freeze({
@@ -209,6 +231,8 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '9ba1bf6aa4aaf1c966565aa132c7099a67ce9c5ab6fc66005cb6a66758cd5a93',
       '026a581eac1f89c5f711a2068ec6d7a8d7c9849ddc4debc5cd70bb209d019ef4',
       'cb0d87e4ebedab9d8c3c9a0ce53e44eae7383137a28aae42099f90f86c55ec63',
+      'a434443887d412b48bf0659f4c538384a6d41b8a564e8d0702a92ca6b5382e6a',
+      'ce167f4a939fe29a292ad84b65a446db7a1d99dd8c0ea868a71b0a9a0f363a3d',
     ]),
   }),
   'paper-reader': Object.freeze({
@@ -223,6 +247,8 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '00da2fc115f4f499f72b9bfa579e70dd243555bb8f964f9552f4e3c88106a4b8',
       'cf2570ddae7ad1616032ecbee0b44494b9aee8f6c07741d08a6b1ab445479327',
       '6b0c5c9808aaa64d08eb7e0c40fef89bac3ddfbf6764defd2d0f99677e93159f',
+      '4e7bf39a1a22c6063bd6939fd2ae8a34f0455873dd9a1ec7f822b8a9f0d49617',
+      '44d1372e6a736f1476707c81cf3b77b02435fe4c67ae457b08e7721aa65c068b',
     ]),
   }),
 });

@@ -49,9 +49,36 @@ test('dedicated writer agent uses configured verifier model without verifier per
   assert.equal(starts[0].role, 'report-writer'); assert.deepEqual(starts[0].toolNames, []);
   const created = calls.find(c => c[0] === 'create')[1];
   assert.equal(created.kind, 'math-report-writer'); assert.equal(created.memoryPolicy.enabled, false);
-  assert.match(created.initialFiles.agents, /report author/); assert.doesNotMatch(created.initialFiles.agents, /verification_report/);
+  assert.match(created.initialFiles.identity, /mathematical progress report/);
+  assert.match(created.initialFiles.agents, /supplied problem and results as mathematical evidence/); assert.doesNotMatch(created.initialFiles.agents, /verification_report/);
   assert.deepEqual(calls.filter(c => c[0] === 'list').map(c => c[1].scope), ['own']);
   await writer.dispose();
+});
+test('existing registry with legacy built-in contractHash stays valid without rewriting, while unknown hash fails closed', async t => {
+  const existingId = 'math-report-writer-11111111-2222-3333-4444-555555555555';
+  const legacyHash = '82536ede94e3cdac1f0762dd0880d38a3118bf94fa72964f6f373eb96ce6327d';
+  const { dataDir, sdk, calls } = await setup(t, { row: row => ({ ...row, id: existingId }) });
+  const registryFile = path.join(dataDir, 'report-writer/registry.json');
+  const raw = JSON.stringify({ schemaVersion: 1, state: 'created', id: existingId, contractHash: legacyHash }) + '\n';
+  await fs.mkdir(path.dirname(registryFile), { recursive: true });
+  await fs.writeFile(registryFile, raw);
+  const starts = [];
+  const sessions = { start(value) { starts.push(value); return { done: Promise.resolve({ cleanupPending: false }), stop: async () => ({ cleanupPending: false }) }; },
+    dispose: async () => ({ cleanupPending: false, errors: [] }) };
+  const writer = createSummaryWriter({ sdk, sessions, profiles });
+  const handle = await writer.start(input); await handle.done;
+  assert.equal(starts.length, 1); assert.equal(starts[0].selection.agentId, existingId);
+  assert.equal(calls.filter(c => c[0] === 'create').length, 0);
+  assert.equal(await fs.readFile(registryFile, 'utf8'), raw);
+  await writer.dispose();
+
+  const bad = await setup(t, { row: row => ({ ...row, id: existingId }) });
+  const badFile = path.join(bad.dataDir, 'report-writer/registry.json');
+  await fs.mkdir(path.dirname(badFile), { recursive: true });
+  await fs.writeFile(badFile, JSON.stringify({ schemaVersion: 1, state: 'created', id: existingId, contractHash: '0'.repeat(64) }) + '\n');
+  const badWriter = createSummaryWriter({ sdk: bad.sdk, sessions, profiles });
+  await assert.rejects(badWriter.start(input), { code: 'REPORT_WRITER_CREATION_UNKNOWN' });
+  await badWriter.dispose();
 });
 test('foreign writer identity and unknown creation receipt fail without a session', async t => {
   for (const patch of [{ row: row => ({ ...row, ownerPluginId: 'foreign' }) }, { create: async () => ({}) }]) {
