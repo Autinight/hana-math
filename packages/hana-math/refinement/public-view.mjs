@@ -1,21 +1,26 @@
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 export function withoutRefinerSession({ leadSession, refinerSessionId, refinerSessionPath, ...record }) {
   return record;
 }
 
-function withoutVerifierSession({ verifierSessionId, ...evidence }) {
-  return evidence;
+function withoutVerifierSession(evidence) {
+  if (!isPlainObject(evidence)) return evidence;
+  const { verifierSessionId, ...rest } = evidence;
+  return rest;
 }
 
 export function publicArtifact(artifact) {
+  if (!isPlainObject(artifact)) return artifact;
   const snapshot = artifact.validationSnapshot;
-  if (!snapshot?.coverageEvidence) return artifact;
+  if (!isPlainObject(snapshot) || !isPlainObject(snapshot.coverageEvidence)) return artifact;
   return { ...artifact, validationSnapshot: {
     ...snapshot, coverageEvidence: withoutVerifierSession(snapshot.coverageEvidence),
   } };
 }
 
 function publicReview(review) {
-  if (!review.coverageVerification) return review;
+  if (!isPlainObject(review) || !isPlainObject(review.coverageVerification)) return review;
   return { ...review, coverageVerification: withoutVerifierSession(review.coverageVerification) };
 }
 

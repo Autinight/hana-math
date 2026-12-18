@@ -9,7 +9,7 @@ import {
   checkPaperFileAccess,
   paperRoleToolNames,
 } from './paper-roles.mjs';
-import { normalizeRelativePaperPath, OUTLINE_PENDING_MARKER, parseVersionNumber, validateVersion } from './paper-store.mjs';
+import { isFrozenVersionStatus, isReadyBaselineStatus, normalizeRelativePaperPath, OUTLINE_PENDING_MARKER, parseVersionNumber, validateVersion } from './paper-store.mjs';
 import { line } from '../messages.mjs';
 import {
   assertBlindText, assignmentPrompt, blindVisible, checkupMode, citationPrompt, diagnosisPath,
@@ -59,13 +59,15 @@ function check(ok, code, message, extra) {
  * Uses Myers-free LCS/context hunking bounded cleanly for prompt injection.
  */
 function diffDetails(beforeFiles = {}, afterFiles = {}, { maxChars = 48 * 1024 } = {}) {
-  const allPaths = [...new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])].sort();
+  const before = isPlainObject(beforeFiles) ? beforeFiles : {};
+  const after = isPlainObject(afterFiles) ? afterFiles : {};
+  const allPaths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   const hunks = [], changedFiles = [];
 
   for (const filePath of allPaths) {
-    const oldText = beforeFiles[filePath] ?? '';
-    const newText = afterFiles[filePath] ?? '';
-    if (beforeFiles[filePath] === afterFiles[filePath]) continue;
+    const oldText = typeof before[filePath] === 'string' ? before[filePath] : '';
+    const newText = typeof after[filePath] === 'string' ? after[filePath] : '';
+    if (oldText === newText && Object.hasOwn(before, filePath) === Object.hasOwn(after, filePath)) continue;
     changedFiles.push(filePath);
 
     const a = oldText ? oldText.split(/\r?\n/) : [];
@@ -137,7 +139,7 @@ export async function readingDiagnosis(store, paperId, status, mode = checkupMod
 export async function priorDiagnosis(store, paperId, baseVersion) {
   if (!baseVersion) return null;
   const base = await store.readVersionStatus(paperId, baseVersion).catch(() => null);
-  return base?.frozen && base.status === 'READY' ? readingDiagnosis(store, paperId, base) : null;
+  return isReadyBaselineStatus(base) ? readingDiagnosis(store, paperId, base) : null;
 }
 
 export function reviewLimits(pipeline) {
@@ -187,7 +189,7 @@ export function withPaperVersion(store, paperId, requested, run) {
     const { currentVersion, latestVersion } = meta;
     const candidate = requested ? validateVersion(requested) : latestVersion || currentVersion || 'v1';
     const selected = await store.readVersionStatus(paperId, candidate);
-    const interrupted = selected.frozen && selected.status === 'READY' && latestVersion === candidate
+    const interrupted = isReadyBaselineStatus(selected) && latestVersion === candidate
       && (!currentVersion || parseVersionNumber(currentVersion) < parseVersionNumber(candidate));
     const ver = requested || interrupted ? candidate : currentVersion || candidate;
     const status = ver === candidate ? selected : await store.readVersionStatus(paperId, ver);
@@ -209,9 +211,9 @@ export function openRevision(store, { paperId }, args, prepareDelivery) {
 
 async function revisionPlan(store, { meta, status: base, latest }, args, writes) {
   const { paperId, currentVersion: baseVersion, latestVersion } = meta;
-  check(baseVersion && base.status === 'READY' && base.frozen, 'PAPER_POLISH_REQUIRES_READY',
+  check(baseVersion && isReadyBaselineStatus(base), 'PAPER_POLISH_REQUIRES_READY',
     'A guided revision needs a current frozen READY version.');
-  if (latest && latestVersion !== baseVersion && !latest.frozen && latest.pipeline === 'polish' && latest.baseVersion === baseVersion) {
+  if (latest && latestVersion !== baseVersion && !isFrozenVersionStatus(latest) && latest.pipeline === 'polish' && latest.baseVersion === baseVersion) {
     const plan = await store.readPolishPlan(paperId, latestVersion);
     check(plan, 'PAPER_META_INVALID', `Cannot reopen ${latestVersion} without its saved revision plan.`);
     return { meta, version: latestVersion, alreadyOpen: true, plan };
@@ -314,7 +316,7 @@ export function createPaperDispatch({
       digest = prior.citationDigest;
     } else if (status.baseVersion) {
       const base = await paperStore.readVersionStatus(paperId, status.baseVersion);
-      if (!base.frozen || base.status !== 'READY' || !base.citationDigest) return null;
+      if (!isReadyBaselineStatus(base) || !base.citationDigest) return null;
       const source = await paperStore.computeManuscriptDigest(paperId, base.version, { includeCitationSources: true });
       if (source.citationDigest !== base.citationDigest) return null;
       before = source.citationSources;
@@ -364,7 +366,7 @@ export function createPaperDispatch({
     for (const [path, text] of Object.entries(snapshot.manuscript)) assertBlindText(meta, text, path);
     const brief = publicBrief(meta, originalBrief, spec.role);
     if (spec.role === 'reader') {
-      const mode = spec.mode || (status.frozen ? checkupMode(status) : 'skeleton-check');
+      const mode = spec.mode || (isFrozenVersionStatus(status) ? checkupMode(status) : 'skeleton-check');
       const [style, previous] = await Promise.all([
         paperStore.readText(paperId, 'STYLE_GUIDE.md'),
         mode === 'post-revision-checkup' ? priorDiagnosis(paperStore, paperId, baseVersion) : null,
@@ -386,12 +388,16 @@ export function createPaperDispatch({
       overfullBoxes: build.warnings?.overfullBoxes, errors: build.errors?.length,
     }) : null;
     let comparison = null;
-    if (previous?.runId && previous.runId === prior.at(-1)?.runId) {
-      for (const [path, text] of Object.entries(previous.files || {})) assertBlindText(meta, text, path);
+    if (previous?.runId && previous.runId === prior.at(-1)?.runId
+      && isPlainObject(previous.files) && Object.values(previous.files).every(text => typeof text === 'string')) {
+      for (const [path, text] of Object.entries(previous.files)) assertBlindText(meta, text, path);
       comparison = diffDetails(previous.files, snapshot.manuscript);
     }
     const blindParts = [brief, diagnostics, spec.authorResponse];
     if (round > 1) {
+      for (const review of prior) {
+        for (const issue of review.issues || []) blindParts.push(issue.id);
+      }
       for (const issue of computeOpenMustFixIssues(prior)) {
         const { quote, ...location } = issue.location;
         assertBlindText(meta, quote, location.file);
@@ -416,7 +422,7 @@ export function createPaperDispatch({
     const reviewing = isReview(spec);
     const editsVersion = reviewing || role === 'writer' || stage === 'pre_draft';
     if (editsVersion) {
-      check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+      check(!isFrozenVersionStatus(status), 'PAPER_VERSION_FROZEN',
         `Cannot dispatch ${role} onto frozen READY version ${version}`);
     }
     check(reviewing || spec.round == null, 'PAPER_DISPATCH_INVALID_INPUT', 'Only a review or a citation audit takes a round.');

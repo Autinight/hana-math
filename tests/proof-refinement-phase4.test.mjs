@@ -8,6 +8,7 @@ import { createProofArtifactService } from '../packages/hana-math/proof-artifact
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 import { registerPaperDashboardRoutes, PAPERS_ROUTE_PREFIX } from '../packages/hana-math/paper-studio/paper-dashboard-routes.mjs';
 import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
@@ -872,16 +873,29 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
   }
 });
 
-async function proposalLaunch(t, { localOnly = false } = {}) {
+async function proposalLaunch(t, { localOnly = false, privatePool = false } = {}) {
+  const directorAccess = privatePool ? { withStaffingDirector(_ctx, run) { return run({ agentId: 'director', revision: 1 }, async () => true); } } : undefined;
   const f = await fixture(t, {
     deferHistoricalWork: true,
+    ...(privatePool ? { privatePool: true, recoveryIdle: true, directorAccess } : {}),
     createCore: () => ({
       call: ({ projectId }, operation, args) => callCore(projectId, operation, args),
       async dispose() { return { confirmed: true }; },
     }),
   });
   const callCore = proofCoreCaller(f.dataDir, 'control-p4', 'phase4-test');
-  const { projectId } = await f.create({ problem: 'A synthetic proof', startGoal: false });
+  let irisProfile = null;
+  if (privatePool) {
+    const pool = createPrivatePool(f.sdk);
+    irisProfile = await pool.saveProfile({
+      expectedRevision: 0,
+      changes: { romanName: 'Iris', displayName: '不公开', model: { provider: 'fixture-provider', id: 'fixture-model' }, cost: 1 },
+    }, { actor: 'operator', guard() {} });
+  }
+  const { projectId } = await f.create({
+    problem: 'A synthetic proof', startGoal: false,
+    ...(privatePool ? { researchers: ['Iris'], capacity: 4 } : {}),
+  });
   const statement = 'Synthetic inequality.';
   const { root } = seedFacts(path.join(f.dataDir, 'context', 'projects', projectId, 'shared'), projectId, [{ key: 'root', statement }]);
   const { artifact } = await f.service.proofArtifacts.extract({
@@ -907,7 +921,7 @@ async function proposalLaunch(t, { localOnly = false } = {}) {
   });
   const args = { paperId, proposalId: proposal.proposalId };
   return {
-    f, store, projectId, root, callCore,
+    f, store, projectId, root, callCore, irisProfile,
     first: () => papers.authorizeProposal({ ...args, authorized: true, branchName: 'Pinned name' }, origin),
     async retryTool() {
       const tools = new Map();
@@ -1025,6 +1039,46 @@ test('Proposal launch: lost session receipt and lost final paper checkpoint neve
   assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
   assert.equal(x.f.calls.sends.length, 1);
   await x.single(link);
+});
+
+test('Proposal launch: v2 crash recovery after session_bound redacts person-* workerIds on returned task', async t => {
+  const x = await proposalLaunch(t, { privatePool: true });
+  const { saveProposals } = x.store;
+  x.store.saveProposals = async (id, proposals) => {
+    if (proposals[0].refinementLink?.launchStatus === 'started') throw new Error('paper checkpoint unavailable');
+    return saveProposals(id, proposals);
+  };
+  await assert.rejects(x.first(), /paper checkpoint unavailable/);
+  const link = (await x.saved()).refinementLink;
+  assert.equal(link.launchStatus, 'session_bound');
+  x.store.saveProposals = saveProposals;
+
+  const taskPath = path.join(x.f.dataDir, 'proof-refinement', x.projectId, 'tasks', `${link.taskId}.json`);
+  const taskRecord = JSON.parse(await fs.readFile(taskPath, 'utf8'));
+  const pid = x.irisProfile.profileId;
+  taskRecord.activeWorkerRuns = [{ workerId: pid, runId: 'run-v2-1' }];
+  taskRecord.activeWorkerRun = { workerId: pid, runId: 'run-v2-1' };
+  taskRecord.lastWorkerHandoff = { workerId: pid, runId: 'run-v2-0', summary: 'handoff' };
+  taskRecord.lastWorkerExit = { workerId: pid, runId: 'run-v2-0', state: 'completed' };
+  await fs.writeFile(taskPath, JSON.stringify(taskRecord, null, 2) + '\n');
+
+  const branchPath = path.join(x.f.dataDir, 'proof-refinement', x.projectId, 'branches', `${link.branchId}.json`);
+  const branchRecord = JSON.parse(await fs.readFile(branchPath, 'utf8'));
+  branchRecord.newFactRecords = [{ factId: '0123456789abcdef', author: pid, recordedAt: '2026-12-18T00:00:00Z' }];
+  branchRecord.importedFactRecords = [{ factId: 'fedcba9876543210', author: pid, importedAt: '2026-12-18T00:00:00Z' }];
+  await fs.writeFile(branchPath, JSON.stringify(branchRecord, null, 2) + '\n');
+
+  await x.restart();
+  const result = await x.retry({ authorized: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.proposal.refinementLink.launchStatus, 'started');
+  assert.doesNotMatch(JSON.stringify(result), /person-|workerId|refinerSession|leadSession/);
+  assert.equal(result.task.activeWorkerRuns[0].researcher, 'Iris');
+  assert.equal(result.task.activeWorkerRun.researcher, 'Iris');
+  assert.equal(result.task.lastWorkerHandoff.researcher, 'Iris');
+  assert.equal(result.task.lastWorkerExit.researcher, 'Iris');
+  assert.equal(result.branch.newFactRecords[0].author, 'Iris');
+  assert.equal(result.branch.importedFactRecords[0].author, 'Iris');
 });
 
 test('Proposal launch: an explicit rejection allows a retry on the same bound task without a second decision', async t => {

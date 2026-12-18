@@ -75,13 +75,15 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     const next = await switchTask(active);
     check(next.taskKey === input.key && next.attempt === current.attempt && next.person === current.person && next.version === current.version + 1,
       'POOL_ASSIGNMENT_STALE');
-    r.meta.privateAssignment = { ...current, ...next };
-    r.meta.assignmentVersion = next.version;
-    if (next.subgoalId) r.meta.subgoalId = next.subgoalId; else delete r.meta.subgoalId;
-    r.meta.taskPreview = next.title;
-    delete r.meta.displayTitle;
+    const apply = meta => {
+      meta.privateAssignment = copy({ ...current, ...next });
+      meta.assignmentVersion = next.version;
+      if (next.subgoalId) meta.subgoalId = next.subgoalId; else delete meta.subgoalId;
+      meta.taskPreview = next.title;
+      delete meta.displayTitle;
+    };
+    await persist(r, { commit: apply });
     r.roundFeedback = null;
-    await persist(r);
     ensure(r);
     const subgoal = next.subgoalId ? 'Bound subgoal {{subgoalId}}' : 'No subgoal is bound.';
     const prompt = substitute(templates.R2[1].replace('Bound subgoal {{subgoalId}}', subgoal), {

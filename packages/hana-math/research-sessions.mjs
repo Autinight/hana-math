@@ -314,7 +314,7 @@ export function createResearchSessions(sdk) {
     run.record.finalText = result?.text ?? ''; run.record.modelStopReason = result?.stopReason ?? null;
     if (result?.stopReason === 'error') await finish(run, 'failed', failure('MODEL_TURN_FAILED'));
     else if (result?.stopReason === 'aborted') await finish(run, 'stopped', failure('HOST_TURN_ABORTED'));
-    else if (!result?.text.trim() && !(run.input.controlled && run.input.allowEmptyTurn?.())) await finish(run, 'failed', failure('FINAL_ASSISTANT_MISSING'));
+    else if (!result?.text.trim() && !(run.input.controlled && result?.stopReason === 'stop' && run.input.allowEmptyTurn?.())) await finish(run, 'failed', failure('FINAL_ASSISTANT_MISSING'));
     else if (run.input.controlled) {
       phase(run, 'awaiting-feedback');
       if (!await notify(run)) throw failure('UPDATE_FAILED');

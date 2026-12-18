@@ -1592,6 +1592,91 @@ test('recovery schemas and catalog messages cover fork_project_from_proof, resol
   assert.equal(Object.hasOwn(sup.recovery, 'action'), false);
   assert.equal(sup.recovery.arguments.confirmSupersede, true);
 
+  const branchSup = classifyToolError('PROJECT_SUCCESSION_CONFIRMATION_REQUIRED', {
+    args: {
+      sourceProjectId: 'project-1',
+      sourceBranchId: 'rb-branch-1',
+      seedRootFactIds: ['0123456789abcdef'],
+    },
+  });
+  assert.equal(branchSup.recovery.tool, 'fork_project_from_proof');
+  assert.equal(branchSup.recovery.arguments.sourceBranchId, 'rb-branch-1');
+  assert.deepEqual(branchSup.recovery.arguments.seedRootFactIds, ['0123456789abcdef']);
+  assert.equal(branchSup.recovery.arguments.sourceArtifactId, null);
+  assert.equal(branchSup.recovery.arguments.confirmSupersede, true);
+
+  // Incomplete, malformed, duplicate, or conflicting source args omit recovery instead of downgrading to canonical freeze.
+  for (const badArgs of [
+    { sourceProjectId: 'project-1', sourceBranchId: 'rb-branch-1', seedRootFactIds: ['bad-fid'] },
+    { sourceProjectId: 'project-1', sourceBranchId: 'rb-branch-1', seedRootFactIds: ['0123456789abcdef', 'bad-fid'] },
+    { sourceProjectId: 'project-1', sourceBranchId: 'rb-branch-1', seedRootFactIds: ['0123456789abcdef', '0123456789abcdef'] },
+    { sourceProjectId: 'project-1', sourceArtifactId: 'pa-1234567890ab', sourceBranchId: 'rb-branch-1', seedRootFactIds: ['0123456789abcdef'] },
+    { sourceProjectId: 'bad-id', sourceArtifactId: 'pa-1234567890ab' },
+  ]) {
+    assert.equal(classifyToolError('PROJECT_SUCCESSION_CONFIRMATION_REQUIRED', { args: badArgs }).recovery, undefined, JSON.stringify(badArgs));
+  }
+
+  for (const code of [
+    'RESEARCH_RESULT_INVALID',
+    'FACT_RESULT_INVALID',
+    'CORE_RESULT_INVALID',
+    'PROJECT_ROUTE_INVALID',
+    'POOL_LEDGER_INVALID',
+    'PROJECT_RECORD_INVALID',
+    'PROJECT_CORE_INVALID_RESULT',
+    'PROJECT_CORE_INVALID_BINDING',
+    'PROJECT_GRAPH_INVALID_RESULT',
+    'PROOF_ARTIFACT_INVALID_RECORD',
+    'REFINEMENT_INVALID_RECORD',
+    'ACTION_REGISTRY_INVALID',
+    'APP_CALL_TOKEN_INVALID',
+    'APP_RUNTIME_INVALID_INPUT',
+    'APP_TASK_SCOPE_INVALID',
+    'PAPER_SOURCE_INVALID_FACT',
+    'SUBPROJECT_CORE_INVALID_REQUEST',
+    'SUBPROJECT_INVALID_FACT',
+    'SUBPROJECT_INVALID_GLOSSARY',
+    'SUBPROJECT_INVALID_SEEDS',
+    'CONTEXT_INVALID_JSON',
+    'CONTEXT_JSON_INVALID',
+    'PAPER_BINDING_INVALID',
+    'PREPARATION_INVALID',
+    'GOAL_TICKET_INVALID',
+    'RECHECK_GUARD_INVALID',
+    'RECONCILE_GUARD_INVALID',
+    'TASK_RECEIPT_INVALID',
+    'TASK_WATCH_INVALID',
+    'CANDIDATE_LINKAGE_INVALID',
+    'UNKNOWN_INTERNAL_STATE_INVALID',
+  ]) {
+    assert.equal(classifyToolError(code).category, 'internal_error', code);
+  }
+  for (const code of [
+    'INVALID_INPUT',
+    'INVALID_MODEL',
+    'PROJECT_INVALID_INPUT',
+    'PAPER_COMPILE_SOURCE_INVALID',
+    'PAPER_ARTIFACT_INVALID',
+    'PAPER_ROLE_INVALID',
+    'PAPER_SOURCE_INVALID',
+    'PROJECT_OPERATOR_PROFILE_INVALID',
+    'REFINEMENT_CANDIDATE_INVALID',
+    'POOL_INVALID_COST',
+    'POOL_INVALID_ROMAN_NAME',
+    'FACT_GET_CURSOR_INVALID',
+    'READ_RANGE_INVALID',
+    'RESEARCH_RUNTIME_INVALID_REQUEST',
+  ]) {
+    assert.equal(classifyToolError(code).category, 'invalid_input', code);
+  }
+  for (const code of [
+    'REFINEMENT_BASELINE_INVALID',
+    'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID',
+    'PROOF_SEED_INVALIDATED',
+  ]) {
+    assert.equal(classifyToolError(code).category, 'recoverable_state', code);
+  }
+
   const rev = classifyToolError('REFINEMENT_CONFIRMATION_REQUIRED', {
     args: { projectId: 'project-1', branchId: 'rb-1' },
     toolName: 'math_proof_refinement',

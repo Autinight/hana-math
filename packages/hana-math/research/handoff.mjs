@@ -55,9 +55,7 @@ export async function recordHandoff({ r, entry, args, store, persist, live }) {
       check(!meta.stopRequested, 'POOL_STOP_REQUESTED');
       check(handoff.assignmentVersion === meta.assignmentVersion, 'POOL_ASSIGNMENT_STALE');
     }
-    meta.handoff = handoff;
-    try { await persist(r); }
-    catch (error) { delete meta.handoff; throw error; }
+    await persist(r, { commit: target => { target.handoff = copy(handoff); } });
     r.handoffRequested = true;
     return receipt(meta, handoff);
   });

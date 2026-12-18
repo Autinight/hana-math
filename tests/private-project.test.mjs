@@ -158,4 +158,28 @@ test('C09 local settings route rejects unauthenticated GET and POST before any p
     assert.equal((await fn({ req: { raw }, get: () => 'model' })).status, 403);
   }
   assert.equal(calls, 0);
+
+  // Trusted POST forwards INVALID_MODEL as 400 so the profile editor stays editable instead of collapsing to 503.
+  const modelErr = Object.assign(new Error('invalid model'), { code: 'INVALID_MODEL' });
+  const routes2 = {}, app2 = { get(k, f) { routes2.GET = f; }, post(k, f) { routes2.POST = f; } };
+  registerPoolSettings(app2, {
+    pool: { settings: async () => ({}), saveProfile: async () => { throw modelErr; } },
+    projects: { privateProjectList: async () => [] },
+    isLocalAppSurface: stamp => stamp === 'trusted',
+  });
+  const req = new Request('http://localhost/settings/researchers', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"profile"}',
+  });
+  const res = await routes2.POST({ req: { raw: req }, get: () => 'trusted' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { ok: false, error: { code: 'INVALID_MODEL' } });
+
+  // Oversized (>2 MiB) request body forwards HORIZONS_INPUT_TOO_LARGE as 413 instead of 503 POOL_UNAVAILABLE.
+  const hugeReq = new Request('http://localhost/settings/researchers', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'profile', pad: 'x'.repeat(2 * 1024 * 1024 + 64) }),
+  });
+  const hugeRes = await routes2.POST({ req: { raw: hugeReq }, get: () => 'trusted' });
+  assert.equal(hugeRes.status, 413);
+  assert.deepEqual(await hugeRes.json(), { ok: false, error: { code: 'HORIZONS_INPUT_TOO_LARGE' } });
 });

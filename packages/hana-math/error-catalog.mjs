@@ -17,7 +17,51 @@ export const ERROR_CATEGORIES = Object.freeze([
 ]);
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const SAFE_PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
 const SAFE_FID_RE = /^[a-f0-9]{16}$/;
+// Exact allowlist of caller-input *_INVALID codes reaching default; all other *_INVALID codes fall through to internal_error.
+const CALLER_INVALID_CODES = new Set([
+  'DASHBOARD_VIEW_INVALID_INPUT',
+  'FACT_GET_CURSOR_INVALID',
+  'FACT_PAGE_INVALID_INPUT',
+  'HORIZONS_INVALID_BACKUP',
+  'HORIZONS_INVALID_INPUT',
+  'INVALID_AVATAR',
+  'INVALID_FACT_ID',
+  'INVALID_ID',
+  'INVALID_INPUT',
+  'INVALID_MODEL',
+  'INVALID_REPORT',
+  'INVALID_TEXT',
+  'INVALID_THINKING_LEVEL',
+  'INVALID_TIMEOUT',
+  'INVALID_WORKER_LABEL',
+  'LEGACY_WORKER_POLICY_INVALID_TIMEOUT',
+  'LINEAGE_INVALID_ID',
+  'LINEAGE_INVALID_INPUT',
+  'MAIN_CONTROL_INVALID_ACTION',
+  'MAIN_CONTROL_INVALID_INPUT',
+  'MATH_CONTEXT_INVALID_INPUT',
+  'PAPER_COMPILE_SOURCE_INVALID',
+  'PAPER_DISPATCH_INVALID_INPUT',
+  'PAPER_DISPATCH_INVALID_ROLE',
+  'PAPER_EDITOR_INVALID_INPUT',
+  'PAPER_INVALID_ID',
+  'PAPER_INVALID_VERSION',
+  'PAPER_LEDGER_INVALID_INPUT',
+  'PAPER_QUERY_INVALID_INPUT',
+  'PAPER_REVIEW_INVALID_INPUT',
+  'PROJECT_CORE_INVALID_INPUT',
+  'READ_RANGE_INVALID',
+  'REFINER_INVALID_INPUT',
+  'RESEARCH_RUNTIME_INVALID_REQUEST',
+  'SETTINGS_INVALID_INPUT',
+  'SUBGOAL_INVALID_STATE',
+  'TOOL_METRICS_INVALID_INPUT',
+  'WORKER_POLICY_INVALID_FIELD',
+  'WORKER_POLICY_INVALID_INPUT',
+  'WORKFLOW_INVALID_INPUT',
+]);
 
 export function sanitizeReason(raw, limit = 240) {
   if (typeof raw !== 'string') return null;
@@ -665,22 +709,52 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
 
     // --- User Decision Required ---
-    case 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED':
+    case 'PROJECT_SUCCESSION_CONFIRMATION_REQUIRED': {
+      const rawProject = args?.sourceProjectId !== undefined ? args.sourceProjectId : args?.projectId;
+      const sourceProjectId = typeof rawProject === 'string' && SAFE_PROJECT_ID_RE.test(rawProject) ? rawProject : null;
+      const rawArtifact = args?.sourceArtifactId !== undefined ? args.sourceArtifactId : args?.artifactId;
+      const rawBranch = args?.sourceBranchId;
+      const rawSeeds = args?.seedRootFactIds;
+      const present = (v) => v !== undefined && v !== null && v !== '';
+      const hasRawArtifact = present(rawArtifact);
+      const hasRawBranch = present(rawBranch);
+      const hasRawSeeds = rawSeeds !== undefined && rawSeeds !== null && !(Array.isArray(rawSeeds) && rawSeeds.length === 0);
+      const validArtifact = hasRawArtifact ? safeId(rawArtifact) : null;
+      const validBranch = hasRawBranch ? safeId(rawBranch) : null;
+      const validSeeds = Array.isArray(rawSeeds) && rawSeeds.length >= 1 && rawSeeds.length <= 64
+        && rawSeeds.every((x) => typeof x === 'string' && SAFE_FID_RE.test(x))
+        && new Set(rawSeeds).size === rawSeeds.length
+        ? [...rawSeeds] : null;
+      const sourceValid = Boolean(sourceProjectId)
+        && !(hasRawArtifact && (hasRawBranch || hasRawSeeds))
+        && (!hasRawArtifact || Boolean(validArtifact))
+        && (!hasRawBranch || (Boolean(validBranch) && Boolean(validSeeds)))
+        && (!hasRawSeeds || hasRawBranch);
       return {
         category: 'user_decision_required',
         retryable: false,
         message: 'mode="supersede_goal" freezes the source project as read-only superseded and switches the active generation. Retry with confirmSupersede: true only after an explicit decision by the user or Director.',
-        recovery: {
-          tool: 'fork_project_from_proof',
-          arguments: {
-            ...(projectId ? { sourceProjectId: projectId } : {}),
-            ...(artifactId ? { sourceArtifactId: artifactId } : {}),
-            mode: 'supersede_goal',
-            confirmSupersede: true,
+        ...(sourceValid ? {
+          recovery: {
+            tool: 'fork_project_from_proof',
+            arguments: {
+              sourceProjectId,
+              mode: 'supersede_goal',
+              sourceArtifactId: validArtifact ?? null,
+              sourceBranchId: validBranch ?? null,
+              seedRootFactIds: validBranch ? validSeeds : null,
+              title: null,
+              newProblem: null,
+              confirmSupersede: true,
+              startGoal: null,
+              idempotencyKey: null,
+              detail: null,
+            },
+            requiresExplicitDecision: true,
           },
-          requiresExplicitDecision: true,
-        },
+        } : {}),
       };
+    }
     case 'REFINEMENT_CONFIRMATION_REQUIRED':
       return {
         category: 'user_decision_required',
@@ -776,6 +850,15 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'Goal completion is blocked because one or more completion facts depend on a locally invalidated or upstream-revoked mounted seed fact. Inspect seed status and rebuild the proof without invalid seeds.',
         ...(details ? { details } : {}),
       };
+    case 'REFINEMENT_BASELINE_INVALID':
+    case 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID':
+    case 'PROOF_SEED_INVALIDATED':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: null,
+        ...(details ? { details } : {}),
+      };
     case 'PROOF_FACT_PRUNED':
       return {
         category: 'recoverable_state',
@@ -827,17 +910,24 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     case 'PAPER_INVALID_INPUT':
     case 'PAPER_TOOL_INVALID_INPUT':
     case 'PAPER_PROPOSAL_INVALID':
+    case 'PAPER_ARTIFACT_INVALID':
+    case 'PAPER_ROLE_INVALID':
+    case 'PAPER_SOURCE_INVALID':
     case 'PAPER_PROPOSAL_NOT_SUBSTANTIVE':
     case 'PAPER_PROPOSAL_INVALID_ID':
     case 'PAPER_HEADLINE_OUT_OF_ARTIFACT':
     case 'PAPER_ARTIFACT_HASH_MISMATCH':
     case 'REFINEMENT_INVALID_INPUT':
+    case 'REFINEMENT_CANDIDATE_INVALID':
     case 'REFINEMENT_SCOPE_CONFLICT':
     case 'REFINEMENT_DEPENDENCY_CYCLE':
     case 'REFINEMENT_INVALID_TRANSITION':
     case 'PROOF_ARTIFACT_INVALID_INPUT':
     case 'POOL_INVALID_INPUT':
+    case 'POOL_INVALID_COST':
+    case 'POOL_INVALID_ROMAN_NAME':
     case 'PROJECT_INVALID_INPUT':
+    case 'PROJECT_OPERATOR_PROFILE_INVALID':
     case 'IDEMPOTENCY_INVALID_KEY':
     case 'IDEMPOTENCY_KEY_CONFLICT':
     case 'REPORT_CONTRADICTION':
@@ -862,7 +952,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         if (code.endsWith('_DENIED') || code.endsWith('_FORBIDDEN') || code.includes('UNAUTHORIZED')) {
           return { category: 'permission_denied', retryable: false, message: null };
         }
-        if (code.includes('INVALID_') || code.endsWith('_INVALID') || code.endsWith('_REQUIRED') || code.endsWith('_MISMATCH') || code.endsWith('_CONFLICT')) {
+        if (CALLER_INVALID_CODES.has(code) || code.endsWith('_REQUIRED') || code.endsWith('_MISMATCH') || code.endsWith('_CONFLICT')) {
           return { category: 'invalid_input', retryable: false, message: null, ...(details ? { details } : {}) };
         }
         if (code.endsWith('_NOT_PENDING') || code.endsWith('_FROZEN') || code.endsWith('_REVOKED') || code.endsWith('_BUSY') || code.endsWith('_UNCONFIRMED')) {

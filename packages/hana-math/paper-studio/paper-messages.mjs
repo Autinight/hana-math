@@ -71,21 +71,27 @@ export function frozenPrompt(version, checkup, instructions) {
 // the same boundary for a live read and for the dispatch-time snapshot.
 export function blindVisible(meta, text, path = '') {
   if (/(?:NARRATIVE|OUTLINE)\.md|REFERENCE_LEDGER\.json|(?:context|research)[/\\]projects[/\\]|audit-round-\d+/i.test(text)) return false;
-  if (/CONFIRMED_SOURCE_GRAPH_GAP|(?:paper_source|fact)_(?:graph|memory)|\bpa-[a-f0-9]{12}\b/i.test(text)) return false;
-  if (/\bFact(?:[ _-]?ID)?\W+[a-f0-9]{16}\b/i.test(text)) return false;
+  if (/CONFIRMED_SOURCE_GRAPH_GAP|(?:paper_source|fact)_(?:graph|memory)|(?<![a-z0-9])pa-[a-f0-9]{12}(?![a-z0-9])/i.test(text)) return false;
+  if (/(?<![a-z0-9])Fact(?:[ _-]?ID)?[\W_]+[a-f0-9]{16}(?![a-z0-9])/i.test(text)) return false;
   const lower = text.toLowerCase();
   if (meta.sources.some(s => new RegExp(`(?<![a-z0-9])${RegExp.escape(s.projectId)}(?![a-z0-9])`, 'i').test(text)
     || s.headlineFactIds.some(id => lower.includes(id))
     || (s.artifactId && lower.includes(s.artifactId))
     || (s.artifactContentHash && lower.includes(s.artifactContentHash)))) return false;
 
-  const unlabelled = /\b(?!\d{16}\b)[a-f0-9]{16}\b/i;
+  const unlabelled = /(?<![a-z0-9])(?!\d{16}(?![a-z0-9]))[a-f0-9]{16}(?![a-z0-9])/i;
   if (!unlabelled.test(text)) return true;
-  const prose = maskReferenceKeys(text, path)
-    .replace(/\b(?:https?:\/\/|10\.\d{4,9}\/)(?:\\[&#%_$~]|[^\s{}\\<>"()[\],;，。；：！？])+/gi, link => {
-      const boundary = link.search(/[.:][a-f0-9]{16}\b/i);
-      return boundary < 0 ? ' ' : link.slice(boundary);
-    });
+  const unlabelledAll = /(?<![a-z0-9])(?!\d{16}(?![a-z0-9]))[a-f0-9]{16}(?![a-z0-9])/gi;
+  const linkRe = /\b(?:https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::\d{1,5})?(?:\/(?:~[A-Za-z0-9._-]+|[A-Za-z0-9\-._:%+]+))*\/?(?:\?(?:\\&|[A-Za-z0-9\-._:/@&+=%])*)?(?:\\?#[A-Za-z0-9\-._:/?@&+=%]*)?|10\.\d{4,9}\/(?:\\?#|[A-Za-z0-9\-._:/@+=%])+)/gi;
+  const prose = maskReferenceKeys(text, path).replace(linkRe, link => {
+    const rest = link.replace(/^(?:https?:\/\/|10\.\d{4,9}\/)/i, '');
+    for (const tok of rest.split(/\\[#&]|[/?#&=]+/)) {
+      for (const m of tok.matchAll(unlabelledAll)) {
+        if (/(?:[.:~]|__)/.test(tok.slice(0, m.index))) return link;
+      }
+    }
+    return ' ';
+  });
   return !unlabelled.test(prose);
 }
 

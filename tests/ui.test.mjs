@@ -776,14 +776,15 @@ test('a disposed project dialog ignores late roster and save replies', async () 
 });
 
 test('researcher edits block stale versions, allow invalid input to be fixed and never replay writes', async t => {
-  for (const code of ['POOL_CONFLICT', 'POOL_PROFILE_RETIRED', 'POOL_NAME_TAKEN', 'MATH_BOOTSTRAP_PENDING']) {
+  for (const code of ['POOL_CONFLICT', 'POOL_PROFILE_RETIRED', 'POOL_COMMIT_UNCONFIRMED', 'POOL_NAME_TAKEN', 'POOL_INVALID_INPUT', 'INVALID_MODEL', 'HORIZONS_INPUT_TOO_LARGE', 'MATH_BOOTSTRAP_PENDING']) {
     let calls = 0;
     const f = environment(async (_, { body }) => {
       if (!body) return response({ ok: true, people: [researcher], models: [], projects: [] });
       const { changes } = JSON.parse(body);
       assert.equal(Object.hasOwn(changes, 'model'), false);
       assert.equal(Object.hasOwn(changes, 'thinkingLevel'), false);
-      if (++calls === 1) return Response.json({ error: { code } }, { status: code === 'MATH_BOOTSTRAP_PENDING' ? 503 : 409 });
+      const status = code === 'MATH_BOOTSTRAP_PENDING' ? 503 : code === 'HORIZONS_INPUT_TOO_LARGE' ? 413 : ['INVALID_MODEL', 'POOL_INVALID_INPUT'].includes(code) ? 400 : 409;
+      if (++calls === 1) return Response.json({ error: { code } }, { status });
       return response({ ok: true, profile: { ...researcher, ...changes, revision: 2 } });
     });
     let retry = false;
@@ -797,13 +798,19 @@ test('researcher edits block stale versions, allow invalid input to be fixed and
     save.props.onClick(); await turn();
     assert.equal(calls, 1);
     assert.equal(retry, false);
-    if (code === 'MATH_BOOTSTRAP_PENDING') continue;
-    const blocked = code !== 'POOL_NAME_TAKEN';
-    assert.equal(save.props.disabled, blocked);
-    if (blocked) assert.match(f.root.querySelector('.editor-message').textContent, /重新读取/);
+    const editable = ['POOL_NAME_TAKEN', 'POOL_INVALID_INPUT', 'INVALID_MODEL', 'HORIZONS_INPUT_TOO_LARGE'].includes(code);
+    const blocked = !editable;
+    assert.equal(save.props.disabled, blocked, code);
+    const msg = f.root.querySelector('.editor-message').textContent;
+    if (blocked) assert.match(msg, /重新读取/);
+    else {
+      assert.doesNotMatch(msg, /结果未确认/);
+      if (code === 'INVALID_MODEL') assert.match(msg, /模型/);
+      if (code === 'HORIZONS_INPUT_TOO_LARGE') assert.match(msg, /过大|2 MiB/);
+    }
     change(f, '显示名', '修改稿');
     save.props.onClick(); await turn();
-    assert.equal(calls, blocked ? 1 : 2);
+    assert.equal(calls, blocked ? 1 : 2, code);
   }
 });
 
@@ -843,4 +850,30 @@ test('private settings preserve a missing model and grant only the displayed res
   assert.equal(root.querySelector('.access-row'), null);
   assert.equal(root.querySelector('.access-save').disabled, true);
   assert.match(root.querySelector('.editor-message').textContent, /重新读取/);
+});
+
+test('project authorization keeps refresh disabled and notifies when the selected project disappears on refresh', async t => {
+  let projects = [{ projectId: 'p1', title: 'Alpha' }, { projectId: 'p2', title: 'Beta' }];
+  const f = environment(async (_, { body }) => {
+    if (!body) return response({ ok: true, people: [researcher], models: [], projects });
+    const input = JSON.parse(body);
+    if (input.action === 'read') return response({ ok: true, researchers: [researcher], revision: 1, capacity: 3, remaining: 3 });
+    return response({ ok: true });
+  });
+  const { root } = f;
+  const view = f.mount(root, { request: () => response(panel()) });
+  t.after(() => view.destroy());
+  await turn();
+  root.querySelector('.worker-grants').click(); await turn();
+  const select = root.querySelector('.worker-project');
+  const refresh = root.querySelector('.access-refresh');
+  assert.equal(refresh.disabled, true);
+  select.value = 'p1'; select.emit('change'); await turn();
+  assert.equal(refresh.disabled, false);
+
+  projects = [{ projectId: 'p2', title: 'Beta' }];
+  refresh.click(); await turn();
+  assert.equal(select.value, '');
+  assert.equal(refresh.disabled, true);
+  assert.match(root.querySelector('.editor-message').textContent, /不存在|重新选择/);
 });

@@ -318,7 +318,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   async function prepare(input, purpose = 'research') {
     const payload = inputOf(input); const id = input.projectId === undefined ? `project-${randomUUID()}` : contextId(input.projectId);
     const key = hash(json(payload)); const base = projectBase(id);
-    if (locks.has(id)) { await locks.get(id); return prepare({ ...input, projectId: id }, purpose); }
+    if (locks.has(id)) { await locks.get(id).catch(() => {}); return prepare({ ...input, projectId: id }, purpose); }
     const work = (async () => {
       try { await store.mkdir(base, true); }
       catch (error) {
@@ -510,7 +510,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   }
   async function prepareProjectWorkspace(options = {}) {
     const identity = projectWorkspaceIdentity(options), { base, role } = identity;
-    if (locks.has(base)) { await locks.get(base); return prepareProjectWorkspace(options); }
+    if (locks.has(base)) { await locks.get(base).catch(() => {}); return prepareProjectWorkspace(options); }
     const work = (async () => {
       const expected = await projectWorkspaceMaterial(identity);
       await store.mkdir(path.posix.dirname(base)); await checkProjectWorkspacePaths(identity);
@@ -543,7 +543,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     if (hasSubgoal && input.subgoalId !== null && (typeof input.subgoalId !== 'string' || !SUBGOAL_ID.test(input.subgoalId))) fail('INVALID_INPUT', 'Invalid subgoalId');
     const subgoalId = hasSubgoal && typeof input.subgoalId === 'string' ? input.subgoalId : null;
     const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
-    if (locks.has(base)) { await locks.get(base); return assignWorkerTask(input, options); }
+    if (locks.has(base)) { await locks.get(base).catch(() => {}); return assignWorkerTask(input, options); }
     const work = (async () => {
       const receipt = await validateProjectWorkspace(identity, await projectWorkspaceMaterial(identity));
       const sha256 = await replaceWorkspaceTask(base, 'project-workspace.json', receipt, task, options.assertAdmission, subgoalId);
@@ -554,7 +554,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   async function reconcileWorkerTask(previous, next) {
     const { projectId, person: workerId } = previous;
     const { base } = projectWorkspaceIdentity({ projectId, workerId, role: 'worker' });
-    if (locks.has(base)) { await locks.get(base); return reconcileWorkerTask(previous, next); }
+    if (locks.has(base)) { await locks.get(base).catch(() => {}); return reconcileWorkerTask(previous, next); }
     const work = (async () => {
       const file = `${base}/project-workspace.json`;
       const receipt = await store.readJson(file);
@@ -573,7 +573,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   }
   async function clearWorkerSubgoal(input) {
     const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
-    if (locks.has(base)) { await locks.get(base); return clearWorkerSubgoal(input); }
+    if (locks.has(base)) { await locks.get(base).catch(() => {}); return clearWorkerSubgoal(input); }
     const work = (async () => {
       const receipt = await validateProjectWorkspace(identity, await projectWorkspaceMaterial(identity));
       if (!Object.hasOwn(receipt, 'subgoalId')) return { state: 'ready', projectId, workerId, cleared: false };
@@ -610,7 +610,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const projectId = contextId(input.projectId), runId = contextId(input.runId), task = input.task;
     if (typeof task !== 'string' || !task.trim() || task.includes('\0') || Buffer.byteLength(task) > 128 * 1024) fail('INVALID_INPUT', 'Task must be nonempty text, at most 128 KiB');
     const base = `context/projects/${projectId}/research/${runId}/worker`, taskFile = `${base}/TASK.md`, receiptFile = `${base}/research-workspace.json`;
-    if (locks.has(base)) { await locks.get(base); return assignResearchTask(input); }
+    if (locks.has(base)) { await locks.get(base).catch(() => {}); return assignResearchTask(input); }
     const work = (async () => {
       const receipt = await store.readJson(receiptFile);
       if (receipt.schemaVersion !== 1 || receipt.state !== 'ready' || receipt.projectId !== projectId || receipt.runId !== runId || receipt.role !== 'worker' || receipt.verificationId !== null

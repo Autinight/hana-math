@@ -1825,3 +1825,17 @@ test('G16 search_arxiv_theorems delivers every index ID and exact theorem with a
   response.results[0].theorem += ' altered';
   assert.equal((await f.execute(name, { query: 'boundary', cursor })).details.error.code, 'READ_POSITION_INVALID');
 });
+
+test('malformed service results classify RESEARCH_RESULT_INVALID and sibling internal *_INVALID codes as internal_error', async t => {
+  const f = await fixture(t);
+  f.controls.replies.gm_search = { broken: NaN };
+  const bad = await f.execute('gm_search', { query: 'x' });
+  assert.equal(bad.isError, true);
+  assert.equal(bad.details.error.code, 'RESEARCH_RESULT_INVALID');
+  assert.equal(bad.details.error.category, 'internal_error');
+  f.controls.replies.gm_search = 'not-an-object';
+  const nonPlain = await f.execute('gm_search', { query: 'x' });
+  assert.equal(nonPlain.isError, true);
+  assert.equal(nonPlain.details.error.code, 'RESEARCH_RESULT_INVALID');
+  assert.equal(nonPlain.details.error.category, 'internal_error');
+});

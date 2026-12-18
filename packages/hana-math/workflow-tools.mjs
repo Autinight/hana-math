@@ -30,7 +30,6 @@ const SAFE_WORKFLOW_EXACT_CODES = new Set([
   'PAPER_ROLES_NOT_READY',
   'PAPER_ARTIFACT_INVALID',
   'PAPER_ARTIFACT_HASH_MISMATCH',
-  'PAPER_ARTIFACT_HEADLINE_OUT_OF_CLOSURE',
   'PAPER_INVALID_INPUT',
   'ID_AMBIGUOUS',
   'ID_NOT_FOUND',
@@ -589,6 +588,10 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             'sourceBranchId requires explicit seedRootFactIds to materialize an immutable snapshot Proof Artifact.');
           check(!hasSeedRoots || hasBranch, 'WORKFLOW_INVALID_INPUT',
             'seedRootFactIds may only be supplied together with sourceBranchId.');
+          if (hasSeedRoots) {
+            check(new Set(cleaned.seedRootFactIds).size === cleaned.seedRootFactIds.length, 'WORKFLOW_INVALID_INPUT',
+              'seedRootFactIds must not contain duplicate Fact IDs.');
+          }
           if (cleaned.mode === 'derive_new_goal') {
             check(typeof cleaned.newProblem === 'string' && cleaned.newProblem.trim().length > 0,
               'WORKFLOW_INVALID_INPUT', 'newProblem is required when mode is "derive_new_goal".');

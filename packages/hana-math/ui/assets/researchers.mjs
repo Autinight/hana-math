@@ -1,4 +1,6 @@
 const errors = {
+  POOL_INVALID_INPUT: '填写内容无效。请检查各项格式后重试。',
+  POOL_INVALID_ROSTER: '所选人员或停派名单无效。请重新核对后保存。',
   POOL_NAME_TAKEN: '这个罗马名已被使用。请另填一个，原记录没有改变。',
   POOL_PROFILE_RETIRED: '这位研究员已退役。请重新读取研究员名单。',
   POOL_NAME_UNAVAILABLE: '名单中有无法确认的罗马名，请重新读取项目授权。',
@@ -10,23 +12,31 @@ const errors = {
   POOL_CAPACITY_IN_USE: '当前占用高于所填额度。请等任务结清或保留足够的点数。',
   POOL_PROFILE_TOO_LARGE: '配置太长。请精简文本或选择更小的头像。',
   POOL_PERSONA_TOO_LARGE: '身份或工作规范太长。请精简后保存。',
+  HORIZONS_INPUT_TOO_LARGE: '请求内容过大（超过 2 MiB）。请精简文本或选择更小的头像。',
   INVALID_AVATAR: '头像不可用。请选择 PNG、JPEG 或 WebP 图片。',
   POOL_ACCESS_DENIED: '需要在本机的 Math 设置中管理人员。',
+  INVALID_MODEL: '所选模型不可用或格式无效。请重新选择可用模型。',
   MODEL_NOT_AVAILABLE: '所选模型暂不可用。请核对模型配置。',
   INVALID_THINKING_LEVEL: '当前模型不支持这个思考强度。',
   POOL_DUPLICATE_STANDARDS: '共用规范会自动添加。请在个人规范中只保留个人部分。',
 };
 
-const editableGrantErrors = new Set(['POOL_CAPACITY_IN_USE', 'POOL_INVALID_CAPACITY', 'POOL_INVALID_ROSTER']);
+const editableGrantErrors = new Set(['POOL_CAPACITY_IN_USE', 'POOL_INVALID_CAPACITY', 'POOL_INVALID_ROSTER', 'HORIZONS_INPUT_TOO_LARGE']);
+const editableProfileErrors = new Set([
+  'POOL_INVALID_INPUT', 'POOL_INVALID_ROMAN_NAME', 'POOL_DESCRIPTION_REQUIRED', 'POOL_INVALID_COST',
+  'POOL_NAME_TAKEN', 'POOL_PROFILE_TOO_LARGE', 'POOL_PERSONA_TOO_LARGE', 'POOL_DUPLICATE_STANDARDS',
+  'HORIZONS_INPUT_TOO_LARGE', 'INVALID_AVATAR', 'INVALID_MODEL', 'MODEL_NOT_AVAILABLE', 'INVALID_THINKING_LEVEL',
+]);
 const defaultAvatar = './assets/avatars/role-worker.png';
 
 function profileFields(draft, source) {
+  const invalid = (text, code = 'POOL_INVALID_INPUT') => Object.assign(new Error(text), { code });
   const { name, latinName, cost, model, thinkingLevel, description, identity, agentsMd, avatarDataUrl } = draft;
-  if (!name.trim()) throw new Error('请填写显示名。');
-  if (!latinName.trim()) throw new Error('请填写团队使用的罗马名。');
+  if (!name.trim()) throw invalid('请填写显示名。');
+  if (!latinName.trim()) throw invalid('请填写团队使用的罗马名。', 'POOL_INVALID_ROMAN_NAME');
   const points = Number(cost);
-  if (!Number.isSafeInteger(points) || points < 1) throw new Error(errors.POOL_INVALID_COST);
-  if (![description, identity, agentsMd].every(text => text.trim())) throw new Error('请填写团队简介、身份简介和个人规范。');
+  if (!Number.isSafeInteger(points) || points < 1) throw invalid(errors.POOL_INVALID_COST, 'POOL_INVALID_COST');
+  if (![description, identity, agentsMd].every(text => text.trim())) throw invalid('请填写团队简介、身份简介和个人规范。');
   const changedModel = !source || model.provider !== source.model.provider || model.id !== source.model.id
     || thinkingLevel !== source.thinkingLevel;
   return {
@@ -97,6 +107,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
     let focusId = person?.profileId;
     openEditor({
       notice,
+      editableErrors: editableProfileErrors,
       title: copy ? '复制研究员' : person ? person.displayName : '新建研究员',
       caption: current ? person.romanName : 'Worker',
       focus: () => [...gallery.querySelectorAll('.worker-member')].find(b => b.dataset.profileId === focusId)
@@ -222,7 +233,10 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
           data = settings;
           render();
           syncProjects(projectId);
-          if (!select.value) { message.textContent = ''; return; }
+          if (!select.value) {
+            message.textContent = data.projects.length ? '原项目已不存在，请重新选择项目。' : '原项目已不存在，当前暂无可授权的项目。';
+            return;
+          }
         }
         const roster = await send({ action: 'read', projectId });
         if (!current()) return;
@@ -272,7 +286,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
         message.textContent = error.message;
         message.classList.toggle('is-error', true);
       } finally {
-        if (current()) refresh.disabled = false;
+        if (current()) refresh.disabled = !select.value;
       }
     }
     select.addEventListener('change', () => read());

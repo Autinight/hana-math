@@ -61,6 +61,7 @@ export function createProjectWorkerSlots({
   // instance the owner of its previous worker's run or stop version.
   const workerRunsStartedHere = new WeakMap();
   const workerStopVersion = new WeakMap();
+  let stopVersionSeq = 0;
   const waitingForPublication = new WeakSet();
   const monitorWorkerStarts = new WeakMap();
 
@@ -262,8 +263,13 @@ export function createProjectWorkerSlots({
           const projectedHistory = assignmentProjection(p.meta.assignmentHistory);
           check(p.meta.assignmentHistory === undefined || projectedHistory.available && projectedHistory.total < Number.MAX_SAFE_INTEGER, 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
           const priorAssignment = copy(worker.assignment);
-          worker.assignment = { state: 'pending', sha256 }; await save(p);
-          const priorHistory = p.meta.assignmentHistory;
+          const workerKey = worker.workerId;
+          const findWorker = meta => workersOf(meta).find(w => w.workerId === workerKey);
+          await save(p, meta => {
+            const w = findWorker(meta);
+            if (w) w.assignment = { state: 'pending', sha256 };
+          });
+          const hadHistory = p.meta.assignmentHistory !== undefined;
           try {
             live(p); assertAdmission();
             const receipt = await bounded(track(p, contexts.assignWorkerTask(
@@ -274,17 +280,26 @@ export function createProjectWorkerSlots({
               && receipt.taskFile === `context/projects/${p.meta.projectId}/workers/${workerId}/TASK.md`
               && (!subgoalId || receipt.subgoalId === subgoalId), 'PROJECT_ASSIGNMENT_UNCONFIRMED');
             const taskPreview = extractSnippet(args.task, 36) || undefined;
-            worker.assignment = {
+            const nextAssignment = {
               state: 'assigned', sha256, taskFile: receipt.taskFile, ...(explicit ? { dispatch: copy(dispatch) } : {}),
               ...(displayTitle !== undefined ? { displayTitle } : {}),
               ...(taskPreview !== undefined ? { taskPreview } : {}),
               ...(subgoalId ? { subgoalId } : {}),
             };
-            const history = copy(priorHistory ? projectedHistory : { available: true, coverage: 'since-instrumentation', total: 0, omitted: 0, assignments: [] });
-            history.total++; history.assignments.push({ sha256, at: Date.now(), lastRun: worker.lastRun, ...(multi ? { workerId } : {}), ...(explicit ? { dispatch: copy(dispatch) } : {}), ...(subgoalId ? { subgoalId } : {}) });
-            if (history.assignments.length > 128) history.assignments.splice(0, history.assignments.length - 128);
-            history.omitted = history.total - history.assignments.length; p.meta.assignmentHistory = history;
-            await save(p);
+            const at = Date.now();
+            await save(p, meta => {
+              const w = findWorker(meta);
+              check(w, 'PROJECT_WORKER_MISMATCH');
+              const currentHistory = meta.assignmentHistory === undefined ? null : assignmentProjection(meta.assignmentHistory);
+              check(currentHistory === null || currentHistory.available && currentHistory.total < Number.MAX_SAFE_INTEGER, 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
+              w.assignment = copy(nextAssignment);
+              const history = copy(currentHistory ?? { available: true, coverage: 'since-instrumentation', total: 0, omitted: 0, assignments: [] });
+              history.total++;
+              history.assignments.push({ sha256, at, lastRun: w.lastRun, ...(multi ? { workerId } : {}), ...(explicit ? { dispatch: copy(dispatch) } : {}), ...(subgoalId ? { subgoalId } : {}) });
+              if (history.assignments.length > 128) history.assignments.splice(0, history.assignments.length - 128);
+              history.omitted = history.total - history.assignments.length;
+              meta.assignmentHistory = history;
+            });
             let advisory;
             if (!hasSubgoalId) {
               const sharedDir = store.absolute(`context/projects/${p.meta.projectId}/shared`);
@@ -300,13 +315,22 @@ export function createProjectWorkerSlots({
               lastKnownRun: worker.lastRun ? { runId: worker.lastRun, observed: 'project-status-cache', selection: copy(worker.status?.selections?.worker ?? null) } : null,
             };
           } catch (error) {
-            if (priorHistory) {
-              p.meta.assignmentHistory = copy(priorHistory);
-              if (error !== admissionError) p.meta.assignmentHistory.recordingComplete = false;
-            } else delete p.meta.assignmentHistory;
-            if (error === admissionError) worker.assignment = priorAssignment;
-            else { worker.assignment.state = 'unknown'; worker.assignment.error = code(error); delete worker.assignment.displayTitle; delete worker.assignment.taskPreview; delete worker.assignment.subgoalId; }
-            await save(p).catch(() => {}); throw error;
+            const applyFailure = meta => {
+              const w = findWorker(meta);
+              if (meta.assignmentHistory && error !== admissionError) {
+                meta.assignmentHistory = { ...copy(meta.assignmentHistory), recordingComplete: false };
+              } else if (!hadHistory && meta.assignmentHistory && error === admissionError) {
+                delete meta.assignmentHistory;
+              }
+              if (!w) return;
+              if (error === admissionError) w.assignment = copy(priorAssignment);
+              else {
+                w.assignment = { ...w.assignment, state: 'unknown', error: code(error) };
+                delete w.assignment.displayTitle; delete w.assignment.taskPreview; delete w.assignment.subgoalId;
+              }
+            };
+            await save(p, applyFailure).catch(() => { applyFailure(p.meta); p.persistenceFailed = true; });
+            throw error;
           }
         }, workerId);
       },
@@ -320,15 +344,22 @@ export function createProjectWorkerSlots({
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
     assertNotSuperseded(p);
-    const current = projectWorkerPolicy(p.meta);
-    check(current !== undefined, 'PROJECT_LEGACY_POLICY_IMMUTABLE');
-    const updated = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
-    const previous = p.meta.workerPolicy;
-    p.meta.workerPolicy = updated;
-    try { await save(p); }
-    catch (error) { p.meta.workerPolicy = previous; throw error; }
+    const initial = projectWorkerPolicy(p.meta);
+    check(initial !== undefined, 'PROJECT_LEGACY_POLICY_IMMUTABLE');
+    let previousMaxRounds = initial.maxRounds;
+    let committed;
+    await save(p, meta => {
+      const current = projectWorkerPolicy(meta);
+      check(current !== undefined, 'PROJECT_LEGACY_POLICY_IMMUTABLE');
+      const updated = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
+      meta.workerPolicy = updated;
+      if (meta === p.meta) {
+        previousMaxRounds = current.maxRounds;
+        committed = updated;
+      }
+    });
     return {
-      projectId: p.meta.projectId, previousMaxRounds: current.maxRounds, workerPolicy: updated,
+      projectId: p.meta.projectId, previousMaxRounds, workerPolicy: committed,
       workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts',
     };
   }
@@ -366,38 +397,29 @@ export function createProjectWorkerSlots({
     // Re-check current worker count after awaits in case another concurrent call mutated slots.
     const latestWorkers = workersOf(p.meta);
     check(latestWorkers.length === previousCount && !p.configuringWorkers, 'PROJECT_CONTROL_BUSY');
-    // Never replace a live worker object on rollback: a concurrent admission may still hold it.
-    const prevExtra = p.meta.extraWorkers;
-    const previous = latestWorkers.map(({ label, dispatchEnabled }) => ({ label, dispatchEnabled }));
+    // Mutate live worker objects only on post-write commit so concurrent readers/admissions keep object identity and failed saves never leak.
     const blank = workerId => ({ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null });
-    if (addedIds.length > 0) {
-      const nextExtra = Array.isArray(p.meta.extraWorkers) ? [...p.meta.extraWorkers] : [];
-      for (const workerId of addedIds) nextExtra.push(blank(workerId));
-      p.meta.extraWorkers = nextExtra;
-    }
-    for (const w of workersOf(p.meta)) {
-      if (enabled) {
-        if (enabled.has(w.workerId)) delete w.dispatchEnabled;
-        else w.dispatchEnabled = false;
+    const addedWorkers = addedIds.map(blank);
+    const apply = meta => {
+      if (addedWorkers.length > 0) {
+        const nextExtra = Array.isArray(meta.extraWorkers) ? [...meta.extraWorkers] : [];
+        for (const worker of addedWorkers) nextExtra.push(meta === p.meta ? worker : copy(worker));
+        meta.extraWorkers = nextExtra;
       }
-      if (Object.hasOwn(labelMap, w.workerId)) {
-        if (labelMap[w.workerId] === null) delete w.label;
-        else w.label = labelMap[w.workerId];
-      }
-    }
-    p.configuringWorkers = true;
-    try { await save(p); }
-    catch (error) {
-      if (prevExtra === undefined) delete p.meta.extraWorkers;
-      else p.meta.extraWorkers = prevExtra;
-      latestWorkers.forEach((w, idx) => {
-        for (const [key, value] of Object.entries(previous[idx])) {
-          if (value === undefined) delete w[key];
-          else w[key] = value;
+      for (const w of workersOf(meta)) {
+        if (enabled) {
+          if (enabled.has(w.workerId)) delete w.dispatchEnabled;
+          else w.dispatchEnabled = false;
         }
-      });
-      throw error;
-    } finally { p.configuringWorkers = false; }
+        if (Object.hasOwn(labelMap, w.workerId)) {
+          if (labelMap[w.workerId] === null) delete w.label;
+          else w.label = labelMap[w.workerId];
+        }
+      }
+    };
+    p.configuringWorkers = true;
+    try { await save(p, apply); }
+    finally { p.configuringWorkers = false; }
     live(p);
     publisher?.notify(p.meta.projectId);
     const finalWorkers = workersOf(p.meta);
@@ -488,7 +510,12 @@ export function createProjectWorkerSlots({
             worker.runOwnership[runId] = ownership;
             worker.start.runId = runId;
           }
-          worker.stopRequested = false; worker.stopForce = false; worker.start = { state: 'pending', runId: null }; await save(p);
+          const startWorkerId = worker.workerId;
+          const findStartWorker = meta => workersOf(meta).find(w => w.workerId === startWorkerId);
+          await save(p, meta => {
+            const w = findStartWorker(meta);
+            if (w) { w.stopRequested = false; w.stopForce = false; w.start = { state: 'pending', runId: null }; }
+          });
           try {
             live(p);
             // Wave 5C (A3): Handle late receipts (both success and failure-with-runId) inside the tracked
@@ -534,15 +561,22 @@ export function createProjectWorkerSlots({
           } catch (error) {
             if (error && typeof error === 'object' && !('runId' in error)
               && (error === admissionError || error === backendRejection && (START_REJECTIONS.has(error.code) || research.isWorkerAdmissionRejection?.(error) === true))) {
-              worker.start = { ...priorStart, error: code(error) };
-              worker.stopRequested = worker.stopRequested || priorStopRequested || false;
-              worker.stopForce = worker.stopForce || priorStopForce || false;
-              await save(p);
+              await save(p, meta => {
+                const w = findStartWorker(meta);
+                if (!w) return;
+                w.start = { ...copy(priorStart), error: code(error) };
+                w.stopRequested = w.stopRequested || priorStopRequested || false;
+                w.stopForce = w.stopForce || priorStopForce || false;
+              });
               if (worker.lastRun && (isClosing() || worker.stopRequested)) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
               throw error;
             }
             if (error && typeof error === 'object' && typeof error.runId === 'string') { rememberGoalRun(error.runId); }
-            worker.start.state = 'unknown'; worker.start.error = code(error); await save(p).catch(() => {});
+            const markUnknown = meta => {
+              const w = findStartWorker(meta);
+              if (w) w.start = { ...w.start, state: 'unknown', error: code(error) };
+            };
+            await save(p, markUnknown).catch(() => { markUnknown(p.meta); p.persistenceFailed = true; });
             if (worker.start.runId && (isClosing() || worker.stopRequested)) await refreshWorker(p, worker, true, isClosing() ? { force: true } : undefined).catch(() => {});
             throw error;
           }
@@ -810,17 +844,31 @@ export function createProjectWorkerSlots({
     }
   }
 
-  async function requestWorkerStops(p, targets, force) {
+  async function requestWorkerStops(p, targets, force, { all = false } = {}) {
     // Split delivery at publication of the run ID, before either side awaits persistence.
     // A pending start owns its late receipt; lastRun may still be its predecessor.
-    const version = {}, known = [];
+    const version = ++stopVersionSeq, known = [];
+    const targetIds = new Set();
     for (const worker of targets) {
+      targetIds.add(worker.workerId);
       workerStopVersion.set(worker, version);
-      worker.stopRequested = true;
-      worker.stopForce = worker.stopForce === true || force === true;
       if (worker.start.runId) known.push([worker, worker.start.runId]);
     }
-    try { await save(p); } catch (error) { for (const worker of targets) worker.statusError = code(error); }
+    const applyStop = meta => {
+      const rows = all ? workersOf(meta) : workersOf(meta).filter(w => targetIds.has(w.workerId));
+      for (const w of rows) {
+        w.stopRequested = true;
+        w.stopForce = w.stopForce === true || force === true;
+        if (meta === p.meta && all && (workerStopVersion.get(w) ?? 0) < version) workerStopVersion.set(w, version);
+      }
+    };
+    try {
+      await save(p, applyStop);
+    } catch (error) {
+      applyStop(p.meta);
+      p.persistenceFailed = true;
+      for (const worker of all ? workersOf(p.meta) : targets) worker.statusError = code(error);
+    }
     for (const [worker, runId] of known) await deliverWorkerStop(p, worker, runId, version);
   }
 
@@ -831,15 +879,16 @@ export function createProjectWorkerSlots({
     check(!p.recoveringSetup, 'PROJECT_CONTROL_BUSY');
     check(p.meta.schemaVersion !== 2, 'POOL_LEGACY_DENIED');
     // Omitted workerId stops every worker (Danus `stop <project>`); Goal stop/complete rely on this.
-    const targets = args.workerId === undefined ? workersOf(p.meta) : [workerFor(p, args)];
-    await requestWorkerStops(p, targets, args.force);
+    const all = args.workerId === undefined;
+    const targets = all ? workersOf(p.meta) : [workerFor(p, args)];
+    await requestWorkerStops(p, targets, args.force, { all });
     return view(p);
   }
 
   async function stopWorkersInternal(projectId, force = false) {
     const p = projects.get(projectId);
     if (!p || isClosing() || p.persistenceFailed) return { requested: true, cleanupPending: false };
-    await requestWorkerStops(p, workersOf(p.meta), force);
+    await requestWorkerStops(p, workersOf(p.meta), force, { all: true });
     const state = view(p), workers = state.workers;
     return {
       requested: workers.every(worker => worker.stopRequested === true),

@@ -6,7 +6,7 @@ const fid = '0123456789abcdef';
 const args = { status: 'completed', fact_ids: [fid], summary: 'Claim only under $H$.' };
 const base = () => ({ r: { meta: { projectId: 'demo', round: 1, verifiedFactIds: [fid] }, assignment: 'Actual task' },
   store: { fileIdentity: async name => { if (!name.endsWith('/facts/' + fid + '.md')) throw Object.assign(new Error(), { code: 'ENOENT' }); } },
-  args, entry: {}, live() {}, persist() {} });
+  args, entry: {}, live() {}, persist(r, opts) { opts?.commit?.(r.meta); } });
 
 test('B23 missing, revoked, forbidden, pending or unsaved evidence cannot end a turn', async () => {
   for (const change of [
@@ -25,7 +25,7 @@ test('B23 missing, revoked, forbidden, pending or unsaved evidence cannot end a 
 
 test('B24 identical concurrent requests coalesce and a late conflicting response cannot overwrite the handoff', async () => {
   let writes = 0;
-  const input = { ...base(), persist: async () => { writes++; } };
+  const input = { ...base(), persist: async (r, opts) => { writes++; opts?.commit?.(r.meta); } };
   const pair = await Promise.all([recordHandoff(input), recordHandoff(input)]);
   assert.deepEqual(pair[0], pair[1]);
   assert.equal(writes, 1);

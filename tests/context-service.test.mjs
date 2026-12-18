@@ -148,3 +148,27 @@ test('context-store remove validates parent paths, removes only files and tolera
   await store.remove('tmp/a.txt');
   await assert.rejects(fs.lstat(path.join(f.dataDir, 'tmp/a.txt')), { code: 'ENOENT' });
 });
+
+test('reconcileWorkerTask survives a concurrently rejecting lock holder and repairs preparing workspace', async (t) => {
+  const f = await fixture(t);
+  const projectId = 'project-lock-reconcile', workerId = 'worker-a';
+  await f.service.prepare({ projectId, problem: 'P1', operatorProfile: 'O1', workerTask: 'Task 1\n' });
+  const prepared = await f.service.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
+  const prevSha = sha('Task 1\n'), nextSha = sha('Task 2\n');
+  const receiptPath = path.join(prepared.cwd, 'project-workspace.json');
+  const receipt = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
+  await fs.writeFile(receiptPath, JSON.stringify({ ...receipt, state: 'preparing' }, null, 2) + '\n');
+
+  const [prepResult, reconcileResult] = await Promise.allSettled([
+    f.service.prepareProjectWorkspace({ projectId, role: 'worker', workerId }),
+    f.service.reconcileWorkerTask(
+      { projectId, person: workerId, sha256: prevSha, subgoalId: null },
+      { projectId, person: workerId, sha256: nextSha, subgoalId: null },
+    ),
+  ]);
+  assert.equal(prepResult.status, 'rejected');
+  assert.equal(prepResult.reason.code, 'WORKSPACE_MISMATCH');
+  assert.equal(reconcileResult.status, 'fulfilled');
+  const repaired = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
+  assert.equal(repaired.state, 'ready');
+});

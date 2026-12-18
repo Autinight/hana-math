@@ -52,14 +52,14 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
   });
 
   function save(p, update, updateGuard, updateRecheck) {
-    p.meta.revision++;
-    const { workspaceFollow: _consent, researchMode: _mode, ...snapshot } = p.meta;
-    // Writes queued behind a Main commit must inherit the committed binding,
-    // not serialize the old Main again after the guarded rename.
-    const rebinding = p.rebindingMain;
-    if (rebinding) { delete snapshot.main; delete snapshot.mainRebind; delete snapshot.mainHandoff; }
-    const packet = json(snapshot);
+    const staged = typeof update === 'function';
+    const patch = update !== undefined && !staged;
+    const dirty = !staged && !patch;
+    const guarded = updateGuard !== undefined || updateRecheck !== undefined;
+    if (patch) check(object(update), 'PROJECT_INVALID_INPUT');
+    if (guarded) check(typeof updateGuard === 'function' && typeof updateRecheck === 'function', 'PROJECT_INVALID_INPUT');
     let admissionRefused = false;
+    let writeAttempted = false;
     const guard = () => {
       try { updateGuard(); } catch (error) { admissionRefused = true; throw error; }
     };
@@ -67,23 +67,33 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
       try { await updateRecheck(); } catch (error) { admissionRefused = true; throw error; }
     };
     const writing = p.writes.catch(() => {}).then(async () => {
-      if (update) guard();
-      const policies = JSON.stringify({
-        workspaceFollow: p.meta.workspaceFollow,
-        researchMode: p.meta.researchMode,
-        ...(rebinding ? { main: p.meta.main, mainRebind: p.meta.mainRebind, mainHandoff: p.meta.mainHandoff } : {}),
-        ...update,
-      });
-      const state = policies === '{}' ? packet : `${packet.slice(0, -2)},${policies.slice(1)}\n`;
-      check(Buffer.byteLength(state) - 1 <= 2 * 1024 * 1024, 'PROJECT_RECORD_TOO_LARGE');
-      if (update) {
-        await store.writeGuarded(location(p), state, { guard, recheck });
-        Object.assign(p.meta, update);
-      } else await store.write(location(p), state, true);
+      if (guarded) guard();
+      const nextRevision = p.meta.revision + 1;
+      let payload;
+      if (staged) {
+        payload = copy(p.meta);
+        payload.revision = nextRevision;
+        update(payload);
+      } else {
+        payload = patch ? { ...p.meta, revision: nextRevision, ...update } : { ...p.meta, revision: nextRevision };
+      }
+      const state = json(payload);
+      check(Buffer.byteLength(state) <= 2 * 1024 * 1024, 'PROJECT_RECORD_TOO_LARGE');
+      writeAttempted = true;
+      if (guarded) await store.writeGuarded(location(p), state, { guard, recheck });
+      else await store.write(location(p), state, true);
+      p.meta.revision = nextRevision;
+      if (staged) update(p.meta);
+      else if (patch) Object.assign(p.meta, update);
       p.persistenceFailed = false;
     });
-    p.writes = writing;
-    writing.catch(() => { if (!admissionRefused) p.persistenceFailed = true; });
+    p.writes = writing.catch(error => {
+      if ((writeAttempted || dirty) && !admissionRefused) {
+        p.persistenceFailed = true;
+        throw error;
+      }
+    });
+    p.writes.catch(() => {});
     return writing;
   }
 
@@ -101,7 +111,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
 
   // Guarded full-record commit used by setup recovery so project.json writes stay owned by store.
   async function commitRecoveredSetup(p, recovered, guard) {
-    p.writes = p.writes.then(() => store.writeGuarded(location(p), json(recovered), { guard }));
+    p.writes = p.writes.catch(() => {}).then(() => store.writeGuarded(location(p), json(recovered), { guard }));
     try { await p.writes; } catch (error) { p.persistenceFailed = true; throw error; }
     Object.assign(p.meta, recovered);
   }

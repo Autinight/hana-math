@@ -20,6 +20,7 @@ import {
   NON_CANONICAL_MEMORY_AUTHORITY,
 } from './project-read-query.mjs';
 import {
+  isFrozenVersionStatus,
   normalizeRelativePaperPath,
   validatePaperId,
   validateVersion,
@@ -933,10 +934,12 @@ export function createPaperToolHandlers({
     }
     const verStatus = stage === 'revision' ? await paperStore.readVersionStatus(paperId, activeVersion)
       : await paperStore.assertEditable(paperId, activeVersion);
+    const frozen = isFrozenVersionStatus(verStatus);
     const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
     let existingBib = null;
-    if (!verStatus.frozen && rawEntries.length > 0) {
-      existingBib = await paperStore.readText(paperId, bibRelPath);
+    if (rawEntries.length > 0) {
+      existingBib = await paperStore.readText(paperId, bibRelPath)
+        .catch(err => (frozen && err?.code === 'ENOENT' ? null : Promise.reject(err)));
       if (reviewed) check(existingBib === (reviewed.citationSources['refs.bib'] ?? ''),
         'PAPER_DIGEST_MISMATCH', 'Bibliography changed since local recheck; dispatch a fresh audit.');
     }
@@ -949,7 +952,7 @@ export function createPaperToolHandlers({
       existingBibKeys: existingBib === null ? null : bibEntryKeys(existingBib),
     });
     let syncedBibKeys = [];
-    const syncRes = existingBib === null ? null : syncLedgerToRefsBib(existingBib, ledger.entries);
+    const syncRes = frozen || existingBib === null ? null : syncLedgerToRefsBib(existingBib, ledger.entries);
     await paperStore.writeJson(paperId, 'REFERENCE_LEDGER.json', ledger);
     if (syncRes?.syncedKeys.length) {
       await paperStore.writeText(paperId, bibRelPath, syncRes.bibText);
@@ -1019,7 +1022,7 @@ export function createPaperToolHandlers({
     if (binding.receipt) binding.receipt.ledger = { stage, runId, countsByStatus, audit };
     return {
       ok: true, paperId, version: activeVersion, stage, totalEntries: ledger.entries.length, countsByStatus,
-      refsBibSynced: syncedBibKeys.length > 0, syncedBibKeys, frozen: verStatus.frozen,
+      refsBibSynced: syncedBibKeys.length > 0, syncedBibKeys, frozen,
       ...(audit && { round, auditVerdict: audit.verdict, auditIssueCount: audit.issues.length,
         citedKeyCount: audit.citedKeys.length, deliveryKeys: audit.deliveryKeys, missingFromLedgerKeys: audit.missingFromLedgerKeys,
         citationBlockers: audit.citationBlockers, citationWarnings: audit.citationWarnings }),

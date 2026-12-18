@@ -221,9 +221,18 @@ export function createResearchRunStore({
     }
   }
 
-  function persist(r, { preserveRunError = false } = {}) {
+  function persist(r, { preserveRunError = false, commit = null } = {}) {
     if (r.recoveryReadOnly) return Promise.resolve(); // Cleanup of historical terminal runs must not rewrite their evidence.
-    const job = r.writes.catch(() => {}).then(() => store.write(pathOf(r), encoded(r.meta), true));
+    if (commit !== null) check(typeof commit === 'function', 'INVALID_INPUT');
+    const job = r.writes.catch(() => {}).then(async () => {
+      let payload = r.meta;
+      if (commit) {
+        payload = copy(r.meta);
+        commit(payload);
+      }
+      await store.write(pathOf(r), encoded(payload), true);
+      if (commit) commit(r.meta);
+    });
     r.writePending = job;
     job.finally(() => { if (r.writePending === job) r.writePending = null; }).catch(() => {});
     r.writes = job;

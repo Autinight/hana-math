@@ -7,7 +7,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createProjectReadQuery } from './project-read-query.mjs';
-import { createPaperStore, validatePaperId } from './paper-store.mjs';
+import { createPaperStore, isFrozenVersionStatus, isReadyBaselineStatus, validatePaperId } from './paper-store.mjs';
 import { createPaperSourceReader } from './paper-source-reader.mjs';
 import {
   createPaperBindings,
@@ -271,7 +271,8 @@ export function createPaperService(sdk, {
 
   async function prepareDelivery({ meta, ver, status, interrupted }, writes, args = {}, fromEditor = false) {
     const pid = meta.paperId;
-    const frozen = status.frozen || status.status === 'READY';
+    const frozen = isFrozenVersionStatus(status);
+    const readyBaseline = isReadyBaselineStatus(status);
     const build = `versions/${ver}/builds/latest`;
     const pdfPath = store.absolutePath(pid, `${build}/main.pdf`);
     const zipPath = store.absolutePath(pid, `${build}/arxiv-source.zip`);
@@ -298,7 +299,7 @@ export function createPaperService(sdk, {
     const review = refereeReviews.at(-1);
     const microEdit = status.microEdit;
     const gate = evaluateReadinessGate({
-      base: base?.frozen && base.status === 'READY' && base.manuscriptDigest === original.digest
+      base: isReadyBaselineStatus(base) && base.manuscriptDigest === original.digest
         ? { bodyDigest: original.bodyDigest, texDigest: original.texDigest, citationDigest: base.citationDigest } : null,
       bodyDigest: digestInfo.bodyDigest,
       manuscriptDigest: digestInfo.digest,
@@ -321,11 +322,18 @@ export function createPaperService(sdk, {
     });
 
     const blockers = frozen
-      ? [...gate.blockers, ...await checkFrozenArtifacts(status, digestInfo.digest, pdf, zipPath, manifestPath)]
+      ? [
+        ...gate.blockers,
+        ...(!readyBaseline ? [{
+          gate: 'status',
+          message: `Version ${ver} has inconsistent freeze metadata (status=${String(status?.status)}, frozen=${String(status?.frozen)}).`,
+        }] : []),
+        ...await checkFrozenArtifacts(status, digestInfo.digest, pdf, zipPath, manifestPath),
+      ]
       : gate.blockers;
     const promoted = !blockers.length && (!frozen || interrupted);
     const decision = {
-      ok: true, paperId: pid, version: ver, stamp: frozen || promoted ? 'READY' : `DRAFT-${ver}`,
+      ok: true, paperId: pid, version: ver, stamp: readyBaseline || promoted ? 'READY' : `DRAFT-${ver}`,
       ready: !blockers.length, promoted, frozen: frozen || promoted,
       revisionScope: gate.revisionScope,
       currentVersion: promoted ? ver : meta.currentVersion,
@@ -633,7 +641,7 @@ export function createPaperService(sdk, {
     });
     if ((!attaching || args.autoDraft !== false) && typeof sendEditorMessage === 'function') {
       let text;
-      if (activeStatus.frozen) {
+      if (isFrozenVersionStatus(activeStatus)) {
         const pending = meta.pendingReading === activeVersion
           && checkupRequest(pid, activeStatus, await readingDiagnosis(store, pid, activeStatus));
         text = frozenPrompt(activeVersion, pending, instructions);
@@ -732,13 +740,14 @@ export function createPaperService(sdk, {
       const latestCitationAudit = citationReviews.at(-1) || null;
       const sections = (await store.listFiles(pid, `versions/${ver}/manuscript/sections`))
         .map(f => f.slice(`versions/${ver}/manuscript/sections/`.length));
+      const frozen = isFrozenVersionStatus(st);
       versionSummaries.push({
         version: ver,
         pipeline: st?.pipeline || 'draft',
         status: st?.status || 'UNKNOWN',
-        frozen: Boolean(st?.frozen),
+        frozen,
         baseVersion: st?.baseVersion ?? null,
-        revisionScope: st?.frozen ? st.revisionScope ?? null : polishPlan?.revisionScope ?? st?.polishPlan?.revisionScope ?? null,
+        revisionScope: frozen ? st.revisionScope ?? null : polishPlan?.revisionScope ?? st?.polishPlan?.revisionScope ?? null,
         sections,
         compile: compile ? {
           ok: compile.ok,

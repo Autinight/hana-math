@@ -311,9 +311,12 @@ export function createResearchRuntime({
         };
         await store.write(marker.receiptFile, encoded(receipt));
         if (!caught || caught.indeterminate === false && caught.cleanup?.confirmed !== false) {
-          r.meta.pendingMutations = r.meta.pendingMutations.filter((m) => m.callTag !== marker.callTag);
-          try { await persist(r); settledMutation = !caught; }
-          catch (e) { r.meta.pendingMutations.push(marker); throw e; }
+          await persist(r, {
+            commit: meta => {
+              meta.pendingMutations = meta.pendingMutations.filter((m) => m.callTag !== marker.callTag);
+            },
+          });
+          settledMutation = !caught;
         } else caught.indeterminate = true;
       }
       if (caught) throw caught;

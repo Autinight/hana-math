@@ -275,6 +275,37 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
     () => f.service.invoke(REFERENCE_READ_TOOL, { action: 'docs', projectId: refB.projectId }, mainCtx),
     { code: 'PROJECT_REFERENCE_NOT_MOUNTED' },
   );
+
+  // Concurrent attachReference and concurrent detachReference must not drop updates or resurrect removed refs.
+  const refC = await f.create({ problem: '1D toy model reference project', startGoal: false });
+  const [attB, attC] = await Promise.all([
+    f.service.attachReference({ projectId: target.projectId, referenceProjects: [{ projectId: refB.projectId, label: 'B' }] }, ASSISTANT_B),
+    f.service.attachReference({ projectId: target.projectId, referenceProjects: [{ projectId: refC.projectId, label: 'C' }] }, ASSISTANT_B),
+  ]);
+  assert.deepEqual(attB.addedProjectIds, [refB.projectId]);
+  assert.deepEqual(attC.addedProjectIds, [refC.projectId]);
+  const stAfterAttach = await f.service.status(target.projectId, ASSISTANT_B);
+  assert.deepEqual(stAfterAttach.referenceProjects.map(r => r.projectId).sort(), [refA.projectId, refB.projectId, refC.projectId].sort());
+  const diskAfterAttach = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', target.projectId, 'project.json'), 'utf8'));
+  assert.deepEqual(diskAfterAttach.referenceProjects, stAfterAttach.referenceProjects);
+
+  const [detB, detC] = await Promise.all([
+    f.service.detachReference({ projectId: target.projectId, referenceProjectIds: [refB.projectId] }, ASSISTANT_B),
+    f.service.detachReference({ projectId: target.projectId, referenceProjectIds: [refC.projectId] }, ASSISTANT_B),
+  ]);
+  assert.deepEqual(detB.removedProjectIds, [refB.projectId]);
+  assert.deepEqual(detC.removedProjectIds, [refC.projectId]);
+  const stAfterDetach = await f.service.status(target.projectId, ASSISTANT_B);
+  assert.deepEqual(stAfterDetach.referenceProjects.map(r => r.projectId), [refA.projectId]);
+  // Non-write validation rejection must not poison p.writes / dispose().
+  const extras = [];
+  for (let i = 0; i < 8; i++) extras.push((await f.create({ problem: `Extra ref ${i}`, startGoal: false })).projectId);
+  await assert.rejects(
+    () => f.service.attachReference({ projectId: target.projectId, referenceProjects: extras.map(projectId => ({ projectId })) }, ASSISTANT_B),
+    { code: 'PROJECT_REFERENCE_LIMIT_EXCEEDED' },
+  );
+  const disposed = await f.service.dispose();
+  assert.deepEqual(disposed.errors, []);
 });
 
 test('math_reference_read normalizes aliases, resumes by full ID and reports how to resolve ambiguous mounts', async t => {

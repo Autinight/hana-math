@@ -42,6 +42,17 @@ export function renderNotation(definitions, conflicts) {
   }, 'P9').trimEnd() + '\n';
 }
 
+// Dual fail-closed invariant for corrupted { status: 'READY', frozen: false } records:
+// - isFrozenVersionStatus (OR) blocks writes/reopening on any frozen or READY version.
+// - isReadyBaselineStatus (AND) trusts only genuinely frozen READY versions as polish/review baselines.
+export function isFrozenVersionStatus(status) {
+  return status?.frozen === true || status?.status === 'READY';
+}
+
+export function isReadyBaselineStatus(status) {
+  return status?.frozen === true && status?.status === 'READY';
+}
+
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
@@ -259,7 +270,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
   async function isVersionFrozen(paperId, version) {
     try {
       const status = await readVersionStatus(paperId, version);
-      return status?.frozen === true || status?.status === 'READY';
+      return isFrozenVersionStatus(status);
     } catch (error) {
       if (error?.code === 'PAPER_VERSION_NOT_FOUND') return false;
       throw error;
@@ -280,7 +291,7 @@ export function createPaperStore({ sdk = null, dataDir = sdk?.dataDir, store = n
 
   async function assertEditable(paperId, version) {
     const status = await readVersionStatus(paperId, version);
-    check(!status.frozen && status.status !== 'READY', 'PAPER_VERSION_FROZEN',
+    check(!isFrozenVersionStatus(status), 'PAPER_VERSION_FROZEN',
       `Version ${version} is frozen and cannot be mutated`);
     return status;
   }

@@ -666,3 +666,436 @@ test('main-events recovers after a transient first-load failure', async t => {
   const registered = await results.register(event);
   assert.equal(registered.row.source.factId, '0123456789abcdef');
 });
+
+test('directions.replace commits run.json via write-then-commit so concurrent persist never leaks v2 on failure', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-directions-commit-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const baseStore = createContextStore(dataDir);
+  const firstWrite = defer();
+  let calls = 0;
+  const flakyStore = {
+    ...baseStore,
+    async write(name, bytes, replace, mode) {
+      if (name.endsWith('/run.json')) {
+        calls++;
+        if (calls === 1) await firstWrite.promise;
+        if (calls === 3) throw Object.assign(new Error('Disk EIO'), { code: 'EIO' });
+      }
+      return baseStore.write(name, bytes, replace, mode);
+    },
+  };
+  const runStore = createResearchRunStore({ store: flakyStore, isDisposed: () => false });
+  const current = {
+    id: 'd00000000000000000001', attempt: 'run-1', person: 'person-1', projectId: 'project-1',
+    membership: 1, version: 1, taskKey: 'd00000000000000000001', taskSha: 'a'.repeat(64), sha256: 'b'.repeat(64),
+  };
+  const r = {
+    writes: Promise.resolve(),
+    meta: {
+      runId: 'run-1', projectId: 'project-1', state: 'running',
+      privateAssignment: current, assignmentVersion: 1, subgoalId: 'sg-old',
+      taskPreview: 'Old task', displayTitle: 'Old display', stopRequested: false, pendingMutations: [],
+    },
+    current: null, roundSubmission: null, roundFeedback: { note: 'keep' },
+    handoffRequested: false, handoffPending: false, operations: new Set(),
+  };
+  await baseStore.write('research/runs/run-1/run.json', JSON.stringify(r.meta, null, 2) + '\n', true);
+  const next = {
+    ...current, version: 2, taskKey: 'd00000000000000000002', title: 'New task', subgoalId: 'sg-new',
+  };
+  const directions = createDirections({
+    projectWorker: () => r,
+    persist: runStore.persist,
+    ensure: () => {},
+    coreCall: async () => ({}),
+  });
+
+  // Queue w1 (in-flight), then during switchTask a concurrent stop persist w2 queues ahead of failing replace w3.
+  const w1 = runStore.persist(r);
+  let w2;
+  const replacing = directions.replace(r, {
+    input: { key: next.taskKey, version: 1, task: 'New task.' },
+    assertCurrent: () => {},
+    switchTask: async () => {
+      r.meta.stopRequested = true;
+      w2 = runStore.persist(r);
+      return next;
+    },
+  }, [], () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  firstWrite.resolve();
+  await w1;
+  await w2;
+  await assert.rejects(replacing, { code: 'EIO' });
+  const diskAfterFail = await baseStore.readJson('research/runs/run-1/run.json');
+  assert.equal(diskAfterFail.assignmentVersion, 1);
+  assert.equal(diskAfterFail.privateAssignment.version, 1);
+  assert.equal(diskAfterFail.stopRequested, true);
+  assert.equal(r.meta.assignmentVersion, 1);
+  assert.equal(r.meta.privateAssignment, current);
+  assert.equal(r.meta.subgoalId, 'sg-old');
+  assert.equal(r.meta.taskPreview, 'Old task');
+  assert.equal(r.meta.displayTitle, 'Old display');
+  assert.deepEqual(r.roundFeedback, { note: 'keep' });
+
+  // Succeeding directions.replace commits v2 to both disk and memory.
+  r.meta.stopRequested = false;
+  await directions.replace(r, {
+    input: { key: next.taskKey, version: 1, task: 'New task.' },
+    assertCurrent: () => {},
+    switchTask: async () => next,
+  }, [], () => {});
+  const diskAfterOk = await baseStore.readJson('research/runs/run-1/run.json');
+  assert.equal(diskAfterOk.assignmentVersion, 2);
+  assert.equal(diskAfterOk.privateAssignment.version, 2);
+  assert.equal(r.meta.assignmentVersion, 2);
+  assert.equal(r.meta.subgoalId, 'sg-new');
+  assert.equal(r.roundFeedback, null);
+});
+
+test('project store staged save and worker-slots never leak uncommitted mutations into earlier queued saves', async t => {
+  const { createProjectStore } = await import('../packages/hana-math/project/store.mjs');
+  const { createProjectWorkerSlots } = await import('../packages/hana-math/project/worker-slots.mjs');
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-store-staged-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const baseStore = createContextStore(dataDir);
+  const firstWrite = defer();
+  let calls = 0;
+  const flakyStore = {
+    ...baseStore,
+    async write(name, bytes, replace, mode) {
+      if (name.endsWith('/project.json')) {
+        calls++;
+        if (calls === 1) await firstWrite.promise;
+        if (calls === 3) throw Object.assign(new Error('Transient write failure'), { code: 'EIO' });
+      }
+      return baseStore.write(name, bytes, replace, mode);
+    },
+  };
+  const ps = createProjectStore({ store: flakyStore, dataDir, lineages: { reconcile: async () => {} } });
+  const p = ps.wrap({
+    projectId: 'project-staged', revision: 1, schemaVersion: 1, state: 'ready',
+    worker: { workerId: 'worker-1', assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null },
+    workerPolicy: { maxRounds: 3, roundTimeoutSeconds: 600, maxConsecutiveFailures: 2, roundDelaySeconds: 5 },
+  });
+  await baseStore.write(ps.location(p), JSON.stringify(p.meta, null, 2) + '\n', true);
+
+  // Partial guard on staged save must throw instead of silently ignoring guard/recheck.
+  assert.throws(() => ps.save(p, () => {}, () => {}), { code: 'PROJECT_INVALID_INPUT' });
+
+  const slots = createProjectWorkerSlots({
+    store: flakyStore,
+    contexts: { prepareProjectWorkspace: async () => ({ state: 'ready' }) },
+    get: () => p,
+    save: ps.save,
+    authorize: async () => 'creator',
+    live: () => {},
+    ready: () => {},
+    bounded: promise => promise,
+  });
+
+  // w1 in-flight, w2 queued ahead of w3 (setMaxRounds failing with EIO).
+  const w1 = ps.save(p);
+  const w2 = ps.save(p);
+  const w3 = slots.setMaxRounds({ projectId: 'project-staged', maxRounds: 99 }, {});
+  firstWrite.resolve();
+  await w1;
+  await w2;
+  await assert.rejects(w3, { code: 'EIO' });
+  assert.equal(p.meta.workerPolicy.maxRounds, 3);
+  assert.equal((await baseStore.readJson(ps.location(p))).workerPolicy.maxRounds, 3);
+
+  // Same test for configureWorkers: earlier queued save must not write uncommitted worker label.
+  const secondGate = defer();
+  let cfgCalls = 0;
+  flakyStore.write = async (name, bytes, replace, mode) => {
+    if (name.endsWith('/project.json')) {
+      cfgCalls++;
+      if (cfgCalls === 1) await secondGate.promise;
+      if (cfgCalls === 3) throw Object.assign(new Error('Transient write failure'), { code: 'EIO' });
+    }
+    return baseStore.write(name, bytes, replace, mode);
+  };
+  const c1 = ps.save(p);
+  const c2 = ps.save(p);
+  const c3 = slots.configureWorkers({ projectId: 'project-staged', workerLabels: { 'worker-1': 'Uncommitted' } }, {});
+  secondGate.resolve();
+  await c1;
+  await c2;
+  await assert.rejects(c3, { code: 'EIO' });
+  assert.equal(p.meta.worker.label, undefined);
+  assert.equal((await baseStore.readJson(ps.location(p))).worker.label, undefined);
+
+  // Guarded staged save enforces guard/recheck without latching persistenceFailed on refusal, and commits on success.
+  flakyStore.write = baseStore.write.bind(baseStore);
+  flakyStore.writeGuarded = baseStore.writeGuarded.bind(baseStore);
+  p.persistenceFailed = false;
+  await assert.rejects(
+    ps.save(p, meta => { meta.workerPolicy.maxRounds = 12; }, () => { throw Object.assign(new Error('Refused'), { code: 'GUARD_REFUSED' }); }, async () => {}),
+    { code: 'GUARD_REFUSED' },
+  );
+  assert.equal(p.persistenceFailed, false);
+  assert.equal(p.meta.workerPolicy.maxRounds, 3);
+  let rechecked = 0;
+  await ps.save(p, meta => { meta.workerPolicy.maxRounds = 7; }, () => {}, async () => { rechecked++; });
+  assert.equal(rechecked, 1);
+  assert.equal(p.meta.workerPolicy.maxRounds, 7);
+  assert.equal((await baseStore.readJson(ps.location(p))).workerPolicy.maxRounds, 7);
+
+  // Succeeding configureWorkers preserves live worker object identity while updating label.
+  const liveWorker = p.meta.worker;
+  await slots.configureWorkers({ projectId: 'project-staged', workerLabels: { 'worker-1': 'Algebra' } }, {});
+  assert.equal(p.meta.worker, liveWorker);
+  assert.equal(p.meta.worker.label, 'Algebra');
+  assert.equal((await baseStore.readJson(ps.location(p))).worker.label, 'Algebra');
+
+  // Guarded refusal keeps revision unchanged; concurrent saves write strictly monotonic distinct revisions;
+  // pre-write staged throws never touch disk or latch persistenceFailed.
+  const revBefore = p.meta.revision;
+  await assert.rejects(
+    ps.save(p, meta => { meta.workerPolicy.maxRounds = 20; }, () => { throw Object.assign(new Error('Refused'), { code: 'GUARD_REFUSED' }); }, async () => {}),
+    { code: 'GUARD_REFUSED' },
+  );
+  assert.equal(p.meta.revision, revBefore);
+  assert.equal((await baseStore.readJson(ps.location(p))).revision, revBefore);
+  assert.equal(p.persistenceFailed, false);
+
+  const writtenRevisions = [];
+  flakyStore.write = async (name, bytes, replace, mode) => {
+    if (name.endsWith('/project.json')) writtenRevisions.push(JSON.parse(bytes).revision);
+    return baseStore.write(name, bytes, replace, mode);
+  };
+  await Promise.all([ps.save(p), ps.save(p)]);
+  assert.deepEqual(writtenRevisions, [revBefore + 1, revBefore + 2]);
+  assert.equal(p.meta.revision, revBefore + 2);
+
+  let preThrowWrites = 0;
+  flakyStore.write = async (name, bytes, replace, mode) => {
+    if (name.endsWith('/project.json')) preThrowWrites++;
+    return baseStore.write(name, bytes, replace, mode);
+  };
+  await assert.rejects(
+    ps.save(p, () => { throw Object.assign(new Error('Limit'), { code: 'PROJECT_REFERENCE_LIMIT_EXCEEDED' }); }),
+    { code: 'PROJECT_REFERENCE_LIMIT_EXCEEDED' },
+  );
+  assert.equal(preThrowWrites, 0);
+  assert.equal(p.persistenceFailed, false);
+  assert.equal(p.meta.revision, revBefore + 2);
+  // Pre-write rejection must not poison p.writes for dispose/recovery consumers.
+  await p.writes;
+
+  // Bare save exceeding 2 MiB mutates memory first and must latch persistenceFailed, matching MAX_FILE strictly.
+  const hugePayload = 'x'.repeat(2 * 1024 * 1024);
+  const pHuge = ps.wrap({
+    projectId: 'project-huge', revision: 1, schemaVersion: 1, state: 'ready',
+    worker: { workerId: 'worker-1', assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null },
+  });
+  pHuge.meta.extraBlob = hugePayload;
+  await assert.rejects(ps.save(pHuge), { code: 'PROJECT_RECORD_TOO_LARGE' });
+  assert.equal(pHuge.persistenceFailed, true);
+
+  // Concurrent setMaxRounds serialize so each call returns the true previousMaxRounds it replaced.
+  flakyStore.write = baseStore.write.bind(baseStore);
+  const [mr1, mr2] = await Promise.all([
+    slots.setMaxRounds({ projectId: 'project-staged', maxRounds: 5 }, {}),
+    slots.setMaxRounds({ projectId: 'project-staged', maxRounds: 9 }, {}),
+  ]);
+  assert.equal(mr1.previousMaxRounds, 7);
+  assert.equal(mr2.previousMaxRounds, 5);
+  assert.equal(p.meta.workerPolicy.maxRounds, 9);
+
+  // Earlier stop(all, force:false) finishing after a newer stop(force:true) must never downgrade workerStopVersion.
+  const stopGate = defer();
+  const stopDelivered = [];
+  flakyStore.write = async (name, bytes, replace, mode) => {
+    if (name.endsWith('/project.json') && JSON.parse(bytes).worker?.stopForce === false) await stopGate.promise;
+    return baseStore.write(name, bytes, replace, mode);
+  };
+  p.meta.worker.start = { state: 'started', runId: 'run-stop-1' };
+  p.meta.worker.lastRun = 'run-stop-1';
+  p.meta.worker.stopRequested = false;
+  p.meta.worker.stopForce = false;
+  const stopSlots = createProjectWorkerSlots({
+    store: flakyStore,
+    research: {
+      stopProjectWorker: async (_pid, _rid, opts) => {
+        stopDelivered.push(opts?.force === true);
+        return { projectId: 'project-staged', runId: 'run-stop-1', workerId: 'worker-1', mode: 'project-worker', state: 'stopped' };
+      },
+      readProjectWorkerStatus: async () => ({ projectId: 'project-staged', runId: 'run-stop-1', workerId: 'worker-1', mode: 'project-worker', state: 'stopped' }),
+    },
+    get: () => p,
+    projects: new Map([['project-staged', p]]),
+    save: ps.save,
+    view: () => ({ persistenceFailed: p.persistenceFailed, coreUnsettled: false, workers: [p.meta.worker] }),
+    authorize: async () => 'creator',
+    openForBusiness: () => {},
+    live: () => {},
+    ready: () => {},
+    bounded: promise => promise,
+    isClosing: () => false,
+  });
+  const firstStop = stopSlots.stopWorkersInternal('project-staged', false);
+  await new Promise(resolve => setImmediate(resolve));
+  const secondStop = stopSlots.stopWorkersInternal('project-staged', true);
+  stopGate.resolve();
+  await Promise.all([firstStop, secondStop]);
+  assert.deepEqual(stopDelivered, [true]);
+});
+
+test('assign commit EIO never leaks assigned state into an earlier queued save', async t => {
+  const f = await fixture(t, { workerPolicy: { maxRounds: 3 } });
+  const { projectId, context } = await f.create({ problem: 'Assign rollback isolation.', startGoal: true });
+  const projectFile = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
+  const gate = defer();
+  const realRename = fs.rename;
+  let pendingHit = false;
+  let commitFailed = false;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === projectFile) {
+      const content = JSON.parse(await fs.readFile(from, 'utf8'));
+      if (!pendingHit && content.worker?.assignment?.state === 'pending') {
+        pendingHit = true;
+        await gate.promise;
+      } else if (pendingHit && !commitFailed && content.worker?.assignment?.state === 'assigned') {
+        commitFailed = true;
+        throw Object.assign(new Error('Assign commit EIO'), { code: 'EIO' });
+      }
+    }
+    return realRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const assigning = f.service.assign({ task: 'Prove lemma X.' }, context);
+    await t.waitFor(() => assert.equal(pendingHit, true));
+    const settingRounds = f.service.setMaxRounds({ projectId, maxRounds: 5 }, origin);
+    await new Promise(resolve => setImmediate(resolve));
+    gate.resolve();
+    await settingRounds;
+    await assert.rejects(assigning, { code: 'EIO' });
+    assert.equal(commitFailed, true);
+    const onDisk = JSON.parse(await fs.readFile(projectFile, 'utf8'));
+    assert.notEqual(onDisk.worker.assignment.state, 'assigned');
+    assert.equal(onDisk.assignmentHistory?.total ?? 0, 0);
+    assert.equal(onDisk.workerPolicy.maxRounds, 5);
+    const st = await f.service.status(projectId, origin);
+    assert.equal(st.worker.assignment.state, 'unknown');
+    assert.equal(st.assignmentHistory.recordingComplete, false);
+  } finally {
+    gate.resolve();
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('concurrent goal(stop) during private launch save never loses stopRequested or degrades workerStop to unknown', async t => {
+  const h = await setup(t);
+  const { f, projectId, command, spawn, stop } = h;
+  // Run once so Iris is already present in p.meta.researchers.
+  const first = await spawn('Iris');
+  assert.equal((await command(first)).state, 'started');
+  assert.equal((await command(await stop('Iris'))).remaining, 4);
+
+  const second = await spawn('Iris');
+  const gate = defer();
+  const projectFile = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
+  const realRename = fs.rename;
+  let caughtLaunchWrite = false;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (!caughtLaunchWrite && to === projectFile) {
+      const content = JSON.parse(await fs.readFile(from, 'utf8'));
+      if (content.researchers?.some(w => w.start?.decision === second.decision && w.start?.state === 'pending')) {
+        caughtLaunchWrite = true;
+        await gate.promise;
+      }
+    }
+    return realRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const launching = command(second);
+    await t.waitFor(() => assert.equal(caughtLaunchWrite, true));
+    const stopping = f.service.goal('stop', { projectId, force: true }, origin);
+    await new Promise(resolve => setImmediate(resolve));
+    gate.resolve();
+    const [launchResult, stopResult] = await Promise.all([launching, stopping]);
+    assert.notEqual(stopResult.workerStop?.state, 'unknown', JSON.stringify(stopResult));
+    assert.equal(launchResult.state, 'not-started');
+    const onDisk = await h.meta();
+    const iris = onDisk.researchers.find(w => w.workerId === h.profiles.Iris.profileId);
+    assert.equal(iris.stopRequested, true);
+    assert.equal(iris.stopForce, true);
+  } finally {
+    gate.resolve();
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('run-runtime coreCall clears pendingMutations via write-then-commit so concurrent persist never drops marker on EIO', async t => {
+  const { createResearchRuntime } = await import('../packages/hana-math/research/run-runtime.mjs');
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-corecall-commit-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const baseStore = createContextStore(dataDir);
+  const clearGate = defer();
+  let runWrites = 0;
+  const flakyStore = {
+    ...baseStore,
+    async write(name, bytes, replace, mode) {
+      if (name.endsWith('/run.json')) {
+        runWrites++;
+        // Write 1: durable pendingMutations intent; Write 2: queued in-flight persist; Write 3: concurrent persist; Write 4: clear fails EIO.
+        if (runWrites === 2) await clearGate.promise;
+        if (runWrites === 4) throw Object.assign(new Error('Clear EIO'), { code: 'EIO' });
+      }
+      return baseStore.write(name, bytes, replace, mode);
+    },
+  };
+  const runStore = createResearchRunStore({ store: flakyStore, isDisposed: () => false });
+  const r = {
+    writes: Promise.resolve(),
+    controller: new AbortController(),
+    core: { call: async () => ({ ok: true }), dispose: async () => {} },
+    handles: [],
+    operations: new Set(),
+    pending: new Set(),
+    readCores: new Set(),
+    scheduleIds: new Set(),
+    jobs: new Set(),
+    meta: {
+      runId: 'run-core-1', projectId: 'project-1', mode: 'project-worker', workerId: 'worker-1',
+      state: 'running', deadlineAt: null, pendingMutations: [], cleanupErrors: [], sessions: [],
+      verifiedFactIds: [],
+    },
+  };
+  await baseStore.write('research/runs/run-core-1/run.json', JSON.stringify(r.meta, null, 2) + '\n', true);
+  let w2, w3;
+  const origWrite = flakyStore.write;
+  flakyStore.write = async (name, bytes, replace, mode) => {
+    const res = await origWrite(name, bytes, replace, mode);
+    // Right after receipt.json writes, queue an in-flight persist (write 2) and concurrent persist (write 3) ahead of clear (write 4).
+    if (name.endsWith('/receipt.json')) {
+      w2 = runStore.persist(r);
+      w3 = runStore.persist(r);
+    }
+    return res;
+  };
+  const runtime = createResearchRuntime({
+    store: flakyStore,
+    runStore,
+    bindings: { closeRun() {} },
+    sessionCleanup: { closeRun: async () => {}, retireEntries: async () => {} },
+    sessions: { stop: async () => {} },
+  });
+  const callPromise = runtime.coreCall(r, { role: 'worker', projectId: 'project-1', runId: 'run-core-1', workerId: 'worker-1', author: 'worker-1' }, 'gm_add', { content: 'x' });
+  await t.waitFor(() => assert.ok(w2 && w3));
+  await new Promise(resolve => setImmediate(resolve));
+  clearGate.resolve();
+  await w2;
+  await w3;
+  await assert.rejects(callPromise, { code: 'EIO' });
+  await r.finishing?.catch(() => {});
+  const disk = await baseStore.readJson('research/runs/run-core-1/run.json');
+  assert.equal(disk.pendingMutations.length, 1);
+  assert.equal(r.meta.pendingMutations.length, 1);
+});

@@ -375,6 +375,24 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(unconfirmed.details.error.recovery.arguments.sourceArtifactId, gen1.artifactId);
     assert.equal(unconfirmed.details.error.recovery.arguments.confirmSupersede, true);
 
+    // Duplicate seedRootFactIds rejected before confirmation gate; recovery.arguments satisfies strict schema directly.
+    const dupSeeds = await forkTool.execute({
+      sourceProjectId: gen1.projectId,
+      mode: 'supersede_goal',
+      sourceArtifactId: null,
+      sourceBranchId: 'rb-any',
+      seedRootFactIds: ['0123456789abcdef', '0123456789abcdef'],
+      title: null,
+      newProblem: null,
+      confirmSupersede: false,
+      startGoal: false,
+      idempotencyKey: null,
+      detail: 'summary',
+    }, origin);
+    assert.equal(dupSeeds.isError, true);
+    assert.equal(dupSeeds.details.error.code, 'WORKFLOW_INVALID_INPUT');
+    assert.equal(Object.keys(unconfirmed.details.error.recovery.arguments).length, 11);
+
     // 5. supersede_goal while source Goal is active -> recoverable_state with verbatim executable recovery!
     await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
     const activeBlocked = await forkTool.execute({

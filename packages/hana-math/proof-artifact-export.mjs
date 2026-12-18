@@ -5,7 +5,7 @@
 // Includes explicit point-in-time verification snapshot disclaimers in both
 // MANIFEST.json and verification/provenance.json, strict path-escape guards,
 // pure-JS ZIP packaging, and optional Host sdk.resources.stage delivery.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { publicArtifact } from './refinement/public-view.mjs';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -18,6 +18,13 @@ export const BUNDLE_POINT_IN_TIME_DISCLAIMER =
 
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function validateExportedAt(value) {
+  check(typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value)),
+    'PROOF_EXPORT_INVALID_CONFIG', 'Valid ISO-8601 exportedAt timestamp is required');
+  return value;
+}
 
 function fail(code, message) {
   const err = new Error(message || code);
@@ -215,13 +222,19 @@ function validateRelativeBundlePath(relPath) {
   return relPath;
 }
 
+function requireArtifact(artifact) {
+  check(artifact && typeof artifact === 'object' && !Array.isArray(artifact)
+    && typeof artifact.artifactId === 'string' && SAFE_SEGMENT_RE.test(artifact.artifactId),
+  'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid Proof Artifact object is required');
+}
+
 /**
  * Build deterministic in-memory bundle entries `[{ path, data: Buffer }]` for a Proof Artifact.
  * Pure, side-effect free, UTF-8 encoded.
  */
 export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Date().toISOString() } = {}) {
-  check(rawArtifact && typeof rawArtifact === 'object' && typeof rawArtifact.artifactId === 'string',
-    'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid Proof Artifact object is required');
+  requireArtifact(rawArtifact);
+  validateExportedAt(exportedAt);
   const artifact = publicArtifact(rawArtifact);
   const facts = Array.isArray(artifact.facts) ? artifact.facts : [];
   for (const f of facts) {
@@ -324,8 +337,13 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
 
 /** Package a Proof Artifact into a standalone standard ZIP buffer. */
 export function buildProofArtifactZip(artifact, { exportedAt = new Date().toISOString() } = {}) {
+  requireArtifact(artifact);
+  validateExportedAt(exportedAt);
   const rootPrefix = `proof-artifact-${artifact.artifactId}`;
-  check(SAFE_SEGMENT_RE.test(rootPrefix), 'PROOF_EXPORT_UNSAFE_PATH', 'Invalid bundle prefix');
+  validateRelativeBundlePath(rootPrefix);
+  const filename = `${artifact.projectId}-${artifact.artifactId}-${artifact.displayVersion || 'v1'}.zip`
+    .replace(/[^A-Za-z0-9._-]+/g, '-');
+  check(Buffer.byteLength(filename) <= 255, 'PROOF_EXPORT_UNSAFE_PATH', 'Export filename exceeds 255 bytes');
   const files = buildProofArtifactBundleFiles(artifact, { exportedAt });
   const zipEntries = files.map((f) => ({
     name: `${rootPrefix}/${f.path}`,
@@ -333,8 +351,7 @@ export function buildProofArtifactZip(artifact, { exportedAt = new Date().toISOS
   }));
   const zipBytes = createZipArchive(zipEntries);
   return {
-    filename: `${artifact.projectId}-${artifact.artifactId}-${artifact.displayVersion || 'v1'}.zip`
-      .replace(/[^A-Za-z0-9._-]+/g, '-'),
+    filename,
     rootPrefix,
     zipBytes,
     sha256: sha256Hex(zipBytes),
@@ -345,51 +362,125 @@ export function buildProofArtifactZip(artifact, { exportedAt = new Date().toISOS
   };
 }
 
-/** Safely materialize a Proof Artifact bundle directory inside an authorized rootDir (no symlinks / path traversal). */
-export async function writeProofArtifactBundleDirectory(artifact, targetDir, rootDir, { exportedAt = new Date().toISOString() } = {}) {
-  const boundary = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetDir);
-  check(resolvedTarget === boundary || resolvedTarget.startsWith(`${boundary}${path.sep}`),
+async function ensureSafeDir(boundary, dirPath, message = 'Unsafe directory component') {
+  const resolvedBoundary = path.resolve(boundary);
+  const resolvedTarget = path.resolve(dirPath);
+  check(resolvedTarget === resolvedBoundary || resolvedTarget.startsWith(`${resolvedBoundary}${path.sep}`),
     'PROOF_EXPORT_UNSAFE_PATH', 'Export directory escapes authorized root');
-  const files = buildProofArtifactBundleFiles(artifact, { exportedAt });
-
-  // Validate rootDir is a non-symlink directory
-  const rootStat = await fs.lstat(boundary);
+  const rootStat = await fs.lstat(resolvedBoundary);
   check(!rootStat.isSymbolicLink() && rootStat.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Invalid export root');
-
-  const ensureDir = async (dirPath) => {
-    const rel = path.relative(boundary, dirPath);
-    const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
-    let cur = boundary;
-    for (const part of parts) {
-      cur = path.join(cur, part);
+  const rel = path.relative(resolvedBoundary, resolvedTarget);
+  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = resolvedBoundary;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      const st = await fs.lstat(cur);
+      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', message);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
       try {
-        const st = await fs.lstat(cur);
-        check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Unsafe directory component');
-      } catch (err) {
-        if (err?.code !== 'ENOENT') throw err;
         await fs.mkdir(cur, { mode: 0o700 });
+      } catch (mkdirErr) {
+        if (mkdirErr?.code !== 'EEXIST') throw mkdirErr;
+        const st = await fs.lstat(cur);
+        check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', message);
       }
     }
-  };
+  }
+  return resolvedTarget;
+}
 
-  await ensureDir(resolvedTarget);
+async function precheckExistingDirTree(boundary, targetDir, files) {
+  const rootStat = await fs.lstat(boundary);
+  check(!rootStat.isSymbolicLink() && rootStat.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Invalid export root');
+  const rel = path.relative(boundary, targetDir);
+  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = boundary;
+  let targetExists = targetDir === boundary;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    try {
+      const st = await fs.lstat(cur);
+      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Unsafe directory component');
+      if (i === parts.length - 1) targetExists = true;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return false;
+      throw err;
+    }
+  }
+  if (!targetExists) return false;
   for (const file of files) {
-    const dest = path.resolve(resolvedTarget, file.path);
-    check(dest.startsWith(`${resolvedTarget}${path.sep}`), 'PROOF_EXPORT_UNSAFE_PATH', 'Bundle file escapes target directory');
-    await ensureDir(path.dirname(dest));
+    const dest = path.resolve(targetDir, file.path);
+    check(dest.startsWith(`${targetDir}${path.sep}`), 'PROOF_EXPORT_UNSAFE_PATH', 'Bundle file escapes target directory');
+    const relFile = path.relative(targetDir, dest).split(path.sep);
+    let walk = targetDir;
+    for (let i = 0; i < relFile.length - 1; i++) {
+      walk = path.join(walk, relFile[i]);
+      try {
+        const st = await fs.lstat(walk);
+        check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Unsafe directory component');
+      } catch (err) {
+        if (err?.code === 'ENOENT') { walk = null; break; }
+        throw err;
+      }
+    }
+    if (!walk) continue;
     try {
       const existing = await fs.lstat(dest);
       check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_EXPORT_UNSAFE_PATH', 'Refusing to overwrite symlink or non-file');
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
-    const handle = await fs.open(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
-    try {
-      await handle.writeFile(file.data);
-    } finally {
-      await handle.close();
+  }
+  return true;
+}
+
+/** Safely materialize a Proof Artifact bundle directory inside an authorized rootDir (no symlinks / path traversal). */
+export async function writeProofArtifactBundleDirectory(artifact, targetDir, rootDir, { exportedAt = new Date().toISOString(), files: prebuiltFiles = null } = {}) {
+  validateExportedAt(exportedAt);
+  const boundary = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetDir);
+  check(resolvedTarget === boundary || resolvedTarget.startsWith(`${boundary}${path.sep}`),
+    'PROOF_EXPORT_UNSAFE_PATH', 'Export directory escapes authorized root');
+  const files = prebuiltFiles ?? buildProofArtifactBundleFiles(artifact, { exportedAt });
+
+  const targetExists = await precheckExistingDirTree(boundary, resolvedTarget, files);
+  const writeFilesInto = async (dir) => {
+    for (const file of files) {
+      const dest = path.resolve(dir, file.path);
+      check(dest.startsWith(`${dir}${path.sep}`), 'PROOF_EXPORT_UNSAFE_PATH', 'Bundle file escapes target directory');
+      await ensureSafeDir(dir, path.dirname(dest));
+      try {
+        const existing = await fs.lstat(dest);
+        check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_EXPORT_UNSAFE_PATH', 'Refusing to overwrite symlink or non-file');
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      const handle = await fs.open(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+      try {
+        await handle.writeFile(file.data);
+      } finally {
+        await handle.close();
+      }
     }
+  };
+
+  if (!targetExists && resolvedTarget !== boundary) {
+    const parentDir = path.dirname(resolvedTarget);
+    await ensureSafeDir(boundary, parentDir);
+    const stagingDir = `${resolvedTarget}.${randomUUID()}.tmp`;
+    await ensureSafeDir(parentDir, stagingDir);
+    try {
+      await writeFilesInto(stagingDir);
+      await fs.rename(stagingDir, resolvedTarget);
+    } catch (err) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+  } else {
+    await ensureSafeDir(boundary, resolvedTarget);
+    await writeFilesInto(resolvedTarget);
   }
 
   return {
@@ -403,45 +494,63 @@ export async function writeProofArtifactBundleDirectory(artifact, targetDir, roo
 /**
  * Materialize ZIP under `<dataDir>/proof-artifacts/<projectId>/exports/` and optionally stage via Host `sdk.resources.stage`.
  */
-export async function exportAndStageProofArtifact({
-  artifact,
-  dataDir,
-  sdk = null,
-  stage = false,
-  format = 'zip',
-  exportedAt = new Date().toISOString(),
-} = {}) {
+export async function exportAndStageProofArtifact(options = {}) {
+  check(options && typeof options === 'object' && !Array.isArray(options),
+    'PROOF_EXPORT_INVALID_CONFIG', 'Export options must be an object');
+  const {
+    artifact,
+    dataDir,
+    sdk = null,
+    stage = false,
+    format = 'zip',
+    exportedAt = new Date().toISOString(),
+  } = options;
   check(typeof dataDir === 'string' && path.isAbsolute(dataDir), 'PROOF_EXPORT_INVALID_CONFIG', 'Absolute dataDir required');
+  check(format === 'zip' || format === 'directory', 'PROOF_EXPORT_INVALID_CONFIG', 'Export format must be "zip" or "directory"');
+  check(!(format === 'directory' && stage), 'PROOF_EXPORT_INVALID_CONFIG', 'Staging is only supported for zip exports');
+  validateExportedAt(exportedAt);
+  requireArtifact(artifact);
+  check(typeof artifact.projectId === 'string' && SAFE_SEGMENT_RE.test(artifact.projectId),
+    'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid artifact projectId is required');
   const rootDir = path.resolve(dataDir);
   const exportsDir = path.join(rootDir, 'proof-artifacts', artifact.projectId, 'exports');
 
   if (format === 'directory') {
     const dirName = `${artifact.artifactId}-${exportedAt.replace(/[:.]/g, '-')}`;
-    const targetDir = path.join(exportsDir, dirName);
-    return writeProofArtifactBundleDirectory(artifact, targetDir, rootDir, { exportedAt });
+    validateRelativeBundlePath(dirName);
+    check(Buffer.byteLength(dirName) <= 255, 'PROOF_EXPORT_UNSAFE_PATH', 'Export directory name exceeds 255 bytes');
+    const targetDir = path.resolve(exportsDir, dirName);
+    check(targetDir.startsWith(`${exportsDir}${path.sep}`),
+      'PROOF_EXPORT_UNSAFE_PATH', 'Export directory escapes authorized root');
+    const files = buildProofArtifactBundleFiles(artifact, { exportedAt });
+    await ensureSafeDir(rootDir, exportsDir, 'Unsafe exports directory');
+    return writeProofArtifactBundleDirectory(artifact, targetDir, exportsDir, { exportedAt, files });
   }
 
   const pkg = buildProofArtifactZip(artifact, { exportedAt });
-  // Ensure exportsDir safely inside rootDir
-  const rel = path.relative(rootDir, exportsDir);
-  const parts = rel.split(path.sep).filter(Boolean);
-  let cur = rootDir;
-  for (const part of parts) {
-    cur = path.join(cur, part);
+  await ensureSafeDir(rootDir, exportsDir, 'Unsafe exports directory');
+  const zipPath = path.join(exportsDir, pkg.filename);
+  const checkZipTarget = async () => {
     try {
-      const st = await fs.lstat(cur);
-      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Unsafe exports directory');
+      const existing = await fs.lstat(zipPath);
+      check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_EXPORT_UNSAFE_PATH', 'Refusing to overwrite symlink or non-file');
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
-      await fs.mkdir(cur, { mode: 0o700 });
     }
-  }
-  const zipPath = path.join(exportsDir, pkg.filename);
-  const handle = await fs.open(zipPath, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+  };
+  await checkZipTarget();
+  const tmpZipPath = `${zipPath}.${randomUUID()}.tmp`;
   try {
-    await handle.writeFile(pkg.zipBytes);
+    const handle = await fs.open(tmpZipPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      await handle.writeFile(pkg.zipBytes);
+    } finally {
+      await handle.close();
+    }
+    await checkZipTarget();
+    await fs.rename(tmpZipPath, zipPath);
   } finally {
-    await handle.close();
+    await fs.rm(tmpZipPath, { force: true }).catch(() => {});
   }
 
   let stagedReceipt = null;

@@ -1149,3 +1149,30 @@ test('controlled narrow diagnostics include only valid phase, generation and end
   Object.defineProperty(opaque, 'modelTurn', { get() { assert.fail('Diagnostic getter'); } });
   const result = researchSessionDiagnostics(opaque); assert.equal(result.modelTurn, null); assert.equal(result.turnEnded, null);
 });
+
+test('controlled allowEmptyTurn only accepts empty assistant replies with stopReason stop', async (t) => {
+  const f = fixture(t);
+  const okHandle = f.start({ turnMode: 'controlled', allowEmptyTurn: () => true });
+  await until(() => okHandle.snapshot().sendState === 'accepted');
+  f.end({ messages: [{ role: 'assistant', content: '', stopReason: 'stop' }] });
+  const paused = await okHandle.nextTurn();
+  assert.equal(paused.state, 'running');
+  assert.equal(paused.phase, 'awaiting-feedback');
+  assert.equal(paused.turnEnded, true);
+  assert.equal((await okHandle.complete()).state, 'completed');
+
+  for (const messages of [
+    [{ role: 'assistant', content: '', stopReason: 'toolUse' }],
+    [{ role: 'assistant', content: '', stopReason: 'length' }],
+    [],
+  ]) {
+    const fBad = fixture(t);
+    const badHandle = fBad.start({ turnMode: 'controlled', allowEmptyTurn: () => true });
+    await until(() => badHandle.snapshot().sendState === 'accepted');
+    fBad.end({ messages });
+    const ended = await badHandle.nextTurn();
+    assert.equal(ended.state, 'failed');
+    assert.equal(ended.error, 'FINAL_ASSISTANT_MISSING');
+    assert.equal((await badHandle.done).error, 'FINAL_ASSISTANT_MISSING');
+  }
+});

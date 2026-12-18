@@ -383,12 +383,12 @@ export function createPrivateDispatch({ projects, onSettled, recoverResults, mai
     return next;
   }
 
-  function publishAssignment(p, worker, next) {
+  function publishAssignment(meta, worker, next, at = Date.now()) {
     const { sha256, subgoalId } = next;
     worker.assignment = next;
-    const history = p.meta.assignmentHistory;
+    const history = meta.assignmentHistory;
     history.total++;
-    history.assignments.push({ sha256, at: Date.now(), lastRun: worker.lastRun, workerId: worker.workerId, ...(subgoalId && { subgoalId }) });
+    history.assignments.push({ sha256, at, lastRun: worker.lastRun, workerId: worker.workerId, ...(subgoalId && { subgoalId }) });
     history.assignments = history.assignments.slice(-128);
     history.omitted = history.total - history.assignments.length;
   }
@@ -453,22 +453,15 @@ export function createPrivateDispatch({ projects, onSettled, recoverResults, mai
           const next = await writeAssignment(lease, args, assertAdmission);
           current.state = 'dispatching';
           await commit({ guard: assertAdmission, recheck: authority.recheck });
-          const priorAssignment = worker.assignment, priorStop = worker.stopRequested, priorForce = worker.stopForce;
-          const priorHistory = copy(p.meta.assignmentHistory);
-          if (!existing) p.meta.researchers.push(worker);
-          publishAssignment(p, worker, next);
-          worker.stopRequested = false; worker.stopForce = false;
-          worker.start = { state: 'pending', runId: null, decision: id, ...(branch && { ownership }) };
-          try { await save(p); }
-          catch (error) {
-            if (!existing) p.meta.researchers = p.meta.researchers.filter(w => w !== worker);
-            worker.assignment = priorAssignment;
-            worker.stopRequested = priorStop;
-            worker.stopForce = priorForce;
-            p.meta.assignmentHistory = priorHistory;
-            worker.start = priorStart;
-            throw error;
-          }
+          const at = Date.now();
+          await save(p, meta => {
+            if (meta !== p.meta) assertAdmission();
+            const entry = meta === p.meta ? worker : (meta.researchers.find(w => w.workerId === workerId) ?? copy(worker));
+            if (!meta.researchers.includes(entry)) meta.researchers.push(entry);
+            publishAssignment(meta, entry, next, at);
+            entry.stopRequested = false; entry.stopForce = false;
+            entry.start = { state: 'pending', runId: null, decision: id, ...(branch && { ownership }) };
+          });
         });
         assertAdmission();
         if (branch) await branch.activate();
@@ -497,13 +490,19 @@ export function createPrivateDispatch({ projects, onSettled, recoverResults, mai
       const declined = !issued || !error?.runId && research.isWorkerAdmissionRejection?.(error) === true;
       if (worker && worker.start.decision === id) {
         if (declined) {
-          worker.start = priorStart;
-          await save(p).catch(() => {});
+          const restoreStart = meta => {
+            const entry = meta.researchers.find(w => w.workerId === workerId);
+            if (entry && entry.start.decision === id) entry.start = copy(priorStart);
+          };
+          await save(p, restoreStart).catch(() => { restoreStart(p.meta); p.persistenceFailed = true; });
         } else if (!marked && (error?.runId === attempt || observed(lease))) {
           await mark(null, 'unknown').catch(() => {});
         } else if (!marked) {
-          worker.start.state = 'unknown';
-          await save(p).catch(() => {});
+          const markUnknown = meta => {
+            const entry = meta.researchers.find(w => w.workerId === workerId);
+            if (entry && entry.start.decision === id) entry.start = { ...entry.start, state: 'unknown' };
+          };
+          await save(p, markUnknown).catch(() => { markUnknown(p.meta); p.persistenceFailed = true; });
         }
       }
       return pool.transaction(async tx => {
@@ -689,17 +688,12 @@ export function createPrivateDispatch({ projects, onSettled, recoverResults, mai
           title: jobTitle(args), sha256: hash(normalizeTask(args.task)), subgoalId: args.subgoalId ?? null });
         await commit({ guard: validate });
         const next = await writeAssignment(lease, args, validate);
-        const priorAssignment = worker.assignment, priorOwnership = worker.runOwnership[target.attempt].version;
-        const priorHistory = copy(p.meta.assignmentHistory);
-        publishAssignment(p, worker, next);
-        worker.runOwnership[target.attempt].version = lease.version;
-        try { await save(p); }
-        catch (error) {
-          worker.assignment = priorAssignment;
-          worker.runOwnership[target.attempt].version = priorOwnership;
-          p.meta.assignmentHistory = priorHistory;
-          throw error;
-        }
+        const at = Date.now();
+        await save(p, meta => {
+          const entry = meta === p.meta ? worker : meta.researchers.find(w => w.workerId === target.person);
+          publishAssignment(meta, entry, next, at);
+          entry.runOwnership[target.attempt].version = lease.version;
+        });
         return copy(lease);
       });
     };

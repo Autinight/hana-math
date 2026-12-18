@@ -286,9 +286,11 @@ export function createProjectMainHandoff({
       };
       const verifyMain = () => verifyResumeMain(recoverySdk, main);
       const update = async patch => {
-        guard(); Object.assign(meta, patch);
-        const writing = save(p); snapshot = json(meta);
-        await writing; guard();
+        guard();
+        const expected = json({ ...meta, revision: meta.revision + 1, ...patch });
+        await save(p, patch);
+        snapshot = expected;
+        guard();
       };
       let original;
       try {

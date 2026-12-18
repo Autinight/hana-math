@@ -919,6 +919,19 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
     assert.equal(refereeDispatchesV3, 0);
     await checkRedelivery(paperService, readyV3, editorCtx);
     assert.equal((await paperService.store.readVersionStatus('paper-scope-1', 'v3')).frozen, true);
+
+    // Corrupted freeze metadata ({READY, frozen:false} or {DRAFT, frozen:true}) must never certify READY or stage attachments.
+    const v3StatusPath = paperService.store.absolutePath('paper-scope-1', 'versions/v3/status.json');
+    const goodV3Status = await paperService.store.readVersionStatus('paper-scope-1', 'v3');
+    for (const corrupt of [{ status: 'READY', frozen: false }, { status: 'DRAFT', frozen: true }]) {
+      await fs.writeFile(v3StatusPath, JSON.stringify({ ...goodV3Status, ...corrupt }, null, 2) + '\n');
+      const blocked = await paperService.invoke({ action: 'deliver', paperId: 'paper-scope-1', version: 'v3' });
+      assert.equal(blocked.ready, false, JSON.stringify(corrupt));
+      assert.equal(blocked.stamp, 'DRAFT-v3', JSON.stringify(corrupt));
+      assert.equal(blocked.artifacts, undefined, JSON.stringify(corrupt));
+      assert.ok(blocked.blockers.some(b => b.gate === 'status'), JSON.stringify(blocked.blockers));
+    }
+    await fs.writeFile(v3StatusPath, JSON.stringify(goodV3Status, null, 2) + '\n');
   } finally {
     await paperService.dispose();
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -2291,6 +2304,7 @@ test('blind assignments and live reads allow public reference identifiers withou
   let expectedBib = bib;
   const main = `See \\cite[vol. 3]{${key}} and \\bibitem{${key}}. \\citep*[cf.][p. 2]{X, ${key}} \\nocite{${key}}
     https://example.org/?page=3\\&ref=${key} and 10.1000/result\\#${key}.`;
+  let expectedMain = main;
   let calls = 0;
   const papers = createPaperService({ dataDir }, {
     resolveRoleSelection: async role => ({ agentId: role }),
@@ -2303,11 +2317,11 @@ test('blind assignments and live reads allow public reference identifiers withou
         const read = input.role === 'paper-reader' ? h.paper_reader_file : h.paper_review_file;
         const query = path => read({ action: 'read', path }, ctx);
         assert.equal((await query('versions/v1/manuscript/refs.bib')).content, expectedBib);
-        assert.equal((await query('versions/v1/manuscript/main.tex')).content, main);
+        assert.equal((await query('versions/v1/manuscript/main.tex')).content, expectedMain);
         await assert.rejects(query('NARRATIVE.md'), { code: 'PAPER_FILE_FORBIDDEN' });
         await write('main.tex', bib);
         await assert.rejects(query('versions/v1/manuscript/main.tex'), { code: 'PAPER_FILE_FORBIDDEN' });
-        await write('main.tex', main);
+        await write('main.tex', expectedMain);
         await write('refs.bib', `@article{X,doi={10.1000/${source}}}`);
         await assert.rejects(query('versions/v1/manuscript/refs.bib'), { code: 'PAPER_FILE_FORBIDDEN' });
         await write('refs.bib', expectedBib);
@@ -2336,12 +2350,52 @@ test('blind assignments and live reads allow public reference identifiers withou
     `% comment \\cite{${key}}`, `\\verb|\\cite{${key}}|`,
     `https://example.org/doc,(${key})`, `https://example.org/doc);(${key})`,
     `https://example.org/doc;id=${key}`, `https://example.org/doc，${key}`,
+    ...['（', '）', '、', '【', '】', '`', "'", '|', '**', '*', '$', '!', '~~', '~'].map(mark => `https://example.org/doc${mark}${key}`),
+    `https://example.com/paper~see-${key}`,
+    `https://example.com/p\\$${key}`,
+    `https://example.com/p\\%${key}`,
+    `https://example.com/p\\_${key}`,
+    `https://example.org/~${key}`,
+    `https://example.org/paper/~see-${key}`,
+    `10.1000/paper/~see-${key}`,
+    `https://example.org/doc__${key}__`,
+    `https://example.org/doc.see-${key}`,
+    `https://example.org/doc:see-${key}`,
+    `https://example.org/doc&${key}`,
+    '_pa-0123456789ab',
+    'pa-0123456789ab_v2',
+    '__pa-0123456789ab__',
+    `See fact_${key} for details.`,
     ...['https://example.org/page', '10.1000/paper'].flatMap(link => [...',)];.:'].map(mark => link + mark + key))]) {
     await write('main.tex', privateText);
     await assert.rejects(dispatch('referee'), { code: 'PAPER_FILE_FORBIDDEN' });
   }
+  expectedMain = `${main}\nSee https://example.org/item.1234567890123456/${key}, https://example.org/~alice/${key}, and 10.1000/paper:1234567890123456/${key}.`;
+  await write('main.tex', expectedMain);
+  assert.equal((await dispatch('referee')).ok, true);
+  expectedMain = main;
   await write('main.tex', main);
   await assert.rejects(h.paper_dispatch({ role: 'referee', task: `Check \\cite{${key}}.` }, editor), { code: 'PAPER_FILE_FORBIDDEN' });
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json', {
+    role: 'paper-referee', round: 1, runId: 'r1', verdict: 'major-revision', summary: 'Need proof check.',
+    issues: [{
+      id: 'REF-1', severity: 'must-fix', category: 'clarity',
+      location: { file: 'versions/v1/manuscript/main.tex', quote: `See \\cite[vol. 3]{${key}}.` },
+      problem: 'Clarify citation.', suggestion: 'Expand sentence.',
+    }, {
+      id: `REF-${source}`, severity: 'minor', category: 'clarity',
+      location: { file: 'versions/v1/manuscript/main.tex', quote: 'Minor wording.' },
+      problem: 'Minor note.', suggestion: 'Optional.',
+    }],
+    resolutions: [],
+  });
+  await store.writeJson(paperId, 'versions/v1/reviews/snapshot-referee-round-1.json', {
+    runId: 'r1', files: { 'main.tex': main, 'refs.bib': bib },
+  });
+  await assert.rejects(
+    h.paper_dispatch({ role: 'referee', round: 2, task: 'Recheck revision.', authorResponse: 'Updated bibliography.' }, editor),
+    { code: 'PAPER_FILE_FORBIDDEN' },
+  );
   await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json', {
     role: 'paper-referee', round: 1, runId: 'r1', verdict: 'major-revision', summary: 'Need proof check.',
     issues: [{
@@ -2352,6 +2406,11 @@ test('blind assignments and live reads allow public reference identifiers withou
     resolutions: [],
   });
   await store.writeJson(paperId, 'versions/v1/reviews/snapshot-referee-round-1.json', {
+    runId: 'r1', files: null,
+  });
+  const r2NullFiles = await h.paper_dispatch({ role: 'referee', round: 2, task: 'Recheck with corrupt snapshot.', authorResponse: 'Updated bibliography.' }, editor);
+  assert.equal(r2NullFiles.ok, true, r2NullFiles.error);
+  await store.writeJson(paperId, 'versions/v1/reviews/snapshot-referee-round-1.json', {
     runId: 'r1', files: { 'main.tex': main, 'refs.bib': bib },
   });
   expectedBib = `@article{${key}, title={Revised}, doi={10.1000/${key}}, url={https://example.org/p/${key}}}`;
@@ -2360,5 +2419,20 @@ test('blind assignments and live reads allow public reference identifiers withou
   assert.equal(r2.ok, true, r2.error);
   await assert.rejects(h.paper_dispatch({ role: 'referee', round: 2, task: 'Recheck.', authorResponse: `See \\cite{${key}}` }, editor),
     { code: 'PAPER_FILE_FORBIDDEN' });
-  assert.equal(calls, 3);
+  assert.equal(calls, 5);
+
+  // Corrupted READY status with frozen:false on v2 must not be reopened by start_polish
+  const v1Digest = (await store.computeManuscriptDigest(paperId, 'v1')).digest;
+  await store.promoteVersion(paperId, 'v1', { manuscriptDigest: v1Digest });
+  const openV2 = await h.paper_dispatch({ action: 'start_polish', theme: 'prose', instructions: 'Polish wording.' }, editor);
+  assert.equal(openV2.version, 'v2');
+  assert.equal(openV2.alreadyOpen, false);
+  const v2Status = await store.readVersionStatus(paperId, 'v2');
+  await fs.writeFile(
+    store.absolutePath(paperId, 'versions/v2/status.json'),
+    JSON.stringify({ ...v2Status, status: 'READY', frozen: false }, null, 2) + '\n',
+  );
+  const openV3 = await h.paper_dispatch({ action: 'start_polish', theme: 'prose', instructions: 'Fresh revision.' }, editor);
+  assert.equal(openV3.version, 'v3');
+  assert.equal(openV3.alreadyOpen, false);
 });

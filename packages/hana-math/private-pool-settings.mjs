@@ -25,10 +25,11 @@ export function registerPoolSettings(app, { pool, projects, isLocalAppSurface })
         guard();
         return Response.json({ ok: true, ...data }, { headers: dashboardHeaders });
       } catch (error) {
-        const code = /^(POOL_[A-Z_]+|MODEL_NOT_AVAILABLE|INVALID_THINKING_LEVEL|INVALID_AVATAR|MATH_BOOTSTRAP_PENDING)$/.test(error?.code)
+        const code = /^(POOL_[A-Z_]+|MODEL_NOT_AVAILABLE|INVALID_MODEL|INVALID_THINKING_LEVEL|INVALID_AVATAR|HORIZONS_INPUT_TOO_LARGE|MATH_BOOTSTRAP_PENDING)$/.test(error?.code)
           ? error.code : 'POOL_UNAVAILABLE';
-        const status = code === 'POOL_ACCESS_DENIED' ? 403 : code === 'POOL_UNAVAILABLE' || code === 'MATH_BOOTSTRAP_PENDING'
-          ? 503 : ['POOL_CONFLICT', 'POOL_NAME_TAKEN'].includes(code) ? 409 : 400;
+        const status = code === 'POOL_ACCESS_DENIED' ? 403 : code === 'HORIZONS_INPUT_TOO_LARGE' ? 413
+          : code === 'POOL_UNAVAILABLE' || code === 'MATH_BOOTSTRAP_PENDING'
+            ? 503 : ['POOL_CONFLICT', 'POOL_NAME_TAKEN'].includes(code) ? 409 : 400;
         return Response.json({ ok: false, error: { code } }, { status, headers: dashboardHeaders });
       }
     };

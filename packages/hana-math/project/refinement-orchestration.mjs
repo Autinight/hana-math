@@ -475,8 +475,9 @@ export function createProjectRefinementOrchestration({
     check(baseline?.artifact?.currentValidity?.status === 'valid', 'REFINEMENT_BASELINE_INVALID');
     const selection = await refinerSelection();
     const { branch, task } = await input.ensureTask(proofRefinement);
-    return launchRefiner({ projectId, baseline, branch, task, branchName, objective, workerTask, selection,
+    const started = await launchRefiner({ projectId, baseline, branch, task, branchName, objective, workerTask, selection,
       key, kickoffScope: `refinement:paper-kickoff:${projectId}`, checkpoint: input.checkpoint });
+    return taskView(p, started);
   }
 
   async function launchRefiner({ projectId, baseline, branch, task, branchName, objective, workerTask, selection,
@@ -634,11 +635,25 @@ export function createProjectRefinementOrchestration({
     if (coverageJobs.size) await bounded(Promise.allSettled([...coverageJobs.values()].map(job => job.done))).catch(() => {});
   }
 
+  async function mapBranchAuthors(p, branch, names) {
+    if (!branch || p.meta.schemaVersion !== 2) return;
+    const records = [
+      ...(Array.isArray(branch.newFactRecords) ? branch.newFactRecords : []),
+      ...(Array.isArray(branch.importedFactRecords) ? branch.importedFactRecords : []),
+    ];
+    if (!records.some(fact => isResearcherId(fact?.author))) return;
+    const resolved = names ?? await pool.authorizedNames(p.meta.projectId);
+    for (const fact of records) if (isResearcherId(fact?.author)) fact.author = resolved.get(fact.author) ?? null;
+  }
+
   async function taskView(p, raw, { activity, includeRoster = false } = {}) {
     const result = publicProofResult(raw);
     const { task } = result;
-    if (!task) return result;
-    const { active, pending } = activity ?? { active: task.activeWorkerRuns, pending: [] };
+    if (!task) {
+      await mapBranchAuthors(p, result.branch);
+      return result;
+    }
+    const { active, pending } = activity ?? { active: Array.isArray(task.activeWorkerRuns) ? task.activeWorkerRuns : [], pending: [] };
     if (p.meta.schemaVersion !== 2) {
       if (activity) setRefinementWorkerRuns(task, active);
       if (pending.length) task.pendingWorkerIds = pending;
@@ -646,13 +661,14 @@ export function createProjectRefinementOrchestration({
     }
     const projectId = p.meta.projectId;
     const roster = includeRoster && await pool.roster(projectId, { operator: true });
+    let names = roster ? new Map(roster.researchers.map(row => [row.profileId, row.romanName])) : null;
     if (active.length || pending.length || task.lastWorkerExit || task.lastWorkerHandoff) {
-      const names = roster ? new Map(roster.researchers.map(row => [row.profileId, row.romanName]))
-        : await pool.authorizedNames(projectId);
+      names ??= await pool.authorizedNames(projectId);
       setRefinementWorkerRuns(task, active);
       Object.assign(task, mapTaskResearchers(task, names));
       if (pending.length) task.pendingResearchers = pending.map(id => names.get(id) ?? null);
     } else setRefinementWorkerRuns(task, []);
+    await mapBranchAuthors(p, result.branch, names);
     if (roster) {
       result.team = { occupied: active.length + pending.length, maxWorkers: task.budget.maxWorkers,
         remaining: roster.remaining, capacity: roster.capacity,
@@ -730,13 +746,7 @@ export function createProjectRefinementOrchestration({
     if (action === 'branch_get') {
       const result = await proofRefinement.getBranch({ projectId, branchId: args.branchId });
       const branch = withoutRefinerSession(result.branch);
-      if (p.meta.schemaVersion === 2) {
-        const records = [...branch.newFactRecords, ...branch.importedFactRecords];
-        if (records.some(fact => isResearcherId(fact.author))) {
-          const names = await pool.authorizedNames(projectId);
-          for (const fact of records) if (isResearcherId(fact.author)) fact.author = names.get(fact.author) ?? null;
-        }
-      }
+      await mapBranchAuthors(p, branch);
       return { ...result, branch };
     }
     if (action === 'import_facts') {
@@ -969,11 +979,13 @@ export function createProjectRefinementOrchestration({
             : undefined;
           const refinementScope = { ...refinementScopeBase };
           const priorStart = copy(worker.start);
-          worker.stopRequested = false;
-          worker.stopForce = false;
           const ownership = { kind: 'refinement', branchId: task.branchId, taskId: task.taskId, idempotencyKey: idempotencyKey || null };
-          worker.start = { state: 'pending', runId: null, ownership };
-          await save(p);
+          const refWorkerId = worker.workerId;
+          const findRefWorker = meta => workersOf(meta).find(w => w.workerId === refWorkerId);
+          await save(p, meta => {
+            const w = findRefWorker(meta);
+            if (w) { w.stopRequested = false; w.stopForce = false; w.start = { state: 'pending', runId: null, ownership: copy(ownership) }; }
+          });
           function rememberRun(runId) {
             contextId(runId);
             workerRunsStartedHere.set(worker, runId);
@@ -1013,14 +1025,16 @@ export function createProjectRefinementOrchestration({
             const runId = launchErr?.runId || worker.start.runId;
             const refused = !runId && (START_REJECTIONS.has(launchErr?.code) || research.isWorkerAdmissionRejection?.(launchErr) === true);
             const failedWake = failedWakeByStart.get(worker.start);
-            if (refused) {
-              worker.start = { ...priorStart, error: code(launchErr) };
-            } else {
-              if (runId) rememberRun(runId);
-              worker.start = { state: 'unknown', runId, ownership, error: code(launchErr) };
-            }
+            if (!refused && runId) rememberRun(runId);
+            const nextStart = refused
+              ? { ...copy(priorStart), error: code(launchErr) }
+              : { state: 'unknown', runId, ownership: copy(ownership), error: code(launchErr) };
+            const applyError = meta => {
+              const w = findRefWorker(meta);
+              if (w) w.start = copy(nextStart);
+            };
             const stopVersion = workerStopVersion.get(worker);
-            await save(p).catch(() => {});
+            await save(p, applyError).catch(() => { applyError(p.meta); p.persistenceFailed = true; });
             if (runId) await deliverWorkerStop(p, worker, runId, stopVersion);
             // Only a definite refusal can release a failed continue's slot.
             if (refused && (failedWake || transitionedToRunning)) {

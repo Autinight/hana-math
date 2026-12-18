@@ -362,18 +362,25 @@ export function createProjectSubprojects({
 
       // Automatically unbind any parent worker previously mounted on this subgoal.
       const unboundParentWorkers = [];
-      let parentDirty = false;
+      const subgoalToClear = subgoal.subgoalId;
       for (const worker of team ? [] : workersOf(parent.meta)) {
-        if (worker.assignment?.subgoalId === subgoal.subgoalId) {
-          delete worker.assignment.subgoalId;
-          parentDirty = true;
+        if (worker.assignment?.subgoalId === subgoalToClear) {
           unboundParentWorkers.push(worker.workerId);
           if (typeof contexts.clearWorkerSubgoal === 'function') {
             await contexts.clearWorkerSubgoal({ projectId: parent.meta.projectId, workerId: worker.workerId }).catch(() => {});
           }
         }
       }
-      if (parentDirty) await save(parent);
+      if (unboundParentWorkers.length > 0) {
+        const ids = new Set(unboundParentWorkers);
+        await save(parent, meta => {
+          for (const worker of workersOf(meta)) {
+            if (ids.has(worker.workerId) && worker.assignment?.subgoalId === subgoalToClear) {
+              delete worker.assignment.subgoalId;
+            }
+          }
+        });
+      }
 
       const summary = await collectChildSummary(parent, { ...subgoal, delegatedProjectId: childProjectId });
       // Count successful handoffs only. No await between observing the history
@@ -448,9 +455,10 @@ export function createProjectSubprojects({
     const { subgoal, child } = await resolveDelegatedChild(parent, args.subgoalId, ctx);
     ready(child);
     if (hasRounds) {
-      const current = projectWorkerPolicy(child.meta) ?? normalizeResearchWorkerPolicy({});
-      child.meta.workerPolicy = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
-      await save(child);
+      await save(child, meta => {
+        const current = projectWorkerPolicy(meta) ?? normalizeResearchWorkerPolicy({});
+        meta.workerPolicy = normalizeResearchWorkerPolicy({ ...current, maxRounds: args.maxRounds });
+      });
     }
     let goalView = null;
     if (hasContinues) {

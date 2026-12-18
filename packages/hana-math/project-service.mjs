@@ -722,15 +722,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const normalized = normalizeReferenceProjects(args.referenceProjects, { selfProjectId: p.meta.projectId });
     await assertReferenceProjectsExist(normalized);
     guard();
-    const previous = p.meta.referenceProjects;
-    const merged = mergeReferenceProjects(previous, args.referenceProjects, { selfProjectId: p.meta.projectId });
-    p.meta.referenceProjects = merged.referenceProjects;
-    try { await save(p); }
-    catch (error) {
-      if (previous === undefined) delete p.meta.referenceProjects;
-      else p.meta.referenceProjects = previous;
-      throw error;
-    }
+    const now = Date.now();
+    let merged;
+    await save(p, meta => {
+      const next = mergeReferenceProjects(meta.referenceProjects, args.referenceProjects, { selfProjectId: meta.projectId, now });
+      meta.referenceProjects = next.referenceProjects;
+      if (meta === p.meta) merged = next;
+    });
     // Best-effort: if an older Main session does not yet include math_reference_read in its active tools, add it.
     let mainToolsUpdated = false;
     const main = p.meta.main;
@@ -773,16 +771,14 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const guard = () => { live(p); check(get(args.projectId) === p, 'PROJECT_NOT_FOUND'); };
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
     assertNotSuperseded(p);
-    const previous = p.meta.referenceProjects;
-    const next = detachReferenceProjects(previous, args.referenceProjectIds);
-    if (next.referenceProjects.length) p.meta.referenceProjects = next.referenceProjects;
-    else delete p.meta.referenceProjects;
-    try { await save(p); }
-    catch (error) {
-      if (previous === undefined) delete p.meta.referenceProjects;
-      else p.meta.referenceProjects = previous;
-      throw error;
-    }
+    detachReferenceProjects([], args.referenceProjectIds);
+    let next;
+    await save(p, meta => {
+      const res = detachReferenceProjects(meta.referenceProjects, args.referenceProjectIds);
+      if (res.referenceProjects.length) meta.referenceProjects = res.referenceProjects;
+      else delete meta.referenceProjects;
+      if (meta === p.meta) next = res;
+    });
     return {
       projectId: p.meta.projectId,
       referenceProjects: copy(next.referenceProjects),

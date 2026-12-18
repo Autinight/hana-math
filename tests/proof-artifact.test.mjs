@@ -663,3 +663,143 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
     await env.cleanup();
   }
 });
+
+test('proof-artifact export rejects null/incomplete inputs with error codes and publicArtifact preserves non-object coverageEvidence', async () => {
+  const { buildProofArtifactZip, exportAndStageProofArtifact } = await import('../packages/hana-math/proof-artifact-export.mjs');
+  const { publicArtifact } = await import('../packages/hana-math/refinement/public-view.mjs');
+  for (const bad of [null, undefined, {}, []]) {
+    assert.throws(() => buildProofArtifactZip(bad), { code: 'PROOF_EXPORT_INVALID_ARTIFACT' });
+    await assert.rejects(exportAndStageProofArtifact({ artifact: bad, dataDir: os.tmpdir() }), { code: 'PROOF_EXPORT_INVALID_ARTIFACT' });
+  }
+  await assert.rejects(
+    exportAndStageProofArtifact({ artifact: { artifactId: 'pa-0123456789ab' }, dataDir: os.tmpdir() }),
+    { code: 'PROOF_EXPORT_INVALID_ARTIFACT' },
+  );
+  const escapeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-export-escape-'));
+  try {
+    await assert.rejects(
+      exportAndStageProofArtifact({
+        artifact: { artifactId: '../escaped-outside-exports', projectId: 'project-1', facts: [] },
+        dataDir: escapeDir,
+        format: 'directory',
+      }),
+      { code: 'PROOF_EXPORT_INVALID_ARTIFACT' },
+    );
+    for (const badTs of [null, '', 12345, NaN, 'not-a-date', '../../escaped', '2026:..:01']) {
+      for (const fmt of ['zip', 'directory']) {
+        await assert.rejects(
+          exportAndStageProofArtifact({
+            artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] },
+            dataDir: escapeDir,
+            format: fmt,
+            exportedAt: badTs,
+          }),
+          { code: 'PROOF_EXPORT_INVALID_CONFIG' },
+          `${fmt} exportedAt=${String(badTs)}`,
+        );
+      }
+    }
+    await assert.rejects(
+      exportAndStageProofArtifact({
+        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [{ factId: 'not-hex' }] },
+        dataDir: escapeDir,
+        format: 'directory',
+      }),
+      { code: 'PROOF_EXPORT_INVALID_ARTIFACT' },
+    );
+    await assert.rejects(
+      exportAndStageProofArtifact({
+        artifact: {
+          artifactId: `pa-${'a'.repeat(93)}`,
+          projectId: `project-${'p'.repeat(88)}`,
+          displayVersion: 'v'.repeat(80),
+          facts: [],
+        },
+        dataDir: escapeDir,
+        format: 'zip',
+      }),
+      { code: 'PROOF_EXPORT_UNSAFE_PATH' },
+    );
+    await assert.rejects(
+      exportAndStageProofArtifact({
+        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] },
+        dataDir: escapeDir,
+        format: 'tar',
+      }),
+      { code: 'PROOF_EXPORT_INVALID_CONFIG' },
+    );
+    await assert.rejects(
+      exportAndStageProofArtifact({
+        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] },
+        dataDir: escapeDir,
+        format: 'directory',
+        stage: true,
+      }),
+      { code: 'PROOF_EXPORT_INVALID_CONFIG' },
+    );
+    assert.deepEqual(await fs.readdir(escapeDir), []);
+
+    // Valid ISO-8601 +08:00 / nanosecond 96-char ID, pa-a..b parity, 3-way concurrent exports, and symlink precheck (zero partial files).
+    const tzRes = await exportAndStageProofArtifact({
+      artifact: { artifactId: `pa-${'a'.repeat(93)}`, projectId: 'project-tz', facts: [] },
+      dataDir: escapeDir,
+      format: 'directory',
+      exportedAt: '2026-12-18T15:00:00.123456789+08:00',
+    });
+    assert.ok(tzRes.directory.includes('+08-00'));
+
+    for (const fmt of ['zip', 'directory']) {
+      const dotRes = await exportAndStageProofArtifact({
+        artifact: { artifactId: 'pa-a..b', projectId: 'project-dot', facts: [] },
+        dataDir: escapeDir,
+        format: fmt,
+      });
+      assert.ok(dotRes.zipPath || dotRes.directory);
+    }
+
+    const longId = `pa-${'a'.repeat(82)}`;
+    const longZip = buildProofArtifactZip({ artifactId: longId, projectId: 'project-long', facts: [] });
+    assert.equal(longZip.rootPrefix, `proof-artifact-${longId}`);
+
+    const concurrent = await Promise.all([1, 2, 3].map((n) => exportAndStageProofArtifact({
+      artifact: { artifactId: `pa-00000000000${n}`, projectId: 'project-race', facts: [] },
+      dataDir: escapeDir,
+      format: 'zip',
+    })));
+    assert.equal(concurrent.length, 3);
+
+    const symExports = path.join(escapeDir, 'proof-artifacts', 'project-sym', 'exports');
+    await fs.mkdir(symExports, { recursive: true });
+    const symTarget = path.join(escapeDir, 'outside.zip');
+    await fs.writeFile(symTarget, 'keep');
+    await fs.symlink(symTarget, path.join(symExports, 'project-sym-pa-0123456789ab-v1.zip'));
+    await assert.rejects(
+      exportAndStageProofArtifact({
+        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-sym', facts: [] },
+        dataDir: escapeDir,
+        format: 'zip',
+      }),
+      { code: 'PROOF_EXPORT_UNSAFE_PATH' },
+    );
+
+    const partialDir = path.join(escapeDir, 'partial-check');
+    await fs.mkdir(path.join(partialDir, 'verification'), { recursive: true });
+    await fs.symlink(symTarget, path.join(partialDir, 'verification', 'provenance.json'));
+    await assert.rejects(
+      writeProofArtifactBundleDirectory({ artifactId: 'pa-0123456789ab', projectId: 'project-sym', facts: [] }, partialDir, escapeDir),
+      { code: 'PROOF_EXPORT_UNSAFE_PATH' },
+    );
+    assert.deepEqual(await fs.readdir(partialDir), ['verification']);
+  } finally {
+    await fs.rm(escapeDir, { recursive: true, force: true });
+  }
+
+  const strArtifact = { artifactId: 'pa-0123456789ab', validationSnapshot: { coverageEvidence: 'opaque-string' } };
+  assert.equal(publicArtifact(strArtifact).validationSnapshot.coverageEvidence, 'opaque-string');
+
+  const objArtifact = {
+    artifactId: 'pa-0123456789ab',
+    validationSnapshot: { coverageEvidence: { basis: 'verifier', verifierSessionId: 'secret-sess' } },
+  };
+  assert.deepEqual(publicArtifact(objArtifact).validationSnapshot.coverageEvidence, { basis: 'verifier' });
+});

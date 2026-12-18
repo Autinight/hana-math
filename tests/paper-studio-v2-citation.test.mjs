@@ -172,7 +172,7 @@ test('refs.bib sync keeps formatted fields inside their entry and rejects unsafe
   const sync = fields => syncLedgerToRefsBib('', [{ key: 'A:1', title: 'Title', status: 'user_accepted', ...fields }]);
   for (const fields of [
     { key: 'X,Y' }, { title: 'A}}}\n@preamble{"text"}' }, { authors: [String.raw`\def`] },
-    { venue: String.raw`\csname` }, { doi: String.raw`\write` },
+    { venue: String.raw`\csname` }, { doi: String.raw`\write` }, { title: 'Keep $^^$ rejected' },
   ]) assert.throws(() => sync(fields), { code: 'PAPER_LEDGER_INVALID_INPUT' });
   const { bibText } = sync({
     title: 'A } and B { and D \\{ E } and $5 and end\\',
@@ -427,6 +427,8 @@ test('Phase 1B: REFERENCE_LEDGER supports role/motivation/verifiedNote, syncs re
     assert.match(bibText, /@article\{huang-2019,/);
 
     // Frozen version refs.bib must not be touched
+    const manualBib = `${bibText}\n@article{manual-log,\n  title = {{Bounds on $\\log n$}},\n  year = {2024}\n}\n`;
+    await store.writeText(paperId, 'versions/v1/manuscript/refs.bib', manualBib);
     const { digest } = await store.computeManuscriptDigest(paperId, 'v1');
     await store.promoteVersion(paperId, 'v1', { manuscriptDigest: digest });
     papers.bindings.register({ sessionPath: '/sessions/cit.jsonl', paperId, roleId: 'paper-citation', activeVersion: 'v1',
@@ -441,12 +443,34 @@ test('Phase 1B: REFERENCE_LEDGER supports role/motivation/verifiedNote, syncs re
           authors: ['X'],
           year: '2025',
         },
+        {
+          key: 'manual-log',
+          status: 'verified',
+          title: 'Bounds on $\\log n$',
+          verifiedNote: 'Checked manual entry on frozen version',
+        },
       ],
     }, { sessionPath: '/sessions/cit.jsonl' });
     assert.equal(frozenRes.ok, true);
     assert.equal(frozenRes.refsBibSynced, false);
+    assert.equal(frozenRes.frozen, true);
     const bibAfterFreeze = await store.readText(paperId, 'versions/v1/manuscript/refs.bib');
     assert.doesNotMatch(bibAfterFreeze, /new-after-freeze/);
+
+    // Corrupted READY status with frozen:false must still be treated as frozen
+    const st = await store.readVersionStatus(paperId, 'v1');
+    await fs.writeFile(
+      store.absolutePath(paperId, 'versions/v1/status.json'),
+      JSON.stringify({ ...st, status: 'READY', frozen: false }, null, 2) + '\n',
+    );
+    const corruptFrozenRes = await papers.toolHandlers.paper_ledger_update({
+      stage: 'revision',
+      entries: [{ key: 'after-corrupt-ready', status: 'verified', title: 'Should Not Write Frozen Bib', year: '2026' }],
+    }, { sessionPath: '/sessions/cit.jsonl' });
+    assert.equal(corruptFrozenRes.ok, true);
+    assert.equal(corruptFrozenRes.refsBibSynced, false);
+    assert.equal(corruptFrozenRes.frozen, true);
+    assert.doesNotMatch(await store.readText(paperId, 'versions/v1/manuscript/refs.bib'), /after-corrupt-ready/);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
