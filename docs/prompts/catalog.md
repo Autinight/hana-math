@@ -34,7 +34,7 @@
 | T13 | [`math_reference_read`](tools/planning.md#t13-math_reference_read) | 9 | 17 | — | [9 组](calls.md#t13-math_reference_read) | 挂载只读，目录不全须有明确状态 |
 | T14 | [`math_explore`](tools/planning.md#t14-math_explore) | 6 | 9 | 2 | [6 组](calls.md#t14-math_explore) | 旧持久 Main 的只读咨询与追问 |
 | T14 | [`math_team_explore`](tools/planning.md#t14-math_explore) | 6 | 7 | — | [6 组](calls.md#t14-math_team_explore) | 新 Main 的只读咨询，不传模型覆盖 |
-| T15 | [`search_arxiv_theorems`](tools/planning.md#t15-search_arxiv_theorems) | — | 3 | — | [1 组](calls.md#t15-search_arxiv_theorems) | Matlas 线索和实际核实文献分开 |
+| T15 | [`search_arxiv_theorems`](tools/planning.md#t15-search_arxiv_theorems) | — | 3 | — | [1 组](calls.md#t15-search_arxiv_theorems) | Matlas 按数学陈述语义检索 arXiv，引用前另核原文 |
 | T16 | [`gm_add`](tools/knowledge.md#t16-gm_add) | — | 6 | — | [2 组](calls.md#t16-gm_add) | 记录题版与明确链接，不开放审核频道 |
 | T17 | [`gm_search`](tools/knowledge.md#t17-gm_search) | — | 6 | — | [1 组](calls.md#t17-gm_search) | 目录预览按类别，长结果应能读回 |
 | T18 | [`gm_recent`](tools/knowledge.md#t18-gm_recent) | — | 7 | — | [1 组](calls.md#t18-gm_recent) | 从最近一批继续向前浏览 |

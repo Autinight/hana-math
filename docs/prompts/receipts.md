@@ -130,7 +130,7 @@
 
 ## 授权的原生查源
 
-这些是有需要时的 App 交接句，不能修改宿主工具的真实接口。T15 只给定理线索。`math_material_read`、原生 `web_search`、`web_fetch` 及 Matlas 分开核对。只给确有相应能力的角色使用，特别排除覆盖 Verifier、论文盲读和离线作者。R3 已给同一个结论时不再拼同义句。
+这些是有需要时的 App 交接句，不能修改宿主工具的真实接口。[T15](tools/planning.md#t15-search_arxiv_theorems) 按数学内容检索 arXiv，返回匹配的陈述和可用编号；核对引文仍需查原文。`math_material_read`、原生 `web_search`、`web_fetch` 及 Matlas 分开核对。只给确有相应能力的角色使用，特别排除覆盖 Verifier、论文盲读和离线作者。R3 已给同一个结论时不再拼同义句。
 
 | 条件 | 英文 |
 |---|---|

@@ -525,7 +525,7 @@ Explorer 专用追问与停止，不能拿来向 Worker 派工。
 
 ```json
 [
-  {"query": "free boundary minimal surface area bound", "num_results": 5}
+  {"query": "A compact free boundary minimal surface $\\Sigma$ in the Euclidean unit ball $B^3$ satisfies $\\operatorname{Area}(\\Sigma) \\ge \\pi$.", "num_results": 5}
 ]
 ```
 
