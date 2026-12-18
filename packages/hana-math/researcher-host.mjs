@@ -130,13 +130,18 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     if (prior?.state !== 'ready') {
       check(await byId(sdk, agentId, true), 'POOL_CREATION_UNCONFIRMED');
       if (prior !== undefined) await ownedProfile(sdk, agentId);
-      if (prior?.state !== 'initializing' || prior.displayNameRevision !== nextDisplayNameRevision) {
-        await store.write(path, JSON.stringify({ ...marker, state: 'initializing', displayNameRevision: nextDisplayNameRevision }), true);
+      const persistedRevision = prior === undefined ? revision : recordedRevision;
+      if (prior?.state !== 'initializing') {
+        assertAdmission();
+        await store.write(path, JSON.stringify({ ...marker, state: 'initializing', displayNameRevision: persistedRevision }), true);
       }
       await byId(sdk, agentId);
       assertAdmission();
       ok(await sdk.agents.update({ agentId, memoryPolicy: { enabled: false } }));
       assertAdmission();
+      if (nextDisplayNameRevision > persistedRevision) {
+        await store.write(path, JSON.stringify({ ...marker, state: 'initializing', displayNameRevision: nextDisplayNameRevision }), true);
+      }
       ok(await sdk.agents.updateConfig({ agentId, partial: { agent: agentPatch, tool_call_mode: 'full',
         models: { chat: model, ...(thinkingLevel && { chat_thinking_level: thinkingLevel }) } } }));
       for (const [key, value] of Object.entries(body)) {

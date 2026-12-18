@@ -364,3 +364,78 @@ test('schemaVersion 1 compatibility and fail-closed tampered marker validation',
       { code: 'POOL_CREATION_UNCONFIRMED' });
   }
 });
+
+test('revocation before initializing or updateConfig never advances marker state or displayNameRevision', async t => {
+  const f = await createHostFixture(t);
+  const rev1 = await f.pool.saveProfile({
+    expectedRevision: 0,
+    changes: { romanName: 'Iris', displayName: 'Iris Rev 1', model, instructions: 'Guard initializing writes.' },
+  }, operator);
+  const rev2 = await f.pool.saveProfile({
+    profileId: rev1.profileId,
+    expectedRevision: 1,
+    changes: { displayName: 'Iris Rev 2' },
+  }, operator);
+
+  let createdAgentId;
+  const origUpdate = f.sdk.agents.update;
+  const origProfile = f.sdk.agents.profile;
+  const origUpdateConfig = f.sdk.agents.updateConfig;
+  let updateConfigCalls = 0;
+  f.sdk.agents.updateConfig = async input => { updateConfigCalls += 1; return origUpdateConfig(input); };
+
+  f.sdk.agents.update = async input => {
+    createdAgentId = input.agentId;
+    throw Object.assign(new Error('interrupted after create'), { code: 'TEST_INTERRUPTED' });
+  };
+  await assert.rejects(
+    prepareResearcher(f.sdk, { projectId: 'project-1111', profile: rev1, assertAdmission() {} }),
+    { code: 'TEST_INTERRUPTED' },
+  );
+  assert.ok(createdAgentId);
+  await fs.writeFile(
+    f.markerPath(createdAgentId),
+    JSON.stringify({ ...(await f.readMarker(createdAgentId)), state: 'creating', displayNameRevision: 1 }),
+  );
+  f.sdk.agents.update = origUpdate;
+
+  let admitted = true;
+  const assertAdmitted = () => {
+    if (!admitted) throw Object.assign(new Error('admission revoked'), { code: 'POOL_ADMISSION_REVOKED' });
+  };
+  f.sdk.agents.profile = async input => {
+    const res = await origProfile(input);
+    admitted = false;
+    return res;
+  };
+  await assert.rejects(
+    prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rev2, assertAdmission: assertAdmitted }),
+    { code: 'POOL_ADMISSION_REVOKED' },
+  );
+  f.sdk.agents.profile = origProfile;
+  assert.equal((await f.readMarker(createdAgentId)).state, 'creating');
+  assert.equal((await f.readMarker(createdAgentId)).displayNameRevision, 1);
+  assert.equal(updateConfigCalls, 0);
+
+  admitted = true;
+  f.sdk.agents.update = async input => {
+    const res = await origUpdate(input);
+    admitted = false;
+    return res;
+  };
+  await assert.rejects(
+    prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rev2, assertAdmission: assertAdmitted }),
+    { code: 'POOL_ADMISSION_REVOKED' },
+  );
+  f.sdk.agents.update = origUpdate;
+  assert.equal((await f.readMarker(createdAgentId)).state, 'initializing');
+  assert.equal((await f.readMarker(createdAgentId)).displayNameRevision, 1);
+  assert.equal(f.host.configs.get(createdAgentId).agent.name, 'Iris Rev 1');
+  assert.equal(updateConfigCalls, 0);
+
+  const sel = await prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rev2, assertAdmission() {} });
+  assert.equal(sel.agentId, createdAgentId);
+  assert.equal((await f.readMarker(createdAgentId)).state, 'ready');
+  assert.equal((await f.readMarker(createdAgentId)).displayNameRevision, 2);
+  assert.equal(f.host.configs.get(createdAgentId).agent.name, 'Iris Rev 2');
+});
