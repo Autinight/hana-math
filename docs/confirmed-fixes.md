@@ -4,7 +4,7 @@
 
 本文只保留后续开发与维护仍须处理的缺陷、现场排查与发布阻塞。1.1.0–1.1.3 已闭环的验证与修复记录已归档，见[查阅历史资料](roadmap.md#查阅历史资料)。
 
-**当前版本（`1.1.4`，分支 `codex/confirmed-fixes-56`）。** 本版本在 `4690ce4` 之上包含 1.1.3 送审回执文案与跨模块并发/边界修复（`f394f7c`），以及提示库示例更新（`6e76fbf`），已对齐 [manifest.json](../packages/hana-math/manifest.json) 与 [package.json](../package.json) 版本号。
+**当前版本（`1.1.5`，分支 `researcher_host_instance_reuse`）。** 本版本在 1.1.4（`9582221`）之上合入同一研究员按配置跨项目复用宿主实例与初始化撤权加固，已对齐 [manifest.json](../packages/hana-math/manifest.json) 与 [package.json](../package.json) 版本号。
 
 ## 待排查：送审后运行失败，提交仍在核验中
 
