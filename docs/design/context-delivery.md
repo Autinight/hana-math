@@ -10,7 +10,7 @@
 - **派工与停止**：按[开工](#派工与开工)、[委托版本](#委托版本)、[并发点数](#并发点数)和[停止时效](#停止请求的时效)核对同一次运行。
 - **结果交付**：区分[消息内容](#消息交付)、[去重](#事件去重)和[审查义务](#审查义务)。投递成功不等于完成审查。
 - **宿主接入**：按[首版执行边界](#原生子代理边界)复用已有 SDK 与私有会话。[状态快照](#可选的状态快照)仅是实验设想。
-- **工具和验证**：[研究工具](research-tools.md) · [回归场景](worker-validation.md#回归场景) · [实测与验证记录](../validation-1.1.0.md) · [历史资料](../roadmap.md#查阅历史资料)。
+- **工具和验证**：[研究工具](research-tools.md) · [回归场景](worker-validation.md#回归场景) · [历史资料](../roadmap.md#查阅历史资料)。
 
 旧版行为和源码行号对应调查基线 Hana Math `f94e20c`（1.0.49）和 HanaAgent 1.6.60-beta（macOS arm64）。当前实现见[研究运行时](../architecture/research.md)。App 文件默认相对 `packages/hana-math/`；`H` 指该版 Hana Server 的 `bundle/index.js`，`P` 指发行包的 `node_modules/@earendil-works/`。行号只用于复核。
 

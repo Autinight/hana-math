@@ -12,7 +12,6 @@ const LIVE = [
   'docs/development.md',
   'docs/roadmap.md',
   'docs/confirmed-fixes.md',
-  'docs/validation-1.1.0.md',
   'docs/architecture/runtime.md',
   'docs/architecture/projects.md',
   'docs/architecture/research.md',

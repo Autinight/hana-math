@@ -7,9 +7,9 @@
 | 想了解什么 | 入口 |
 |---|---|
 | 日常研究时值得留意什么？ | [实测指引](checklist.md#日常实测)。遇到问题再记录，不用重跑旧清单。 |
-| 复审发现了哪些问题，怎样验证修复？ | [修复清单](confirmed-fixes.md)。先看本轮验证，再按模块查复现条件。 |
+| 当前有哪些待修缺陷和待排查现场？ | [待修与待排查](confirmed-fixes.md)。按优先级收口当前基线缺陷，另含 `6649` 实机待查记录。 |
 | 哪些行为必须在隔离环境验证？ | [宿主验证](checklist.md#隔离验证) · [Worker 回归场景](design/worker-validation.md#回归场景) · [App 开发 Skill](../.agents/skills/hana-app-dev/SKILL.md) |
-| 1.1.0 实际验到了哪一步？ | [实机与成品记录](validation-1.1.0.md) · [首轮修复提交与用例](validation-1.1.0.md#首轮修复) · [历史原稿](roadmap.md#查阅历史资料) |
+| 后续待办与历史记录在哪里查？ | [开发路线图](roadmap.md#待办事项) · [查阅历史资料](roadmap.md#查阅历史资料) |
 
 ## 当前实现
 
@@ -28,5 +28,5 @@
 ## 修改行为或文案
 
 - **协作与读写**：查[人员和委托](design/private-worker-pool.md)、[授权与投递时序](design/context-delivery.md)、[研究工具](design/research-tools.md)。对照[现行边界](roadmap.md#现行边界)和实际入口，设计示例不授予权限。
-- **角色与工具**：从[提示词仓库](prompts/README.md)按[收件人](prompts/inventory.md)或[工具名](prompts/catalog.md)找源稿，遵守[角色契约](design/role-writing-contract.md)和[工具契约](design/tool-writing-contract.md)。按[逐角色交接](prompts/checks.md#逐角色交接检查)核对实际收到的内容。
+- **角色与工具**：先区分[模型判断与工程约束](development.md#限制的设计与验收)。从[提示词仓库](prompts/README.md)按[收件人](prompts/inventory.md)或[工具名](prompts/catalog.md)找源稿，遵守[角色契约](design/role-writing-contract.md)和[工具契约](design/tool-writing-contract.md)。按[逐角色交接](prompts/checks.md#逐角色交接检查)核对实际收到的内容。
 - **验证与维护**：按[测试取舍](development.md#重构与测试取舍)选择回归。只改说明时运行[文档检查](development.md#只改文档)；涉及生成源稿时另做[装配复查](prompts/checks.md#从工作树复查)。
