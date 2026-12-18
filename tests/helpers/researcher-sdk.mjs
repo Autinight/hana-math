@@ -18,7 +18,7 @@ export function installResearcherFixture(sdk, agents) {
         state: 'active', deletedAt: null, plugin: { visibility: 'plugin_private', ownerPluginId: 'hana-math', kind: 'role', roleId: 'worker' } };
       agents.push(agent);
       configs.set(input.id, { agent: { name: input.name } });
-      profiles.set(input.id, { ...agent, memoryPolicy: { enabled: true } });
+      profiles.set(input.id, { ...agent, memoryPolicy: { enabled: true }, experiencePolicy: { enabled: false } });
       for (const file of ['identity.md', 'AGENTS.md']) put(input.id, file, 'template');
       return { agent: { ...agent, roleId: 'worker' } };
     },

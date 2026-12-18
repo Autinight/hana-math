@@ -1,7 +1,7 @@
 import { verifyWorkerSend } from './assignment.mjs';
 import { researcherStatus } from '../researcher-host.mjs';
 import { randomUUID } from 'node:crypto';
-import { formatWorkerSessionTitle, formatVerifierSessionTitle } from '../session-naming.mjs';
+import { formatWorkerSessionTitle, formatVerifierSessionTitle, shortProjectTag, sanitizeSessionTitle } from '../session-naming.mjs';
 import { workerExchangeOptions, scopedCallOptions, takeSettledCoreExchange } from '../runtime/research-runtime.mjs';
 import { researchAppToolNames, researchToolName, researchToolNames, researchOperations } from '../research-bindings.mjs';
 import { MATERIAL_READ } from '../material-read.mjs';
@@ -429,7 +429,8 @@ export function createResearchRuntime({
       // Initialization is now issued work; later rounds are not ticket-controlled.
       r.assertAdmission = undefined;
     }
-    const resolvedTitle = sessionTitle || (privateWorker ? [privateWorker.romanName, r.meta.displayTitle].filter(Boolean).join(' · ')
+    const resolvedTitle = sessionTitle || (privateWorker
+      ? sanitizeSessionTitle([privateWorker.romanName, shortProjectTag(r.meta.projectId), r.meta.displayTitle].filter(Boolean).join(' · '))
       : role === 'verifier'
       ? formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, submissionId })
       : formatWorkerSessionTitle({

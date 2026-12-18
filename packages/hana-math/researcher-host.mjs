@@ -9,10 +9,23 @@ import { researchAppToolNames, researchOperations } from './research-bindings.mj
 import { validateWorkerSelection } from './worker-selection.mjs';
 
 const app = 'hana-math';
+const queues = new Map();
 const sha = value => createHash('sha256').update(value).digest('hex');
 const visible = a => a?.ownerPluginId === app && ['private', 'plugin_private'].includes(a.visibility);
 const ok = v => { check(v && v.ok !== false && !v.error, 'POOL_HOST_UNCONFIRMED'); return v; };
 const fields = { identity: 'identity.md', agentsMd: 'AGENTS.md' };
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+const positive = n => Number.isSafeInteger(n) && n > 0;
+const MARKER_KEYS = ['schemaVersion', 'profileId', 'agentId', 'hash', 'state', 'displayNameRevision'];
+const MARKER_STATES = ['creating', 'initializing', 'ready'];
+
+function serialized(key, run) {
+  const result = (queues.get(key) ?? Promise.resolve()).then(run);
+  function release() { if (queues.get(key) === tail) queues.delete(key); }
+  const tail = result.then(release, release);
+  queues.set(key, tail);
+  return result;
+}
 
 async function byId(sdk, agentId, optional = false) {
   const { agents } = ok(await sdk.agents.list({ lifecycle: 'all' }));
@@ -53,6 +66,7 @@ async function inspectResearcher(sdk, selection, { refinement = false }) {
     ...Object.keys(fields).map(key => persona(sdk, agentId, key, { digest: prompts[key] }, false)),
   ]);
   check(profile.memoryPolicy?.enabled === false
+    && (!Object.hasOwn(profile, 'experiencePolicy') || profile.experiencePolicy === undefined || profile.experiencePolicy?.enabled === false)
     && config?.models?.chat?.provider === model.provider && config.models.chat.id === model.id
     && config?.agent?.latinName === selection.romanName, 'POOL_INSTANCE_UNCONFIRMED');
   await byId(sdk, agentId);
@@ -71,52 +85,79 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
   const store = createContextStore(sdk.dataDir);
   contextId(projectId);
   assertAdmission();
-  const { profileId, romanName, model, thinkingLevel } = profile;
-  check(isResearcherId(profileId), 'POOL_UNKNOWN_PROFILE');
+  check(profile && typeof profile === 'object' && !Array.isArray(profile), 'POOL_UNKNOWN_PROFILE');
+  const { profileId, revision, romanName, model } = profile;
+  check(isResearcherId(profileId) && positive(revision), 'POOL_UNKNOWN_PROFILE');
+  check(typeof profile.displayName === 'string' && profile.displayName.trim(), 'POOL_INVALID_INPUT');
+  const thinkingLevel = profile.thinkingLevel ?? null;
   const names = { name: profile.displayName.trim(), latinName: romanName, latinNameSource: 'user' };
-  validateWorkerSelection({ model, ...(thinkingLevel && { thinkingLevel }) }, ok(await sdk.models.listAvailable()).models);
+  validateWorkerSelection({ model, ...(thinkingLevel !== null ? { thinkingLevel } : {}) }, ok(await sdk.models.listAvailable()).models);
   const body = researcherPrompts(profile);
   const prompts = Object.fromEntries(Object.entries(body).map(([key, value]) => [key, sha(value)]));
-  const hash = sha(JSON.stringify([projectId, profileId, romanName, model.provider, model.id, thinkingLevel, prompts]));
+  const hash = sha(JSON.stringify([profileId, romanName, model.provider, model.id, thinkingLevel, prompts]));
   const agentId = 'hmr-' + hash.slice(0, 40);
   const path = `${POOL_ROOT}/instances/${agentId}.json`;
-  const marker = { schemaVersion: 1, projectId, profileId, agentId, hash };
+  const marker = { schemaVersion: 2, profileId, agentId, hash };
   const selection = { role: 'worker', source: 'private-pool', instanceState: 'active', agentId, model, romanName, prompts,
     ...(thinkingLevel && { thinkingLevel }) };
-  const prior = await store.readJson(path).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
-  if (prior) {
-    check(Object.entries(marker).every(([key, value]) => prior[key] === value), 'POOL_INSTANCE_UNCONFIRMED');
-    check(['creating', 'initializing', 'ready'].includes(prior.state), 'POOL_CREATION_UNCONFIRMED');
-  } else {
-    check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
+  return serialized(store.absolute(path), async () => {
     assertAdmission();
-    await store.write(path, JSON.stringify({ ...marker, state: 'creating' }));
-    try { assertAdmission(); }
-    catch (error) { await store.remove(path); throw error; }
-    const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
-    check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
-  }
-  if (prior?.state !== 'ready') {
-    check(await byId(sdk, agentId, true), 'POOL_CREATION_UNCONFIRMED');
-    if (prior) await ownedProfile(sdk, agentId);
-    if (prior?.state !== 'initializing') await store.write(path, JSON.stringify({ ...marker, state: 'initializing' }), true);
-    await byId(sdk, agentId);
-    assertAdmission();
-    ok(await sdk.agents.update({ agentId, memoryPolicy: { enabled: false } }));
-    assertAdmission();
-    ok(await sdk.agents.updateConfig({ agentId, partial: { agent: names, tool_call_mode: 'full',
-      models: { chat: model, ...(thinkingLevel && { chat_thinking_level: thinkingLevel }) } } }));
-    for (const [key, value] of Object.entries(body)) {
-      await persona(sdk, agentId, key, { digest: prompts[key], value }, true, assertAdmission);
+    const prior = await store.readJson(path).catch(e => {
+      if (e?.code === 'ENOENT') return undefined;
+      if (e instanceof SyntaxError) check(false, 'POOL_INSTANCE_UNCONFIRMED');
+      throw e;
+    });
+    if (prior !== undefined) {
+      check(plain(prior)
+        && Object.keys(prior).every(key => MARKER_KEYS.includes(key))
+        && Object.entries(marker).every(([key, value]) => prior[key] === value)
+        && positive(prior.displayNameRevision), 'POOL_INSTANCE_UNCONFIRMED');
+      check(MARKER_STATES.includes(prior.state), 'POOL_CREATION_UNCONFIRMED');
     }
-  }
-  const { status, config } = await inspectResearcher(sdk, selection, { refinement });
-  check(status.appEnabled && !status.disabledTools.length && status.resolvedMode === 'full', 'ROLE_TOOLS_DISABLED');
-  assertAdmission();
-  if (prior?.state !== 'ready') {
-    await store.write(path, JSON.stringify({ ...marker, state: 'ready' }), true);
-  } else if (config.agent.name !== names.name || config.agent.latinNameSource !== names.latinNameSource) {
-    ok(await sdk.agents.updateConfig({ agentId, partial: { agent: names } }));
-  }
-  return selection;
+    const recordedRevision = prior?.displayNameRevision ?? 0;
+    const canUpdateDisplayName = revision >= recordedRevision;
+    const nextDisplayNameRevision = Math.max(recordedRevision, revision);
+    const agentPatch = canUpdateDisplayName ? names : { latinName: romanName, latinNameSource: 'user' };
+    if (prior === undefined) {
+      check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
+      assertAdmission();
+      await store.write(path, JSON.stringify({ ...marker, state: 'creating', displayNameRevision: revision }));
+      try { assertAdmission(); }
+      catch (error) { await store.remove(path); throw error; }
+      const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
+      check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
+    }
+    if (prior?.state !== 'ready') {
+      check(await byId(sdk, agentId, true), 'POOL_CREATION_UNCONFIRMED');
+      if (prior !== undefined) await ownedProfile(sdk, agentId);
+      if (prior?.state !== 'initializing' || prior.displayNameRevision !== nextDisplayNameRevision) {
+        await store.write(path, JSON.stringify({ ...marker, state: 'initializing', displayNameRevision: nextDisplayNameRevision }), true);
+      }
+      await byId(sdk, agentId);
+      assertAdmission();
+      ok(await sdk.agents.update({ agentId, memoryPolicy: { enabled: false } }));
+      assertAdmission();
+      ok(await sdk.agents.updateConfig({ agentId, partial: { agent: agentPatch, tool_call_mode: 'full',
+        models: { chat: model, ...(thinkingLevel && { chat_thinking_level: thinkingLevel }) } } }));
+      for (const [key, value] of Object.entries(body)) {
+        await persona(sdk, agentId, key, { digest: prompts[key], value }, true, assertAdmission);
+      }
+    }
+    const { status, config } = await inspectResearcher(sdk, selection, { refinement });
+    check(status.appEnabled && !status.disabledTools.length && status.resolvedMode === 'full', 'ROLE_TOOLS_DISABLED');
+    assertAdmission();
+    if (prior?.state !== 'ready') {
+      await store.write(path, JSON.stringify({ ...marker, state: 'ready', displayNameRevision: nextDisplayNameRevision }), true);
+    } else {
+      const needsName = canUpdateDisplayName && config.agent.name !== names.name;
+      const needsLatinSource = config.agent.latinNameSource !== names.latinNameSource;
+      if (needsName || needsLatinSource) {
+        ok(await sdk.agents.updateConfig({ agentId, partial: { agent: agentPatch } }));
+      }
+      if (revision > prior.displayNameRevision) {
+        await store.write(path, JSON.stringify({ ...marker, state: 'ready', displayNameRevision: revision }), true);
+      }
+    }
+    return selection;
+  });
 }

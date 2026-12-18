@@ -1,4 +1,6 @@
-import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
+import { createPrivatePool, POOL_ROOT, researcherPrompts } from '../packages/hana-math/private-pool.mjs';
+import { researcherStatus } from '../packages/hana-math/researcher-host.mjs';
+import { shortProjectTag } from '../packages/hana-math/session-naming.mjs';
 import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
 import { padStrictNullableFields, strictifyJsonSchema } from '../packages/hana-math/action-registry.mjs';
 // Joint SOFTWARE acceptance only. Real services/helpers/Core, opaque Host/model
@@ -12,7 +14,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { syncBuiltinESMExports } from 'node:module';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
@@ -1023,7 +1025,7 @@ async function privateIntegration(t, behavior = {}, workerPolicy = { maxRounds: 
     await f.dispatch(row => row.payload?.runId === root.metadata.researchRunId);
     return f.wait('task:' + root.taskId);
   };
-  return { ...f, pool, profiles, main, pid, raw, strict, status, command, dispatch, operator };
+  return { ...f, pool, profiles, main, pid, raw, strict, status, command, dispatch, dispatchSchedule: f.dispatch, operator };
 }
 
 test('J01 D22 D44 Four points cover the original attempts through guidance, reassignment, review and targeted stops', options, async t => {
@@ -1403,20 +1405,18 @@ test('C04 admission lost after reserving an instance allows a fresh request befo
 test('C04 a lost creation receipt needs confirmed ownership before initialization and never reissues creation', options, async t => {
   const h = await privateIntegration(t);
   const prepare = () => h.research.prepareResearcher({ projectId: h.pid, profile: h.profiles.Iris, assertAdmission: h.operator.guard });
-  const started = deferred(), release = h.gate();
   const create = h.sdk.agents.createFromRole;
   const lost = new Error('Late creation, missing reply');
+  let pendingCreate;
   const requests = t.mock.method(h.sdk.agents, 'createFromRole', async input => {
-    started.resolve();
-    await release.promise;
-    await create(input);
+    pendingCreate = input;
     throw lost;
   });
-  const first = assert.rejects(prepare(), lost);
-  await deadline(started.promise, 'create invoked');
-  try { await assert.rejects(prepare(), { code: 'POOL_CREATION_UNCONFIRMED' }); }
-  finally { release.resolve(); }
-  await first;
+  await assert.rejects(prepare(), lost);
+  assert.ok(pendingCreate);
+  await assert.rejects(prepare(), { code: 'POOL_CREATION_UNCONFIRMED' });
+  assert.equal(requests.mock.callCount(), 1);
+  await create(pendingCreate);
   const { id } = h.privateSdk.created[0];
   const agent = h.agents.find(a => a.id === id);
   agent.plugin.roleId = 'verifier';
@@ -3112,4 +3112,219 @@ test('F10 F13 a failed Main turn, compaction and deferred restart preserve accep
   assert.equal(current.outstanding[0].delivery, 'accepted');
   assert.ok(current.outstanding[0].report.endsWith(summary));
   assert.equal(h.main.turn, before + 1);
+});
+
+test('cross-project concurrent dispatch shares one hmr-* instance, tags session titles, and isolates targeted stops', options, async t => {
+  const arrived1 = deferred(), arrived2 = deferred();
+  const gate1 = deferred(), gate2 = deferred();
+  let pid2;
+  const h = await privateIntegration(t, {
+    workerTurn: async (session, tool) => {
+      if (session.cwd.includes(h.pid)) {
+        arrived1.resolve(session);
+        await gate1.promise;
+        return 'Project 1 interrupted turn.';
+      }
+      assert.ok(pid2 && session.cwd.includes(pid2));
+      arrived2.resolve(session);
+      await gate2.promise;
+      good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Project 2 completed cleanly.' }, session.context));
+    },
+  });
+
+  const titleUpdates = [];
+  h.sdk.sessions.update = async req => {
+    titleUpdates.push(clone(req));
+    const row = h.hosts.get(req.sessionId);
+    if (row) row.title = req.title;
+    return { ok: true, sessionId: req.sessionId, session: row ? { ...row, title: req.title } : { sessionId: req.sessionId, title: req.title } };
+  };
+
+  const queued2 = good(await h.tool('math_project', {
+    action: 'create',
+    problem: 'Second independent project problem.',
+    workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 },
+    researchers: ['Iris'],
+    capacity: 2,
+  }));
+  pid2 = queued2.projectId;
+  await h.dispatchSchedule(row => row.payload?.projectId === pid2);
+  assert.equal((await h.wait('task:' + queued2.taskId)).status, 'completed');
+  const main2 = [...h.hosts.values()].find(s => s.agentId === 'saved-main' && s.cwd.includes(pid2));
+  assert.ok(main2 && main2 !== h.main);
+  const raw2 = (args, name = 'math_team_main') => h.tool(name, args, main2.context);
+  const strict2 = (args, name = 'math_team_main') => raw2(padStrictNullableFields(args, strictifyJsonSchema(h.tools.get(name).parameters)), name);
+  const status2 = async () => good(await strict2({ action: 'status' }));
+  const command2 = async (action, data) => {
+    const researcher = data?.researcher ?? 'Iris';
+    const member = (await status2()).researchers.find(row => row.romanName === researcher);
+    return good(await strict2({ action, researcher, decision: action === 'stop' ? member.stopDecision : member.decision, ...data }));
+  };
+
+  const [spawn1, spawn2] = await Promise.all([
+    h.command('spawn', { task: 'Project 1 task.', displayTitle: 'Bound one' }),
+    command2('spawn', { task: 'Project 2 task.', displayTitle: 'Bound two' }),
+  ]);
+  assert.equal(spawn1.state, 'accepted', JSON.stringify(spawn1));
+  assert.equal(spawn2.state, 'accepted', JSON.stringify(spawn2));
+  assert.equal(h.privateSdk.created.length, 1);
+
+  const root1 = h.calls.tasks.findLast(a => a.scope === 'session' && a.parentSessionId === h.main.sessionId && a.metadata?.researchRunId);
+  const root2 = h.calls.tasks.findLast(a => a.scope === 'session' && a.parentSessionId === main2.sessionId && a.metadata?.researchRunId);
+  assert.ok(root1 && root2 && root1.taskId !== root2.taskId);
+
+  const run1 = h.dispatchSchedule(row => row.payload?.runId === root1.metadata.researchRunId).then(() => h.wait('task:' + root1.taskId));
+  const run2 = h.dispatchSchedule(row => row.payload?.runId === root2.metadata.researchRunId).then(() => h.wait('task:' + root2.taskId));
+  try {
+    const [session1, session2] = await Promise.all([
+      deadline(arrived1.promise, 'project 1 worker started'),
+      deadline(arrived2.promise, 'project 2 worker started'),
+    ]);
+    assert.equal(session1.agentId, session2.agentId);
+    assert.match(session1.agentId, /^hmr-[a-f0-9]{40}$/);
+    assert.notEqual(session1.sessionId, session2.sessionId);
+    assert.notEqual(session1.cwd, session2.cwd);
+    assert.equal(session1.cwd, path.join(h.dataDir, 'context/projects', h.pid, 'workers', h.profiles.Iris.profileId));
+    assert.equal(session2.cwd, path.join(h.dataDir, 'context/projects', pid2, 'workers', h.profiles.Iris.profileId));
+    assert.equal(h.privateSdk.created.length, 1);
+
+    await t.waitFor(() => {
+      assert.ok(titleUpdates.some(u => u.sessionId === session1.sessionId));
+      assert.ok(titleUpdates.some(u => u.sessionId === session2.sessionId));
+    }, { timeout: 5000 });
+    assert.equal(titleUpdates.findLast(u => u.sessionId === session1.sessionId).title, `Iris · ${shortProjectTag(h.pid)} · Bound one`);
+    assert.equal(titleUpdates.findLast(u => u.sessionId === session2.sessionId).title, `Iris · ${shortProjectTag(pid2)} · Bound two`);
+
+    const stopReq1 = { action: 'stop', researcher: 'Iris', decision: (await h.status()).researchers[0].stopDecision };
+    const stopped1 = good(await h.strict(stopReq1));
+    assert.equal(stopped1.state, 'stop-requested');
+    assert.deepEqual(stopped1.pending, [{ researcher: 'Iris', state: 'delivered' }]);
+    assert.equal((await status2()).researchers[0].status, 'started');
+
+    gate1.resolve();
+    const task1 = await run1;
+    assert.equal(task1.status, 'failed');
+    await t.waitFor(async () => assert.equal((await h.status()).remaining, 2), { timeout: 5000 });
+    assert.equal(good(await h.strict(stopReq1)).state, 'settled');
+    const run1Log = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', root1.metadata.researchRunId, 'run.json'), 'utf8'));
+    assert.equal(run1Log.state, 'stopped');
+
+    assert.equal((await status2()).researchers[0].status, 'started');
+    assert.equal((await status2()).remaining, 1);
+    assert.equal(h.calls.abort.includes(session2.sessionId), false);
+
+    gate2.resolve();
+    const task2 = await run2;
+    assert.equal(task2.status, 'completed', JSON.stringify(task2));
+    await t.waitFor(async () => assert.equal((await status2()).remaining, 2), { timeout: 5000 });
+    const final2 = await status2();
+    assert.equal(final2.outstanding?.length, 1);
+    assert.ok(final2.outstanding[0].report.endsWith('Project 2 completed cleanly.'));
+    assert.equal((await h.status()).outstanding, undefined);
+  } finally {
+    gate1.resolve();
+    gate2.resolve();
+  }
+});
+
+test('schemaVersion 1 instance recovers cleanly across restart and a fresh dispatch creates schemaVersion 2 without altering v1', options, async t => {
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const h = await privateIntegration(t);
+  const iris = h.profiles.Iris;
+  const body = researcherPrompts(iris);
+  const prompts = Object.fromEntries(Object.entries(body).map(([k, v]) => [k, sha(v)]));
+  const v1Hash = sha(JSON.stringify([h.pid, iris.profileId, iris.romanName, iris.model.provider, iris.model.id, iris.thinkingLevel ?? null, prompts]));
+  const v1AgentId = 'hmr-' + v1Hash.slice(0, 40);
+
+  h.behavior.holdWorker = h.gate();
+  const { decision } = (await h.status()).researchers[0];
+  await h.command('spawn', { task: 'Legacy v1 assignment.', decision });
+  const job = h.dispatch();
+  const workerSession = await h.wait('worker-send');
+  const initialV2AgentId = workerSession.agentId;
+  assert.notEqual(initialV2AgentId, v1AgentId);
+  const { researchRunId } = h.calls.tasks.findLast(a => a.scope === 'session' && a.metadata?.researchRunId).metadata;
+  good(await h.raw({ action: 'pause' }, 'math_team_goal'));
+
+  const files = [
+    'research/runs/' + researchRunId + '/run.json',
+    'research/projects/' + h.pid + '/project.json',
+    POOL_ROOT + '/index.json',
+    POOL_ROOT + '/requests/' + h.pid + '/' + decision + '.json',
+  ].map(name => path.join(h.dataDir, name));
+  const before = await Promise.all(files.map(file => fs.readFile(file, 'utf8')));
+  await h.close();
+  await job;
+
+  await fs.rm(path.join(h.dataDir, POOL_ROOT, 'instances', `${initialV2AgentId}.json`));
+  const idx = h.agents.findIndex(a => a.id === initialV2AgentId);
+  if (idx >= 0) h.agents.splice(idx, 1);
+  h.privateSdk.configs.delete(initialV2AgentId);
+  h.privateSdk.profiles.delete(initialV2AgentId);
+  h.privateSdk.created.length = 0;
+
+  await h.sdk.agents.createFromRole({ id: v1AgentId, roleId: 'worker', name: iris.displayName, importMemory: false });
+  await h.sdk.agents.update({ agentId: v1AgentId, memoryPolicy: { enabled: false } });
+  await h.sdk.agents.updateConfig({
+    agentId: v1AgentId,
+    partial: { agent: { name: iris.displayName, latinName: iris.romanName, latinNameSource: 'user' }, tool_call_mode: 'full', models: { chat: iris.model } },
+  });
+  h.privateSdk.put(v1AgentId, 'identity.md', body.identity);
+  h.privateSdk.put(v1AgentId, 'AGENTS.md', body.agentsMd);
+
+  const v1MarkerPath = path.join(h.dataDir, POOL_ROOT, 'instances', `${v1AgentId}.json`);
+  const v1MarkerRaw = JSON.stringify({ schemaVersion: 1, projectId: h.pid, profileId: iris.profileId, agentId: v1AgentId, hash: v1Hash, state: 'ready' });
+  await fs.writeFile(v1MarkerPath, v1MarkerRaw);
+
+  const v1AgentBefore = clone(h.agents.find(a => a.id === v1AgentId));
+  const v1ConfigBefore = clone(h.privateSdk.configs.get(v1AgentId));
+  const v1ProfileBefore = clone(h.privateSdk.profiles.get(v1AgentId));
+
+  const runRecord = JSON.parse(before[0]);
+  runRecord.selections.worker.agentId = v1AgentId;
+  for (const s of runRecord.sessions) {
+    if (s.role === 'worker') {
+      s.agentId = v1AgentId;
+      if (s.binding) s.binding.agentId = v1AgentId;
+    }
+  }
+  before[0] = JSON.stringify(runRecord);
+  h.hosts.get(workerSession.sessionId).agentId = v1AgentId;
+  await Promise.all(files.map((file, i) => fs.writeFile(file, before[i])));
+  h.behavior.holdWorker = null;
+
+  await h.restart();
+  const recovered = JSON.parse(await fs.readFile(files[0], 'utf8'));
+  assert.equal(recovered.state, 'interrupted');
+  assert.equal(recovered.selections.worker.agentId, v1AgentId);
+  assert.deepEqual(await researcherStatus(h.sdk, recovered.selections.worker), {
+    role: 'worker', agentId: v1AgentId, appEnabled: true, resolvedMode: 'full', disabledTools: [],
+  });
+
+  good(await h.tool('math_goal', { action: 'resume', projectId: h.pid }));
+  await t.waitFor(async () => assert.equal((await h.status()).outstanding?.length, 1), { timeout: 5000 });
+  const afterRecovery = await h.status();
+  assert.equal(afterRecovery.remaining, 2);
+  assert.match(afterRecovery.outstanding[0].report, /Iris .*Assignment 1 .*interrupted/);
+
+  const freshSpawn = await h.command('spawn', { task: 'Fresh v2 assignment.' });
+  assert.equal(freshSpawn.state, 'accepted', JSON.stringify(freshSpawn));
+  const freshRoot = await h.dispatch();
+  assert.equal(freshRoot.status, 'completed', JSON.stringify(freshRoot));
+
+  const freshRun = JSON.parse(await fs.readFile(path.join(h.dataDir, 'research/runs', freshRoot.metadata.researchRunId, 'run.json'), 'utf8'));
+  const v2AgentId = freshRun.selections.worker.agentId;
+  assert.equal(v2AgentId, initialV2AgentId);
+  assert.notEqual(v2AgentId, v1AgentId);
+
+  const v2Marker = JSON.parse(await fs.readFile(path.join(h.dataDir, POOL_ROOT, 'instances', `${v2AgentId}.json`), 'utf8'));
+  assert.equal(v2Marker.schemaVersion, 2);
+  assert.equal(Object.hasOwn(v2Marker, 'projectId'), false);
+  assert.equal(v2Marker.state, 'ready');
+  assert.equal(v2Marker.displayNameRevision, 1);
+
+  assert.equal(await fs.readFile(v1MarkerPath, 'utf8'), v1MarkerRaw);
+  assert.deepEqual(h.agents.find(a => a.id === v1AgentId), v1AgentBefore);
+  assert.deepEqual(h.privateSdk.configs.get(v1AgentId), v1ConfigBefore);
+  assert.deepEqual(h.privateSdk.profiles.get(v1AgentId), v1ProfileBefore);
 });
