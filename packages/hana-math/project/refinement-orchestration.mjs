@@ -18,7 +18,7 @@ import { REFINEMENT_REVIEW_DELIVERY } from '../id-resolver.mjs';
 import { callerLabel } from '../operator-identity.mjs';
 import { setRefinementWorkerRuns } from '../proof-refinement-service.mjs';
 import { checkRefinerTransition } from '../refinement/primitives.mjs';
-import { publicProofResult, withoutRefinerSession } from '../refinement/public-view.mjs';
+import { mapTaskResearchers, publicProofResult, withoutRefinerSession } from '../refinement/public-view.mjs';
 import {
   APP, START_REJECTIONS,
   object, copy, failure, check, fields, text, code,
@@ -649,9 +649,8 @@ export function createProjectRefinementOrchestration({
     if (active.length || pending.length || task.lastWorkerExit || task.lastWorkerHandoff) {
       const names = roster ? new Map(roster.researchers.map(row => [row.profileId, row.romanName]))
         : await pool.authorizedNames(projectId);
-      const runView = ({ workerId, ...run }) => ({ ...run, researcher: names.get(workerId) ?? null });
-      setRefinementWorkerRuns(task, active.map(runView));
-      for (const key of ['lastWorkerHandoff', 'lastWorkerExit']) if (task[key]) task[key] = runView(task[key]);
+      setRefinementWorkerRuns(task, active);
+      Object.assign(task, mapTaskResearchers(task, names));
       if (pending.length) task.pendingResearchers = pending.map(id => names.get(id) ?? null);
     } else setRefinementWorkerRuns(task, []);
     if (roster) {

@@ -23,6 +23,23 @@ function publicTask(task) {
   return task.candidateReview ? { ...task, candidateReview: publicReview(task.candidateReview) } : { ...task };
 }
 
+function mapWorkerEntry(entry, names) {
+  if (!entry || !Object.hasOwn(entry, 'workerId')) return entry;
+  const { workerId, ...rest } = entry;
+  return { ...rest, researcher: names.get(workerId) ?? null };
+}
+
+export function mapTaskResearchers(task, names) {
+  if (!task) return task;
+  const mapped = { ...task };
+  if (Array.isArray(mapped.activeWorkerRuns)) mapped.activeWorkerRuns = mapped.activeWorkerRuns.map(run => mapWorkerEntry(run, names));
+  if (mapped.activeWorkerRun) mapped.activeWorkerRun = mapWorkerEntry(mapped.activeWorkerRun, names);
+  for (const key of ['lastWorkerHandoff', 'lastWorkerExit']) {
+    if (mapped[key]) mapped[key] = mapWorkerEntry(mapped[key], names);
+  }
+  return mapped;
+}
+
 export function publicProofResult(result) {
   const view = { ...result };
   if (view.branch) view.branch = withoutRefinerSession(view.branch);

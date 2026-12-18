@@ -302,6 +302,7 @@ export function createResearchVerification({
     try { authorized = await authorizedInvocation('fact_submit', hostContext); assertInvocation(authorized.r, authorized.binding, authorized.entry); check(authorized.binding.role === 'worker', 'ROLE_DENIED'); }
     catch { return false; }
     const { r, binding } = authorized;
+    if (r.meta.privateAssignment && r.roundSubmission && binding.assignmentVersion === r.meta.assignmentVersion) return false;
     beginSubmissionAttempt(r, binding, 'tool-validation', 'input-rejected', diagnosticCode(safeCode, 'SUBMISSION_INPUT_REJECTED'));
     const job = persist(r); r.operations.add(job);
     try { await job; return true; } finally { r.operations.delete(job); }

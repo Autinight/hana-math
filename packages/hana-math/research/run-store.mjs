@@ -978,7 +978,8 @@ export function createResearchRunStore({
       workerToolFailures: workerFailures(m),
       ...(m.privateAssignment && { researcher: runResearcherName(m), assignmentVersion: m.assignmentVersion, handoffRecorded: !!m.handoff,
         firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
-        verifying: m.phase === 'verifying' || candidatePending(m) }),
+        verifying: m.phase === 'verifying' || candidatePending(m),
+        factRegistered: Array.isArray(m.verifiedFactIds) && m.verifiedFactIds.length > 0 }),
       error: m.error ? { code: safeReason(m.error) } : null,
       cleanupPending: m.cleanupPending === true || m.runtimeCleanupPending === true ? true
         : m.cleanupPending === false && m.runtimeCleanupPending === false ? false : 'unknown',

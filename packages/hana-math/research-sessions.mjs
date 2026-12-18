@@ -135,6 +135,7 @@ function validate(input) {
   check(typeof input.prompt === 'string' && input.prompt.trim() && !input.prompt.includes('\0') && Buffer.byteLength(input.prompt) <= 512 * 1024, 'INVALID_PROMPT');
   check(Number.isSafeInteger(input.deadlineAt) && input.deadlineAt > 0, 'INVALID_DEADLINE');
   check(input.onTurnStarted === undefined || typeof input.onTurnStarted === 'function', 'INVALID_CALLBACK');
+  check(input.allowEmptyTurn === undefined || typeof input.allowEmptyTurn === 'function', 'INVALID_CALLBACK');
   check(input.beforeSend === undefined || typeof input.beforeSend === 'function', 'INVALID_CALLBACK');
   check(typeof input.onBound === 'function' && (input.onUpdate === undefined || typeof input.onUpdate === 'function'), 'INVALID_CALLBACK');
   check(input.kind === undefined || (text(input.kind, 128) && /^[A-Za-z0-9_.:-]+$/.test(input.kind)), 'INVALID_KIND');
@@ -152,7 +153,7 @@ function validate(input) {
   }
   return { role: input.role, selection: { agentId: selection.agentId, model: { provider: selection.model.provider, id: selection.model.id },
     ...(Object.hasOwn(selection, 'thinkingLevel') ? { thinkingLevel: selection.thinkingLevel } : {}) }, cwd: input.cwd,
-    toolNames: [...names], prompt: input.prompt, beforeSend: input.beforeSend, onTurnStarted: input.onTurnStarted, deadlineAt: input.deadlineAt, onBound: input.onBound, onUpdate: input.onUpdate, kind: input.kind ?? null, title: input.title ? input.title.trim() : null, controlled: input.turnMode === 'controlled', toolless: input.toolless === true };
+    toolNames: [...names], prompt: input.prompt, beforeSend: input.beforeSend, onTurnStarted: input.onTurnStarted, allowEmptyTurn: input.allowEmptyTurn, deadlineAt: input.deadlineAt, onBound: input.onBound, onUpdate: input.onUpdate, kind: input.kind ?? null, title: input.title ? input.title.trim() : null, controlled: input.turnMode === 'controlled', toolless: input.toolless === true };
 }
 function assistant(message) {
   if (message?.role !== 'assistant') return null;
@@ -313,7 +314,7 @@ export function createResearchSessions(sdk) {
     run.record.finalText = result?.text ?? ''; run.record.modelStopReason = result?.stopReason ?? null;
     if (result?.stopReason === 'error') await finish(run, 'failed', failure('MODEL_TURN_FAILED'));
     else if (result?.stopReason === 'aborted') await finish(run, 'stopped', failure('HOST_TURN_ABORTED'));
-    else if (!result?.text.trim()) await finish(run, 'failed', failure('FINAL_ASSISTANT_MISSING'));
+    else if (!result?.text.trim() && !(run.input.controlled && run.input.allowEmptyTurn?.())) await finish(run, 'failed', failure('FINAL_ASSISTANT_MISSING'));
     else if (run.input.controlled) {
       phase(run, 'awaiting-feedback');
       if (!await notify(run)) throw failure('UPDATE_FAILED');

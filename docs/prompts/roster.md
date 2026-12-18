@@ -2,7 +2,7 @@
 
 [文案目录](README.md) · [私有研究员池](../design/private-worker-pool.md) · [身份与权限](../design/context-delivery.md#项目授权) · [人员与派工回归](../design/worker-validation.md#派工和停止)
 
-源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，验证方法见[隔离验证](../checklist.md#隔离验证)，旧版实测见 [1.1.0 验证记录](../validation-1.1.0.md#安装版实测)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
+源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，验证方法见[隔离验证](../checklist.md#隔离验证)，历史实测见[历史资料](../roadmap.md#查阅历史资料)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。历史项目保留旧模式，不强迁。
 
 Austin 可在设置页 `/settings/researchers` 管理人员与项目授权。经核实的 Director 可用 [math_researcher](#t58-math_researcher) 创建、核对、更新或退役私有研究员，通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 

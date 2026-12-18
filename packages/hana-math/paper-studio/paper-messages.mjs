@@ -82,8 +82,8 @@ export function blindVisible(meta, text, path = '') {
   const unlabelled = /\b(?!\d{16}\b)[a-f0-9]{16}\b/i;
   if (!unlabelled.test(text)) return true;
   const prose = maskReferenceKeys(text, path)
-    .replace(/\b(?:https?:\/\/|10\.\d{4,9}\/)(?:\\[&#%_$]|[^\s{}\\<>"])+/gi, link => {
-      const boundary = link.search(/[,);\].:][a-f0-9]{16}\b/i);
+    .replace(/\b(?:https?:\/\/|10\.\d{4,9}\/)(?:\\[&#%_$~]|[^\s{}\\<>"()[\],;，。；：！？])+/gi, link => {
+      const boundary = link.search(/[.:][a-f0-9]{16}\b/i);
       return boundary < 0 ? ' ' : link.slice(boundary);
     });
   return !unlabelled.test(prose);
@@ -104,7 +104,7 @@ export function publicBrief(meta, text, role) {
   return role === 'referee' ? fields[0]?.slice('Intended audience — '.length) : fields.join('\n');
 }
 
-export function assignmentPrompt({ meta, version, pipeline, task, shortRole, pivots, body }) {
+export function assignmentPrompt({ meta, version, pipeline, task, shortRole, pivots, body, blindParts = null }) {
   const blind = shortRole === 'referee' || shortRole === 'reader';
   const title = blind && !blindVisible(meta, meta.title) ? 'Manuscript' : meta.title;
   const assignmentScope = pivots?.map(({ source, factIds }) =>
@@ -113,7 +113,7 @@ export function assignmentPrompt({ meta, version, pipeline, task, shortRole, piv
   const prompt = paragraphs(substitute(heading, {
     title, paperId: meta.paperId, version, pipeline, task, assignmentScope,
   }, 'P3'), body);
-  if (blind) assertBlindText(meta, [meta.paperId, task, body].join('\n'));
+  if (blind) assertBlindText(meta, [meta.paperId, task, ...(blindParts ?? [body])].join('\n'));
   return prompt;
 }
 

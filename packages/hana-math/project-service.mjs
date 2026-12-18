@@ -1601,13 +1601,19 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (p?.meta.schemaVersion === 2 && !closing) track(p, dispatch.reconcile(projectId)).catch(() => {});
     });
   }
+  const refinementEventQueues = new Map();
   if (typeof research.subscribeProjectWorkerEvents === 'function') offWorkerEvents = research.subscribeProjectWorkerEvents(event => {
+    const proj = projects.get(event?.projectId);
     if (event?.refinementBranchId) {
       // Proof Refinement worker events are strictly isolated from original Goal beats & state.
-      void handleRefinementWorkerEvent(event).catch(() => {});
+      if (closing) return;
+      const prev = refinementEventQueues.get(event.projectId) ?? Promise.resolve();
+      const next = prev.then(() => !closing && handleRefinementWorkerEvent(event)).catch(() => {});
+      const tail = next.finally(() => { if (refinementEventQueues.get(event.projectId) === tail) refinementEventQueues.delete(event.projectId); });
+      refinementEventQueues.set(event.projectId, tail);
+      if (proj) track(proj, tail);
       return;
     }
-    const proj = projects.get(event.projectId);
     if (proj?.meta.schemaVersion === 2) {
       if (event.kind === 'fact_accepted' && !closing) track(proj, results.fact(proj, event));
       return;

@@ -152,9 +152,14 @@ test('refs.bib sync accepts only one complete, same-key data entry', () => {
     `prefix ${book}`, `${book} trailing`, '@book{Y,title={A}}', '@book{X,title={A}',
     '@book{X,not a field}', '@comment{X,title={A}}', 42,
     String.raw`@book{X,title={\newcommand}}`, String.raw`@book(X,note="\input")`,
+    String.raw`@article{X,journal={Annals\},title={A}}`,
+    String.raw`@article{X,title={{A \} B}}}`, String.raw`@article{X,title={A \{ B}}}`,
+    '@article{X,journal={Annals %},year={2026}}', '@article{X,title={Cost is $5}}',
+    '@article{X,title={A # B & C}}',
   ]) assert.throws(() => sync(text), { code: 'PAPER_LEDGER_INVALID_INPUT' }, String(text));
 
-  const corrected = String.raw`@article(X,author={Erd{\H o}s},title="{Bounds} on $\mathbb{R}$",year=2026,
+  const corrected = String.raw`@article(X,author={P.\ Erd{\H o}s},title="{Bounds} on $a \le b$ in $\overline{\mathbb{R}}$",
+    journal={Proc.\ Amer.\ Math.\ Soc.},year=2026,
     note={\url{https://example.org/?a=1\&b=2\#p}},)`;
   const first = sync(corrected);
   assert.equal(first.bibText, `% header\n\n${corrected}\n`);
@@ -169,10 +174,18 @@ test('refs.bib sync keeps formatted fields inside their entry and rejects unsafe
     { key: 'X,Y' }, { title: 'A}}}\n@preamble{"text"}' }, { authors: [String.raw`\def`] },
     { venue: String.raw`\csname` }, { doi: String.raw`\write` },
   ]) assert.throws(() => sync(fields), { code: 'PAPER_LEDGER_INVALID_INPUT' });
-  const { bibText } = sync({ title: 'A } and B {', authors: ['A & B'], doi: '10.1000/a_b' });
+  const { bibText } = sync({
+    title: 'A } and B { and D \\{ E } and $5 and end\\',
+    authors: ['A & B'],
+    doi: '10.1000/a_b^c',
+  });
   assert.match(bibText, /A \\& B/);
   assert.ok(bibText.includes(String.raw`A \textbraceright{} and B \textbraceleft{}`));
-  assert.ok(bibText.includes(String.raw`10.1000/a\_b`));
+  assert.ok(bibText.includes(String.raw`\textbackslash{}`));
+  assert.ok(bibText.includes(String.raw`\$5`));
+  assert.ok(bibText.includes(String.raw`10.1000/a\_b\textasciicircum{}c`));
+  const display = syncLedgerToRefsBib('', [{ key: 'D1', status: 'verified', title: '$$x_1^2$$' }]);
+  assert.ok(display.bibText.includes('title = {{$$x_1^2$$}}'), display.bibText);
   const scan = scanManuscriptTex([{ path: 'refs.bib', text: bibText }]);
   assert.deepEqual(scan.deliveryKeys, ['A:1']);
   assert.deepEqual(scan.unresolvedCitations, []);

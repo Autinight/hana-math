@@ -187,7 +187,7 @@ export function withPaperVersion(store, paperId, requested, run) {
     const { currentVersion, latestVersion } = meta;
     const candidate = requested ? validateVersion(requested) : latestVersion || currentVersion || 'v1';
     const selected = await store.readVersionStatus(paperId, candidate);
-    const interrupted = selected.status === 'READY' && latestVersion === candidate
+    const interrupted = selected.frozen && selected.status === 'READY' && latestVersion === candidate
       && (!currentVersion || parseVersionNumber(currentVersion) < parseVersionNumber(candidate));
     const ver = requested || interrupted ? candidate : currentVersion || candidate;
     const status = ver === candidate ? selected : await store.readVersionStatus(paperId, ver);
@@ -385,10 +385,22 @@ export function createPaperDispatch({
       undefinedRefs: build.warnings?.undefinedRefs, undefinedCites: build.warnings?.undefinedCites,
       overfullBoxes: build.warnings?.overfullBoxes, errors: build.errors?.length,
     }) : null;
-    const comparison = previous?.runId && previous.runId === prior.at(-1)?.runId
-      ? diffDetails(previous.files, snapshot.manuscript) : null;
+    let comparison = null;
+    if (previous?.runId && previous.runId === prior.at(-1)?.runId) {
+      for (const [path, text] of Object.entries(previous.files || {})) assertBlindText(meta, text, path);
+      comparison = diffDetails(previous.files, snapshot.manuscript);
+    }
+    const blindParts = [brief, diagnostics, spec.authorResponse];
+    if (round > 1) {
+      for (const issue of computeOpenMustFixIssues(prior)) {
+        const { quote, ...location } = issue.location;
+        assertBlindText(meta, quote, location.file);
+        blindParts.push(JSON.stringify({ id: issue.id, category: issue.category, location, problem: issue.problem, suggestion: issue.suggestion }));
+      }
+    }
     return {
       body: refereePrompt({ version, round, brief, diagnostics, prior, authorResponse: spec.authorResponse, comparison }),
+      blindParts,
       reviewDigest: snapshot.texDigest,
       manuscript: snapshot.manuscript,
     };
@@ -447,7 +459,7 @@ export function createPaperDispatch({
     }
 
     const selected = role === 'writer' || role === 'citation' ? await pivots(meta.sources, spec.factIds) : [];
-    const prompt = assignmentPrompt({ meta, version, pipeline, task, shortRole: role, pivots: selected, body: assignment.body });
+    const prompt = assignmentPrompt({ meta, version, pipeline, task, shortRole: role, pivots: selected, body: assignment.body, blindParts: assignment.blindParts });
     return { ...assignment, prompt, stage, round, prior, editsVersion };
   }
 

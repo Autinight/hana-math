@@ -561,17 +561,10 @@ const ACTION_EXAMPLES = Object.freeze({
   math_proof_refinement: Object.freeze({
     branch_list: { action: 'branch_list', projectId: 'project-...' },
     branch_get: { action: 'branch_get', projectId: 'project-...', branchId: 'rb-...' },
-    import_facts: { action: 'import_facts', projectId: 'project-...', branchId: 'rb-...', factIds: ['0123456789abcdef'] },
-    task_create: { action: 'task_create', projectId: 'project-...', branchId: 'rb-...', type: 'bypass', objective: 'Bypass intermediate lemma', constraints: { forbidFactIds: ['0123456789abcdef'] } },
     task_list: { action: 'task_list', projectId: 'project-...', branchId: 'rb-...' },
     task_get: { action: 'task_get', projectId: 'project-...', taskId: 'rt-...' },
-    task_transition: { action: 'task_transition', projectId: 'project-...', taskId: 'rt-...', toStatus: 'running', reason: 'Start refinement' },
     context_layer: { action: 'context_layer', projectId: 'project-...', branchId: 'rb-...', layer: 'L0' },
-    branch_memory_add: { action: 'branch_memory_add', projectId: 'project-...', branchId: 'rb-...', kind: 'insight', claim: 'Direct bound avoids spectral lemma' },
-    run_worker: { action: 'run_worker', projectId: 'project-...', branchId: 'rb-...', taskId: 'rt-...', workerTask: 'Prove target directly from base lemma.' },
     stop_worker: { action: 'stop_worker', projectId: 'project-...', taskId: 'rt-...' },
-    prepare_review: { action: 'prepare_review', projectId: 'project-...', branchId: 'rb-...', taskId: 'rt-...', factIds: ['0123456789abcdef'], commentary: 'Eliminates heavy intermediate lemma.' },
-    report_error: { action: 'report_error', projectId: 'project-...', branchId: 'rb-...', factIds: ['0123456789abcdef'], reason: 'Suspected sign gap in lemma 2.' },
     resolve_error: { action: 'resolve_error', projectId: 'project-...', branchId: 'rb-...', outcome: 'no_error', reason: 'Independent re-check confirmed original step.' },
   }),
 });

@@ -186,10 +186,11 @@
 | `math_worker_handoff` | 精炼已登记 | Handoff recorded for the branch coordinator. End this turn now. |
 | `math_worker_handoff` | 缺依据 | Completion requires a verified Fact ID. Cite the result that covers the assignment. |
 | `math_worker_handoff` | 编号无效、域外或撤销 | The supplied evidence could not be confirmed for this assignment. Check the full IDs and their current validity. |
-| `math_worker_handoff` | 待审 | A candidate is still under review. End this turn now without further tool calls. |
 | `math_worker_handoff` | 作答版过期 | This handoff belongs to an earlier assignment. Check the current assignment before reporting on it. |
 | `math_worker_handoff` | 保存明确失败 | The handoff was not saved. Your assignment has not been closed by this request. |
 | `math_worker_handoff` | 登记不明 | Handoff recording is unconfirmed. Do not hand in the work again until the original outcome is known. |
+
+送审后本轮再交卷，沿用 [T20 的统一回执](knowledge.md#t20-fact_submit)。
 
 ## T10 math_verification_report
 

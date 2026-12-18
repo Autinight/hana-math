@@ -20,7 +20,7 @@ import {
 import { GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from '../project-graph.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
 import { readSeedReviewAlerts } from '../seed-provenance.mjs';
-import { publicProofResult } from '../refinement/public-view.mjs';
+import { mapTaskResearchers, publicProofResult } from '../refinement/public-view.mjs';
 import {
   observeProjectLifecycle,
   observeProjectSnapshot,
@@ -114,6 +114,18 @@ export function createProjectWorkspaceDashboard({
 
   async function loadArchive() {
     try { await archive.load(); } catch { archiveHealthy = false; } // A damaged publication cannot prevent Research startup.
+  }
+
+  async function publicDashboardRefinement(projectId, raw) {
+    const view = publicProofResult(raw);
+    const proj = projects.get(projectId);
+    if (proj?.meta.schemaVersion !== 2 || !pool) return view;
+    const hasWorkerData = t => t && (t.activeWorkerRuns?.length || t.activeWorkerRun || t.lastWorkerHandoff || t.lastWorkerExit);
+    if (!hasWorkerData(view.task) && !view.tasks?.some(hasWorkerData)) return view;
+    const names = await pool.authorizedNames(projectId).catch(() => new Map());
+    if (view.task) view.task = mapTaskResearchers(view.task, names);
+    if (view.tasks) view.tasks = view.tasks.map(t => mapTaskResearchers(t, names));
+    return view;
   }
 
   async function sharedDiskFingerprint(projectId, graph = false) {
@@ -1601,7 +1613,8 @@ export function createProjectWorkspaceDashboard({
         return { state: 'unavailable' };
       }
       const result = await proofRefinement.getProjectRefinementOverview({ projectId: cur.projectId });
-      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
+      const projected = await publicDashboardRefinement(cur.projectId, result);
+      return guard() === true ? projected : { state: 'unavailable' };
     },
     async createRefinementBranch(input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1633,7 +1646,8 @@ export function createProjectWorkspaceDashboard({
         budget: input.taskBudget ?? input.budget ?? {},
         createdBy: 'dashboard-user',
       });
-      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
+      const projected = await publicDashboardRefinement(cur.projectId, result);
+      return guard() === true ? projected : { state: 'unavailable' };
     },
     async decideRefinementTask(taskId, input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -1652,7 +1666,8 @@ export function createProjectWorkspaceDashboard({
         reason: input.reason ?? null,
         actor: 'dashboard-user',
       });
-      return guard() === true ? publicProofResult(result) : { state: 'unavailable' };
+      const projected = await publicDashboardRefinement(cur.projectId, result);
+      return guard() === true ? projected : { state: 'unavailable' };
     },
     async resolveRefinementError(branchId, input, guard, surfaceKey = 'default') {
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };

@@ -71,6 +71,7 @@ export function createMainResults({ store, meta, now }) {
         && ['sending', 'accepted', 'delivered', 'rejected', 'unknown'].includes(a.state)));
   }
   async function load() {
+    records.clear();
     await store.mkdir(base);
     for (const name of await store.list(base)) {
       if (!name.endsWith('.json')) continue;
@@ -87,7 +88,10 @@ export function createMainResults({ store, meta, now }) {
     }
   }
   function transaction(work) {
-    const next = writes.then(async () => { await (ready ??= load()); return work(); });
+    const next = writes.then(async () => {
+      await (ready ??= load().catch(error => { ready = null; throw error; }));
+      return work();
+    });
     writes = next.catch(() => {});
     return next;
   }

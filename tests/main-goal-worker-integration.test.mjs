@@ -137,7 +137,10 @@ async function fixture(t, behavior = {}) {
       event('worker-send').resolve(session);
       if (behavior.holdWorker) await behavior.holdWorker.promise;
       if (session.aborted) return;
-      if (behavior.workerTurn) await behavior.workerTurn(session, tool);
+      if (behavior.workerTurn) {
+        const reply = await behavior.workerTurn(session, tool);
+        if (typeof reply === 'string') text = reply;
+      }
       if (behavior.facts && session.turn === 1) {
         const receipt = good(await tool('fact_submit', { statement: `opaque software fixture statement ${session.workerIndex}`,
           proof: 'opaque software fixture payload with several distinct tokens only', predecessors: [], glossary_introduces: {} }, session.context));
@@ -2735,7 +2738,7 @@ test('F01 F02 F04 F09 the first Fact settles its own run; a fresh assignment can
     assert.deepEqual([refused.pending, refused.precheck.passed], [false, false]);
     const submitted = good(await use('fact_submit', candidate));
     assert.deepEqual([submitted.pending, submitted.accepted], [true, false]);
-    assert.match(submitted.nextAction, /End this turn/);
+    assert.match(submitted.nextAction, /End your turn/);
     const review = await h.wait('verifier-send');
     assert.equal(review.agentId, 'saved-verifier');
     assert.equal((await h.status()).researchers[0].status, 'verifying');
@@ -2760,7 +2763,13 @@ test('F01 F02 F04 F09 the first Fact settles its own run; a fresh assignment can
     assert.deepEqual(h.calls.core.filter(c => c.request.operation === 'fact_get').map(c => c.envelope.result.fact_id), [id]);
     assert.equal(main()[1].text, 'Verified Fact ' + id + '\n' + statement);
     assert.deepEqual([worker.streaming, worker.turn, (await h.sdk.tasks.get(first.taskId)).status], [true, 1, 'pending']);
-    assert.equal((await h.status()).remaining, 1);
+    const afterFact = await h.status();
+    assert.equal(afterFact.remaining, 1);
+    assert.equal(afterFact.researchers[0].status, 'cleanup');
+    assert.equal(afterFact.researchers[0].decision, undefined);
+    const diag = h.research.projectWorkerDiagnostic(h.pid, first.metadata.researchRunId);
+    assert.ok(diag.workerToolFailures.some(row => row.tool === 'fact_search' && row.submissionId === submitted.submissionId
+      && row.verificationState === 'verifying'));
     const canonical = good(await h.raw({ fact_id: id }, 'fact_get'));
     assert.ok(canonical.markdown.includes(statement));
   } finally { verifier.resolve(); hold.resolve(); }
@@ -2818,6 +2827,42 @@ test('F01 F02 F04 F09 the first Fact settles its own run; a fresh assignment can
   assert.deepEqual(receipts.map(r => r.source.kind).sort(), ['fact_accepted', 'worker_handoff']);
   assert.ok(receipts.every(r => !r.source.summary && !r.source.statement));
   assert.ok(receipts.every(r => r.attempts.length === 1 && r.attempts[0].sessionId === h.main.sessionId && !r.processed));
+});
+
+test('1.1.3 empty-text turn after fact_submit resumes the same Worker session on rejection', options, async t => {
+  const wrong = {
+    verdict: 'wrong',
+    verification_report: {
+      summary: 'Missing sign check.',
+      critical_errors: [{ location: 'Step 1', issue: 'Sign of the product is not justified.' }],
+      gaps: [],
+    },
+    repair_hints: 'Check sign.',
+  };
+  const sessions = [];
+  const h = await privateIntegration(t, {
+    report: wrong,
+    workerTurn: async (session, tool) => {
+      sessions.push([session.sessionId, session.turn]);
+      if (session.turn === 1) {
+        const sub = good(await tool('fact_submit', {
+          statement: 'For every real number $x$, $x^2 \\ge 0$.',
+          proof: 'Multiplying two real numbers of the same sign gives a nonnegative product, and the zero case gives zero directly.',
+          predecessors: [],
+          glossary_introduces: {},
+        }, session.context));
+        assert.equal(sub.pending, true);
+        return '';
+      }
+      good(await tool('math_worker_handoff', { status: 'blocked', summary: 'Needs extra hypothesis.' }, session.context));
+    },
+  }, { maxRounds: 2, roundDelaySeconds: 0 });
+  await h.command('spawn', { task: 'Prove the claim.' });
+  const done = await h.dispatch();
+  assert.equal(done.status, 'completed');
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions[0][0], sessions[1][0]);
+  assert.deepEqual(sessions.map(s => s[1]), [1, 2]);
 });
 
 test('G14 project status and Director reads preserve complete roster entries across pages', options, async t => {

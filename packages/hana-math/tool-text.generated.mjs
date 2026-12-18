@@ -363,10 +363,10 @@ export default {
     "cursor": "Continue the same consultation result, status or list with the returned nextCursor."
   },
   "search_arxiv_theorems": {
-    "$": "Find indexed theorem statements, lemmas and definitions on arXiv. Results include source locators for further checking.",
-    "query": "Describe the result sought, including its objects and distinguishing assumptions.",
-    "num_results": "Number of matches to request, from 1 to 100. Defaults to 10.",
-    "cursor": "Continue the same returned set of index matches using the supplied position."
+    "$": "Semantic search over arXiv theorems, lemmas and definitions. Returns matching mathematical statements with available arXiv and theorem IDs.",
+    "query": "A mathematical statement or description of the result sought, in natural language or LaTeX.",
+    "num_results": "Number of results to request (1–100, default 10).",
+    "cursor": "Continue reading the same search results."
   },
   "gm_add": {
     "$": "Share a finding, attempted argument or research direction with the project. A note remains provisional even when it includes a proof.",
@@ -411,7 +411,7 @@ export default {
     "cursor": "Leave unused to start at the beginning. Pass the returned position to continue this note."
   },
   "fact_submit": {
-    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end this turn. Await the result without polling. Only confirmed registration establishes a Fact.",
+    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
     "proof": "Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold.",
     "predecessors": "List each verified local Fact used directly in the argument once, by its full ID. Leave empty for a self-contained proof with no project premises.",
@@ -1488,7 +1488,7 @@ export default {
     "cursor": "Continue the same section with the position returned for this version."
   },
   "branch_fact_submit": {
-    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end this turn. Await the result without polling. Only confirmed registration establishes a Fact.",
+    "$": "Submit a claim and proof for independent review. A failed precheck allows revision this turn. If pending, end your turn. Only confirmed registration establishes a Fact.",
     "statement": "State the full claim, including the objects, hypotheses, quantifiers, exceptions and conclusion.",
     "proof": "Give the complete argument. Define new notation in the statement or proof. Identify each external theorem and its source precisely and show that its assumptions hold.",
     "predecessors": "List the full IDs of directly used branch Facts once each. Every dependency in each chain must be allowed in this branch.",

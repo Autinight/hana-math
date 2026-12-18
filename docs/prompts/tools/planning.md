@@ -10,7 +10,7 @@
 | [T12](#t12-math_subgoal_read) | `math_subgoal_read` | Worker、Explorer，排除分支 Worker | Inspect a subgoal and its dependencies or browse the project’s subgoal directory without changing it. |
 | [T13](#t13-math_reference_read) | `math_reference_read` | 已获挂载读取权的 Main、Worker、Explorer | Consult a mounted project’s documents, proofs or shared notes as read-only background. A reference Fact ID cannot be a local proof dependency. |
 | [T14](#t14-math_explore) | `math_explore` | 持久 Main | Ask a read-only Explorer to test a mathematical idea or follow up on an earlier consultation. Advice remains provisional. |
-| [T15](#t15-search_arxiv_theorems) | `search_arxiv_theorems` | 有 Matlas 权限的研究角色及 Editor、Citation | Find indexed theorem statements, lemmas and definitions on arXiv. Results include source locators for further checking. |
+| [T15](#t15-search_arxiv_theorems) | `search_arxiv_theorems` | 有 Matlas 权限的研究角色及 Editor、Citation | Semantic search over arXiv theorems, lemmas and definitions. Returns matching mathematical statements with available arXiv and theorem IDs. |
 
 ## T11 math_subgoal
 
@@ -275,9 +275,9 @@
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `search_arxiv_theorems` | `query` | 字符串 | 是 | Describe the result sought, including its objects and distinguishing assumptions. |
-| `search_arxiv_theorems` | `num_results` | 整数 | 否·可空 | Number of matches to request, from 1 to 100. Defaults to 10. |
-| `search_arxiv_theorems` | ＋`cursor` | 字符串 | 否 | Continue the same returned set of index matches using the supplied position. |
+| `search_arxiv_theorems` | `query` | 字符串 | 是 | A mathematical statement or description of the result sought, in natural language or LaTeX. |
+| `search_arxiv_theorems` | `num_results` | 整数 | 否·可空 | Number of results to request (1–100, default 10). |
+| `search_arxiv_theorems` | ＋`cursor` | 字符串 | 否 | Continue reading the same search results. |
 
 ### C 情境回执
 

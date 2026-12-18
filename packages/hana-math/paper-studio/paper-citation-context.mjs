@@ -22,12 +22,23 @@ export const isCitationSource = path => !/(^|\/)\./.test(path) && /\.(tex|inc|bi
 
 export const isTexSource = path => isCitationSource(path) && !/\.bib$/i.test(path);
 
+const TEX_LEX_TOKENS = /\\verb(?![a-zA-Z])[ \t]*\*?(\S).*?\1|(\\begin\s*\{(verbatim\*?)\})([\s\S]*?)(\\end\{\3\})|\\.|%.*/gu;
+
+export function maskTexCodeView(raw) {
+  const text = raw.replace(/\r\n?/g, '\n');
+  const code = text.replace(TEX_LEX_TOKENS, (token, delimiter, open, environment, body, close) => {
+    if (delimiter) return '#'.repeat(token.length);
+    if (environment) return open + body.replace(/[^\n]/g, '#') + close;
+    return token.startsWith('%') ? '#'.repeat(token.length) : token;
+  });
+  return { text, code };
+}
+
 // Consume escapes and complete literals before recognizing %. Keep line numbers
 // and offsets aligned: scan masked code, but hash the actual literal content.
 export function lexCitationTex(text) {
   text = text.replace(/\r\n?/g, '\n');
-  const tokens = /\\verb(?![a-zA-Z])[ \t]*\*?(\S).*?\1|(\\begin\s*\{(verbatim\*?)\})([\s\S]*?)(\\end\{\3\})|\\.|%.*/gu;
-  const masked = text.replace(tokens, (token, delimiter, open, environment, body, close) => {
+  const masked = text.replace(TEX_LEX_TOKENS, (token, delimiter, open, environment, body, close) => {
     if (delimiter) return '#'.repeat(token.length);
     if (environment) return open + body.replace(/[^\r\n]/g, '#') + close;
     return token.startsWith('%') ? '' : token;

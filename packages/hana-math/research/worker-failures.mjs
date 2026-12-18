@@ -23,7 +23,7 @@ export function workerCall({ meta, roundSubmission }, binding, tool, args) {
   const value = key => args && !isProxy(args) ? Object.getOwnPropertyDescriptor(args, key)?.value : undefined;
   const row = { at: Date.now(), assignmentVersion: binding.assignmentVersion ?? 'unknown', tool,
     ...operation(tool, { action: value('action'), section: value('section') }) };
-  if (row.section === 'review' || roundSubmission && ['fact_submit', 'math_worker_handoff'].includes(researchOperations[tool] ?? tool)) {
+  if (row.section === 'review' || roundSubmission) {
     const sub = workerSubmission(meta, row.section === 'review' ? value('submissionId') : roundSubmission);
     if (!sub) row.verificationState = 'unknown';
     else if (sub.assignmentVersion !== binding.assignmentVersion) row.verificationState = 'assignment-mismatch';

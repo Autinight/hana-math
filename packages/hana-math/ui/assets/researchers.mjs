@@ -17,6 +17,7 @@ const errors = {
   POOL_DUPLICATE_STANDARDS: '共用规范会自动添加。请在个人规范中只保留个人部分。',
 };
 
+const editableGrantErrors = new Set(['POOL_CAPACITY_IN_USE', 'POOL_INVALID_CAPACITY', 'POOL_INVALID_ROSTER']);
 const defaultAvatar = './assets/avatars/role-worker.png';
 
 function profileFields(draft, source) {
@@ -79,7 +80,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
   section.append(node('legend', 'group-heading', label), actions, gallery, status);
   root.appendChild(section);
 
-  let preset, data, disposed = false;
+  let preset, data, activeDialog = null, disposed = false;
   const report = (text, failed = false) => {
     status.textContent = data?.suspended ? '已暂停新派工。' + text : text;
     status.classList.toggle('is-error', failed);
@@ -171,8 +172,12 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
     const select = node('select', 'worker-project');
     select.setAttribute('aria-label', '选择项目');
     const option = (text, value) => Object.assign(node('option', '', text), { value });
-    select.appendChild(option('选择项目', ''));
-    for (const p of data.projects) select.appendChild(option(`${p.title || '未命名'} · ${p.projectId}`, p.projectId));
+    const syncProjects = (currentId = select.value) => {
+      select.replaceChildren(option('选择项目', ''));
+      for (const p of data.projects) select.appendChild(option(`${p.title || '未命名'} · ${p.projectId}`, p.projectId));
+      select.value = data.projects.some(p => p.projectId === currentId) ? currentId : '';
+    };
+    syncProjects('');
     const area = node('div', 'worker-roster');
     const message = node('p', 'editor-message');
     message.setAttribute('role', 'status');
@@ -187,7 +192,12 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
     form.append(body, footer);
     dialog.append(header, form);
     root.appendChild(dialog);
-    dialog.addEventListener('close', () => { dialog.remove(); if (!disposed) grants.focus(); });
+    activeDialog = dialog;
+    dialog.addEventListener('close', () => {
+      if (activeDialog === dialog) activeDialog = null;
+      dialog.remove();
+      if (!disposed) grants.focus();
+    });
     dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
     dialog.showModal();
     let selected, version = 0;
@@ -211,6 +221,8 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
           if (!current()) return;
           data = settings;
           render();
+          syncProjects(projectId);
+          if (!select.value) { message.textContent = ''; return; }
         }
         const roster = await send({ action: 'read', projectId });
         if (!current()) return;
@@ -280,7 +292,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
         message.textContent = error.message;
         message.classList.toggle('is-error', true);
         refresh.disabled = close.disabled = select.disabled = false;
-        if (error.code === 'POOL_CONFLICT' || error.code === 'POOL_NAME_UNAVAILABLE') selected = null;
+        if (!editableGrantErrors.has(error.code)) selected = null;
         save.disabled = area.inert = !selected;
       }
     });
@@ -289,6 +301,6 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
   void load();
   return {
     setPreset(item) { preset = item; legacy.hidden = !preset; },
-    destroy() { disposed = true; },
+    destroy() { disposed = true; if (activeDialog?.open) activeDialog.close(); },
   };
 }

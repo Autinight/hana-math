@@ -206,8 +206,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     // --- Recoverable State Errors (machine-readable recovery path) ---
     case 'SUBMISSION_ALREADY_PENDING':
     case 'HANDOFF_SUBMISSION_PENDING':
-      return { category: 'recoverable_state', retryable: false,
-        message: 'A candidate is already under review. End this turn now without more tool calls.' };
+      return { category: 'recoverable_state', retryable: false, message: lines.submissionTurnClosed };
     case 'POOL_INSUFFICIENT_CAPACITY':
       return { category: 'recoverable_state', retryable: false,
         message: 'There are not enough available points. Nothing was queued. Wait for capacity or choose a lower-cost researcher.' };
@@ -481,15 +480,24 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         } } : {}),
       };
     }
-    case 'REFINEMENT_WORKER_BUDGET_BUSY':
+    case 'REFINEMENT_WORKER_BUDGET_BUSY': {
+      const pendingField = toolName === 'math_team_refinement' ? 'pendingResearchers' : 'pendingWorkerIds';
       return {
         category: 'recoverable_state', retryable: false,
-        message: 'This task has reached budget.maxWorkers. Inspect activeWorkerRuns and pendingWorkerIds with task_get. Wait for a slot to clear.',
+        message: `This task has reached budget.maxWorkers. Inspect activeWorkerRuns and ${pendingField} with task_get. Wait for a slot to clear.`,
       };
+    }
     case 'REFINEMENT_WORKER_RUN_ID_REQUIRED':
       return { category: 'invalid_input', retryable: false, message: 'Select a runId from task_get (task.activeWorkerRuns) to stop one worker.' };
     case 'REFINEMENT_WORKER_MISMATCH':
       return { category: 'invalid_input', retryable: false, message: 'The worker and runId must identify an active run owned by this refinement task.' };
+    case 'PAPER_PROPOSAL_NOT_PENDING':
+      return {
+        category: 'recoverable_state',
+        retryable: false,
+        message: 'This refinement proposal is no longer pending. Check list_proposals for its current status.',
+        ...(details ? { details } : {}),
+      };
     case 'REFINEMENT_CONCURRENCY_LIMIT':
       return {
         category: 'recoverable_state',
@@ -664,7 +672,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         message: 'mode="supersede_goal" freezes the source project as read-only superseded and switches the active generation. Retry with confirmSupersede: true only after an explicit decision by the user or Director.',
         recovery: {
           tool: 'fork_project_from_proof',
-          action: 'supersede_goal',
           arguments: {
             ...(projectId ? { sourceProjectId: projectId } : {}),
             ...(artifactId ? { sourceArtifactId: artifactId } : {}),
@@ -674,8 +681,24 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           requiresExplicitDecision: true,
         },
       };
-    case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
     case 'REFINEMENT_CONFIRMATION_REQUIRED':
+      return {
+        category: 'user_decision_required',
+        retryable: false,
+        message: 'Confirming an original proof error revokes suspect facts. Retry resolve_error with confirmRevoke: true only after an explicit decision by the user or Director.',
+        recovery: {
+          tool: 'math_proof_refinement',
+          action: 'resolve_error',
+          arguments: {
+            ...(projectId ? { projectId } : {}),
+            ...(branchId ? { branchId } : {}),
+            outcome: 'confirmed_error',
+            confirmRevoke: true,
+          },
+          requiresExplicitDecision: true,
+        },
+      };
+    case 'REFINEMENT_MERGE_REQUIRES_USER_APPROVAL':
       return {
         category: 'user_decision_required',
         retryable: false,
@@ -784,6 +807,13 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
 
     // --- Invalid Input ---
+    case 'PROOF_ARTIFACT_NOT_FOUND':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: 'No matching Proof Artifact was found in this project. Check the exact artifactId.',
+        ...(details ? { details } : {}),
+      };
     case 'RESEARCH_TOOL_INPUT_LIMIT':
       return { category: 'invalid_input', retryable: false, message: 'Shorten the input, reduce nesting or send fewer items in one request.' };
     case 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT':
@@ -812,7 +842,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     case 'IDEMPOTENCY_KEY_CONFLICT':
     case 'REPORT_CONTRADICTION':
     case 'HANDOFF_UNVERIFIED_FACTS':
-    case 'HANDOFF_SUBMISSION_PENDING':
       return {
         category: 'invalid_input',
         retryable: false,
@@ -822,7 +851,9 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
             ? 'Candidate replacement introduces a dependency cycle in the union proof graph. Revise the replacementMap or rebuild downstream facts.'
             : (code === 'PAPER_HEADLINE_OUT_OF_ARTIFACT'
               ? 'One or more headlineFactIds do not belong to the pinned Proof Artifact closure. Select headlineFactIds strictly from artifact.proofManifest.closureFactIds.'
-              : null)),
+              : (code === 'PAPER_PROPOSAL_NOT_SUBSTANTIVE'
+                ? 'This proposal does not justify a mathematical proof refinement. Handle formatting or exposition edits directly in the paper manuscript.'
+                : null))),
         ...(details ? { details } : {}),
       };
 

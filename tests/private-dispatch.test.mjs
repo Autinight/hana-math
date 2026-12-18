@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
+import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
+import { createMainResults } from '../packages/hana-math/main-events.mjs';
+import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createDirections } from '../packages/hana-math/research/directions.mjs';
 import { createResearchRunStore } from '../packages/hana-math/research/run-store.mjs';
 import { fixture, defer, origin } from './helpers/project-service-fixture.mjs';
@@ -628,4 +631,38 @@ test('D12–24 pre-admission rejection releases, unknown startup keeps its reser
   assert.equal((await h.status()).remaining, 3);
   assert.equal((await h.command(b)).replayed, true);
   assert.equal(h.f.calls.starts.length, 2);
+});
+
+test('H4 authority.recheck non-allowlisted failure still returns undelivered before steer admission', async t => {
+  const h = await setup(t);
+  const spawn = await h.spawn('Iris');
+  await h.command(spawn);
+  const change = { action: 'steer', researcher: 'Iris', decision: (await h.member('Iris')).decision, reassign: true, task: 'Next task.' };
+  const { sessions } = h.f.sdk, get = sessions.get;
+  sessions.get = async input => {
+    if ((await h.ledger()).reservations[spawn.decision].change === change.decision) {
+      throw Object.assign(new Error('Gone'), { code: 'SESSION_NOT_FOUND' });
+    }
+    return get(input);
+  };
+  const result = await h.command(change);
+  sessions.get = get;
+  assert.deepEqual(result, { researcher: 'Iris', state: 'undelivered', code: 'POOL_DECISION_STALE' });
+});
+
+test('main-events recovers after a transient first-load failure', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-main-events-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = createContextStore(dataDir);
+  const realMkdir = store.mkdir;
+  let failOnce = true;
+  store.mkdir = async (...args) => {
+    if (failOnce) { failOnce = false; throw Object.assign(new Error('Transient EIO'), { code: 'EIO' }); }
+    return realMkdir(...args);
+  };
+  const results = createMainResults({ store, meta: { projectId: 'project-1', goalId: 'goal-1', main: { sessionId: 'm1', sessionPath: '/m1' } }, now: () => 1 });
+  const event = { kind: 'fact_accepted', projectId: 'project-1', runId: 'run-00000000-0000-0000-0000-000000000001', factId: '0123456789abcdef', statement: 'Claim.' };
+  await assert.rejects(results.register(event), { code: 'EIO' });
+  const registered = await results.register(event);
+  assert.equal(registered.row.source.factId, '0123456789abcdef');
 });

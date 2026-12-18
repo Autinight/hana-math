@@ -81,7 +81,6 @@ export function createDirections({ projectWorker, persist, ensure, coreCall }) {
     r.meta.taskPreview = next.title;
     delete r.meta.displayTitle;
     r.roundFeedback = null;
-    ensure(r);
     await persist(r);
     ensure(r);
     const subgoal = next.subgoalId ? 'Bound subgoal {{subgoalId}}' : 'No subgoal is bound.';

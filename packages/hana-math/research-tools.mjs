@@ -75,8 +75,8 @@ function isStageFileDenial(cause) {
   const named = /(?:^|[^A-Za-z0-9_./-])app\/session\.stage-file(?:$|[^A-Za-z0-9_./-])/.test(message);
   return named && (permission || /denied|unauthori[sz]ed|not (?:allowed|authori[sz]ed|granted|enabled)|requires?|required|missing|未授权|未获|未开启|未允许|拒绝|需要|缺少/i.test(message));
 }
-function string(value, max = TEXT, nonempty = false, hint = null, limitCode = 'RESEARCH_TOOL_INVALID_INPUT') {
-  check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && (!nonempty || value.trim().length > 0), 'RESEARCH_TOOL_INVALID_INPUT', hint);
+function string(value, max = TEXT, nonempty = false, hint = null, limitCode = 'RESEARCH_TOOL_INVALID_INPUT', invalidCode = 'RESEARCH_TOOL_INVALID_INPUT') {
+  check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && (!nonempty || value.trim().length > 0), invalidCode, hint);
   check(Buffer.byteLength(value) <= max, limitCode, hint);
 }
 function fields(value, names, required = names, hint = null) {
@@ -153,22 +153,22 @@ function id(value) { check(typeof value === 'string' && ID.test(value)); }
 function predecessors(value, hint = null) { check(Array.isArray(value) && value.length <= ITEMS && new Set(value).size === value.length, 'RESEARCH_TOOL_INVALID_INPUT', hint); value.forEach(item => fid(item, hint)); }
 // Inspect descriptors before reading values: never execute getters/toJSON, drop
 // undefined, collapse sparse arrays, or coerce non-JSON inputs into JSON.
-function jsonValue(value, { maxText = TEXT, maxTotal = TOTAL, maxItems = ITEMS, maxDepth = 6, limitCode = 'RESEARCH_TOOL_INPUT_LIMIT' } = {}) {
+function jsonValue(value, { maxText = TEXT, maxTotal = TOTAL, maxItems = ITEMS, maxDepth = 6, limitCode = 'RESEARCH_TOOL_INPUT_LIMIT', invalidCode = 'RESEARCH_TOOL_INVALID_INPUT' } = {}) {
   let bytes = 0; const ancestors = new Set();
   function add(size) { bytes += size; check(bytes <= maxTotal, limitCode); }
   function visit(v, depth) {
     check(depth <= maxDepth, limitCode);
-    if (typeof v === 'string') { string(v, maxText, false, null, limitCode); add(Buffer.byteLength(JSON.stringify(v))); return v; }
+    if (typeof v === 'string') { string(v, maxText, false, null, limitCode, invalidCode); add(Buffer.byteLength(JSON.stringify(v))); return v; }
     if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) { add(Buffer.byteLength(JSON.stringify(v))); return v; }
-    check(!isProxy(v) && (plain(v) || Array.isArray(v)) && !ancestors.has(v));
+    check(!isProxy(v) && (plain(v) || Array.isArray(v)) && !ancestors.has(v), invalidCode);
     const array = Array.isArray(v); const keys = Reflect.ownKeys(v).filter((key) => !(array && key === 'length'));
     check(keys.length <= maxItems && (!array || v.length === keys.length), limitCode);
     ancestors.add(v); add(2 + Math.max(0, keys.length - 1));
     const entries = keys.map((key) => {
-      check(typeof key === 'string'); string(key, SMALL, false, null, limitCode);
+      check(typeof key === 'string', invalidCode); string(key, SMALL, false, null, limitCode, invalidCode);
       const descriptor = Object.getOwnPropertyDescriptor(v, key);
-      check(descriptor.enumerable && Object.hasOwn(descriptor, 'value'));
-      if (array) check(/^(0|[1-9][0-9]*)$/.test(key) && Number(key) < v.length);
+      check(descriptor.enumerable && Object.hasOwn(descriptor, 'value'), invalidCode);
+      if (array) check(/^(0|[1-9][0-9]*)$/.test(key) && Number(key) < v.length, invalidCode);
       else add(Buffer.byteLength(JSON.stringify(key)) + 1);
       return [key, visit(descriptor.value, depth + 1)];
     });
@@ -1838,7 +1838,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           }
         }
       }
-      value = jsonValue(value, { maxText: TOTAL, maxTotal: 2 * TOTAL, maxItems: 16384, maxDepth: 16, limitCode: 'RESEARCH_TOOL_RESULT_LIMIT' });
+      value = jsonValue(value, { maxText: TOTAL, maxTotal: 2 * TOTAL, maxItems: 16384, maxDepth: 16,
+        limitCode: 'RESEARCH_TOOL_RESULT_LIMIT', invalidCode: 'RESEARCH_RESULT_INVALID' });
       check(plain(value), 'RESEARCH_RESULT_INVALID');
       // A failed historical run or explicit stop acknowledgement is still a successful query/control reply, not an RPC failure.
       if (['math_research', 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)

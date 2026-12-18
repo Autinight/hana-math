@@ -322,12 +322,16 @@ export function createResearchRunExecution({
         const normalEmpty = snapshot.error === 'FINAL_ASSISTANT_MISSING' && snapshot.modelStopReason === 'stop'
           && snapshot.sendState === 'accepted' && snapshot.failurePhase === 'awaiting-agent-end' && !snapshot.sdkError;
         const proof = modelFailureProof(r, scope, job, caught);
-        const provenWorker = proof?.workerError && proof.entry === entry && proof.handle === handle
-          && modelFailureIdentity(entry, snapshot) && snapshot.modelTurn === proof.modelTurn && snapshot.turnEnded === true
-          && snapshot.error === proof.sessionError && snapshot.modelStopReason === 'error'
-          && snapshot.sendState === 'accepted' && snapshot.failurePhase === 'awaiting-agent-end' && !snapshot.sdkError;
+        const recoverableRound = Boolean(caught) && (scope.expired && ['RUN_INACTIVE', 'ROUND_DEADLINE_EXCEEDED'].includes(caught.code)
+          || operationalFailure(r, scope, job, caught));
+        const workerTurnError = entry.role === 'worker' && snapshot.error === 'MODEL_TURN_FAILED' && snapshot.modelStopReason === 'error'
+          && snapshot.turnEnded === true && snapshot.sendState === 'accepted' && snapshot.failurePhase === 'awaiting-agent-end'
+          && !snapshot.sdkError && modelFailureIdentity(entry, snapshot);
+        const provenWorker = (proof?.workerError && proof.entry === entry && proof.handle === handle
+          && snapshot.modelTurn === proof.modelTurn && snapshot.error === proof.sessionError
+          || recoverableRound) && workerTurnError;
         for (const issue of [...(snapshot.error ? [{ operation: 'execution', code: snapshot.error, sdkError: snapshot.sdkError }] : []), ...(snapshot.errors || [])]) {
-          if (issue.sdkError || !(provenWorker && issue.operation === 'execution' && issue.code === proof.sessionError
+          if (issue.sdkError || !(provenWorker && issue.operation === 'execution' && issue.code === (proof?.sessionError ?? 'MODEL_TURN_FAILED')
             || normalEmpty && issue.code === 'FINAL_ASSISTANT_MISSING'
             || ['EXPLICIT_STOP', 'DEADLINE_EXCEEDED', 'STOPPED', 'RUN_INACTIVE', 'ROUND_DEADLINE_EXCEEDED', 'CALLER_UNBOUND'].includes(issue.code))) {
             const err = failure(diagnosticCode(issue.code, 'ROUND_SESSION_FAILURE'));
@@ -404,11 +408,23 @@ export function createResearchRunExecution({
 
   async function researchTurns(r, worker) {
     const policy = r.meta.executionPolicy.workerPolicy;
-    let feedback = null, change;
-    function confirmChange(direction, state) {
+    let feedback = null, change, confirming = null;
+    async function confirmChange(direction, state, { track = false } = {}) {
       if (change !== direction) return;
-      change = null;
-      return direction.confirm(state);
+      if (confirming) {
+        await confirming.catch(() => {});
+        if (change !== direction) return;
+      }
+      const raw = Promise.resolve().then(() => direction.confirm(state));
+      const job = track ? tracked(r, raw) : raw;
+      confirming = job;
+      try {
+        const result = await job;
+        if (change === direction) change = null;
+        return result;
+      } finally {
+        if (confirming === job) confirming = null;
+      }
     }
     try {
       for (let n = 1; !policy.maxRounds || n <= policy.maxRounds; n++) {
@@ -423,7 +439,7 @@ export function createResearchRunExecution({
             let prompt = withReview(assignmentText(r.meta, brief, refs), feedback, { meta: r.meta, recovery: true });
             while (true) {
               const pending = change?.input.key === r.meta.privateAssignment.taskKey ? change : null;
-              const result = await controlledWorkerRound(r, worker, prompt, pending && (() => confirmChange(pending, 'delivered')));
+              const result = await controlledWorkerRound(r, worker, prompt, pending && (() => confirmChange(pending, 'delivered', { track: true })));
               if (!result?.replace) return result;
               change = result.replace;
               const owner = candidateOwner(r, null);

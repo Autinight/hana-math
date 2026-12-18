@@ -1583,3 +1583,26 @@ test('QA Retest R1-R4: complete paper crash-recovery (6/6 docs + brief + Editor 
   assert.doesNotMatch(JSON.stringify(r4Res.details), /SYNTHETIC_HOST_LEAK_TOKEN|\/srv\/internal|vault\/session\.db/);
   assert.doesNotMatch(r4Res.content[0].text, /SYNTHETIC_HOST_LEAK_TOKEN|\/srv\/internal|vault\/session\.db/);
 });
+
+test('recovery schemas and catalog messages cover fork_project_from_proof, resolve_error, and paper/artifact codes', () => {
+  const sup = classifyToolError('PROJECT_SUCCESSION_CONFIRMATION_REQUIRED', {
+    args: { sourceProjectId: 'project-1', sourceArtifactId: 'pa-1234567890ab' },
+  });
+  assert.equal(sup.recovery.tool, 'fork_project_from_proof');
+  assert.equal(Object.hasOwn(sup.recovery, 'action'), false);
+  assert.equal(sup.recovery.arguments.confirmSupersede, true);
+
+  const rev = classifyToolError('REFINEMENT_CONFIRMATION_REQUIRED', {
+    args: { projectId: 'project-1', branchId: 'rb-1' },
+    toolName: 'math_proof_refinement',
+  });
+  assert.equal(rev.recovery.tool, 'math_proof_refinement');
+  assert.equal(rev.recovery.action, 'resolve_error');
+  assert.equal(rev.recovery.arguments.confirmRevoke, true);
+
+  assert.equal(classifyToolError('PAPER_PROPOSAL_NOT_PENDING', { toolName: 'math_paper' }).category, 'recoverable_state');
+  assert.ok(classifyToolError('PAPER_PROPOSAL_NOT_PENDING', { toolName: 'math_paper' }).message);
+  assert.ok(classifyToolError('PAPER_PROPOSAL_NOT_SUBSTANTIVE', { toolName: 'paper_dispatch' }).message);
+  assert.equal(classifyToolError('PROOF_ARTIFACT_NOT_FOUND', { toolName: 'math_paper' }).category, 'invalid_input');
+  assert.match(classifyToolError('REFINEMENT_WORKER_BUDGET_BUSY', { toolName: 'math_team_refinement' }).message, /pendingResearchers/);
+});

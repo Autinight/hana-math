@@ -168,6 +168,7 @@ select('tools/control', {
 });
 select('tools/knowledge', {
   submissionPending: 'Submitted for independent review.', timedSubmissionPending: 'Submitted for review, not yet registered.',
+  submissionTurnClosed: 'No further tool calls are available',
 });
 select('recovery', {
   reviewUnavailable: 'Full reviews are available only', reviewIntegrity: 'The saved review could not be verified.',

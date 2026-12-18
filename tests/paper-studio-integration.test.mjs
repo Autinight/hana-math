@@ -2288,6 +2288,7 @@ test('blind assignments and live reads allow public reference identifiers withou
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-blind-'));
   const source = 'abcdef0123456789', key = 'ae0123456789abcd';
   const bib = `@article{${key}, doi={10.1000/${key}}, url={https://example.org/p/${key}}}`;
+  let expectedBib = bib;
   const main = `See \\cite[vol. 3]{${key}} and \\bibitem{${key}}. \\citep*[cf.][p. 2]{X, ${key}} \\nocite{${key}}
     https://example.org/?page=3\\&ref=${key} and 10.1000/result\\#${key}.`;
   let calls = 0;
@@ -2301,7 +2302,7 @@ test('blind assignments and live reads allow public reference identifiers withou
         assert.doesNotMatch(input.prompt, /geo-alpha|private notes|abcdef0123456789/i);
         const read = input.role === 'paper-reader' ? h.paper_reader_file : h.paper_review_file;
         const query = path => read({ action: 'read', path }, ctx);
-        assert.equal((await query('versions/v1/manuscript/refs.bib')).content, bib);
+        assert.equal((await query('versions/v1/manuscript/refs.bib')).content, expectedBib);
         assert.equal((await query('versions/v1/manuscript/main.tex')).content, main);
         await assert.rejects(query('NARRATIVE.md'), { code: 'PAPER_FILE_FORBIDDEN' });
         await write('main.tex', bib);
@@ -2309,7 +2310,7 @@ test('blind assignments and live reads allow public reference identifiers withou
         await write('main.tex', main);
         await write('refs.bib', `@article{X,doi={10.1000/${source}}}`);
         await assert.rejects(query('versions/v1/manuscript/refs.bib'), { code: 'PAPER_FILE_FORBIDDEN' });
-        await write('refs.bib', bib);
+        await write('refs.bib', expectedBib);
         return { state: 'completed' };
       });
       return { done, stop: async () => {} };
@@ -2332,9 +2333,32 @@ test('blind assignments and live reads allow public reference identifiers withou
   for (const privateText of [source, 'context/projects/geo-alpha/main/PROBLEM.md', `Fact ID: ${key}`, key, 'NARRATIVE.md',
     `https://example.org/${source}`, `\\cite{${source}}`, bib, `\\mycite{${key}}`, `\\cites{${key}}`,
     `\\parencites{${key}}`, `\\citecustom{${key}}`, `\\cite[${key}]{X}`,
+    `% comment \\cite{${key}}`, `\\verb|\\cite{${key}}|`,
+    `https://example.org/doc,(${key})`, `https://example.org/doc);(${key})`,
+    `https://example.org/doc;id=${key}`, `https://example.org/doc，${key}`,
     ...['https://example.org/page', '10.1000/paper'].flatMap(link => [...',)];.:'].map(mark => link + mark + key))]) {
     await write('main.tex', privateText);
     await assert.rejects(dispatch('referee'), { code: 'PAPER_FILE_FORBIDDEN' });
   }
-  assert.equal(calls, 2);
+  await write('main.tex', main);
+  await assert.rejects(h.paper_dispatch({ role: 'referee', task: `Check \\cite{${key}}.` }, editor), { code: 'PAPER_FILE_FORBIDDEN' });
+  await store.writeJson(paperId, 'versions/v1/reviews/referee-round-1.json', {
+    role: 'paper-referee', round: 1, runId: 'r1', verdict: 'major-revision', summary: 'Need proof check.',
+    issues: [{
+      id: 'REF-1', severity: 'must-fix', category: 'clarity',
+      location: { file: 'versions/v1/manuscript/main.tex', quote: `See \\cite[vol. 3]{${key}}.` },
+      problem: 'Clarify citation.', suggestion: 'Expand sentence.',
+    }],
+    resolutions: [],
+  });
+  await store.writeJson(paperId, 'versions/v1/reviews/snapshot-referee-round-1.json', {
+    runId: 'r1', files: { 'main.tex': main, 'refs.bib': bib },
+  });
+  expectedBib = `@article{${key}, title={Revised}, doi={10.1000/${key}}, url={https://example.org/p/${key}}}`;
+  await write('refs.bib', expectedBib);
+  const r2 = await h.paper_dispatch({ role: 'referee', round: 2, task: 'Recheck revision.', authorResponse: 'Updated bibliography.' }, editor);
+  assert.equal(r2.ok, true, r2.error);
+  await assert.rejects(h.paper_dispatch({ role: 'referee', round: 2, task: 'Recheck.', authorResponse: `See \\cite{${key}}` }, editor),
+    { code: 'PAPER_FILE_FORBIDDEN' });
+  assert.equal(calls, 3);
 });

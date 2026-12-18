@@ -38,6 +38,7 @@ import {
   scanManuscriptTex,
   checkDeliveryCitations,
   applyLedgerUpdates,
+  bibEntryKeys,
   syncLedgerToRefsBib,
 } from './paper-review-schema.mjs';
 
@@ -84,7 +85,6 @@ const SAFE_PAPER_EXACT_CODES = new Set([
   'PAPER_SOURCE_NOT_FOUND',
   'PAPER_ARTIFACT_INVALID',
   'PAPER_ARTIFACT_HASH_MISMATCH',
-  'PAPER_ARTIFACT_HEADLINE_OUT_OF_CLOSURE',
   'PAPER_ARTIFACT_SERVICE_REQUIRED',
   'PAPER_REVIEW_INVALID_INPUT',
   'PAPER_LEDGER_INVALID_INPUT',
@@ -92,7 +92,6 @@ const SAFE_PAPER_EXACT_CODES = new Set([
   'PAPER_PROPOSAL_INVALID',
   'PAPER_PROPOSAL_SOURCE_MISMATCH',
   'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
-  'PAPER_PROPOSAL_ALREADY_RESOLVED',
   'PAPER_PROPOSAL_NOT_FOUND',
   'IDEMPOTENCY_KEY_CONFLICT',
   'IDEMPOTENCY_INVALID_KEY',
@@ -804,10 +803,12 @@ export function createPaperToolHandlers({
 
   async function editFile(binding, relPath, args, fileKey) {
     const { roleId, paperId } = binding;
-    check(!bindings.snapshot().some(other => other.paperId === paperId && other.roleId === 'paper-writer'
-      && other.sessionPath !== binding.sessionPath
-      && checkPaperFileAccess(other.roleId, 'write', relPath, other.activeVersion, other, fileKey).ok),
-    'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
+    for (const other of bindings.snapshot()) {
+      if (other.paperId !== paperId || other.roleId !== 'paper-writer' || other.sessionPath === binding.sessionPath) continue;
+      const otherVersion = other.activeVersion || await resolveActiveVersion(other);
+      check(!checkPaperFileAccess(other.roleId, 'write', relPath, otherVersion, other, fileKey).ok,
+        'PAPER_FILE_FORBIDDEN', 'Another writer is editing this file.');
+    }
     if (args.action === 'write') {
       check(typeof args.content === 'string', 'PAPER_TOOL_INVALID_INPUT', 'content string is required');
       const written = await paperStore.writeText(paperId, relPath, args.content, { readerDiagnosis: roleId === 'paper-reader' });
@@ -930,24 +931,25 @@ export function createPaperToolHandlers({
       check(args.round == null && args.auditVerdict == null && args.auditSummary == null && args.auditIssues == null,
         'PAPER_LEDGER_INVALID_INPUT', 'Leave the round and audit fields null for a source update.');
     }
+    const verStatus = stage === 'revision' ? await paperStore.readVersionStatus(paperId, activeVersion)
+      : await paperStore.assertEditable(paperId, activeVersion);
+    const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
+    let existingBib = null;
+    if (!verStatus.frozen && rawEntries.length > 0) {
+      existingBib = await paperStore.readText(paperId, bibRelPath);
+      if (reviewed) check(existingBib === (reviewed.citationSources['refs.bib'] ?? ''),
+        'PAPER_DIGEST_MISMATCH', 'Bibliography changed since local recheck; dispatch a fresh audit.');
+    }
     const currentLedger = await paperStore.readJson(paperId, 'REFERENCE_LEDGER.json');
     const { ledger, countsByStatus } = applyLedgerUpdates(currentLedger, rawEntries, {
       roleId,
       allowEmpty,
       stage,
       noExternalRefsNeeded,
+      existingBibKeys: existingBib === null ? null : bibEntryKeys(existingBib),
     });
     let syncedBibKeys = [];
-    const verStatus = stage === 'revision' ? await paperStore.readVersionStatus(paperId, activeVersion)
-      : await paperStore.assertEditable(paperId, activeVersion);
-    const bibRelPath = `versions/${activeVersion}/manuscript/refs.bib`;
-    let syncRes;
-    if (!verStatus.frozen && rawEntries.length > 0) {
-      const existingBib = await paperStore.readText(paperId, bibRelPath);
-      if (reviewed) check(existingBib === (reviewed.citationSources['refs.bib'] ?? ''),
-        'PAPER_DIGEST_MISMATCH', 'Bibliography changed since local recheck; dispatch a fresh audit.');
-      syncRes = syncLedgerToRefsBib(existingBib, ledger.entries);
-    }
+    const syncRes = existingBib === null ? null : syncLedgerToRefsBib(existingBib, ledger.entries);
     await paperStore.writeJson(paperId, 'REFERENCE_LEDGER.json', ledger);
     if (syncRes?.syncedKeys.length) {
       await paperStore.writeText(paperId, bibRelPath, syncRes.bibText);

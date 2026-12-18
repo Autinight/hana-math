@@ -44,7 +44,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
       await register(projectId, { kind: 'fact_accepted', projectId, runId, factId, statement, historical });
     }
     if (!h && (run.stopRequested || run.state === 'stopped'
-      || run.state !== 'interrupted' && accepted.some(s => s.assignmentVersion === version))) return;
+      || accepted.some(s => s.assignmentVersion === version))) return;
     check(!h || h.assignmentVersion === a.version, 'POOL_ASSIGNMENT_INVALID');
     const event = { projectId, runId, taskId: run.taskId, workerId: person, membership: a.membership,
       romanName: a.romanName, assignmentVersion: a.version, historical,
@@ -58,9 +58,14 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     p.resultFailure = {};
     if (factRun) (p.failedFactRuns ??= new Set()).add(factRun);
   }
-  function observe(p, work, factRun) {
+  function observe(p, work, factRun, key) {
     const pending = p.settlingResults ??= new Set();
-    const job = work.catch(() => unconfirmed(p, factRun)).finally(() => pending.delete(job));
+    const keys = key ? (p.settlingKeys ??= new Set()) : null;
+    keys?.add(key);
+    const job = work.catch(() => unconfirmed(p, factRun)).finally(() => {
+      pending.delete(job);
+      keys?.delete(key);
+    });
     pending.add(job);
     return job;
   }
@@ -70,13 +75,13 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     if (p.unconfirmedResults === false || freshProjects.has(p) && p.unconfirmedResults !== true) return;
     const previousFailure = p.resultFailure;
     const base = requestDir(projectId);
-    const files = await store.list(base).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
     const reserved = await pool.transaction(({ index }) => new Map(Object.values(index.reservations)
       .filter(lease => lease.projectId === projectId && lease.kind === 'goal').map(lease => [lease.id, lease.attempt])));
+    const files = await store.list(base).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
     let missing = 0;
     for (const file of files) {
       const key = file.slice(0, -5);
-      if (!file.endsWith('.json') || !decision.test(key) || reserved.has(key)) continue;
+      if (!file.endsWith('.json') || !decision.test(key) || reserved.has(key) || p.settlingKeys?.has(key)) continue;
       try {
         const request = await store.readJson(base + '/' + file);
         if (request.op !== 'spawn' || request.result?.state !== 'settled') continue;
@@ -84,11 +89,12 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
         await terminal(request, { historical: true });
       } catch { missing++; }
     }
+    while (p.settlingResults?.size) await Promise.all(p.settlingResults);
     const factStillPending = p.failedFactRuns && [...reserved.values()].some(id => p.failedFactRuns.has(id));
     if (missing) unconfirmed(p);
     else if (p.resultFailure === previousFailure && !factStillPending) {
       delete p.failedFactRuns;
-      p.unconfirmedResults = reserved.size ? undefined : false;
+      p.unconfirmedResults = false;
     }
   }
   function currentName(index, projectId, { workerId, membership }) {
@@ -128,7 +134,7 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
     return valid;
   }
   return { checkOutstanding, verifyRecipient, recover,
-    settle: (p, receipt) => observe(p, terminal(receipt)),
+    settle: (p, receipt) => observe(p, terminal(receipt), null, receipt.key),
     fact: (p, event) => observe(p, register(event.projectId, event), event.runId),
   };
 }

@@ -6,6 +6,7 @@
 // MANIFEST.json and verification/provenance.json, strict path-escape guards,
 // pure-JS ZIP packaging, and optional Host sdk.resources.stage delivery.
 import { createHash } from 'node:crypto';
+import { publicArtifact } from './refinement/public-view.mjs';
 import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
@@ -218,9 +219,10 @@ function validateRelativeBundlePath(relPath) {
  * Build deterministic in-memory bundle entries `[{ path, data: Buffer }]` for a Proof Artifact.
  * Pure, side-effect free, UTF-8 encoded.
  */
-export function buildProofArtifactBundleFiles(artifact, { exportedAt = new Date().toISOString() } = {}) {
-  check(artifact && typeof artifact === 'object' && typeof artifact.artifactId === 'string',
+export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Date().toISOString() } = {}) {
+  check(rawArtifact && typeof rawArtifact === 'object' && typeof rawArtifact.artifactId === 'string',
     'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid Proof Artifact object is required');
+  const artifact = publicArtifact(rawArtifact);
   const facts = Array.isArray(artifact.facts) ? artifact.facts : [];
   for (const f of facts) {
     check(typeof f?.factId === 'string' && FACT_ID_RE.test(f.factId),

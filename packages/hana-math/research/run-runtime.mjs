@@ -447,7 +447,8 @@ export function createResearchRuntime({
         guard();
         await verifyWorkerSend(sdk, store, r.meta, entry, tools, guard);
       } }),
-      deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}), ...(controlled ? { turnMode: 'controlled' } : {}),
+      deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}),
+      ...(controlled ? { turnMode: 'controlled', allowEmptyTurn: () => Boolean(r.roundSubmission) } : {}),
       onBound: async (actual) => {
         check(actual.role === role && actual.agentId === selection.agentId && actual.cwd === workspaceObj.cwd && typeof actual.sessionId === 'string' && typeof actual.sessionPath === 'string', 'SESSION_BINDING_MISMATCH');
         check(canonical(actual.model) === canonical(selection.model), 'SESSION_MODEL_MISMATCH');

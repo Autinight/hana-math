@@ -710,11 +710,11 @@ test('switching projects A → B → A saves only the latest selection and exclu
   assert.equal(form.querySelectorAll('.access-row').length, 1);
 });
 
-for (const code of ['POOL_CONFLICT', 'POOL_NAME_UNAVAILABLE']) test(`project authorization locks ${code} until refreshed and saves only the new identities`, async t => {
+for (const code of ['POOL_CONFLICT', 'POOL_NAME_UNAVAILABLE', 'POOL_COMMIT_UNCONFIRMED']) test(`project authorization locks ${code} until refreshed and saves only the new identities`, async t => {
   const writes = [];
-  let person = researcher, revision = 1;
+  let person = researcher, revision = 1, projects = [{ projectId: 'p', title: 'Alpha' }];
   const f = environment(async (_, { body }) => {
-    if (!body) return response({ ok: true, people: [person], models: [], projects: [{ projectId: 'p' }] });
+    if (!body) return response({ ok: true, people: [person], models: [], projects });
     const input = JSON.parse(body);
     if (input.action === 'read') return response({ ok: true, researchers: [person], revision, capacity: 3, remaining: 1 });
     writes.push(input);
@@ -736,9 +736,11 @@ for (const code of ['POOL_CONFLICT', 'POOL_NAME_UNAVAILABLE']) test(`project aut
   form.emit('submit'); await turn();
   assert.equal(writes.length, 1);
   person = { ...researcher, profileId: 'new', romanName: 'Dawn' };
+  projects = [{ projectId: 'p', title: 'Alpha' }, { projectId: 'p2', title: 'Beta' }];
   revision = 2;
   form.querySelector('.access-refresh').click(); await turn();
   assert.equal(writes.length, 1);
+  assert.equal(form.querySelector('.worker-project').querySelectorAll('option').length, 3);
   assert.match(form.querySelector('.access-name').textContent, /Dawn/);
   assert.equal(save.disabled, false);
   form.emit('submit'); await turn();
