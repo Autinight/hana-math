@@ -72,9 +72,10 @@ async function fixture(t, behavior = {}, existing) {
       },
       context: async ({ sessionId }) => ({ sessionId, isStreaming: false, isCompacting: false, pendingMessageCount: 0, systemPrompt: 'fixture context', model: {}, ...behavior.sessionContext }),
       list: async (input) => {
-        if (behavior.recoveryListError && !input?.agentId) throw new Error('discovery unavailable');
+        if (!input?.agentId) throw Object.assign(new Error('App session list exceeds 32 MiB'), { code: 'APP_RPC_MESSAGE_TOO_LARGE' });
+        if (behavior.recoveryListError === input.agentId) throw new Error('discovery unavailable');
         if (behavior.sessionInfoListError) throw new Error('identity list unavailable');
-        const rows = [...hostSessions.values()].filter((s) => !input?.agentId || s.agentId === input.agentId).map((s) => {
+        const rows = [...hostSessions.values()].filter((s) => s.agentId === input.agentId).map((s) => {
           const { namespace, ...value } = structuredClone(s); return { ...value, ...behavior.listProjectionPatch };
         });
         return { sessions: behavior.duplicateSessionRows ? [...rows, ...structuredClone(rows)] : rows };
@@ -2326,7 +2327,7 @@ test('durable worker reference blocks bad JSON when host session discovery also 
   const refFile = `context/projects/${projectId}/workers/${workerId}/run-ref.json`;
   assert.deepEqual(await f.store.readJson(refFile), { schemaVersion: 1, projectId, workerId, runId: run.runId });
   const loc = `research/runs/${run.runId}/run.json`; await f.store.write(loc, '{opaque bad JSON', true);
-  const g = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, recoveryListError: true }, f.dataDir);
+  const g = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, recoveryListError: 'saved-worker' }, f.dataDir);
   await assert.rejects(g.service.startWorkerRun({ projectId, workerId }, origin), SyntaxError);
   assert.equal(g.calls.taskCreate.length, 0); assert.equal(g.calls.starts.length, 0);
   assert.equal((await g.store.read(loc)).toString(), '{opaque bad JSON');
@@ -3847,9 +3848,11 @@ test('in-flight result Core read blocks config mutation even for a finished run'
   await reading;
 });
 
-test('uncertain restart cleanup blocks new runs', async (t) => {
+test('uncertain restart discovery leaves a missing session receipt pending', async (t) => {
   const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin);
-  const g = await fixture(t, { tasks: f.tasks, schedules: f.schedules, recoveryListError: true }, f.dataDir);
+  const entry = { ...recoverySession(f, run.runId), sessionId: null, state: 'creating' };
+  const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [entry] }, { recoveryListError: entry.agentId });
+  assert.deepEqual(g.calls.abort, []);
   assert.equal((await g.service.status(run.runId, origin)).cleanupPending, true);
   await assertFreshRunAllowed(g); assert.equal(g.calls.starts.length, 0);
 });
@@ -4250,9 +4253,9 @@ test('cold recovery progress counts terminal and damaged-record queries only, wi
   samples.length = 0; order.length = 0;
   const g = await fixture(t, { createService, tasks: f.tasks, hostSessions: f.hostSessions }, f.dataDir);
   assert.deepEqual(samples.map(sample => sample.reconciledRuns), [0, 1, 2]);
-  // Terminal: 3 discovery lists + get/delivery. Damaged: 4 discovery lists,
-  // one identity list, a session get, a task get and an abort attempt. The task fail isn't counted.
-  assert.deepEqual(counts(samples.at(-1)), [2, 8, 3, 1, 1]);
+  // Both runs list schedules and tasks. Only the damaged run needs agents,
+  // three role lists and one identity list. The task fail isn't counted.
+  assert.deepEqual(counts(samples.at(-1)), [2, 9, 3, 1, 1]);
   assert.deepEqual(order, ['progress', 'progress', 'progress', 'register']);
   for (const [i, sample] of samples.entries()) {
     assert.ok(Object.isFrozen(sample));
@@ -4270,9 +4273,11 @@ test('cold recovery progress counts terminal and damaged-record queries only, wi
 });
 
 test('recovery task failures still abort known owned sessions and never claim delivery', async (t) => {
-  for (const behavior of [{ taskListError: true, scheduleListError: true, recoveryListError: true }, { failReceipt: { taskId: 'foreign' } }, { failReceipt: { status: 'running' } }]) {
+  for (const behavior of [{ taskListError: true, scheduleListError: true, recoveryListError: 'saved-verifier' }, { failReceipt: { taskId: 'foreign' } }, { failReceipt: { status: 'running' } }]) {
     const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin); const entry = recoverySession(f, run.runId);
-    const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [entry] }, behavior);
+    const sessions = [entry];
+    if (behavior.recoveryListError) sessions.push({ ...entry, role: 'verifier', agentId: 'saved-verifier', sessionId: null, kind: `math-research:${run.runId}:1` });
+    const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions }, behavior);
     const recovered = await g.service.status(run.runId, origin); assert.equal(recovered.cleanupPending, true); assert.equal(recovered.delivery.delivered, false);
     assert.deepEqual(g.calls.abort, [entry.sessionId]); assert.equal(g.calls.starts.length, 0);
   }
@@ -5012,7 +5017,8 @@ test('deferred auto-settlement checks all 65 runs once, shares only read lists a
   const inspected = await service.projectWorkerReconcile({ projectId, mode: 'inspect', targets: refs.slice(-1) }, { guard });
   assert.equal(inspected.runs[0].settled, true);
   await service.confirmProjectAdmission(projectId, refs, guard);
-  assert.deepEqual(lists.map(x => x.mock.callCount()), [1, 1, 1]);
+  assert.deepEqual(lists.map(x => x.mock.callCount()), [1, 1, 3]);
+  assert.deepEqual(lists[2].mock.calls.map(c => c.arguments[0].agentId).sort(), ['saved-main', 'saved-verifier', 'saved-worker']);
   assert.equal(contexts.mock.callCount(), 65);
   assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
   for (const [loc, bytes] of journalBytes) assert.equal((await store.read(loc)).toString(), bytes);
@@ -5053,6 +5059,40 @@ test('deferred auto-settlement rejects live, mismatched and missing Host evidenc
   f.schedules.set('old', { scheduleId: 'old', pluginId: 'hana-math', scope: 'app', handlerKey: 'math-research-once', payload: refs[0] });
   await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   f.schedules.clear(); await service.confirmProjectAdmission(projectId, refs, () => true);
+  assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+});
+
+test('explicit reconciliation cannot discard a creating session when its agent lookup fails', async t => {
+  const { f, service, behavior, projectId, refs, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch(m) {
+    m.state = 'running';
+    Object.assign(m.sessions[0], { state: 'creating', agentId: 'old-worker', sessionId: null, sessionPath: null });
+  } });
+  f.hostSessions.clear();
+  const [[file, bytes]] = journalBytes;
+  const apply = async () => (await service.projectWorkerReconcile({ projectId, targets: refs, mode: 'apply' }, recheckOptions)).runs[0];
+  behavior.recoveryListError = 'old-worker';
+  const blocked = await apply();
+  assert.equal(blocked.status, 'insufficient-evidence');
+  assert.deepEqual(blocked.missingEvidence, ['HOST_SESSIONS_UNCONFIRMED']);
+  assert.equal((await f.store.read(file)).toString(), bytes);
+  behavior.recoveryListError = null;
+  assert.equal((await apply()).status, 'settled');
+  assert.deepEqual((await f.store.readJson(file)).sessions, []);
+});
+
+test('deferred auto-settlement rejects extra sessions and duplicate IDs across retired research agents', async t => {
+  const { f, behavior, verify } = await deferredStoppedWorkers(t, { count: 1 });
+  const { agents } = await f.sdk.agents.list();
+  const retired = { ...agents.find(a => a.id === 'saved-worker'), id: 'old-worker', state: 'retired', deletedAt: 1 };
+  f.sdk.agents.list = async ({ lifecycle }) => ({ agents: lifecycle === 'all' ? [...agents, retired] : agents });
+  const child = f.hostSessions.get('child-0');
+  f.hostSessions.set('extra', { ...child, agentId: retired.id, sessionId: 'unrecorded', lifecycle: 'archived' });
+  assert.equal(await verify(), false);
+  f.hostSessions.set('extra', { ...child, agentId: retired.id, kind: 'unrelated' });
+  assert.equal(await verify(), false);
+  f.hostSessions.delete('extra');
+  behavior.recoveryListError = retired.id; assert.equal(await verify(), false);
+  behavior.recoveryListError = null; assert.equal(await verify(), true);
   assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
 });
 

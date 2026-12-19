@@ -24,7 +24,17 @@ export async function fixture(t, behavior = {}) {
     { id: 'saved-refiner', state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private',
       plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: 'refiner' } },
   ];
-  host.set(origin.sessionPath, { sessionId: 'creator-stable', path: origin.sessionPath, agentId: 'ordinary-user-agent', namespace: behavior.creatorNamespace ?? 'home', visibility: 'public', ownerPluginId: null, lifecycle: 'active' });
+  const creator = { sessionId: 'creator-stable', path: origin.sessionPath, agentId: 'ordinary-user-agent', namespace: behavior.creatorNamespace ?? 'home', visibility: 'public', ownerPluginId: null, lifecycle: 'active' };
+  host.set(origin.sessionPath, creator);
+  // Only registered synthetic assistants exist. A caller cannot supply its own Host evidence.
+  for (const [name, sessionId] of Object.entries({
+    assistant: 'assistant', 'assistant-b': 'assistant-b-session', 'assistant-c': 'assistant-c-session', 'assistant-b-ref': 'assistant-b-ref-session',
+    other: 'other', 'other-assistant': 'other-assistant', 'different-creator': 'different-creator',
+    operator: 'operator', 'other-operator': 'other-operator', external: 'external',
+  })) {
+    const sessionPath = `/fixture/${name}.jsonl`;
+    host.set(sessionPath, { ...creator, path: sessionPath, sessionId, namespace: 'home' });
+  }
   const profiles = {
     getRoleModel: async role => {
       assert.ok(role === 'main' || role === 'refiner', `unexpected role ${role}`);
@@ -59,8 +69,16 @@ export async function fixture(t, behavior = {}) {
       assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_material_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', 'submit_refinement_review', 'math_goal', 'math_goal_main', ...teamNames, 'math_child_subgoal'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
     } },
     sessions: {
-      async get({ sessionId, sessionPath }) {
-        calls.gets.push({ sessionId, sessionPath });
+      async get(input) {
+        calls.gets.push(structuredClone(input));
+        const { scope = 'own', sessionId, sessionPath } = input;
+        if (scope === 'all') {
+          assert.deepEqual(input, { scope: 'all', sessionPath });
+          assert.ok(sessionPath);
+          const row = host.get(sessionPath);
+          return { session: row ? diskProjection(row) : null };
+        }
+        assert.equal(scope, 'own');
         const value = sessionPath ? host.get(sessionPath) : [...host.values()].find(s => s.sessionId === sessionId);
         if (value?.ownerPluginId !== APP) throw Object.assign(new Error('own access cannot read external sessions'), { code: 'SESSION_ACCESS_DENIED' });
         return { session: diskProjection(value) };
@@ -75,9 +93,9 @@ export async function fixture(t, behavior = {}) {
       },
       async list(input) {
         calls.lists.push(input); assert.equal(input.scope, 'own'); assert.equal(input.lifecycle, 'all'); assert.equal(input.ownerPluginId, APP);
+        assert.ok(input.agentId, 'session inventory requires an agent filter');
         if (behavior.ownListError) throw behavior.ownListError;
-        if (!input.agentId && Object.hasOwn(behavior, 'ownListResponse')) return structuredClone(behavior.ownListResponse);
-        return { sessions: [...host.values()].filter(s => s.ownerPluginId === APP && (!input.agentId || s.agentId === input.agentId)).map(diskProjection) };
+        return { sessions: [...host.values()].filter(s => s.ownerPluginId === APP && s.agentId === input.agentId).map(diskProjection) };
       },
       async create(input) {
         calls.sessions.push(input); assert.ok(input.agentId === 'saved-main' || input.agentId === 'saved-refiner'); assert.equal(input.namespace, 'home'); assert.equal(input.memoryEnabled, false);

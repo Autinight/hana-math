@@ -276,7 +276,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   });
   const {
     listAgents, ownSessions,
-    orderedOperator, readOperatorAnswers, authorizeOperator, operatorRead, operatorSave,
+    orderedOperator, readOperatorAnswers, externalCaller, authorizeOperator, operatorRead, operatorSave,
     authorize, boundMain, horizonMain, horizonReceipt, horizonTarget,
     boundProjectId, handles, authorizeRecoveryActor, paperCreatorGuard, projectWorkerResultGuard, list,
   } = access;
@@ -603,8 +603,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const workerPolicy = normalizeResearchWorkerPolicy(Object.hasOwn(input, 'workerPolicy') ? input.workerPolicy : {});
     invocation(ctx); openForBusiness();
     if (referenceProjects.length) await assertReferenceProjectsExist(referenceProjects);
-    const ownBefore = await ownSessions();
-    check(!ownBefore.some(row => row.path === ctx.sessionPath), 'PROJECT_CREATOR_DENIED');
+    const caller = await externalCaller(ctx, 'PROJECT_CREATOR_DENIED');
+    openForBusiness();
+    const { callToken, sessionPath } = ctx;
     const projectId = `project-${randomUUID()}`;
     const projectTitle = extractProjectTitle(input.problem, input.title);
     const blank = workerId => ({
@@ -626,26 +627,23 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       await store.write(location(p, 'input.json'), json(setupInput)); await save(p);
       p.meta.taskCreation = 'pending'; await save(p);
       const creating = track(p, Promise.resolve().then(() => {
-        live(p); return sdk.tasks.create({ scope: 'session', callToken: ctx.callToken, delivery: 'next-step', handlerKey: HANDLER,
+        live(p); check(caller.isCurrent(), 'PROJECT_CREATOR_DENIED');
+        return sdk.tasks.create({ scope: 'session', callToken, delivery: 'next-step', handlerKey: HANDLER,
           label: 'Math project setup', metadata: { projectId } });
       }).then(async task => {
         check(task?.pluginId === APP && task.scope === 'session' && task.delivery === 'next-step' && task.metadata?.projectId === projectId
           && typeof task.taskId === 'string' && TASK_ID.test(task.taskId) && typeof task.parentSessionId === 'string' && task.parentSessionId
-          && task.parentSessionPath === ctx.sessionPath, 'PROJECT_CREATOR_UNCONFIRMED');
+          && task.parentSessionPath === sessionPath, 'PROJECT_CREATOR_UNCONFIRMED');
         p.meta.creator = { sessionId: task.parentSessionId, sessionPath: task.parentSessionPath };
         p.meta.taskId = task.taskId; p.meta.taskCreation = 'confirmed';
+        if (!caller.isCurrent() || task.parentSessionId !== caller.sessionId) p.meta.creatorRejected = true;
         if (!closing && p.meta.state === 'queued') setupAbortOwners.set(task.taskId, { project: p, checking: null });
         await save(p);
-        const ownAfter = await ownSessions();
-        if ([...ownBefore, ...ownAfter].some(row => row.path === ctx.sessionPath || row.sessionId === task.parentSessionId)) {
-          p.meta.creatorRejected = true; await save(p); throw failure('PROJECT_CREATOR_DENIED');
-        }
         if (closing || p.meta.state !== 'queued') await settle(p, false);
+        check(!p.meta.creatorRejected, 'PROJECT_CREATOR_DENIED');
         return task;
       }));
       const creatorReceipt = await bounded(creating); live(p); check(p.meta.state === 'queued', 'PROJECT_SETUP_INTERRUPTED');
-      // The existing Host receipt plus the own-session exclusion above are
-      // the only source of a fresh setup grant. Store no token or invocation.
       if (!p.meta.creatorRejected) dashboardSetupProofs.set(p, Object.freeze({ creator: p.meta.creator,
         sessionId: creatorReceipt.parentSessionId, sessionPath: creatorReceipt.parentSessionPath, taskId: creatorReceipt.taskId }));
       if (onQueued) await onQueued({ projectId, taskId: creatorReceipt.taskId });
@@ -1359,7 +1357,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     track,
     control,
     authorize,
-    ownSessions,
+    externalCaller,
     ensureProjectDetails,
     taskReceipt,
     jobStatus,

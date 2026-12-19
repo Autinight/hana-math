@@ -131,7 +131,7 @@ test('ipc_usage: creator revocation during scan never discloses captured aggrega
   const hook = t.mock.method(fs, 'readdir', async (p, ...a) => { if (p === dir) { reached.resolve(); await release.promise; } return old(p, ...a); });
   try {
     const reading = g.measure(); await reached.promise;
-    g.f.behavior.ownListResponse = { sessions: [{ sessionId: 'creator-stable', path: origin.sessionPath, ownerPluginId: 'hana-math', lifecycle: 'active', visibility: 'public' }] };
+    g.f.host.get(origin.sessionPath).ownerPluginId = 'hana-math';
     release.resolve(); await assert.rejects(reading, { code: 'PROJECT_OWNER_DENIED' });
   } finally { release.resolve(); hook.mock.restore(); }
   g.noRuntime();

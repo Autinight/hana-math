@@ -39,7 +39,7 @@ export function createProjectMainHandoff({
   track,
   control,
   authorize,
-  ownSessions,
+  externalCaller,
   ensureProjectDetails,
   taskReceipt,
   jobStatus,
@@ -257,7 +257,7 @@ export function createProjectMainHandoff({
     const { callToken, sessionId, sessionPath } = ctx, { creator, taskId, main } = meta;
     const caller = () => check(ctx.callToken === callToken && ctx.sessionId === sessionId && ctx.sessionPath === sessionPath
       && typeof creator?.sessionId === 'string' && creator.sessionId.length > 0
-      && ctx.document == null && ctx.principal?.kind !== 'app'
+      && ctx.document == null && ctx.principal?.kind !== 'app' && ctx.appId == null
       && !meta.creatorRejected, 'PROJECT_OWNER_DENIED');
     caller();
     check(!p.control && p.jobs.size === 0 && !p.setupPermit && !p.nonce && !setupAbortOwners.has(taskId), 'PROJECT_CONTROL_BUSY');
@@ -294,10 +294,7 @@ export function createProjectMainHandoff({
       };
       let original;
       try {
-        const own = await ownSessions(); guard();
-        check(!own.some(row => row.path === sessionPath
-          || (typeof sessionId === 'string' && sessionId && row.sessionId === sessionId)
-          || row.sessionId === creator.sessionId), 'PROJECT_OWNER_DENIED');
+        await externalCaller(ctx, 'PROJECT_OWNER_DENIED'); guard();
         assertOriginalSetupFailure(meta, workersOf(meta), store.absolute(`context/projects/${id}/main`), `math-project:${id}:main`);
         const files = await checked(() => store.list(`${BASE}/${id}`));
         check(!files.includes('setup-recovery.once'), 'PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED');

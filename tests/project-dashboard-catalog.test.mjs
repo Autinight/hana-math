@@ -114,6 +114,71 @@ async function waitGoalKickoff(service, projectId) {
   return goal;
 }
 
+function apiFor(service) {
+  const routes = new Map();
+  registerWorkspaceDashboardRoutes({ get: (name, handler) => routes.set(name, handler) }, service.workspaceDashboard);
+  return async (suffix = '/current', { generation, auth = stamp, signal, query = '' } = {}) => {
+    const name = '/workspace-monitor' + suffix;
+    const raw = new Request('http://fixture.invalid' + name + query, {
+      signal,
+      headers: generation ? { 'x-hana-math-monitor-generation': generation } : {},
+    });
+    const result = await routes.get(name)({ req: { raw }, get: () => auth });
+    return { status: result.status, body: await result.json() };
+  };
+}
+
+test('project access when the unfiltered session list exceeds the RPC limit', async t => {
+  function limitSessionList(sdk) {
+    const list = sdk.sessions.list;
+    sdk.sessions.list = async query => {
+      if (!query?.agentId) throw Object.assign(new Error('Unfiltered session list too large'), { code: 'APP_RPC_MESSAGE_TOO_LARGE' });
+      return list(query);
+    };
+  }
+
+  await t.test('ordinary project creation reaches ready', async t => {
+    const f = await fixture(t);
+    limitSessionList(f.sdk);
+    const project = await f.create();
+    assert.equal(project.status.state, 'ready');
+  });
+
+  let coreFactory;
+  const f = await fixture(t, { createCore: opts => coreFactory(opts) });
+  coreFactory = await createOverviewFrameCore(t, f.sdk, f.dataDir);
+  const { projectId } = await f.create({ problem: 'Existing dashboard project', startGoal: true });
+  await waitGoalKickoff(f.service, projectId);
+  limitSessionList(f.sdk);
+
+  await t.test('another external assistant can list the project', async () => {
+    const assistant = { callToken: 'assistant-token', sessionId: 'assistant', sessionPath: '/fixture/assistant.jsonl' };
+    f.host.set(assistant.sessionPath, { sessionId: assistant.sessionId, path: assistant.sessionPath, ownerPluginId: null, lifecycle: 'active' });
+    const listed = await f.service.list(assistant);
+    assert.deepEqual(listed.projects.map(row => row.projectId), [projectId]);
+  });
+
+  await t.test('an internal refiner cannot list projects as an external assistant', async () => {
+    const refiner = { callToken: 'refiner-token', sessionId: 'refiner', sessionPath: '/fixture/refiner.jsonl' };
+    f.host.set(refiner.sessionPath, {
+      sessionId: refiner.sessionId, path: refiner.sessionPath, agentId: 'saved-refiner',
+      namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math', lifecycle: 'active',
+    });
+    assert.deepEqual((await f.service.list(refiner)).projects, []);
+  });
+
+  await t.test('the workspace can read the current project overview', async () => {
+    f.host.delete(origin.sessionPath);
+    const api = apiFor(f.service);
+    const current = await api();
+    assert.equal(current.body.state, 'active');
+    assert.equal(current.body.projectId, projectId);
+    const overview = await api('/api/overview', { generation: current.body.generation });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.body.project, projectId);
+  });
+});
+
 test('current preserves sync vs async timing and canonical group ordering with saved-follow fallback', async t => {
   const f = await fixture(t), guard = () => true;
 
@@ -552,19 +617,6 @@ test('deferred history (startGoal:false) covers unnominated silence, fresh Host 
     f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
     f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
     if (followed) await f.service.dashboardFollow({ projectId: a.projectId }, origin);
-    function apiFor(service) {
-      const routes = new Map();
-      registerWorkspaceDashboardRoutes({ get: (name, handler) => routes.set(name, handler) }, service.workspaceDashboard);
-      return async (suffix = '/current', { generation, auth = stamp, signal, query = '' } = {}) => {
-        const name = '/workspace-monitor' + suffix;
-        const raw = new Request('http://fixture.invalid' + name + query, {
-          signal,
-          headers: generation ? { 'x-hana-math-monitor-generation': generation } : {},
-        });
-        const result = await routes.get(name)({ req: { raw }, get: () => auth });
-        return { status: result.status, body: await result.json() };
-      };
-    }
     const prior = (await apiFor(f.service)()).body;
     if (followed) assert.equal(prior.state, 'saved');
     await f.service.dispose();

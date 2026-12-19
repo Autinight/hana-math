@@ -60,9 +60,10 @@ async function concurrentDeliveryFixture(t, deliveryByWorker) {
       },
     },
     sessions: {
-      async get({ sessionId, sessionPath }) {
+      async get({ scope, sessionId, sessionPath }) {
         const row = sessionPath ? host.get(sessionPath) : [...host.values()].find(s => s.sessionId === sessionId);
-        if (row?.ownerPluginId !== APP) throw Object.assign(new Error('denied'), { code: 'SESSION_ACCESS_DENIED' });
+        const allByPath = scope === 'all' && sessionId === undefined && row?.path === sessionPath;
+        if (!row || (!allByPath && row.ownerPluginId !== APP)) throw Object.assign(new Error('denied'), { code: 'SESSION_ACCESS_DENIED' });
         return { session: diskProjection(row) };
       },
       async context({ sessionId }) {

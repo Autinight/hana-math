@@ -96,6 +96,7 @@ test('dashboard snapshot rejects App-owned roles, document principal and malform
   meta.creator={sessionId:'creator-other',sessionPath:'/fixture/another-origin.jsonl'};
   await fs.writeFile(file,JSON.stringify(meta));await g.f.open();
   const foreign={...origin,sessionPath:meta.creator.sessionPath};
+  g.f.host.set(foreign.sessionPath,{...g.f.host.get(origin.sessionPath),path:foreign.sessionPath,sessionId:meta.creator.sessionId});
   assert.equal((await g.f.service.status(other.projectId,foreign)).state,'ready');
   g.f.host.set('/fixture/worker.jsonl',{sessionId:'worker-app-1',path:'/fixture/worker.jsonl',agentId:'worker',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
   g.f.host.set('/fixture/verifier.jsonl',{sessionId:'verifier-app-1',path:'/fixture/verifier.jsonl',agentId:'verifier',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});

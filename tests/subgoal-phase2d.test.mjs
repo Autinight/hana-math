@@ -355,9 +355,10 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
         hostSessionsByPath.set(sessionPath, row);
         return { ok: true, ...clone(row) };
       },
-      async get({ sessionId, sessionPath }) {
+      async get({ scope, sessionId, sessionPath }) {
         const row = sessionId ? sessions.get(sessionId) : hostSessionsByPath.get(sessionPath);
-        if (!row || row.ownerPluginId !== APP) throw Object.assign(new Error('denied'), { code: 'SESSION_ACCESS_DENIED' });
+        const allByPath = scope === 'all' && sessionId === undefined && row?.path === sessionPath;
+        if (!row || (!allByPath && row.ownerPluginId !== APP)) throw Object.assign(new Error('denied'), { code: 'SESSION_ACCESS_DENIED' });
         return { session: diskProjection(row) };
       },
       async list(input) {

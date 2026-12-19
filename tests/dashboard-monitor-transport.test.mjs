@@ -304,14 +304,17 @@ test('Project recycles managed dashboard tasks but cannot deliver after revocati
 test('FIFO revocation blocks launch; switching, abort and channel loss never deliver an in-flight old result', managed, async t => {
   const g = await projectFixture(t); await g.grant(g.a); await g.grant(g.b); await g.transport.ready();
   const old = await g.current();
-  const listing = g.f.sdk.sessions.list, entered = defer(), release = defer(); let reads = 0;
+  const getTask = g.f.sdk.tasks.get, entered = defer(), release = defer(); let reads = 0;
   t.after(() => release.resolve());
-  g.f.sdk.sessions.list = async (...args) => { if (++reads === 2) { entered.resolve(); await release.promise; } return listing(...args); };
+  g.f.sdk.tasks.get = async id => {
+    if (id === g.b.queued.taskId && ++reads === 2) { entered.resolve(); await release.promise; }
+    return getTask(id);
+  };
   const queued = g.fetch('/api/overview',old.generation);
   await entered.promise;
   g.grants.delete(g.b.projectId); release.resolve();
   assert.equal((await queued).status, 403); assert.equal(g.starts.length, 0);
-  g.f.sdk.sessions.list = listing;
+  g.f.sdk.tasks.get = getTask;
   await g.grant(g.b);
   const refreshed = await g.current(); assert.notEqual(refreshed.generation, old.generation);
   const held = g.holdStart(), packet = g.fetch('/api/factgraph',refreshed.generation);

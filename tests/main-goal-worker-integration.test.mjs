@@ -201,9 +201,11 @@ async function fixture(t, behavior = {}) {
         if (input.agentId === 'saved-worker' || privateAgent(input.agentId)) { event('worker-create').resolve(session); if (behavior.holdWorkerCreate) await behavior.holdWorkerCreate.promise; }
         return { ok: true, ...sessionRow(session), sessionPath: session.path, sessionRef: { sessionId, sessionPath: session.path }, modelId: input.model.id, modelProvider: input.model.provider };
       },
-      async get({ sessionId, sessionPath }) {
+      async get({ scope, sessionId, sessionPath }) {
         const value = sessionId ? hosts.get(sessionId) : [...hosts.values()].find(row => row.path === sessionPath);
-        assert.ok(value?.ownerPluginId === APP, 'App session lookup must stay own'); return { session: sessionRow(value) };
+        if (scope === 'all') assert.ok(value && sessionId === undefined && value.path === sessionPath);
+        else assert.ok(value?.ownerPluginId === APP, 'App session lookup must stay own');
+        return { session: sessionRow(value) };
       },
       async list(input) { return { sessions: [...hosts.values()].filter(row => row.ownerPluginId === APP && (!input?.agentId || row.agentId === input.agentId)).map(row => sessionRow(row)) }; },
       async context({ sessionId }) { const row = hosts.get(sessionId); assert.equal(row.ownerPluginId, APP); return { sessionId, model: model(row.agentId), isStreaming: row.streaming, isCompacting: row.compacting === true, pendingMessageCount: 0 }; },

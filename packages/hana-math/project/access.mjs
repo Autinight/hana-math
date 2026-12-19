@@ -11,6 +11,7 @@ import {
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
 const operatorQueues = new Map();
+const identity = value => typeof value === 'string' && value.length <= 4096 && value.trim() && !/[\x00-\x1f]/.test(value);
 const OPERATOR_PATH = 'research/operator-profile.json';
 const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share across authorized conversations in this local App and with Main and Worker in future projects. An explicit operatorProfile overrides the saved answers for that project. Existing projects are not changed. Do not include secrets or transcripts.';
 
@@ -46,13 +47,12 @@ export function createProjectAccess({
 
   const ownSessionsInflight = new Map();
   function ownSessions(agentId) {
-    const key = agentId ?? '';
-    const pending = ownSessionsInflight.get(key);
+    check(identity(agentId), 'PROJECT_SESSION_LIST_INVALID');
+    const pending = ownSessionsInflight.get(agentId);
     if (pending) return pending;
-    const query = { scope: 'own', lifecycle: 'all', ownerPluginId: APP, ...(agentId ? { agentId } : {}) };
+    const query = { scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId };
     const promise = (async () => {
       const result = await bounded(sdk.sessions.list(query));
-      const identity = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\x00-\x1f]/.test(value);
       check(object(result) && result.ok !== false && !result.error && Array.isArray(result.sessions), 'PROJECT_SESSION_LIST_INVALID');
       // Filter out unrelated malformed rows instead of letting one bad session break all projects.
       const valid = result.sessions.filter(row => object(row) && row.ownerPluginId === APP
@@ -62,8 +62,8 @@ export function createProjectAccess({
         && new Set(valid.map(row => row.path)).size === valid.length, 'PROJECT_SESSION_LIST_INVALID');
       return valid;
     })();
-    ownSessionsInflight.set(key, promise);
-    promise.finally(() => { if (ownSessionsInflight.get(key) === promise) ownSessionsInflight.delete(key); }).catch(() => {});
+    ownSessionsInflight.set(agentId, promise);
+    promise.finally(() => { if (ownSessionsInflight.get(agentId) === promise) ownSessionsInflight.delete(agentId); }).catch(() => {});
     return promise;
   }
 
@@ -90,15 +90,41 @@ export function createProjectAccess({
     return { scope: 'app', answers, fields: [...operatorFields], operatorProfile: renderOperatorProfile(answers), sharing: OPERATOR_SHARE };
   }
 
-  async function authorizeOperator(ctx) {
+  const callerSessionIds = new WeakMap();
+  function bindCallerSession(ctx, sessionId, denied) {
+    const firstId = callerSessionIds.get(ctx);
+    if (firstId === undefined) callerSessionIds.set(ctx, sessionId);
+    else check(firstId === sessionId, denied);
+  }
+
+  async function currentCaller(ctx, denied, dashboardDocument = null) {
     invocation(ctx);
-    const { sessionPath, sessionId, callToken } = ctx;
-    check(sessionPath.length <= 4096 && !/[\x00-\x1f]/.test(sessionPath) && sessionPath.trim() && callToken.trim(), 'CALLER_UNBOUND');
-    check(ctx.document == null && ctx.principal?.kind !== 'app' && ctx.appId == null, 'PROJECT_OPERATOR_DENIED');
-    const own = await ownSessions();
+    const { sessionPath, sessionId, callToken, document, principal, appId } = ctx;
+    const kind = principal?.kind;
+    check(identity(sessionPath) && callToken.trim(), 'CALLER_UNBOUND');
+    check((document == null || document === dashboardDocument) && kind !== 'app' && appId == null, denied);
+    const isCurrent = () => ctx.callToken === callToken && ctx.sessionPath === sessionPath && ctx.sessionId === sessionId
+      && ctx.document === document && ctx.principal === principal && ctx.principal?.kind === kind && ctx.appId === appId;
+    const result = await bounded(sdk.sessions.get({ scope: 'all', sessionPath }));
+    const session = result?.session;
+    check(isCurrent() && object(result) && result.ok !== false && !result.error && object(session)
+      && session.path === sessionPath && identity(session.sessionId) && (sessionId == null || sessionId === session.sessionId)
+      && (!Object.hasOwn(session, 'lifecycle') || session.lifecycle === 'active') && Object.hasOwn(session, 'ownerPluginId'), denied);
+    const owner = session.ownerPluginId;
+    check(owner === null || typeof owner === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(owner), denied);
+    bindCallerSession(ctx, session.sessionId, denied);
+    return { sessionId: session.sessionId, own: owner === APP, isCurrent };
+  }
+
+  async function externalCaller(ctx, denied) {
+    const caller = await currentCaller(ctx, denied);
+    check(!caller.own && caller.isCurrent(), denied);
+    return caller;
+  }
+
+  async function authorizeOperator(ctx) {
+    await externalCaller(ctx, 'PROJECT_OPERATOR_DENIED');
     openForBusiness();
-    check(ctx.callToken === callToken && ctx.sessionPath === sessionPath && ctx.sessionId === sessionId
-      && !own.some(row => row.path === sessionPath || (sessionId && row.sessionId === sessionId)), 'PROJECT_OPERATOR_DENIED');
     return Object.freeze({ role: 'operator', agentId: operatorKey(ctx) });
   }
 
@@ -141,18 +167,27 @@ export function createProjectAccess({
   // Caller authorization:
   // - readOnly === true: strictly read-only evidence verification; never migrates sessionPath or persists.
   // - readOnly === false: may persist a moved Main sessionPath via projectStore.migrateMainSessionPath.
-  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, prefetchedOwn = null, dashboardDocument = null, confirmLifecycle = false } = {}) {
+  async function authorize(p, ctx, mainOnly = false, admission = () => {}, { readOnly = false, finalStatus = false, caller = null, dashboardDocument = null, confirmLifecycle = false } = {}) {
     invocation(ctx);
-    const assertAdmission = () => { admission(); if (!(readOnly && finalStatus && isDisposeComplete())) openForBusiness(); };
+    const assertAdmission = () => {
+      admission();
+      if (!(readOnly && finalStatus && isDisposeComplete())) openForBusiness();
+      if (caller) check(caller.isCurrent(), 'PROJECT_OWNER_DENIED');
+    };
     assertAdmission();
     const binding = mainIdentity(p.meta.main);
     const mainReady = p.meta.state === 'ready' && binding?.state === 'ready' && binding.identityConfirmed;
     let mainRoute = mainReady && binding.sessionPath === ctx.sessionPath;
-    if (mainReady && !mainRoute && binding.agentId) {
+    if (!mainRoute && !mainOnly) {
+      caller ??= await currentCaller(ctx, 'PROJECT_OWNER_DENIED', readOnly ? dashboardDocument : null);
+      assertAdmission();
+      mainRoute = mainReady && caller.own && caller.sessionId === binding.sessionId;
+    } else if (mainReady && !mainRoute && binding.agentId) {
       const mainOwn = await ownSessions(binding.agentId); assertAdmission();
       mainRoute = mainOwn.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === binding.sessionId);
     }
-    if (mainReady && mainRoute) {
+    if (mainRoute) {
+      check(ctx.sessionId == null || ctx.sessionId === binding.sessionId, 'PROJECT_MAIN_DENIED');
       const identitySdk = readOnly ? {
         sessions: Object.fromEntries(['get', 'list'].map(name => [name, async ref => {
           assertAdmission(); const value = await sdk.sessions[name](ref); assertAdmission(); return value;
@@ -171,6 +206,7 @@ export function createProjectAccess({
         && (info.kind === undefined || info.kind === binding.kind) && info.lifecycle === 'active', 'PROJECT_MAIN_DENIED');
       const listed = await listAgents(); assertAdmission();
       assertMainAgent(listed, binding.agentId);
+      bindCallerSession(ctx, info.sessionId, 'PROJECT_MAIN_DENIED');
       if (readOnly) {
         check(['sessionId', 'agentId', 'cwd', 'namespace', 'visibility', 'ownerPluginId'].every(key => info[key] === binding[key])
           && (info.kind === undefined || info.kind === binding.kind), 'PROJECT_MAIN_DENIED');
@@ -190,12 +226,7 @@ export function createProjectAccess({
     }
     // Any external (non-App-owned) Hana assistant session may inspect and manage
     // projects as operator; App-owned internal roles and UI/app principals are denied.
-    check(!mainOnly && !p.meta.creatorRejected && typeof p.meta.creator?.sessionId === 'string' && p.meta.creator.sessionId
-      && (ctx.document == null || readOnly && ctx.document === dashboardDocument) && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
-    const own = prefetchedOwn ?? await ownSessions(); assertAdmission();
-    check(!own.some(row => row.path === ctx.sessionPath
-      || (typeof ctx.sessionId === 'string' && ctx.sessionId && row.sessionId === ctx.sessionId)
-      || row.sessionId === p.meta.creator.sessionId), 'PROJECT_OWNER_DENIED');
+    check(!mainOnly && !caller.own && !p.meta.creatorRejected && identity(p.meta.creator?.sessionId), 'PROJECT_OWNER_DENIED');
     if (p.detailsDeferred && !finalStatus) { await ensureProjectDetails(p); assertAdmission(); }
     return 'creator';
   }
@@ -370,13 +401,15 @@ export function createProjectAccess({
 
   async function list(ctx, options = null) {
     invocation(ctx);
-    const prefetchedOwn = await ownSessions();
+    const direct = [...projects.values()].filter(p => p.meta.lifecycle !== 'staging' && p.meta.main?.sessionPath === ctx.sessionPath);
+    const caller = direct.length ? null : await currentCaller(ctx, 'PROJECT_OWNER_DENIED');
+    const candidates = direct.length ? direct : [...projects.values()].filter(p => p.meta.lifecycle !== 'staging'
+      && (!caller.own || p.meta.main?.sessionId === caller.sessionId));
     const hasQueryOpts = options && typeof options === 'object'
       && (options.query !== undefined || options.fields !== undefined || options.limit !== undefined || options.cursor !== undefined);
-    const entries = await Promise.all([...projects.values()].map(async p => {
-      if (p.meta?.lifecycle === 'staging') return null;
+    const entries = await Promise.all(candidates.map(async p => {
       try {
-        await authorize(p, ctx, false, () => {}, { prefetchedOwn });
+        await authorize(p, ctx, direct.length > 0, undefined, { caller });
         const row = view(p);
         if (hasQueryOpts && typeof p.meta.title === 'string' && !Object.hasOwn(row, 'title')) {
           row.title = p.meta.title;
@@ -411,6 +444,7 @@ export function createProjectAccess({
     orderedOperator,
     hasPendingOperatorWork: () => operatorQueues.has(dataDir),
     readOperatorAnswers,
+    externalCaller,
     authorizeOperator,
     operatorRead,
     operatorSave,

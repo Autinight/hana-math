@@ -448,7 +448,6 @@ for (const [key, value] of [['sessionId', 'other-main-sid'], ['agentId', 'other-
   });
 }
 
-// An unlisted path is an external operator, not evidence of an App-owned role.
 function ownedRole(f, role) {
   const sessionPath = `/fixture/owned-${role}.jsonl`;
   f.host.set(sessionPath, { sessionId: `owned-${role}`, path: sessionPath, ownerPluginId: APP,
@@ -591,6 +590,23 @@ test('main Core queue reauthorizes identity before dispatch', async t => {
   } finally { release.resolve(); await Promise.allSettled([first, next]); }
 });
 
+test('a different external session at the same path cannot inherit a queued Core read', async t => {
+  const entered = defer(), release = defer();
+  const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } });
+  const { projectId } = await f.create(), caller = { sessionPath: '/fixture/other.jsonl', callToken: 'other-token' };
+  const first = f.service.result({ projectId }, origin); let next;
+  try {
+    await entered.promise;
+    const before = f.calls.gets.length;
+    next = assert.rejects(f.service.result({ projectId }, caller), { code: 'PROJECT_OWNER_DENIED' });
+    await admissionsTurn();
+    assert.ok(f.calls.gets.slice(before).some(ref => ref.scope === 'all' && ref.sessionPath === caller.sessionPath));
+    f.host.get(caller.sessionPath).sessionId = 'replacement';
+    release.resolve(); await first; await next;
+    assert.equal(f.calls.factories.length, 1);
+  } finally { release.resolve(); await Promise.allSettled([first, next]); }
+});
+
 test('main Core queue caps waiting at sixteen and expired slots never dispatch or fence mathematics', async t => {
   const entered = defer(), release = defer();
   const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } }), p = await f.create();
@@ -615,8 +631,11 @@ for (const cancellation of ['timeout', 'dispose']) test(`main Core ${cancellatio
   const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } }), p = await f.create();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const first = f.service.result({ projectId: p.projectId }, origin); let next, disposing, block = false;
-  const list = f.sdk.sessions.list;
-  f.sdk.sessions.list = async input => { if (block) { authorizing.resolve(); await authorizationRelease.promise; } return list(input); };
+  const get = f.sdk.sessions.get;
+  f.sdk.sessions.get = async input => {
+    if (block && input.scope === 'all' && input.sessionPath === origin.sessionPath) { authorizing.resolve(); await authorizationRelease.promise; }
+    return get(input);
+  };
   try {
     await entered.promise;
     next = assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: cancellation === 'timeout' ? 'PROJECT_CORE_QUEUE_TIMEOUT' : 'PROJECT_CORE_QUEUE_CANCELLED' });
@@ -628,23 +647,26 @@ for (const cancellation of ['timeout', 'dispose']) test(`main Core ${cancellatio
     await next; block = false; authorizationRelease.resolve(); await disposing; await admissionsTurn();
     assert.equal(f.calls.factories.length, 1);
     if (cancellation === 'dispose') await assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_DISPOSED' });
-  } finally { block = false; release.resolve(); authorizationRelease.resolve(); await Promise.allSettled([first, next, disposing]); }
+  } finally { block = false; release.resolve(); authorizationRelease.resolve(); f.sdk.sessions.get = get; await Promise.allSettled([first, next, disposing]); }
 });
 
 test('dispose cancels queued Core work and rejects admission already awaiting its initial authorization', async t => {
   const entered = defer(), release = defer(), authorizing = defer(), authorizationRelease = defer();
   const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } }), p = await f.create();
   const first = f.service.result({ projectId: p.projectId }, origin); first.catch(() => {}); let next, racing, disposing;
-  const list = f.sdk.sessions.list;
+  const get = f.sdk.sessions.get;
   try {
     await entered.promise;
     next = assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_CORE_QUEUE_CANCELLED' }); await admissionsTurn();
-    f.sdk.sessions.list = async input => { authorizing.resolve(); await authorizationRelease.promise; return list(input); };
+    f.sdk.sessions.get = async input => {
+      if (input.scope === 'all' && input.sessionPath === origin.sessionPath) { authorizing.resolve(); await authorizationRelease.promise; }
+      return get(input);
+    };
     racing = assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_DISPOSED' });
     await authorizing.promise; disposing = f.service.dispose(); await next;
     authorizationRelease.resolve(); release.resolve(); await racing; await disposing; await Promise.allSettled([first]);
     assert.equal(f.calls.factories.length, 1);
-  } finally { release.resolve(); authorizationRelease.resolve(); f.sdk.sessions.list = list; await Promise.allSettled([first, next, racing, disposing]); }
+  } finally { release.resolve(); authorizationRelease.resolve(); f.sdk.sessions.get = get; await Promise.allSettled([first, next, racing, disposing]); }
 });
 
 test('project worker admission consumes the durable candidate settlement projection', async t => {
@@ -2098,7 +2120,7 @@ test('default helper confirms configured model through context despite empty dis
   assert.equal(p.status.main.modelReadback.configurationConfirmed, true);
   assert.deepEqual(p.status.main.modelReadback.model, { id: 'fixture-model', provider: 'fixture-provider' });
   const get = (await f.sdk.sessions.get({ sessionId })).session;
-  const list = (await f.sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP })).sessions.find(row => row.sessionId === sessionId);
+  const list = (await f.sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId: p.status.main.agentId })).sessions.find(row => row.sessionId === sessionId);
   for (const row of [get, list]) { assert.equal(row.modelId, null); assert.equal(Object.hasOwn(row, 'modelProvider'), false); }
   for (const side of ['get', 'list']) {
     assert.equal(p.status.main.modelProjection[side].modelId.state, 'null');
@@ -2249,43 +2271,102 @@ test('visible saved main controls two fresh jobs with one TASK and survives a ne
   assert.equal((await f.service.list(origin)).projects.length, 1);
 });
 
-for (const namespace of ['code', 'bridge', 'phone']) test(`${namespace} creator uses only Host parent stamp and own metadata, never external get`, async t => {
-  const f = await fixture(t, { creatorNamespace: namespace }), p = await f.create();
+for (const namespace of ['code', 'bridge', 'phone']) test(`${namespace} creator uses only current-session metadata, never history`, async t => {
+  const f = await fixture(t, { creatorNamespace: namespace });
+  f.sdk.sessions.history = t.mock.fn(); f.sdk.sessions.entries = t.mock.fn();
+  const p = await f.create();
   assert.equal(p.status.state, 'ready');
-  const before = f.calls.gets.length;
-  await f.service.status(p.projectId, origin); await f.service.list(origin);
+  assert.equal(f.tasks.get(p.queued.taskId).parentSessionId, 'creator-stable');
+  await f.service.list(origin);
   await f.service.result({ projectId: p.projectId }, origin); await f.service.stop({ projectId: p.projectId }, origin);
-  assert.equal(f.calls.gets.length, before);
-  assert.ok(f.calls.gets.every(ref => ref.sessionPath !== origin.sessionPath && ref.sessionId !== 'creator-stable'));
+  const expected = await f.service.status(p.projectId, origin);
+  const external = f.calls.gets.filter(ref => ref.scope === 'all');
+  assert.ok(external.length > 0);
+  for (const ref of external) assert.deepEqual(ref, { scope: 'all', sessionPath: origin.sessionPath });
+  assert.equal(await f.service.handles(origin), false);
+
   const shifted = { ...origin, sessionPath: '/fixture/moved-creator.jsonl' };
-  assert.deepEqual(await f.service.status(p.projectId, shifted), await f.service.status(p.projectId, origin));
+  f.host.set(shifted.sessionPath, { ...f.host.get(origin.sessionPath), path: shifted.sessionPath });
+  f.host.delete(origin.sessionPath);
+  assert.deepEqual(await f.service.status(p.projectId, shifted), expected);
   await assert.rejects(f.service.status(p.projectId, { ...shifted, principal: { kind: 'app' } }), { code: 'PROJECT_OWNER_DENIED' });
   await assert.rejects(f.service.status(p.projectId, ownedRole(f, 'worker')), { code: 'PROJECT_OWNER_DENIED' });
   await assert.rejects(f.service.status(p.projectId, { sessionPath: origin.sessionPath }), { code: 'CALLER_UNBOUND' });
-  assert.equal(await f.service.handles(origin), false); assert.equal(f.calls.gets.length, before);
+  assert.equal(f.sdk.sessions.history.mock.callCount(), 0); assert.equal(f.sdk.sessions.entries.mock.callCount(), 0);
 });
 
-test('App-owned roles cannot create a creator entry, including receipt ID collisions', async t => {
+test('another assistant can manage a project without looking up its original creator', async t => {
+  const f = await fixture(t), { projectId } = await f.create();
+  const caller = { sessionPath: '/fixture/other.jsonl', sessionId: 'other', callToken: 'other-token' };
+  f.host.get(caller.sessionPath).ownerPluginId = 'other-app';
+  f.host.delete(origin.sessionPath);
+  const before = f.calls.gets.length;
+  assert.deepEqual((await f.service.list(caller)).projects.map(p => p.projectId), [projectId]);
+  assert.equal((await f.service.status(projectId, caller)).state, 'ready');
+  assert.equal((await f.service.result({ projectId }, caller)).projectId, projectId);
+  const queries = f.calls.gets.slice(before);
+  assert.ok(queries.length > 0);
+  for (const ref of queries) assert.deepEqual(ref, { scope: 'all', sessionPath: caller.sessionPath });
+});
+
+test('App-owned roles and supplied IDs that disagree with the Host cannot create a creator entry', async t => {
   const f = await fixture(t), p = await f.create();
   const before = f.calls.tasks.length;
-  await assert.rejects(f.service.create({ problem: 'opaque forbidden main create' }, p.context), { code: 'PROJECT_CREATOR_DENIED' });
-  const worker = { sessionId: 'owned-worker', path: '/fixture/private-worker.jsonl', agentId: 'saved-worker', cwd: '/fixture/worker', namespace: 'app', visibility: 'plugin_private', ownerPluginId: APP, lifecycle: 'active' };
-  f.host.set(worker.path, worker);
-  await assert.rejects(f.service.create({ problem: 'opaque forbidden worker create' }, { callToken: 'opaque', sessionPath: worker.path }), { code: 'PROJECT_CREATOR_DENIED' });
+  for (const ctx of [p.context, ownedRole(f, 'worker'), { ...origin, sessionId: 'owned-worker' }]) {
+    await assert.rejects(f.service.create({ problem: 'opaque' }, ctx), { code: 'PROJECT_CREATOR_DENIED' });
+  }
   assert.equal(f.calls.tasks.length, before);
-  f.host.set('/fixture/owned-id-collision.jsonl', { ...worker, path: '/fixture/owned-id-collision.jsonl', sessionId: 'creator-stable' });
-  await assert.rejects(f.service.create({ problem: 'opaque receipt id collision' }, origin), { code: 'PROJECT_CREATOR_DENIED' });
   assert.equal(f.calls.sessions.length, 1);
-  const deniedTask = [...f.tasks.values()].at(-1); assert.equal(deniedTask.status, 'failed');
-  await assert.rejects(f.service.status(p.projectId, origin), { code: 'PROJECT_OWNER_DENIED' });
 });
 
-for (const [reason, ownListResponse] of [['failed', { ok: false, sessions: [] }], ['missing sessions', {}]])
-  test(`invalid own identity inventory (${reason}) fails closed before creator task creation`, async t => {
-    const f = await fixture(t, { ownListResponse });
-    await assert.rejects(f.service.create({ problem: 'opaque' }, origin), { code: 'PROJECT_SESSION_LIST_INVALID' });
-    assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.gets.length, 0);
-  });
+test('a setup receipt for another session at the same path fails the task and grants no access', async t => {
+  const f = await fixture(t);
+  f.host.get(origin.sessionPath).sessionId = 'current-assistant'; // Host task still stamps creator-stable.
+  await assert.rejects(queueSetup(f), { code: 'PROJECT_CREATOR_DENIED' });
+  assert.equal(f.calls.tasks.length, 1);
+  const [task] = f.tasks.values();
+  assert.equal(task.status, 'failed'); assert.equal(task.parentSessionPath, origin.sessionPath);
+  assert.equal(f.calls.schedules.length, 0); assert.equal(f.calls.sessions.length, 0);
+  await assert.rejects(f.service.status(task.metadata.projectId, origin), { code: 'PROJECT_OWNER_DENIED' });
+  assert.deepEqual((await f.service.list(origin)).projects, []);
+});
+
+test('only a confirmed current assistant can start setup', async t => {
+  const f = await fixture(t), get = f.sdk.sessions.get;
+  const row = f.host.get(origin.sessionPath);
+  const missingOwner = { ...row }; delete missingOwner.ownerPluginId;
+  for (const [reason, reply] of [
+    ['failed', { ok: false, session: row }], ['error', { error: 'failed', session: row }], ['missing session', {}],
+    ['missing owner', { session: missingOwner }], ['blank owner', { session: { ...row, ownerPluginId: ' ' } }],
+    ['ambiguous owner', { session: { ...row, ownerPluginId: false } }], ['missing ID', { session: { ...row, sessionId: null } }],
+    ['blank ID', { session: { ...row, sessionId: ' ' } }], ['missing path', { session: { ...row, path: null } }],
+    ['wrong path', { session: { ...row, path: '/fixture/other.jsonl' } }],
+  ]) {
+    f.sdk.sessions.get = async input => input.scope === 'all' ? structuredClone(reply) : get(input);
+    await assert.rejects(queueSetup(f), { code: 'PROJECT_CREATOR_DENIED' }, reason);
+  }
+  const failure = Object.assign(new Error('Host unavailable'), { code: 'SESSION_LOOKUP_FAILED' });
+  f.sdk.sessions.get = async () => { throw failure; };
+  await assert.rejects(queueSetup(f), error => error === failure);
+  f.sdk.sessions.get = get;
+  f.host.delete(origin.sessionPath);
+  await assert.rejects(queueSetup(f), { code: 'PROJECT_CREATOR_DENIED' });
+  assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0);
+});
+
+test('changing a caller while the Host resolves its identity cannot transfer setup authority', async t => {
+  const f = await fixture(t), get = f.sdk.sessions.get;
+  for (const change of [{ sessionId: 'other' }, { sessionPath: '/fixture/other.jsonl' }, { callToken: 'other-token' }]) {
+    const ctx = { ...origin };
+    f.sdk.sessions.get = async input => {
+      const reply = await get(input);
+      Object.assign(ctx, change);
+      return reply;
+    };
+    await assert.rejects(f.service.create({ problem: 'opaque' }, ctx), { code: 'PROJECT_CREATOR_DENIED' });
+  }
+  assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.schedules.length, 0);
+});
 
 test('valid historical own rows need no agent/cwd and null IDs cannot become routing identities', async t => {
   const f = await fixture(t, { createError: true });
@@ -2305,28 +2386,29 @@ test('valid historical own rows need no agent/cwd and null IDs cannot become rou
   await f.service.assign({ task: 'opaque assignment' }, ready.context);
 });
 
-for (const [reason, unrelated] of [['null', null], ['incomplete', { sessionId: 'incomplete', path: '/fixture' }],
-  ['foreign-owner', { sessionId: 'foreign', path: '/fixture/foreign', ownerPluginId: 'foreign-app', visibility: 'public', lifecycle: 'active' }]]) {
-  test(`own inventory ignores an unrelated ${reason} row without losing valid role exclusions`, async t => {
-    const row = { sessionId: 'own-one', path: '/fixture/one', ownerPluginId: APP, visibility: 'plugin_private', lifecycle: 'active' };
-    const f = await fixture(t, { ownListResponse: { sessions: [unrelated, row] } });
-    await assert.rejects(f.service.create({ problem: 'opaque' }, { ...origin, sessionPath: row.path }), { code: 'PROJECT_CREATOR_DENIED' });
-    assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.gets.length, 0);
-    const queued = await queueSetup(f);
-    assert.equal(queued.state, 'queued'); assert.equal(f.calls.tasks.length, 1);
-    assert.equal(f.tasks.get(queued.taskId).parentSessionPath, origin.sessionPath);
-    assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.gets.length, 0);
-  });
-}
-
-for (const invalid of ['duplicate-id', 'duplicate-path']) test(`own inventory still rejects ${invalid}`, async t => {
-  const row = { sessionId: 'own-one', path: '/fixture/one', ownerPluginId: APP, visibility: 'public', lifecycle: 'active' };
-  const other = { ...row, sessionId: 'own-two', path: '/fixture/two' };
-  if (invalid === 'duplicate-id') other.sessionId = row.sessionId;
-  if (invalid === 'duplicate-path') other.path = row.path;
-  const f = await fixture(t, { ownListResponse: { sessions: [row, other] } });
-  await assert.rejects(f.service.create({ problem: 'opaque' }, origin), { code: 'PROJECT_SESSION_LIST_INVALID' });
-  assert.equal(f.calls.tasks.length, 0);
+test('moved Main routing tolerates unrelated malformed rows but rejects ambiguous ID or path in its own agent', async t => {
+  const f = await fixture(t), p = await f.create();
+  const moved = { ...p.context, sessionPath: '/fixture/moved-main.jsonl' };
+  const row = { ...f.host.get(p.context.sessionPath), path: moved.sessionPath };
+  f.host.delete(p.context.sessionPath); f.host.set(row.path, row);
+  const list = f.sdk.sessions.list;
+  let extra;
+  f.sdk.sessions.list = async input => {
+    const result = await list(input);
+    result.sessions.unshift(extra);
+    return result;
+  };
+  for (extra of [null, { sessionId: 'incomplete', path: '/fixture' }, { ...row, ownerPluginId: 'foreign-app' }]) {
+    assert.equal(await f.service.handles(moved), true);
+    await assert.rejects(f.service.create({ problem: 'opaque' }, moved), { code: 'PROJECT_CREATOR_DENIED' });
+  }
+  for (extra of [{ ...row, path: '/fixture/duplicate-id' }, { ...row, sessionId: 'duplicate-path' }]) {
+    await assert.rejects(f.service.handles(moved), { code: 'PROJECT_SESSION_LIST_INVALID' });
+  }
+  assert.equal(f.calls.tasks.length, 1); assert.equal(f.calls.sessions.length, 1);
+  f.sdk.sessions.list = list;
+  const queued = await queueSetup(f);
+  assert.equal(queued.state, 'queued'); assert.equal(f.tasks.get(queued.taskId).parentSessionPath, origin.sessionPath);
 });
 
 for (const rejection of ['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING'])

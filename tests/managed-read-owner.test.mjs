@@ -414,28 +414,28 @@ test('live dashboard checks view and creator again in FIFO and before publishing
   await assert.rejects(queued,{code:'PROJECT_DASHBOARD_VIEW_DENIED'});
   assert.equal(g.reads.length,1);
   const tasks=g.f.calls.tasks.length;
-  const list=g.f.sdk.sessions.list;
+  const getTask=g.f.sdk.tasks.get, setupId=g.p.queued.taskId;
   let n=0;
-  g.f.sdk.sessions.list=async args=>{
-    const reply=await list(args);
-    if(++n===2)reply.sessions.push({sessionId:'creator-stable',path:origin.sessionPath,ownerPluginId:'hana-math',lifecycle:'active',visibility:'public'});
-    return reply;
+  g.f.sdk.tasks.get=async id=>{
+    const receipt=await getTask(id);
+    if(id===setupId && ++n===2)receipt.parentSessionId='different-creator';
+    return receipt;
   };
-  await assert.rejects(read({view:'channels'},()=>true),{code:'PROJECT_OWNER_DENIED'});
+  await assert.rejects(read({view:'channels'},()=>true),{code:'PROJECT_TASK_UNCONFIRMED'});
   assert.equal(g.f.calls.tasks.length,tasks);
   assert.equal(g.reads.length,1);
-  g.f.sdk.sessions.list=list;
+  g.f.sdk.tasks.get=getTask;
   const factBefore=await g.get({factId:id});
   const factSlot=g.reads.at(-1), liveSlot=g.reads[0];
   assert.notEqual(factSlot.input.cwd,liveSlot.input.cwd);
   // Revoke after durable settlement but while the delivery recheck is pending.
   n=0;const post=defer(), resume=defer(); allowed=true;
-  g.f.sdk.sessions.list=async args=>{if(++n===3){post.resolve();await resume.promise;}return list(args);};
+  g.f.sdk.tasks.get=async id=>{if(id===setupId && ++n===3){post.resolve();await resume.promise;}return getTask(id);};
   const late=read({view:'factgraph'},()=>allowed);
   try{await post.promise;assert.equal(g.reads.length,3);await g.audit(g.reads[2]);allowed=false;}
   finally{resume.resolve();}
   await assert.rejects(late,{code:'PROJECT_DASHBOARD_VIEW_DENIED'});
-  g.f.sdk.sessions.list=list;
+  g.f.sdk.tasks.get=getTask;
   assert.deepEqual((await g.record(g.reads[2])).outcome,{state:'succeeded'});
   const capacity=await g.usage();
   assert.deepEqual(await g.get({factId:id}),factBefore);

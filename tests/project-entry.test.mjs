@@ -31,6 +31,13 @@ test('production index and project dependencies import and register through the 
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-project-entry-')));
   const tools = new Map(), routes = [], disposers = [], calls = [];
   const origin = Object.freeze({ callToken: 'opaque-fixture-token', sessionPath: '/fixture/owner.jsonl' });
+  const second = { sessionPath: '/fixture/other.jsonl', callToken: 'second-token' };
+  const sessions = new Map([
+    [origin.sessionPath, { sessionId: 'owner', path: origin.sessionPath, ownerPluginId: null }],
+    [second.sessionPath, { sessionId: 'other', path: second.sessionPath, ownerPluginId: 'other-app' }],
+    ['/fixture/internal.jsonl', { sessionId: 'internal-main', path: '/fixture/internal.jsonl', agentId: 'saved-main',
+      lifecycle: 'active', visibility: 'public', ownerPluginId: 'hana-math' }],
+  ]);
   t.after(async () => {
     for (const dispose of disposers) await dispose();
     // The SDK does not expose App shutdown. A queued tool-metrics flush may still create telemetry/.
@@ -52,14 +59,16 @@ test('production index and project dependencies import and register through the 
     models: {}, media: {}, providers: {}, hooks: {}, runtime: {}, resources: {}, network: { fetch: unused('network.fetch') },
     bus: { async request(verb, input) {
       if (verb === 'session:list') {
-        assert.equal(input.scope, 'own');
-        return { sessions: [{ sessionId: 'internal-main', path: '/fixture/internal.jsonl',
-          lifecycle: 'active', visibility: 'public', ownerPluginId: 'hana-math' }] };
+        assert.equal(input.scope, 'own'); assert.ok(input.agentId);
+        return { sessions: [...sessions.values()].filter(s => s.ownerPluginId === 'hana-math' && s.agentId === input.agentId) };
       }
       if (verb === 'agent:list') return { agents: [] };
       if (verb === 'role:list') return { roles: [] };
-      assert.equal(verb, 'session:get'); assert.deepEqual(input, { sessionPath: origin.sessionPath });
-      calls.push(['bus.request', verb]); return { session: null }; // No authorized worker in this fixture.
+      assert.equal(verb, 'session:get'); calls.push(['bus.request', verb]);
+      const row = sessions.get(input.sessionPath);
+      if (input.scope === 'all') assert.deepEqual(input, { scope: 'all', sessionPath: input.sessionPath });
+      else if (row?.ownerPluginId !== 'hana-math') return { session: null };
+      return { session: structuredClone(row ?? null) };
     }, subscribe: unused('bus.subscribe') },
     storage: { global: { async get(key, fallback) { return fallback; }, set: unused('storage.set') }, agent: () => assert.fail('No Agent storage is read without a binding') },
     tools: { async register(tool) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); return registration(); } },
@@ -109,7 +118,6 @@ test('production index and project dependencies import and register through the 
   const request = { action: 'create', kind: 'inspiration', body: 'Bounded curvature', idempotencyKey: 'same-key' };
   const write = context => tools.get('math_horizons_write').execute({ ...request, context });
   const read = (inspirationId, context) => tools.get('math_horizons').execute({ action: 'get', inspirationId, context });
-  const second = { sessionPath: '/fixture/other.jsonl', callToken: 'second-token' };
   const settings = context => tools.get('math_settings').execute({ action: 'get', context });
   const papers = context => tools.get('math_paper').execute({ action: 'list', context });
   for (const ctx of [origin, second]) {
@@ -131,6 +139,7 @@ test('production index and project dependencies import and register through the 
   assert.notDeepEqual(entryA.actor, entryB.actor);
   assert.doesNotMatch(JSON.stringify([entryA, entryB]), /fixture\/|opaque-fixture-token|second-token/);
   for (const ctx of [{ ...origin, sessionPath: '/fixture/internal.jsonl' }, { ...origin, sessionId: 'internal-main' },
+    { ...origin, sessionPath: '/fixture/missing.jsonl' },
     { ...origin, document: {} }, { ...origin, principal: { kind: 'app' } }, { ...origin, callToken: '' }]) {
     assert.equal((await write(ctx)).isError, true);
     assert.equal((await settings(ctx)).isError, true);
@@ -211,12 +220,17 @@ test('actual ProjectService result projects canonical Core facts into project id
   });
   const sdk = { dataDir,
     sessions: {
-      async get(ref) { const row = sessions.get(ref.sessionPath); assert.equal(row?.ownerPluginId, 'hana-math', 'default own get must not read the external creator'); return { session: structuredClone(row) }; },
+      async get(ref) {
+        const row = sessions.get(ref.sessionPath);
+        if (ref.scope === 'all') assert.deepEqual(ref, { scope: 'all', sessionPath: ref.sessionPath });
+        else assert.equal(row?.ownerPluginId, 'hana-math', 'default own get must not read the external creator');
+        return { session: structuredClone(row ?? null) };
+      },
       async list(input) {
         const own = { scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' };
-        assert.deepEqual(input, input.agentId === undefined ? own : { ...own, agentId: main.agentId });
+        assert.deepEqual(input, { ...own, agentId: main.agentId });
         return { sessions: [...sessions.values()].filter(row => row.ownerPluginId === 'hana-math'
-          && (input.agentId === undefined || row.agentId === input.agentId)).map(row => structuredClone(row)) };
+          && row.agentId === input.agentId).map(row => structuredClone(row)) };
       },
     },
     tasks: {

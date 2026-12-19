@@ -9,8 +9,12 @@ import { createContextService } from '../packages/hana-math/context-service.mjs'
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 
 const origin = Object.freeze({ callToken: 'creator-token', sessionPath: '/fixture/creator.jsonl' });
+const assistantCtx = Object.freeze({ callToken: 'assistant-token', sessionPath: '/fixture/other-assistant.jsonl' });
 
 function makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, mainSession, unlistedTaskIds = new Set(), onSend = null }) {
+  const creatorSession = { sessionId: 'creator-sid', path: origin.sessionPath, ownerPluginId: null,
+    namespace: 'home', visibility: 'public', lifecycle: 'active' };
+  const assistantSession = { ...creatorSession, sessionId: 'other-assistant', path: assistantCtx.sessionPath };
   return {
     dataDir,
     bus: {
@@ -36,10 +40,12 @@ function makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, main
       async registerHandler() { return () => {}; },
       async create(input) {
         const taskId = `app:hana-math:new-${hostTasks.size + 1}`;
+        const parent = input.callToken === origin.callToken ? creatorSession
+          : input.callToken === assistantCtx.callToken ? assistantSession : mainSession;
         const row = {
           taskId, pluginId: 'hana-math', scope: input.scope, delivery: input.delivery,
           handlerKey: input.handlerKey, status: 'running', metadata: structuredClone(input.metadata ?? {}),
-          ...(input.scope === 'session' ? { parentSessionId: input.callToken === origin.callToken ? 'creator-sid' : mainSession.sessionId, parentSessionPath: input.callToken === origin.callToken ? origin.sessionPath : mainSession.path } : {}),
+          ...(input.scope === 'session' ? { parentSessionId: parent.sessionId, parentSessionPath: parent.path } : {}),
         };
         hostTasks.set(taskId, row);
         return structuredClone(row);
@@ -81,8 +87,15 @@ function makeSdk(dataDir, { hostTasks, hostSessions, hostSchedules, agents, main
       async getDelivery(taskId) { return { state: 'published', delivered: false, taskId }; },
     },
     sessions: {
-      async list() { return { ok: true, sessions: [...hostSessions.values()].map(s => structuredClone(s)) }; },
+      async list({ agentId } = {}) {
+        if (!agentId) throw Object.assign(new Error('App session list exceeds 32 MiB'), { code: 'APP_RPC_MESSAGE_TOO_LARGE' });
+        return { ok: true, sessions: [...hostSessions.values()].filter(s => s.agentId === agentId).map(s => structuredClone(s)) };
+      },
       async get(ref) {
+        if (ref.scope === 'all' && ref.sessionId === undefined) {
+          const external = [creatorSession, assistantSession].find(s => s.path === ref.sessionPath);
+          if (external) return { ok: true, session: structuredClone(external) };
+        }
         const row = [...hostSessions.values()].find(s => (ref.sessionId && s.sessionId === ref.sessionId) || (ref.sessionPath && s.path === ref.sessionPath));
         if (!row) throw Object.assign(new Error('SESSION_NOT_FOUND'), { code: 'SESSION_NOT_FOUND' });
         return { ok: true, session: structuredClone(row) };
@@ -419,7 +432,6 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
   // 1. App-owned worker sessions cannot call reconcile_runs, while external Hana assistants and bound main can
   const workerOwnedCtx = { callToken: 'worker-token', sessionPath: hostSessions.get('sess-w1').path };
   await assert.rejects(app.projects.reconcileRuns({ projectId, mode: 'inspect' }, workerOwnedCtx), { code: 'PROJECT_OWNER_DENIED' });
-  const assistantCtx = { callToken: 'assistant-token', sessionPath: '/fixture/other-assistant.jsonl' };
   const assistantInspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, assistantCtx);
   assert.equal(assistantInspected.allSettled, false);
   const mainInspected = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, mainCtx);

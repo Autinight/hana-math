@@ -15,6 +15,8 @@ Hana Host 管会话和任务，App 核对调用者并协调研究流程，Python
 3. **角色看得见吗？** [项目 Main 会话](../../packages/hana-math/project-main-session.mjs)设置工具后还要读回 Host 实际选择，排除 [UNSAFE_TOOLS](../../packages/hana-math/prepared-tool-selection.mjs)。同名工具也要检查动作范围，例如限时 Main 可管理子目标，但不能下钻子项目。见[角色矩阵](../../tests/phase3-ownership-and-tool-matrix.test.mjs)。
 4. **调用者有权执行吗？** 可见性和 `sessionPermission.readOnly` 都不授予访问权。[研究绑定](../../packages/hana-math/research-bindings.mjs)核对活动运行、会话、角色归属和工作目录。限时研究由发起会话控制；[持久项目](../../packages/hana-math/project/access.mjs)的 `creator` 管理路径允许其他外部助手跨会话使用，内部角色不能借此绕过绑定。分别查[发起会话测试](../../tests/research-bindings.test.mjs)与[跨会话测试](../../tests/project-assistant-access.test.mjs)。
 
+外部助手的项目权限由宿主注入的当前会话定位器和 `session:get` 回执确认。跨归属查询需要 `app/sessions.read`。只查当前调用者，不接收工具参数指定的会话，不从查询失败推断身份。建项时，任务回执必须指向同一会话。Σ 刷新时核对建项凭据和当前展示授权，不回查原助手会话。按 Agent 查询内部会话时，向 `session:list` 传 `agentId`。无筛选列表包含首条消息，可能超过宿主单条 RPC 的 32 MiB 上限。
+
 [工具索引](../prompts/catalog.md)按 App 注册名列出各角色从同一操作中选择的不同声明。[工具文案](../../packages/hana-math/tool-text.mjs)按当前字段路径和枚举取稿。会话材料经 `math_material_read` 或对应的论文文件工具读取。App 注册、Host 选用、服务授权和 Core 校验要分别核实。
 
 长回复先计算整个 JSON 文本的 UTF-8 长度。列表保留整项，单条超页时标出所属字段、片段位置和继续方式。通用读取见 [read-pages.mjs](../../packages/hana-math/read-pages.mjs)，图和记忆还需核对 [Core 分页](../../engine/src/hana_math_engine/read_pages.py)。每次继续都重新读取获准来源。查询错域、同长改写或撤权均不能拼接。写入已经受理时跟随回执查结果，不要重复写入。

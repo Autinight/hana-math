@@ -515,7 +515,7 @@ export function createProjectRefinementOrchestration({
       const create = options => idempotency.execute({
         scope: sessionScope, key, payload: options,
         reconcile: async () => {
-          const matches = (await ownSessions()).filter(s => s.kind === options.kind || s.cwd === cwd);
+          const matches = (await ownSessions(options.agentId)).filter(s => s.kind === options.kind || s.cwd === cwd);
           if (!matches.length) return null;
           const [s] = matches;
           check(matches.length === 1 && s.kind === options.kind && s.cwd === cwd && s.agentId === options.agentId

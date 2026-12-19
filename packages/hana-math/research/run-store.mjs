@@ -11,6 +11,7 @@ import { validTerminalEnd } from '../terminal-dashboard-read.mjs';
 import { readPriorAdmissionScope } from '../research-prior-scope.mjs';
 import {
   HANDLER,
+  ROLES,
   CORE_TASK_KIND,
   TASK_TERMINAL,
   taskIdValid,
@@ -353,6 +354,27 @@ export function createResearchRunStore({
     return settledHere;
   }
 
+  async function researchRoles(host, read = fn => bounded(fn())) {
+    const { agents } = ok(await read(() => host.agents.list({ lifecycle: 'all' })));
+    check(Array.isArray(agents), 'SESSION_RECONCILIATION_FAILED');
+    return agents.filter(agent => agent.ownerPluginId === 'hana-math' && ['plugin_private', 'private'].includes(agent.visibility)
+      && agent.plugin?.ownerPluginId === 'hana-math' && agent.plugin.kind === 'role' && ROLES.includes(agent.plugin.roleId));
+  }
+
+  async function listAgentSessions(host, agentIds, keep, read = fn => bounded(fn())) {
+    const rows = [];
+    for (const agentId of new Set(agentIds)) {
+      check(typeof agentId === 'string' && agentId.trim(), 'SESSION_RECONCILIATION_FAILED');
+      const { sessions } = ok(await read(() => host.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math', agentId })));
+      check(Array.isArray(sessions), 'SESSION_RECONCILIATION_FAILED');
+      for (const session of sessions) {
+        check(session?.agentId === agentId, 'SESSION_RECONCILIATION_FAILED');
+        if (keep(session)) rows.push(session);
+      }
+    }
+    return rows;
+  }
+
   async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false } = {}) {
     const meta = r.meta, errors = [];
     const attempt = async (fn) => { try { await fn(); return true; } catch (e) { errors.push(errorInfo(e)); return false; } };
@@ -385,8 +407,9 @@ export function createResearchRunStore({
     });
     let available = [];
     const sessionsKnown = await attempt(async () => {
-      const listed = ok(await bounded(host.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' })));
-      check(Array.isArray(listed.sessions), 'SESSION_RECONCILIATION_FAILED'); available = listed.sessions;
+      const missing = meta.sessions.filter(entry => !entry.sessionId);
+      const kinds = new Set(missing.map(entry => entry.kind));
+      available = await listAgentSessions(host, missing.map(entry => entry.agentId), session => kinds.has(session.kind));
     });
     for (const entry of meta.sessions) {
       entry.active = false;
@@ -499,13 +522,12 @@ export function createResearchRunStore({
         }
       });
       await attempt(async () => {
-        const listed = ok(await bounded(host.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' })));
-        const roles = ok(await bounded(host.agents.list({ lifecycle: 'all' })));
-        check(Array.isArray(listed.sessions) && Array.isArray(roles.agents), 'SESSION_RECONCILIATION_FAILED');
+        const roles = await researchRoles(host);
+        const kind = new RegExp(`^math-research:${id}:[0-9]+$`);
+        const sessions = await listAgentSessions(host, roles.map(agent => agent.id), s => typeof s.kind === 'string' && kind.test(s.kind));
         const prefix = store.absolute('context/projects') + '/';
-        for (const session of listed.sessions) {
+        for (const session of sessions) {
           if (session.ownerPluginId !== 'hana-math' || session.visibility !== 'plugin_private' || (Object.hasOwn(session, 'namespace') && session.namespace !== 'app')
-            || typeof session.kind !== 'string' || !new RegExp(`^math-research:${id}:[0-9]+$`).test(session.kind)
             || typeof session.cwd !== 'string' || !session.cwd.startsWith(prefix)) continue;
           const parts = session.cwd.slice(prefix.length).split('/');
           if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(parts[0])) continue;
@@ -513,9 +535,7 @@ export function createResearchRunStore({
           if (!logicalWorker && (parts[1] !== 'research' || parts[2] !== id)) continue;
           const role = logicalWorker ? 'worker' : parts.length === 4 && ['main', 'worker'].includes(parts[3]) ? parts[3]
             : parts.length === 5 && parts[3] === 'verifiers' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(parts[4]) ? 'verifier' : null;
-          if (!role || !roles.agents.some((agent) => agent.id === session.agentId && agent.ownerPluginId === 'hana-math'
-            && ['plugin_private', 'private'].includes(agent.visibility) && agent.plugin?.ownerPluginId === 'hana-math'
-            && agent.plugin.kind === 'role' && agent.plugin.roleId === role)) continue;
+          if (!role || !roles.some(agent => agent.id === session.agentId && agent.plugin.roleId === role)) continue;
           if (logicalWorker) unconfirmedWorkers.add(workerKey(parts[0], parts[2]));
           await attempt(async () => {
             const receipt = await confirmResearchSessionStop(host, { ...session, sendState: 'unconfirmed', sendPending: false });
@@ -679,13 +699,22 @@ export function createResearchRunStore({
     };
     const schedules = await read(() => sdk.tasks.listSchedules());
     const tasks = await read(() => sdk.tasks.list());
-    const sessions = ok(await read(() => sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math' }))).sessions;
-    check(Array.isArray(schedules) && Array.isArray(tasks) && Array.isArray(sessions), 'PROJECT_HISTORY_UNCONFIRMED');
+    check(Array.isArray(schedules) && Array.isArray(tasks), 'PROJECT_HISTORY_UNCONFIRMED');
+    // Legacy journals can omit selections or even all sessions. Include retired
+    // roles for unrecorded children, and keep duplicate IDs regardless of kind.
+    const agentIds = (await researchRoles(sdk, read)).map(agent => agent.id);
+    const runIds = new Set(candidates.map(r => r.meta.runId)), sessionIds = new Set();
+    for (const { meta } of candidates) {
+      for (const entry of meta.sessions) { agentIds.push(entry.agentId); sessionIds.add(entry.sessionId); }
+      for (const role of ['worker', 'verifier']) if (meta.selections?.[role]) agentIds.push(meta.selections[role].agentId);
+    }
+    const sessionRun = s => /^math-research:([^:]+):/.exec(s.kind)?.[1];
+    const sessions = await listAgentSessions(sdk, agentIds, s => sessionIds.has(s.sessionId) || runIds.has(sessionRun(s)), read);
     const scheduled = new Set(schedules.filter((s) => s.pluginId === 'hana-math').map((s) => s.payload?.runId));
     const taskRows = Map.groupBy(tasks, (t) => t.taskId);
     const runTasks = Map.groupBy(tasks.filter((t) => t.pluginId === 'hana-math'), (t) => t.metadata?.researchRunId);
     const sessionRows = Map.groupBy(sessions, (s) => s.sessionId);
-    const runSessions = Map.groupBy(sessions, (s) => /^math-research:([^:]+):/.exec(s.kind)?.[1]);
+    const runSessions = Map.groupBy(sessions, sessionRun);
     const revision = (t) => JSON.stringify([t.taskId, t.status, t.delivery, t.createdAt, t.updatedAt, t.completedAt]);
     for (const r of candidates) {
       guard();

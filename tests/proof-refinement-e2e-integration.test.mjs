@@ -147,7 +147,8 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
       },
       async get(q) {
         const row = sessionMap.get(q.sessionId) || sessionMap.get(q.sessionPath);
-        if (!row || row.ownerPluginId !== APP) {
+        const allByPath = q.scope === 'all' && q.sessionId === undefined && row?.path === q.sessionPath;
+        if (!row || (!allByPath && row.ownerPluginId !== APP)) {
           throw Object.assign(new Error('own access cannot read external sessions'), { code: 'SESSION_ACCESS_DENIED' });
         }
         return { session: structuredClone(row) };

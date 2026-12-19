@@ -418,11 +418,11 @@ export function createProjectWorkspaceDashboard({
         active();
         if (followStamp !== null) {
           check(getFollowState(p) === 'enabled' && getFollowStamp(p) === followStamp, 'PROJECT_DASHBOARD_VIEW_DENIED');
-          await verifyPublicationOwner(p, active, { allowCache: mode === 'active' }); active(); return;
+          await verifyPublicationOwner(p, active, { allowCache: mode === 'active' });
+        } else if (mode === 'document' && meta.taskId) {
+          await readSetupReceipt(p, active);
         }
-        const own = await ownSessions();
         active();
-        check(!own.some(row => row.path === creatorPath || row.sessionId === creatorId), 'PROJECT_OWNER_DENIED');
       };
       await recheck(); guard();
       const attachWorkers = async overview => {
@@ -986,6 +986,20 @@ export function createProjectWorkspaceDashboard({
     return !writes.pending && writes.endedAt < ticket.endedAt;
   }
 
+  async function readSetupReceipt(p, guard) {
+    const { taskId, taskCreation, taskSettlement, taskError } = p.meta;
+    const confirmed = taskCreation === 'confirmed' && taskSettlement === 'confirmed' && !taskError;
+    let raw;
+    try { raw = await bounded(sdk.tasks.get(taskId)); }
+    catch (error) {
+      guard();
+      if (confirmed && ['NOT_FOUND', 'TASK_NOT_FOUND'].includes(error?.code)) return null;
+      throw error;
+    }
+    guard();
+    return raw === null && confirmed ? null : taskReceipt(p, raw);
+  }
+
   async function verifyDashboardSetupTask(p, guard) {
     guard();
     if (isSubproject(p.meta) && p.meta.taskId === null && setupTaskSettled(p.meta) && !p.meta.taskError) {
@@ -995,38 +1009,15 @@ export function createProjectWorkspaceDashboard({
       return verifyDashboardSetupTask(parent, guard);
     }
     const { projectId, taskId } = p.meta;
-    const isTaskMissing = error => error?.code === 'NOT_FOUND' || error?.code === 'TASK_NOT_FOUND';
-    const setupAlreadyConfirmed = p.meta.taskCreation === 'confirmed' && p.meta.taskSettlement === 'confirmed' && !p.meta.taskError;
     if (!Object.hasOwn(p.meta, 'setupRecovery')) {
-      let raw;
-      try { raw = await bounded(sdk.tasks.get(taskId)); }
-      catch (error) {
-        guard();
-        if (setupAlreadyConfirmed && isTaskMissing(error)) return;
-        throw error;
-      }
-      guard();
-      if (raw === null && setupAlreadyConfirmed) return;
-      const receipt = taskReceipt(p, raw);
-      check(receipt.status === 'completed', 'PROJECT_OWNER_DENIED');
+      const receipt = await readSetupReceipt(p, guard);
+      check(receipt === null || receipt.status === 'completed', 'PROJECT_OWNER_DENIED');
       return;
     }
     const original = originalDashboardRecoveryMain(p);
     check(original, 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
-    let raw;
-    try { raw = await bounded(sdk.tasks.get(taskId)); }
-    catch (error) {
-      guard();
-      if (!(setupAlreadyConfirmed && isTaskMissing(error))) throw error;
-      raw = null;
-    }
-    guard();
-    if (raw !== null) {
-      const receipt = taskReceipt(p, raw);
-      check(receipt.ok !== false && receipt.status === 'failed' && receipt.handlerKey === HANDLER, 'PROJECT_OWNER_DENIED');
-    } else {
-      check(setupAlreadyConfirmed, 'PROJECT_OWNER_DENIED');
-    }
+    const receipt = await readSetupReceipt(p, guard);
+    check(receipt === null || receipt.ok !== false && receipt.status === 'failed' && receipt.handlerKey === HANDLER, 'PROJECT_OWNER_DENIED');
     const fence = await bounded(store.readJson(location(p, 'setup-recovery.once'))).catch(() => null); guard();
     check(originalDashboardRecoveryMain(p) === original && isDeepStrictEqual(fence, { projectId, taskId, sessionId: original.sessionId }),
       'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
@@ -1051,7 +1042,6 @@ export function createProjectWorkspaceDashboard({
       }
     }
     await verifyDashboardSetupTask(p, guard);
-    check(!(await ownSessions()).some(s => s.sessionId === creator.sessionId || s.path === creator.sessionPath), 'PROJECT_OWNER_DENIED'); guard();
     const info = await readResearchSessionInfo(sdk, { sessionId: main.sessionId }, { namespace: 'home' }); guard();
     check(info.lifecycle === 'active' && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId'].every(k => info[k] === main[k]), 'PROJECT_MAIN_DENIED');
     const roster = await listAgents(); guard();
@@ -1204,12 +1194,13 @@ export function createProjectWorkspaceDashboard({
     if (!force && isDashboardHostSnapshotFresh()) return dashboardHostSnapshot;
     if (!force && dashboardHostSnapshotInflight) return dashboardHostSnapshotInflight;
     const job = (async () => {
+      const mainAgents = new Set([...projects.values()].map(p => p.meta.main?.agentId).filter(Boolean));
       const [sessionsResult, agentsResult] = await Promise.all([
-        ownSessions().catch(() => null),
+        Promise.all([...mainAgents].map(agentId => ownSessions(agentId))).catch(() => null),
         listAgents().catch(() => null),
       ]);
-      const activeSessionIds = Array.isArray(sessionsResult)
-        ? new Set(sessionsResult.filter(r => r.lifecycle === 'active' && typeof r.sessionId === 'string').map(r => r.sessionId))
+      const activeSessionIds = sessionsResult
+        ? new Set(sessionsResult.flat().filter(r => r.lifecycle === 'active' && typeof r.sessionId === 'string').map(r => r.sessionId))
         : (dashboardHostSnapshot?.activeSessionIds ?? null);
       const activeAgentIds = agentsResult?.ok !== false && !agentsResult?.error && Array.isArray(agentsResult?.agents)
         ? new Set(agentsResult.agents.filter(a => a && a.deletedAt == null && a.state === 'active' && typeof a.id === 'string').map(a => a.id))

@@ -117,10 +117,13 @@ test('registered overview observes one authenticated operation per project and e
     {project:g.b.projectId,facts:1,facts_with_predecessors:0,facts_by_author:{作者丙:1},channel_counts:tally({direction:1}),verdicts:{}}];
   if(upstream) assert.deepEqual(g.expected,expectations);
   for(const [i,p,context] of [[0,g.a,origin],[1,g.b,g.other]]) {
-    const start = g.f.calls.tasks.length, subscriptions=g.f.calls.lists.length, lower=Date.now()/1000;
+    const start = g.f.calls.tasks.length, reads=g.f.calls.gets.length, lower=Date.now()/1000;
     const reply=await g.request(p.projectId,context);
     assert.equal(reply.isError,false,JSON.stringify(reply.details));
-    assert.equal(g.f.calls.tasks.length-start,1);assert.ok(g.f.calls.lists.length-subscriptions>=2);
+    assert.equal(g.f.calls.tasks.length-start,1);
+    const checks=g.f.calls.gets.slice(reads).filter(ref=>ref.scope==='all');
+    assert.ok(checks.length>=2);
+    for(const ref of checks)assert.deepEqual(ref,{scope:'all',sessionPath:context.sessionPath});
     assert.equal(g.commands.length,i+1);assert.equal(g.disposals.length,i+1);
     const call=g.commands.at(-1);assert.equal(call.wire.context.projectId,p.projectId);
     const {updated_at,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
@@ -153,16 +156,18 @@ test('Overview rejects App-owned roles, document principal, surplus selectors an
     await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,...selection},origin),{code:'PROJECT_INVALID_INPUT'});
   }
   await assert.rejects(g.f.service.readDashboard({projectId:g.a.projectId,view:'channel',kind:'direction'},g.a.context),{code:'PROJECT_OWNER_DENIED'});
-  let unscoped=0;
-  const list=g.f.sdk.sessions.list;
-  g.f.sdk.sessions.list=async input=>{
-    const rows=await list(input);
-    if(!input.agentId && ++unscoped===2)rows.sessions.push({sessionId:'creator-stable',path:origin.sessionPath,ownerPluginId:'hana-math',lifecycle:'active',visibility:'public'});
-    return rows;
+  let checks=0;
+  const get=g.f.sdk.sessions.get;
+  g.f.sdk.sessions.get=async input=>{
+    const result=await get(input);
+    if(input.scope==='all' && input.sessionPath===origin.sessionPath && ++checks===1){
+      g.f.host.get(origin.sessionPath).ownerPluginId='hana-math';
+    }
+    return result;
   };
   checkError(await g.request(g.a.projectId),'PROJECT_OWNER_DENIED');
-  assert.equal(unscoped,2);assert.equal(g.f.calls.tasks.length,start);assert.equal(g.commands.length,0);
-  g.f.sdk.sessions.list=list;
+  assert.equal(checks,2);assert.equal(g.f.calls.tasks.length,start);assert.equal(g.commands.length,0);
+  g.f.sdk.sessions.get=get;
   const cross=await g.request(g.a.projectId,g.other);
   assert.equal(cross.isError,false,JSON.stringify(cross.details));
   assert.equal(cross.details.project,g.a.projectId);
