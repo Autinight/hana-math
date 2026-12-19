@@ -366,9 +366,13 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       assert.deepEqual(await s.api('/api/factgraph', restored.generation), read);
       const mainPath = p.status.main.sessionPath, main = f.host.get(mainPath);
       assert.ok(main);
+      main.lifecycle = 'archived';
+      assert.deepEqual(await s.current(), restored);
+      assert.deepEqual(await s.api('/api/factgraph', restored.generation), read);
       f.host.delete(mainPath);
       assert.deepEqual(await s.current(), unavailable, 'even metadata requires confirmed Host ownership');
       assert.deepEqual(await s.api('/api/factgraph', restored.generation), { status: 409, body: unavailable });
+      main.lifecycle = 'active';
       f.host.set(mainPath, main);
       s.uncertain.add(p.projectId);
       assert.deepEqual(await s.current(), unavailable, 'A itself must have clean history');
@@ -401,6 +405,10 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       assert.deepEqual(await s.current(), unavailable);
       assert.equal(starts.length, captured);
       return;
+    }
+    if (historical) {
+      f.host.get(p.status.main.sessionPath).lifecycle = 'archived';
+      Object.assign(f.agents.find(a => a.id === p.status.main.agentId), { state: 'retired', deletedAt: Date.now() });
     }
     await s.reopen();
     const saved = isSaved(await s.current(), p.projectId);

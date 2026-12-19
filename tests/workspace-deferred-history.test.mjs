@@ -165,6 +165,7 @@ test('a protected current without nomination does not inspect Host or scoped det
 
 test('a valid fixed ticket nominates only its own project without a separate follow', { timeout: 10000 }, async t => {
   const { a, api, attempts, endedAt, disk, host, f } = await setup(t, { followed: false, archived: true });
+  f.host.get(a.context.sessionPath).lifecycle = 'archived';
   assert.deepEqual(await api('/api/factgraph', { generation: 'stale-generation' }), { status: 409, body: unavailable });
   assert.deepEqual({ attempts, host, disk }, { attempts: [], host: [], disk: [] });
   const { body, status } = await api();

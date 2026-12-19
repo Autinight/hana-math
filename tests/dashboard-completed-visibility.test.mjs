@@ -183,7 +183,7 @@ test('two simultaneously active root projects both appear in dashboard switcher 
   assert.equal(afterCompleteB.projects.find(p => p.projectId === projB.projectId)?.state, 'completed');
 });
 
-test('cleared projects (missing disk shared dir or deleted/archived Host session) are filtered out and cannot lock up selection', async t => {
+test('completed projects with archived Main sessions stay selectable, but missing shared dirs or deleted Host sessions exclude them', async t => {
   const f = await fixture(t), guard = () => true;
   const completeProject = async problem => {
     const p = await f.create({ problem, startGoal: true });
@@ -213,7 +213,6 @@ test('cleared projects (missing disk shared dir or deleted/archived Host session
     await new Promise(resolve => setTimeout(resolve, 5));
   }
 
-  // Simulate user clearing old projects via disk cleanup or deleting/archiving Host sessions.
   await fs.rm(path.join(f.dataDir, 'context', 'projects', diskCleared.projectId, 'shared'), { recursive: true, force: true });
   f.host.delete(sessionDeleted.status.main.sessionPath);
   f.host.get(sessionArchived.status.main.sessionPath).lifecycle = 'archived';
@@ -222,8 +221,8 @@ test('cleared projects (missing disk shared dir or deleted/archived Host session
   assert.equal(cur.state, 'active');
   assert.equal(cur.projectId, live.projectId);
   assert.deepEqual(
-    cur.projects.map(p => p.projectId),
-    [live.projectId, kept.projectId],
+    cur.projects.map(p => [p.projectId, p.state]),
+    [[live.projectId, 'active'], [sessionArchived.projectId, 'completed'], [kept.projectId, 'completed']],
   );
 
   // Selecting a cleared project returns unavailable without poisoning the surface selection.
@@ -234,6 +233,10 @@ test('cleared projects (missing disk shared dir or deleted/archived Host session
   const afterRefusal = await f.service.workspaceDashboard.current(guard, 'surface-clean');
   assert.equal(afterRefusal.state, 'active');
   assert.equal(afterRefusal.projectId, live.projectId);
+
+  const pickArchived = await f.service.workspaceDashboard.select(sessionArchived.projectId, guard, 'surface-clean');
+  assert.equal(pickArchived.state, 'saved');
+  assert.equal(pickArchived.projectId, sessionArchived.projectId);
 
   // If a selected project disappears from disk mid-view, read() auto-clears the stuck selection so current() recovers.
   const selectedKept = await f.service.workspaceDashboard.select(kept.projectId, guard, 'surface-clean');

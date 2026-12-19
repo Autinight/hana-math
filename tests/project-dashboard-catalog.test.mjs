@@ -63,23 +63,34 @@ async function createOverviewFrameCore(t, sdk, dataDir) {
       const state = await fs.readFile(file('state'));
       const request = JSON.parse((await fs.readFile(file('request'))).subarray(0, state.readUInt32BE(33)));
       const projectId = request.context.projectId;
-      const { terminal, view } = request.arguments;
+      const { terminal, view, kind } = request.arguments;
       let payload;
       try {
         await fs.access(path.join(dataDir, 'context/projects', projectId, 'shared'));
         const result = {
           projectId,
           ...(terminal ? { inventoryRevision: 'd'.repeat(64) } : {}),
-          data: view === 'overview' ? {
+        };
+        if (request.operation === 'dashboard_factgraph') {
+          result.asOf = 'd'.repeat(64);
+          result.graph = {
+            nodes: [{ id: 'a'.repeat(16), author: 'fixture', problem_id: projectId, statement: 'Claim',
+              proof: `Proof for ${projectId}`, intuition: '', predecessors: [], depth: 0 }],
+            edges: [], max_depth: 0,
+          };
+        } else if (view === 'channel' && kind === 'direction') {
+          result.data = { kind, count: 1, entries: [{ claim: `Memory for ${projectId}` }] };
+        } else if (view === 'overview') {
+          result.data = {
             project: projectId,
             facts: 1,
             facts_with_predecessors: 0,
             facts_by_author: { fixture: 1 },
             verdicts: {},
             updated_at: 1700000000,
-            channel_counts: Object.fromEntries(liveChannels.slice(0, 10).map(kind => [kind, 0])),
-          } : {},
-        };
+            channel_counts: Object.fromEntries(liveChannels.map(kind => [kind, kind === 'direction' ? 1 : 0])),
+          };
+        }
         payload = { schemaVersion: 1, requestId: request.requestId, ok: true, result };
       } catch {
         payload = { schemaVersion: 1, requestId: request.requestId, ok: false, error: { code: 'not_found', message: 'shared dir missing' } };
@@ -116,11 +127,13 @@ async function waitGoalKickoff(service, projectId) {
 
 function apiFor(service) {
   const routes = new Map();
-  registerWorkspaceDashboardRoutes({ get: (name, handler) => routes.set(name, handler) }, service.workspaceDashboard);
-  return async (suffix = '/current', { generation, auth = stamp, signal, query = '' } = {}) => {
+  const register = (name, handler) => routes.set(name, handler);
+  registerWorkspaceDashboardRoutes({ get: register, post: register }, service.workspaceDashboard);
+  return async (suffix = '/current', { projectId, generation, auth = stamp, signal, query = '' } = {}) => {
     const name = '/workspace-monitor' + suffix;
     const raw = new Request('http://fixture.invalid' + name + query, {
       signal,
+      ...(suffix === '/select' ? { method: 'POST', body: JSON.stringify({ projectId }) } : {}),
       headers: generation ? { 'x-hana-math-monitor-generation': generation } : {},
     });
     const result = await routes.get(name)({ req: { raw }, get: () => auth });
@@ -287,6 +300,57 @@ test('current preserves sync vs async timing and canonical group ordering with s
       { projectId: completedProj.projectId, state: 'completed' },
     ],
   );
+});
+
+test('dashboard routes read a paused project with an archived Main and retired agent, then switch back to live', async t => {
+  let coreFactory;
+  const f = await fixture(t, { createCore: opts => coreFactory(opts) });
+  coreFactory = await createOverviewFrameCore(t, f.sdk, f.dataDir);
+  const { projectId, context } = await f.create({ problem: 'Historical project', startGoal: true });
+  await waitGoalKickoff(f.service, projectId);
+  await f.service.goal('pause', { projectId }, origin);
+  await f.service.dispose();
+
+  // Give the historical Main its own Host identity, separate from the live project's agent.
+  const file = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
+  const meta = JSON.parse(await fs.readFile(file, 'utf8'));
+  const session = f.host.get(context.sessionPath);
+  const main = f.agents.find(a => a.id === session.agentId);
+  f.agents.push({ ...main, id: 'retired-main', state: 'retired', deletedAt: 1 });
+  for (const row of [meta.main, meta.main.selection, meta.main.creation, session]) row.agentId = 'retired-main';
+  session.lifecycle = 'archived';
+  await fs.writeFile(file, JSON.stringify(meta) + '\n');
+  await f.open();
+  const live = await f.create({ problem: 'Live project', startGoal: true });
+  await waitGoalKickoff(f.service, live.projectId);
+
+  const api = apiFor(f.service);
+  const current = await api();
+  assert.equal(current.status, 200);
+  assert.equal(current.body.projectId, live.projectId);
+  assert.deepEqual(current.body.projects?.map(p => [p.projectId, p.state]), [[live.projectId, 'active'], [projectId, 'paused']]);
+  const selected = await api('/select', { projectId });
+  assert.equal(selected.status, 200);
+  assert.equal(selected.body.state, 'saved');
+  assert.equal(selected.body.projectId, projectId);
+  const { generation } = selected.body;
+  const overview = await api('/api/overview', { generation });
+  assert.equal(overview.status, 200);
+  assert.equal(overview.body.project, projectId);
+  const graph = await api('/api/factgraph', { generation });
+  assert.equal(graph.status, 200);
+  assert.equal(graph.body.nodes[0].proof, `Proof for ${projectId}`);
+  const memory = await api('/api/channel/direction', { generation });
+  assert.equal(memory.status, 200);
+  assert.equal(memory.body.entries[0].claim, `Memory for ${projectId}`);
+
+  const back = await api('/select', { projectId: live.projectId });
+  assert.equal(back.status, 200);
+  assert.equal(back.body.state, 'active');
+  assert.equal(back.body.projectId, live.projectId);
+  assert.equal((await api()).body.projectId, live.projectId);
+  await f.service.dashboardUnfollow({ projectId }, origin);
+  assert.deepEqual(await api('/select', { projectId }), { status: 403, body: unavailable });
 });
 
 test('select distinguishes forbidden vs unavailable, isolates surfaces, and read rechecks auth, disk, live flip, and generation', async t => {
