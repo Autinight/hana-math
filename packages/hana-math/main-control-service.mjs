@@ -101,7 +101,7 @@ function validateRecord(m, projectId) {
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
   captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onComplete, pinCompletion, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind, deferHistoricalWork = false,
-  getResearchMode, verifyRecipient, checkOutstanding, objectiveContext, teamStatus, includesProject, inspectMainHandoff, checkRetiredMain,
+  getResearchMode, verifyRecipient, checkOutstanding, teamStatus, includesProject, inspectMainHandoff, checkRetiredMain,
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
     && ['now', 'setTimeout', 'clearTimeout'].every(k => typeof clock[k] === 'function'), 'MAIN_CONTROL_DEPENDENCY_MISSING');
@@ -327,7 +327,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   }
   const delivery = createMainDelivery({ sdk, store, now, active, save, bounded, track, block, check,
     checkBinding, verifyRecipient, collectDue, arm, currentMode, recoveryReadiness,
-    workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding, objectiveContext, teamStatus });
+    workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding, teamStatus });
 
   function notifyResearchState(projectId, working = false) {
     const p = goals.get(projectId);

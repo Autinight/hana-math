@@ -325,6 +325,11 @@ test('Main handoff and resumeText send concise tool-only recovery guidance witho
   assert.equal(handoffText.includes('D'.repeat(100)), false, 'must not inline researcher bios');
   assert.equal(await roster.kickoff(project, null), handoffText, 'non-initial kickoff(p, null) delegates to handoff(p)');
 
+  // Astral math Unicode characters near the 128-code-point title cap must never split UTF-16 surrogate pairs.
+  const astral = await roster.handoff({ meta: { ...project.meta, title: 'A'.repeat(127) + '𝕏' + 'tail' } });
+  assert.equal(astral.isWellFormed(), true);
+  assert.ok(astral.includes('A'.repeat(127) + '𝕏'));
+
   // Delivery resumeText() also never calls objectiveContext or duplicates restoredContext on handoff/resume.
   const delivery = createMainDelivery({
     sdk: {}, store: {}, now: () => 1000, active: () => true, save: async () => {}, bounded: p => p,

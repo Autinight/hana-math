@@ -1223,7 +1223,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     manageProofArtifact,
   } = succession;
   goals = await createMainControlService(sdk, {
-    verifyRecipient: results.verifyRecipient, checkOutstanding: results.checkOutstanding, objectiveContext, teamStatus,
+    verifyRecipient: results.verifyRecipient, checkOutstanding: results.checkOutstanding, teamStatus,
     includesProject: id => projects.has(id),
     deferHistoricalWork, nextMonitorActivation,
     recoveryReadiness: async input => {

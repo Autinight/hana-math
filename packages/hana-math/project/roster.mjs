@@ -167,7 +167,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
     const refLine = references && Buffer.byteLength(references) <= 4096
       ? references
       : (referenceProjects?.length ? 'Read-only references: math_reference_read (action: "list")' : '');
-    const title = typeof p.meta.title === 'string' && p.meta.title.trim() ? p.meta.title.trim().slice(0, 128) : '';
+    const title = typeof p.meta.title === 'string' && p.meta.title.trim() ? Array.from(p.meta.title.trim()).slice(0, 128).join('') : '';
     return [
       objectiveSessionInstructions('main'),
       `Project ${projectId}${title ? ` · ${title}` : ''}`,

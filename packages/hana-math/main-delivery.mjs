@@ -19,7 +19,7 @@ function reviewFor(points) {
 
 export function createMainDelivery({ sdk, store, now, active, save, bounded, track, block, check,
   checkBinding, verifyRecipient, collectDue, arm, currentMode, recoveryReadiness,
-  workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding, objectiveContext, teamStatus }) {
+  workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding, teamStatus }) {
   function results(p) {
     return p.results ??= createMainResults({ meta: p.meta, store, now });
   }
