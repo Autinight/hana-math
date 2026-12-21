@@ -502,7 +502,7 @@ Pursue mathematical questions of your own choosing related to the original probl
 ## event mainContinue
 
 ```text
-Review the team's progress, revise existing objectives or create new ones as needed, and assign researchers accordingly. If there is no clear direction yet, assign researchers to Free Exploration.
+Review the team's progress, revise existing objectives or create new ones as needed, and assign researchers accordingly. If there is no objective worth pursuing, assign researchers to Free Exploration.
 ```
 
 ## event researchReview
