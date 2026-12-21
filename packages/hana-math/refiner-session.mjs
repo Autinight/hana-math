@@ -278,8 +278,23 @@ export async function deliverRefinerKickoff(sdk, session, message, { idempotency
     const receipt = await idempotency.execute({
       scope, key, payload: { branchId, taskId, sessionId, sessionPath },
       reconcile: async () => {
-        check(delivery === 'rejected', 'IDEMPOTENCY_IN_PROGRESS');
-        return null;
+        if (delivery === 'rejected') return null;
+        if (delivery === undefined && typeof sdk?.sessions?.get === 'function') {
+          try {
+            const info = await bounded(Promise.resolve().then(() => sdk.sessions.get({ sessionId })));
+            const row = info?.session;
+            if (row?.sessionId === sessionId) {
+              if (Number.isSafeInteger(row.messageCount) && row.messageCount > 0) return { accepted: true };
+              if (row.messageCount === 0 && typeof sdk.sessions.context === 'function') {
+                const ctx = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId }))).catch(() => null);
+                const idle = ctx?.sessionId === sessionId && ctx.isStreaming === false && ctx.isCompacting === false
+                  && (ctx.pendingMessageCount === 0 || ctx.pendingMessageCount === null);
+                if (idle) return null;
+              }
+            }
+          } catch { /* fall through to fail-closed IDEMPOTENCY_IN_PROGRESS */ }
+        }
+        check(false, 'IDEMPOTENCY_IN_PROGRESS');
       },
       run: async () => {
         delivery = 'unconfirmed';

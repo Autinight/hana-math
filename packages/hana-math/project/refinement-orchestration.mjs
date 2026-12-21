@@ -557,6 +557,8 @@ export function createProjectRefinementOrchestration({
       return existing.pending;
     }
     const controller = new AbortController();
+    const coverageTimeout = setTimeout(() => controller.abort(failure('REFINEMENT_COVERAGE_TIMEOUT')), 10 * 60 * 1000);
+    coverageTimeout.unref?.();
     const created = sdk.tasks.create({ scope: 'session', callToken, delivery: 'next-step',
       label: 'Verify refinement Goal coverage', metadata: { role: 'goal-coverage', ...scope } });
     const pending = Promise.resolve(created).then(task => {
@@ -566,7 +568,7 @@ export function createProjectRefinementOrchestration({
         nextStep: 'End this turn. When the verification result arrives, report it and stop. Do not ask for confirmation or merge.' };
     });
     const done = pending.then(({ coverageTaskId }) => settleCoverage(coverageTaskId, scope, owner, run, controller.signal))
-      .finally(() => coverageJobs.delete(key));
+      .finally(() => { clearTimeout(coverageTimeout); coverageJobs.delete(key); });
     coverageJobs.set(key, { stamp, pending, controller, done });
     done.catch(err => sdk.logger?.warn?.('Coverage task settlement failed', { code: code(err) }));
     return pending;
@@ -812,6 +814,7 @@ export function createProjectRefinementOrchestration({
       }
       async function declined() {
         const rollback = activation?.task ?? failedWakeByProject.get(p);
+        failedWakeByProject.delete(p);
         if (rollback?.taskId === task.taskId) await proofRefinement.transitionTask({
           ...target, toStatus: 'paused', reason: 'The worker did not start.', actor: actorRole,
         }, { task: rollback, workerBusy: () => false });
@@ -935,7 +938,10 @@ export function createProjectRefinementOrchestration({
         taskId: decisionResult.task.taskId, reason: input.reason ?? '' }).trimEnd();
       const priorStarts = new Map(workersOf(p.meta).map(w => [w.workerId, w.start.runId]));
       const orchestratorWoken = await wakeRefinementOrchestrator(projectId, decisionResult.task.branchId, wakeText);
-      if (orchestratorWoken) return taskView(p, { ...decisionResult, orchestratorWoken });
+      if (orchestratorWoken) {
+        failedWakeByProject.delete(p);
+        return taskView(p, { ...decisionResult, orchestratorWoken });
+      }
       const { task } = decisionResult;
       const { active } = await dispatch.refinementActivity(projectId, task.taskId);
       const failedWake = {

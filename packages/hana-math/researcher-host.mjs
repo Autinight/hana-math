@@ -115,20 +115,27 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     const canUpdateDisplayName = revision >= recordedRevision;
     const nextDisplayNameRevision = Math.max(recordedRevision, revision);
     const agentPatch = canUpdateDisplayName ? names : { latinName: romanName, latinNameSource: 'user' };
-    if (prior === undefined) {
-      check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
+    const existingAgent = prior !== undefined ? await byId(sdk, agentId, true) : null;
+    const needsCreate = prior === undefined || ((prior.state === 'creating' || prior.state === 'ready') && !existingAgent);
+    if (needsCreate) {
+      if (prior === undefined) check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
       assertAdmission();
-      await store.write(path, JSON.stringify({ ...marker, state: 'creating', displayNameRevision: revision }));
+      await store.write(path, JSON.stringify({ ...marker, state: 'creating', displayNameRevision: nextDisplayNameRevision }), prior !== undefined);
       try { assertAdmission(); }
       catch (error) { await store.remove(path); throw error; }
-      const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
-      check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
+      try {
+        const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
+        check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
+      } catch (error) {
+        if (!await byId(sdk, agentId, true).catch(() => true)) await store.remove(path).catch(() => {});
+        throw error;
+      }
     }
-    if (prior?.state !== 'ready') {
+    if (needsCreate || prior?.state !== 'ready') {
       check(await byId(sdk, agentId, true), 'POOL_CREATION_UNCONFIRMED');
-      if (prior !== undefined) await ownedProfile(sdk, agentId);
-      const persistedRevision = prior === undefined ? revision : recordedRevision;
-      if (prior?.state !== 'initializing') {
+      if (!needsCreate && prior !== undefined) await ownedProfile(sdk, agentId);
+      const persistedRevision = needsCreate ? nextDisplayNameRevision : recordedRevision;
+      if (needsCreate || prior?.state !== 'initializing') {
         assertAdmission();
         await store.write(path, JSON.stringify({ ...marker, state: 'initializing', displayNameRevision: persistedRevision }), true);
       }
@@ -148,7 +155,7 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     const { status, config } = await inspectResearcher(sdk, selection, { refinement });
     check(status.appEnabled && !status.disabledTools.length && status.resolvedMode === 'full', 'ROLE_TOOLS_DISABLED');
     assertAdmission();
-    if (prior?.state !== 'ready') {
+    if (needsCreate || prior?.state !== 'ready') {
       await store.write(path, JSON.stringify({ ...marker, state: 'ready', displayNameRevision: nextDisplayNameRevision }), true);
     } else {
       const needsName = canUpdateDisplayName && config.agent.name !== names.name;

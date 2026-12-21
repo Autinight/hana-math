@@ -142,7 +142,11 @@ export function createContextStore(dataDir) {
         } finally { await file.close(); }
         await checkedPath(target, false, dataDir);
         await recheck?.();
-        if (!parentPinned() || identity(target) !== before || identity(temporary) !== staged) fail('INVALID_FILE', 'Guarded material changed before commit');
+        const tmpStat = lstatSync(temporary, { bigint: true });
+        if (!parentPinned() || identity(target) !== before
+          || !tmpStat.isFile() || !sameInode(created, tmpStat) || tmpStat.size !== BigInt(Buffer.byteLength(bytes))) {
+          fail('INVALID_FILE', 'Guarded material changed before commit');
+        }
         const allowed = guard();
         if (types.isPromise(allowed)) Promise.prototype.then.call(allowed, undefined, () => {});
         if (allowed !== undefined && allowed !== true) fail('INVALID_INPUT', 'Guarded commit was not authorized');
@@ -252,8 +256,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     }
     const input = inputOf(await store.readJson(`${base}/request.json`));
     if (hash(json(input)) !== meta.inputSha256) fail('INPUT_HASH_MISMATCH', 'The dynamic-input archive is corrupted');
-    if (meta.referenceSha256 !== NATIVE_WORKSPACE_SHA256) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
-    return { ...input, referenceSha256: meta.referenceSha256 };
+    return { ...input, referenceSha256: meta.referenceSha256 ?? NATIVE_WORKSPACE_SHA256 };
   }
   async function inspect(projectId, purpose = 'research') {
     const id = contextId(projectId); const base = projectBase(id); const issues = [];
@@ -505,14 +508,27 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const work = (async () => {
       const expected = await projectWorkspaceMaterial(identity);
       await store.mkdir(path.posix.dirname(base)); await checkProjectWorkspacePaths(identity);
+      let recovering = false;
       try { await store.mkdir(base, true); }
-      catch (error) { if (error.code === 'EEXIST') return validateProjectWorkspace(identity, expected); throw error; }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        // Recover interrupted initial workspace creation (state === 'preparing' with no files array yet);
+        // keep replaceWorkspaceTask interruptions (files array present) handled by reconcileWorkerTask.
+        const existing = await store.readJson(`${base}/project-workspace.json`).catch(() => null);
+        if (existing?.state === 'preparing' && !Array.isArray(existing.files)
+          && existing.projectId === identity.projectId && existing.role === identity.role
+          && existing.workerId === identity.workerId) {
+          recovering = true;
+        } else {
+          return validateProjectWorkspace(identity, expected);
+        }
+      }
       const receiptFile = `${base}/project-workspace.json`;
-      await store.write(receiptFile, json({ ...expected.receipt, state: 'preparing' }));
-      if (role === 'worker') await store.mkdir(`${base}/local_memory`, true);
+      await store.write(receiptFile, json({ ...expected.receipt, state: 'preparing' }), recovering);
+      if (role === 'worker') await store.mkdir(`${base}/local_memory`);
       const files = [];
       for (const file of expected.material) {
-        await store.write(`${base}/${file.path}`, file.content, false, file.kind === 'dynamic' ? 0o600 : 0o400);
+        await store.write(`${base}/${file.path}`, file.content, recovering, file.kind === 'dynamic' ? 0o600 : 0o400);
         const sha256 = hash(file.content);
         if (hash(await store.read(`${base}/${file.path}`)) !== sha256) fail('FILE_HASH_MISMATCH', 'Project material readback failed');
         files.push({ path: file.path, sha256, kind: file.kind, ...(file.source ? { source: file.source } : {}) });

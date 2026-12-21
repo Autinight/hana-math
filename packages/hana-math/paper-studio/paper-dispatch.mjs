@@ -211,8 +211,25 @@ export function openRevision(store, { paperId }, args, prepareDelivery) {
 }
 
 async function revisionPlan(store, { meta, status: base, latest }, args, writes) {
-  const { paperId, currentVersion: baseVersion, latestVersion } = meta;
-  check(baseVersion && isReadyBaselineStatus(base), 'PAPER_POLISH_REQUIRES_READY',
+  const { paperId, currentVersion, latestVersion } = meta;
+  let baseVersion = currentVersion;
+  let baseStatus = base;
+  // Break Round-2 review budget deadlock: if the latest DRAFT version exhausted its
+  // review budget (cannot be promoted to READY and cannot run another review round),
+  // allow opening a fresh polish/revision version from that DRAFT.
+  if (!(baseVersion && isReadyBaselineStatus(baseStatus)) && latest && latest.status === 'DRAFT' && !isFrozenVersionStatus(latest)) {
+    const limits = reviewLimits(latest.pipeline || 'draft');
+    const [refReviews, citReviews] = await Promise.all([
+      loadVersionReviews(store, paperId, latest.version, 'referee').catch(() => []),
+      loadVersionReviews(store, paperId, latest.version, 'citation').catch(() => []),
+    ]);
+    if (refReviews.length >= limits.referee || citReviews.length >= limits.citation) {
+      baseVersion = latest.version;
+      baseStatus = latest;
+    }
+  }
+  const exhaustedDraft = baseStatus?.status === 'DRAFT' && !isFrozenVersionStatus(baseStatus) && baseVersion === latest?.version;
+  check(baseVersion && (isReadyBaselineStatus(baseStatus) || exhaustedDraft), 'PAPER_POLISH_REQUIRES_READY',
     'A guided revision needs a current frozen READY version.');
   if (latest && latestVersion !== baseVersion && !isFrozenVersionStatus(latest) && latest.pipeline === 'polish' && latest.baseVersion === baseVersion) {
     const plan = await store.readPolishPlan(paperId, latestVersion);
@@ -226,7 +243,7 @@ async function revisionPlan(store, { meta, status: base, latest }, args, writes)
     revisionScope: REVISION_SCOPES.includes(args.revisionScope)
       ? args.revisionScope : theme === 'prose' ? 'prose_only' : 'math',
     instructions: args.instructions || '',
-    priorDiagnosisFile: (await readingDiagnosis(store, paperId, base))?.file ?? null,
+    priorDiagnosisFile: (await readingDiagnosis(store, paperId, baseStatus))?.file ?? null,
     createdAt: Date.now(),
     goals: [],
   };
@@ -761,6 +778,11 @@ export function createPaperDispatch({
       if (rec.taskId && typeof sdk?.tasks?.cancel === 'function') {
         await sdk.tasks.cancel(rec.taskId, 'Stopped by paper_dispatch').catch(() => {});
       }
+      if (rec.state === 'running') {
+        rec.state = 'stopped';
+        rec.endedAt ??= Date.now();
+      }
+      activeRuns.delete(rec.runId);
       return { ok: true, runId: rec.runId, ...(rec.taskId ? { taskId: rec.taskId } : {}), status: 'stopped' };
     }
 

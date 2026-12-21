@@ -69,9 +69,18 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         // Publish admission and lineage together. Individual corrupt or retired legacy reports are isolated per reportId.
         for (const r of loaded) records.set(key(p, r.meta.reportId), r);
         if (blockers.size) deferredByProject.set(projectId, blockers);
-        if (invalid) damaged.add(projectId);
+        if (invalid) {
+          damaged.add(projectId);
+          // Allow a subsequent call to retry history loading after a transient list error.
+          if (historyPreparation.get(p) === preparation) historyPreparation.delete(p);
+          return;
+        }
+        damaged.delete(projectId);
         preparation.ready = true;
-      })();
+      })().catch(error => {
+        if (historyPreparation.get(p) === preparation) historyPreparation.delete(p);
+        throw error;
+      });
     }
     await preparation.job;
     // Each caller supplies its own authority after the shared disk wait.
@@ -90,7 +99,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const bytes = JSON.stringify(r.meta) + '\n';
     const writing = r.writes.catch(() => {}).then(() => store.write(statePath(p, r.meta.reportId), bytes, true));
     r.writes = writing;
-    try { await writing; } catch (error) { r.failedSave = true; throw error; }
+    try { await writing; r.failedSave = false; } catch (error) { r.failedSave = true; throw error; }
   }
 
   function checkRecord(p, meta, id) {

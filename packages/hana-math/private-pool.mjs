@@ -176,10 +176,15 @@ export function createPrivatePool(sdk, { modelCatalogTimeoutMs = 15000 } = {}) {
       try { witness = await store.readWitness(INDEX); }
       catch (e) {
         if (e?.code !== 'ENOENT') throw e;
-        // Creation requires an absent directory. Never turn lost accounting
-        // data into a fresh budget, even after a process restart.
+        // Creation requires an absent or empty directory (e.g. crash right after mkdir).
+        // Never reset a non-empty pool directory that lost index.json.
         try { await store.mkdir(POOL_ROOT, true); }
-        catch (error) { requirePool(error.code !== 'EEXIST', 'POOL_LEDGER_INVALID'); throw error; }
+        catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          const entries = (await store.list(POOL_ROOT).catch(() => ['non-empty']))
+            .filter(name => name !== '.DS_Store' && !name.startsWith('._'));
+          requirePool(entries.length === 0, 'POOL_LEDGER_INVALID');
+        }
         await store.write(INDEX, JSON.stringify(empty()), false);
         witness = await store.readWitness(INDEX);
       }
@@ -199,10 +204,14 @@ export function createPrivatePool(sdk, { modelCatalogTimeoutMs = 15000 } = {}) {
 
   async function settings() {
     const [profiles, catalog] = await Promise.all([
-      transaction(async ({ index, load }) => ({
-        people: await Promise.all(Object.keys(index.people).filter(id => !index.people[id].retired).map(id => load(id))),
-        suspended: index.suspended,
-      })),
+      transaction(async ({ index, load }) => {
+        const ids = Object.keys(index.people).filter(id => !index.people[id].retired);
+        const settled = await Promise.allSettled(ids.map(id => load(id)));
+        return {
+          people: settled.filter(r => r.status === 'fulfilled').map(r => r.value),
+          suspended: index.suspended,
+        };
+      }),
       models().catch(() => null),
     ]);
     return {

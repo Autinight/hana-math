@@ -1238,11 +1238,61 @@ def validate_operation(op, args, role, *, project_worker=False):
         raise Rejected('unsupported_operation', 'network retrieval belongs to Node')
 
 
+_UUID_JOURNAL_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$')
+MAX_RETAINED_COMPLETED_JOURNALS = 256
+
+
+def _prune_completed_journals(control, *, keep=MAX_RETAINED_COMPLETED_JOURNALS):
+    """Prune only oldest completed UUID request journals under project flock, keeping the newest `keep`.
+
+    Never removes in-progress ('started') journals, lock files, snapshot directories, or non-UUID files.
+    """
+    if _win:
+        return 0
+    completed = []
+    try:
+        with os.scandir(os.fspath(control)) as it:
+            for entry in it:
+                if not _UUID_JOURNAL_RE.fullmatch(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_nlink != 1:
+                    continue
+                if info.st_size > MAX_JSON:
+                    continue
+                try:
+                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, 'rb') as handle:
+                        doc = json.loads(handle.read(MAX_JSON + 1).decode('utf-8'))
+                except Exception:
+                    continue
+                if isinstance(doc, dict) and doc.get('state') == 'completed':
+                    completed.append((info.st_mtime_ns, entry.path))
+    except OSError:
+        return 0
+    if len(completed) <= keep:
+        return 0
+    completed.sort(key=lambda row: row[0])
+    removed = 0
+    for _, target in completed[:-keep]:
+        try:
+            os.unlink(target)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def check_control_capacity(control, operation, *, objective_write=False):
     """Under the project flock, stat only managed control files, never follow links.
 
     Reserve a full bounded working snapshot plus publication/journal temporaries
-    before mutation. Completed/unfinished historical records are never deleted.
+    before mutation. When approaching capacity, prune only oldest completed UUID
+    request journals (retaining the newest 256 for replay); unsettled journals
+    and crash-left snapshots are never deleted automatically.
     """
     def posix_entries():
         stack = [os.fspath(control)]
@@ -1260,15 +1310,6 @@ def check_control_capacity(control, operation, *, objective_write=False):
                         stack.append(entry.path)
                     yield entry.path, is_dir, info.st_size
 
-    total = count = 0
-    for _, directory, size in (_win.walk(control) if _win else posix_entries()):
-        count += 1
-        if not directory:
-            total += size
-        require(count <= MAX_CONTROL_ENTRIES and total <= MAX_CONTROL_BYTES,
-                'capacity_exceeded', 'managed control storage is full; reconcile without automatic deletion',
-                diagnostic=refusal_diagnostic('control-entries', count, True, MAX_CONTROL_ENTRIES, 0) if count > MAX_CONTROL_ENTRIES
-                else refusal_diagnostic('control-bytes', total, True, MAX_CONTROL_BYTES, 0))
     reserve_bytes = reserve_entries = 0
     if operation in MUTATIONS or objective_write:
         if objective_write or operation.startswith('local_memory_') or operation in SUBGOAL_MUTATIONS:
@@ -1276,10 +1317,33 @@ def check_control_capacity(control, operation, *, objective_write=False):
         else:
             reserve_bytes = CONTROL_SNAPSHOT_RESERVE_BYTES
             reserve_entries = CONTROL_SNAPSHOT_RESERVE_ENTRIES
-    require(total + reserve_bytes <= MAX_CONTROL_BYTES and count + reserve_entries <= MAX_CONTROL_ENTRIES,
-            'capacity_exceeded', 'insufficient managed control capacity for this operation',
-            diagnostic=refusal_diagnostic('control-bytes', total, False, MAX_CONTROL_BYTES, reserve_bytes) if total + reserve_bytes > MAX_CONTROL_BYTES
-            else refusal_diagnostic('control-entries', count, False, MAX_CONTROL_ENTRIES, reserve_entries))
+
+    for attempt in range(2):
+        total = count = 0
+        exceeded_early = None
+        for _, directory, size in (_win.walk(control) if _win else posix_entries()):
+            count += 1
+            if not directory:
+                total += size
+            if count > MAX_CONTROL_ENTRIES or total > MAX_CONTROL_BYTES:
+                exceeded_early = (count, total)
+                break
+        if exceeded_early is not None:
+            if attempt == 0 and _prune_completed_journals(control) > 0:
+                continue
+            ec, et = exceeded_early
+            require(False,
+                    'capacity_exceeded', 'managed control storage is full; reconcile without automatic deletion',
+                    diagnostic=refusal_diagnostic('control-entries', ec, True, MAX_CONTROL_ENTRIES, 0) if ec > MAX_CONTROL_ENTRIES
+                    else refusal_diagnostic('control-bytes', et, True, MAX_CONTROL_BYTES, 0))
+        if total + reserve_bytes > MAX_CONTROL_BYTES or count + reserve_entries > MAX_CONTROL_ENTRIES:
+            if attempt == 0 and _prune_completed_journals(control) > 0:
+                continue
+            require(False,
+                    'capacity_exceeded', 'insufficient managed control capacity for this operation',
+                    diagnostic=refusal_diagnostic('control-bytes', total, False, MAX_CONTROL_BYTES, reserve_bytes) if total + reserve_bytes > MAX_CONTROL_BYTES
+                    else refusal_diagnostic('control-entries', count, False, MAX_CONTROL_ENTRIES, reserve_entries))
+        return
 
 
 def local_record(request):
@@ -2073,7 +2137,17 @@ def dispatch(data_dir, request):
         if dashboard or digest_batch:
             require(re.fullmatch(r'control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', ctx['runId']),
                     'forbidden', 'project control binding required')
-        data_dir = safe_path(Path(data_dir), directory=True)
+        raw_data_dir = Path(data_dir)
+        require(raw_data_dir.is_absolute() and '..' not in raw_data_dir.parts, 'unsafe_path', 'absolute canonical path required')
+        if not _win:
+            try:
+                root_info = raw_data_dir.lstat()
+            except FileNotFoundError:
+                raise
+            require(not stat.S_ISLNK(root_info.st_mode) and stat.S_ISDIR(root_info.st_mode),
+                    'unsafe_path', 'symlink, hardlink or nonregular path')
+            raw_data_dir = Path(os.path.realpath(raw_data_dir))
+        data_dir = safe_path(raw_data_dir, directory=True)
         # Team exchanges are App records, independent of the shared Fact inventory and lock.
         if op == 'objective_memory_search':
             return {**base, 'ok': True, 'result': _objective_memory_search(data_dir, request)}

@@ -191,6 +191,12 @@ export function createHorizonDialogue({ sdk, projects, access }) {
       if (!record.taskId) {
         const tasks = await sdk.tasks.list({ scope: 'own' });
         const matches = tasks.filter(t => t.metadata?.kind === 'horizons-reply' && t.metadata.requestId === record.requestId);
+        if (matches.length === 0) {
+          // Confirmed no Host task was created for this request; clear cleanupPending instead of stranding it.
+          delete record.cleanupPending;
+          delete record.settlement;
+          return;
+        }
         requireThat(matches.length === 1);
         const [match] = matches;
         ownTask(match, { ...record, taskId: match.taskId }, [...unfinished, ...stopped]);
@@ -223,12 +229,20 @@ export function createHorizonDialogue({ sdk, projects, access }) {
       await settleFailure(record);
       await save(record);
     } else if (['accepted', 'unconfirmed'].includes(record.status) && record.taskId) {
-      const current = await projects.horizonTarget(record.projectId);
-      if (current.sessionId !== record.mainSessionId || current.agentId !== record.mainAgentId) {
+      let current = null;
+      try { current = await projects.horizonTarget(record.projectId); }
+      catch {
+        // Project superseded/archived/unavailable: retire the dangling dialogue task cleanly on check.
+        if (fingerprint) throw failure();
+        record.status = 'retired';
+        try { record.settlement = await cancelRequest(sdk, record); await save(record); }
+        catch { record.cleanupPending = true; }
+      }
+      if (current && (current.sessionId !== record.mainSessionId || current.agentId !== record.mainAgentId)) {
         record.status = 'retired';
         try { record.settlement = await cancelRequest(sdk, record); await save(record); }
         catch { record.cleanupPending = true; } // Retry cleanup on the next explicit check.
-      } else if (!fingerprint) {
+      } else if (current && !fingerprint) {
         // The Host can stop a session task even while both principals remain current.
         if (!record.settlement) {
           const task = await sdk.tasks.get(record.taskId);

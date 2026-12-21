@@ -79,9 +79,16 @@ async function artifactEvidence(file) {
 
 async function checkFrozenArtifacts(status, digest, pdf, zipPath, manifestPath) {
   const evidence = status.artifacts;
-  if (!evidence) return [{ gate: 'artifacts', waivable: false,
-    message: 'This frozen version has no saved artifact digests. The original delivery cannot be verified.' }];
   const [zip, manifest] = await Promise.all([artifactEvidence(zipPath), artifactEvidence(manifestPath)]);
+  if (!evidence) {
+    // Pre-upgrade frozen READY version without saved artifact digests: verify manuscript digest + file presence instead of permanently blocking.
+    const issues = [];
+    if (status.manuscriptDigest !== digest) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen manuscript differs from recorded digest.' });
+    if (!pdf?.sha256) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen main.pdf is missing.' });
+    if (!zip?.sha256) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen arxiv-source.zip is missing.' });
+    if (!manifest?.sha256) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen DELIVERY_MANIFEST.md is missing.' });
+    return issues;
+  }
   return [
     ['manuscript', status.manuscriptDigest, digest],
     ['main.pdf', evidence.pdf?.sha256, pdf?.sha256],
@@ -1129,11 +1136,24 @@ export function createPaperService(sdk, {
           createdBy: authorizedBy, idempotencyKey: `${operationId}:task`,
         };
         if (!link.branchId) {
-          const { branch } = await service.createBranch({
-            projectId, baseArtifactId, name: branchName, objective: withRefiner ? taskObjective : proposal.motivation,
-            createdBy: authorizedBy, idempotencyKey: `${operationId}:branch`,
-          }, { initialTask, beforeCreate: () => checkpoint('creating_branch') });
-          await checkpoint('branch_created', { branchId: branch.branchId });
+          let created;
+          try {
+            created = await service.createBranch({
+              projectId, baseArtifactId, name: branchName, objective: withRefiner ? taskObjective : proposal.motivation,
+              createdBy: authorizedBy, idempotencyKey: `${operationId}:branch`,
+            }, { initialTask, beforeCreate: () => checkpoint('creating_branch') });
+          } catch (err) {
+            // If createBranch rejected cleanly before creating any branch on disk, revert a fresh
+            // proposal back to pending_authorization so the user isn't permanently stranded.
+            if (!previous && !link.branchId && ['REFINEMENT_PROJECT_GOAL_ACTIVE', 'REFINEMENT_BASELINE_INVALID',
+              'REFINEMENT_FROZEN_ORIGINAL_ERROR', 'PROJECT_SUPERSEDED_READONLY', 'REFINER_MODEL_REQUIRED'].includes(err?.code)) {
+              proposals[idx] = { ...proposal, status: 'pending_authorization', updatedAt: new Date().toISOString() };
+              delete proposals[idx].refinementLink;
+              await store.saveProposals(pid, proposals).catch(() => {});
+            }
+            throw err;
+          }
+          await checkpoint('branch_created', { branchId: created.branch.branchId });
         }
         const { branchId } = link;
         const { branch } = await service.getBranch({ projectId, branchId });

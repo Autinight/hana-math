@@ -43,7 +43,7 @@ function reader(root) {
     // An atomic project save can unlink the old inode during lstat itself or
     // between lstat and open. Revalidate the replacement from its ancestors once.
     function replaced() {
-      if (retryReplacement && parts.at(-1) === 'project.json') return read(parts, optional, false);
+      if (retryReplacement) return read(parts, optional, false);
       fail('UNAVAILABLE');
     }
     if (before.nlink === 0n) return replaced();
