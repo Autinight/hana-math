@@ -204,15 +204,14 @@ export function createResearchRunExecution({
       try {
         assertRound(scope);
         if (r.meta.stopRequested) return false;
-        if (!ended) { invoked = true; return await step(r, () => handle.steer(text)); }
+        if (!ended) return await step(r, () => { invoked = true; return handle.steer(text); });
         const current = await objectives.context(assignment);
         if (r.meta.stopRequested) return false;
         r.leader = !!current.leaderDuty;
         if (r.meta.phase !== 'working' && !reviewing.size && !candidatePending(r.meta)) await phase(r, 'working');
         const tools = researchToolNames('worker', { objective: true, leader: r.leader });
         if (r.meta.stopRequested) return false;
-        invoked = true;
-        const sent = await step(r, () => handle.resume(text, tools));
+        const sent = await step(r, () => { invoked = true; return handle.resume(text, tools); });
         check(sent?.accepted === true && sent.sessionId === entry.sessionId && sent.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
         watchTurn();
         return true;

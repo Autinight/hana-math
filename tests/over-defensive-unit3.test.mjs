@@ -335,6 +335,85 @@ test('U3 #5 & #7: main-delivery tolerates transient RPC errors before blocking a
   assert.equal(sendAttempts, 1, 'timed-out wake send must NOT be re-sent');
   assert.equal(pWake.meta.state, 'blocked');
   assert.equal(wakeBlocked?.code, 'MAIN_CONTROL_TIMEOUT');
+
+  // 5) confirm() returning false shifts stale pendingEvents[0] cleanly without spinning, and next event delivers!
+  let confirmCalls = 0;
+  let deliveredTexts = [];
+  const pSpin = {
+    meta: {
+      projectId: 'project-u3-spin', goalId: 'g1', generation: 1, state: 'active',
+      main: { sessionId: 'main-s1', sessionPath: '/fixture/main.jsonl', identityConfirmed: true },
+      due: { control: null, audit: null }, send: null, handoffWake: { state: 'settled' },
+      workerStop: { state: 'not-requested' }, pendingResults: [],
+    },
+    setupPending: false, wake: null, startupPrefix: null, checkIdle: false,
+    pendingEvents: [
+      { generation: 1, event: { text: 'stale roster' }, confirm: async () => { confirmCalls++; return false; } },
+      { generation: 1, event: { text: 'fresh update' }, confirm: async () => { confirmCalls++; return true; } },
+    ],
+    sendJob: null,
+  };
+  const spinDelivery = createMainDelivery({
+    sdk: { sessions: { async send({ text }) { deliveredTexts.push(text); return { accepted: true, sessionId: 'main-s1', sessionPath: '/fixture/main.jsonl' }; } } },
+    store: { async readJson() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }, async write() {} },
+    now: () => 1000,
+    active: (proj) => proj.meta.state === 'active',
+    save: async () => {},
+    bounded: pr => pr,
+    track: (_proj, job) => job,
+    block: (proj) => { proj.meta.state = 'blocked'; },
+    check: (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }); },
+    checkBinding: async () => pSpin.meta.main,
+    verifyRecipient: async () => true,
+    collectDue: () => {},
+    arm: async () => {},
+    currentMode: () => 'default',
+    recoveryReadiness: async () => ({ ready: true }),
+    workerStopSettled: () => true,
+    refreshDashboardTerminal: () => {},
+  });
+  spinDelivery.kick(pSpin);
+  while (pSpin.sendJob) await pSpin.sendJob;
+  assert.equal(pSpin.pendingEvents.length, 0, 'stale confirm=false event must be shifted, not spun infinitely');
+  assert.deepEqual(deliveredTexts, ['fresh update']);
+  assert.equal(confirmCalls, 3, '1 stale confirm + 2 fresh confirms (pre- and post-save)');
+
+  // 6) finish('unknown') timing out AFTER sending.invoked must block immediately without resending wake!
+  let saveCalls = 0;
+  let dupSendAttempts = 0;
+  const pFinishHang = {
+    meta: {
+      projectId: 'project-u3-fhang', goalId: 'g1', generation: 1, state: 'active',
+      main: { sessionId: 'main-s1', sessionPath: '/fixture/main.jsonl', identityConfirmed: true },
+      due: { control: null, audit: null }, send: null, handoffWake: { state: 'settled' },
+      workerStop: { state: 'not-requested' }, pendingResults: [],
+    },
+    setupPending: false, wake: 'handedOver', startupPrefix: 'Resume.', checkIdle: false, pendingEvents: [], sendJob: null,
+  };
+  const fhangDelivery = createMainDelivery({
+    sdk: { sessions: { async send() { dupSendAttempts++; return new Promise(() => {}); } } },
+    store: { async readJson() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }, async write() {} },
+    now: () => 1000,
+    active: (proj) => proj.meta.state === 'active',
+    save: async () => { saveCalls++; if (saveCalls >= 2) return new Promise(() => {}); },
+    bounded: (pr) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'MAIN_CONTROL_TIMEOUT' })), 15))]),
+    track: (_proj, job) => job,
+    block: (proj) => { proj.meta.state = 'blocked'; },
+    check: (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }); },
+    checkBinding: async () => pFinishHang.meta.main,
+    verifyRecipient: async () => true,
+    collectDue: () => {},
+    arm: async () => {},
+    currentMode: () => 'default',
+    recoveryReadiness: async () => ({ ready: true }),
+    workerStopSettled: () => true,
+    refreshDashboardTerminal: () => {},
+  });
+  fhangDelivery.kick(pFinishHang);
+  await pFinishHang.sendJob;
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(dupSendAttempts, 1, 'finish(unknown) timeout after sending.invoked must NEVER resend wake');
+  assert.equal(pFinishHang.meta.state, 'blocked');
 });
 
 test('U3 #9a: createTerminalReadFence accepts same-millisecond write.endedAt === token.endedAt and rejects later writes', () => {

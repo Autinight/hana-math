@@ -182,8 +182,10 @@ export function createProjectMainHandoff({
                 throw failure('PROJECT_MAIN_REBIND_UNCONFIRMED');
               }
             }
-            check(!ctxInfo || (!ctxInfo.isStreaming && !ctxInfo.isCompacting
-              && (ctxInfo.pendingMessageCount === 0 || ctxInfo.pendingMessageCount == null)), 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+            const orphanUnloaded = ctxInfo && ctxInfo.pendingMessageCount === null && ctxInfo.systemPrompt == null && ctxInfo.model == null;
+            check(!ctxInfo || (ctxInfo.ok !== false && !ctxInfo.error && ctxInfo.sessionId === orphanId
+              && ctxInfo.isStreaming === false && ctxInfo.isCompacting === false
+              && (ctxInfo.pendingMessageCount === 0 || orphanUnloaded)), 'PROJECT_MAIN_REBIND_UNCONFIRMED');
             if (ctxInfo && typeof sdk.sessions?.archive === 'function') {
               await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: orphanId }))).catch(() => {});
             }

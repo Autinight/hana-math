@@ -123,7 +123,10 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       idle = await idleKey(p);
       if (!idle) return;
     }
-    if (!await confirm(p, main, input, generation)) return;
+    if (!await confirm(p, main, input, generation)) {
+      if (current() && input && p.pendingEvents[0] === input) p.pendingEvents.shift();
+      return;
+    }
     const resume = wake && await bounded(resumeText(p));
     if (!current()) return;
     if (input && p.pendingEvents[0] === input) p.pendingEvents.shift();
@@ -192,24 +195,33 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       }
     }
     let receipt;
-    try { receipt = await bounded(raw); }
-    catch (error) {
-      // A late receipt updates the original event. Never send it again.
-      await bounded(finish('unknown'));
-      track(p, raw.then(finish).catch(error => { if (current()) return block(p, error); }));
-      if (wake || startupPrefix) {
-        if (error && typeof error === 'object') { try { error.afterSendInvoked = true; } catch { /* immutable */ } }
-        throw error;
+    try {
+      try { receipt = await bounded(raw); }
+      catch (error) {
+        // A late receipt updates the original event. Never send it again.
+        const unknownDone = bounded(finish('unknown'));
+        track(p, unknownDone.catch(() => {}).then(() => raw.then(finish)).catch(err => { if (current()) return block(p, err); }));
+        await unknownDone;
+        if (wake || startupPrefix) throw error;
+        return;
       }
-      return;
+      await bounded(finish(receipt));
+      if ((wake || p.startupPrefix) && !sending.late) check(sending.state === 'accepted',
+        sending.state === 'rejected' ? 'MAIN_CONTROL_SEND_REJECTED' : 'MAIN_CONTROL_SEND_UNKNOWN');
+    } catch (error) {
+      if (sending.invoked && error && typeof error === 'object') {
+        try { error.afterSendInvoked = true; } catch { /* immutable */ }
+      }
+      throw error;
     }
-    await bounded(finish(receipt));
-    if ((wake || p.startupPrefix) && !sending.late) check(sending.state === 'accepted',
-      sending.state === 'rejected' ? 'MAIN_CONTROL_SEND_REJECTED' : 'MAIN_CONTROL_SEND_UNKNOWN');
   }
   const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
-  function kick(p) {
+  function cancelRetry(p) {
     if (p.retryTimer) { clearTimeout(p.retryTimer); p.retryTimer = null; }
+    p.retryDelayMs = 0;
+  }
+  function kick(p) {
+    cancelRetry(p);
     if (p.sendJob || !wanted(p)) return;
     const { generation } = p.meta;
     const job = Promise.resolve().then(() => submit(p, generation)).then(
@@ -234,14 +246,16 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       const delayMs = p.retryDelayMs || 0;
       p.retryDelayMs = 0;
       if (delayMs > 0) {
-        if (p.retryTimer) clearTimeout(p.retryTimer);
-        p.retryTimer = setTimeout(() => {
-          p.retryTimer = null;
-          if (active(p, generation) && wanted(p)) kick(p);
-        }, delayMs);
-        p.retryTimer.unref?.();
+        if (active(p, generation) && wanted(p)) {
+          if (p.retryTimer) clearTimeout(p.retryTimer);
+          p.retryTimer = setTimeout(() => {
+            p.retryTimer = null;
+            if (active(p, generation) && wanted(p)) kick(p);
+          }, delayMs);
+          p.retryTimer.unref?.();
+        }
       } else if (wanted(p)) kick(p);
     }).catch(() => {});
   }
-  return { notify, signal, kick, outstanding, resumeText, researchChanged };
+  return { notify, signal, kick, cancelRetry, outstanding, resumeText, researchChanged };
 }

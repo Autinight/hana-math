@@ -237,14 +237,28 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
   assert.equal(reopened.alreadyOpen, true);
 
   // Stop clears activeRuns immediately even if handle.done never resolves synchronously.
+  const completedTasks = [];
+  let failStop = false;
+  let finishSecond;
   const dispatch = createPaperDispatch({
-    sdk: { tasks: { async create() { return { taskId: 'pt-1' }; }, async cancel() {} } },
+    sdk: {
+      tasks: {
+        async create() { return { taskId: failStop ? 'pt-2' : 'pt-1' }; },
+        async cancel() {},
+        async complete(id) { completedTasks.push(id); },
+        async fail(id) { completedTasks.push(`fail:${id}`); },
+      },
+    },
     paperStore,
     bindings: { register() {}, unregister() {}, updateVersion() {} },
     resolveRoleSelection: async () => ({ agentId: 'a-r', model: MODEL }),
     sessions: {
       start() {
-        return { done: new Promise(() => {}), stop: async () => {} };
+        if (!failStop) return { done: new Promise(() => {}), stop: async () => {} };
+        return {
+          done: new Promise(res => { finishSecond = res; }),
+          stop: async () => { throw new Error('stop rpc failed'); },
+        };
       },
     },
   });
@@ -264,6 +278,21 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
     { action: 'status' },
   );
   assert.equal(st.activeCount, 0);
+
+  // If handle.stop() rejects, stop must NOT strand taskId via stopRequested: later completion settles task cleanly.
+  failStop = true;
+  const started2 = await dispatch.dispatch(
+    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { action: 'dispatch', role: 'reader', mode: 'skeleton-check', task: 'Check skeleton 2', async: true },
+    { callToken: 'tok' },
+  );
+  await assert.rejects(dispatch.dispatch(
+    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { action: 'stop', runId: started2.runId },
+  ), /stop rpc failed/);
+  finishSecond({ state: 'completed', finalText: 'done' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(completedTasks.includes('pt-2'), 'task pt-2 must settle cleanly after failed stop');
 });
 
 test('U4 #6: project-report-service retries prepareHistory after transient list failure and heals damaged', async () => {

@@ -232,7 +232,7 @@ export function createHorizonDialogue({ sdk, projects, access }) {
       let current = null;
       try { current = await projects.horizonTarget(record.projectId); }
       catch (err) {
-        const terminal = ['PROJECT_NOT_FOUND', 'PROJECT_SUPERSEDED_READONLY', 'PROJECT_MAIN_DENIED',
+        const terminal = ['PROJECT_NOT_FOUND', 'PROJECT_SUPERSEDED_READONLY',
           'SESSION_NOT_FOUND', 'NOT_FOUND', 'HORIZONS_PROJECT_NOT_FOUND'].includes(err?.code);
         if (fingerprint || !terminal) throw err;
         // Project superseded/archived/unavailable: retire the dangling dialogue task cleanly on check.

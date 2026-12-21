@@ -365,7 +365,7 @@ export function clearRuntimeCleanup(r) {
 
 export async function disposeCore(r, core, { recordOnRun = true } = {}) {
   const job = Promise.resolve().then(() => core.dispose());
-  r.runtimeDisposals.add(job);
+  if (recordOnRun) r.runtimeDisposals.add(job);
   const releaseCore = () => {
     r.runtimeCleanupOwners.delete(core);
     r.readCores.delete(core);

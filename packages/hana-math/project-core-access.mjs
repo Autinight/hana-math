@@ -580,9 +580,12 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           const created = task(s, receipt); s.meta.taskId = created.taskId; s.meta.taskCreation = 'confirmed'; s.meta.taskStatus = created.status;
           s.meta.settlement = { state: 'not-started', confirmed: false, expected: null, failure: null }; touch(s); return created;
         }).catch((cause) => {
-          const uncertain = s.createResolved || ['PROJECT_CORE_TASK_RECEIPT_INVALID', 'PROJECT_CORE_TIMEOUT', 'PROJECT_CORE_CANCELLED',
-            'PROJECT_CORE_DISPOSED', 'RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'BUS_REQUEST_ABORTED', 'ABORT_ERR', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE']
-            .includes(cause?.code);
+          const code = typeof cause?.code === 'string' ? cause.code : '';
+          const uncertain = s.createResolved || !code || cause?.name === 'AbortError' || cause?.retryable === true
+            || ['PROJECT_CORE_TASK_RECEIPT_INVALID', 'PROJECT_CORE_TIMEOUT', 'PROJECT_CORE_CANCELLED',
+              'PROJECT_CORE_DISPOSED', 'RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'BUS_REQUEST_ABORTED', 'ABORT_ERR',
+              'ERR_IPC_CHANNEL_CLOSED', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE']
+              .includes(code);
           s.meta.taskCreation = !s.createAttempted ? 'not-attempted' : (uncertain ? 'unconfirmed' : 'failed');
           s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_TASK_CREATE_FAILED'); touch(s); throw cause;
         }));

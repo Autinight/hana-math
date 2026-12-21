@@ -344,6 +344,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     try { return delivery.notify(p, event, options); } catch { return false; }
   }
   async function block(p, error) {
+    delivery.cancelRetry(p);
     if (p.meta.state === 'active') { p.ready = false; p.meta.state = 'blocked'; p.meta.generation++; }
     cancelAlarmCallback(p.alarm);
     p.meta.error ||= code(error); await save(p).catch(() => {});
@@ -497,6 +498,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       return;
     }
     p.consecutiveModelErrors = 0;
+    p.consecutiveDeliveryErrors = 0;
     delivery.researchChanged(p);
     if (collectDue(p)) track(p, save(p).then(() => arm(p)).then(() => delivery.kick(p)).catch(error => block(p, error)));
   }
@@ -720,6 +722,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     delete p.meta.sessionError;
     if (replace) p.meta.lateDelivery = null;
     p.consecutiveModelErrors = 0;
+    p.consecutiveDeliveryErrors = 0;
     if (replace || p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
     if (p.meta.workerStop?.state === 'unknown') p.meta.workerStop = { state: 'not-requested', cleanupPending: null };
     delete p.meta.restartIntent; restartCandidates.delete(p); p.recoveryReview = Boolean(historical);
@@ -761,6 +764,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.dashboardTerminalNotified = false;
     }
     delete p.meta.restartIntent; restartCandidates.delete(p); p.restartGuard = null; p.recoveryReview = false;
+    delivery.cancelRetry(p);
     p.ready = false; p.meta.generation++; p.meta.state = state;
     p.pendingEvents.length = 0; p.wake = null;
     const generation = p.meta.generation;
@@ -1056,6 +1060,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     disposed = true; const errors = [], eligible = [];
     for (const p of goals.values()) {
       if (p.historical) continue;
+      delivery.cancelRetry(p);
       cancelAlarmCallback(p.alarm);
       const priorActive = p.meta.state === 'active';
       delete p.meta.restartIntent; restartCandidates.delete(p); p.restartGuard = null;

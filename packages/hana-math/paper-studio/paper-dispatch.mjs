@@ -786,10 +786,10 @@ export function createPaperDispatch({
     if (action === 'stop') {
       const rec = requirePaperRun(editorBinding.paperId, args.runId);
       const entry = activeRuns.get(rec.runId);
-      rec.stopRequested = true;
       if (entry?.handle?.stop) {
         await Promise.resolve(entry.handle.stop());
       }
+      rec.stopRequested = true;
       if (rec.taskId && typeof sdk?.tasks?.cancel === 'function') {
         await sdk.tasks.cancel(rec.taskId, 'Stopped by paper_dispatch').catch(() => {});
       }
