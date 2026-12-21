@@ -106,6 +106,7 @@ test('S1 #3: refinement confirmed_error calls objective_fact_revoke (in PROJECT_
   await svc.dispose();
 });
 
+import { existsSync } from 'node:fs';
 import { createManagedReadOwner, managedReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
@@ -114,6 +115,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const PYTHON = process.env.PYTHON || (existsSync(path.join(os.homedir(), '.local/bin/python3.12')) ? path.join(os.homedir(), '.local/bin/python3.12') : 'python3.12');
 
 test('S2 A2: managed-read-owner retires non-tampered factSlots and preserves caller error / ioError cause', async (t) => {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return;
@@ -200,12 +202,18 @@ test('S2 A5: horizons/dialogue retires dangling task when project disappears bef
   assert.deepEqual(canceled, ['t-hz-1']);
 });
 
-test('S2 A6: paper-studio openRevision unblocks exhausted IN_PROGRESS version without deliver()', async (t) => {
+test('S2 A6: paper-studio openRevision unblocks failing exhausted IN_PROGRESS version while rejecting passing IN_PROGRESS version', async (t) => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-paper-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const paperStore = createPaperStore({ dataDir });
+  // Case A: passing IN_PROGRESS v1 (verdict: 'accept', issues: []) must STILL require READY before opening v2!
+  const passMeta = await paperStore.createPaper({ paperId: 'paper-s2-inprog-pass', title: 'Passing InProgress', sources: [{ projectId: 'p1' }] });
+  await paperStore.writeJson(passMeta.paperId, 'versions/v1/reviews/referee-round-1.json', { role: 'paper-referee', round: 1, verdict: 'minor-revision', summary: 'r1', issues: [], resolutions: [] });
+  await paperStore.writeJson(passMeta.paperId, 'versions/v1/reviews/referee-round-2.json', { role: 'paper-referee', round: 2, verdict: 'accept', summary: 'r2', issues: [], resolutions: [] });
+  await assert.rejects(openRevision(paperStore, { paperId: passMeta.paperId }, { theme: 'structure' }), { code: 'PAPER_POLISH_REQUIRES_READY' });
+
+  // Case B: failing IN_PROGRESS v1 (verdict: 'major-revision' at round 2) unblocks cleanly into v2!
   const meta = await paperStore.createPaper({ paperId: 'paper-s2-inprog', title: 'InProgress Test', sources: [{ projectId: 'p1' }] });
-  // v1 starts as IN_PROGRESS (deliver() never called); exhaust 2 referee rounds:
   await paperStore.writeJson(meta.paperId, 'versions/v1/reviews/referee-round-1.json', { role: 'paper-referee', round: 1, verdict: 'major-revision', summary: 'r1', issues: [], resolutions: [] });
   await paperStore.writeJson(meta.paperId, 'versions/v1/reviews/referee-round-2.json', { role: 'paper-referee', round: 2, verdict: 'major-revision', summary: 'r2', issues: [], resolutions: [] });
   const rev = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure' });
@@ -233,7 +241,7 @@ with patch.object(r, 'check_control_capacity', side_effect=AssertionError('read-
 assert res['ok'] is True, res
 print('PY_RO_OK')
 `;
-  const { stdout } = await execFileAsync('/Users/austin/.local/bin/python3.12', ['-B', '-c', pyScript, dataDir], {
+  const { stdout } = await execFileAsync(PYTHON, ['-B', '-c', pyScript, dataDir], {
     env: { ...process.env, PYTHONPATH: path.resolve('engine/src') },
   });
   assert.match(stdout, /PY_RO_OK/);
@@ -259,37 +267,40 @@ test('S3 B11: resolveProofProjectState propagates corrupt main-controls JSON ins
   await assert.rejects(ps.resolveProofProjectState(pid));
 });
 
-test('S3 B13: Python Core refuses corrupt glossary.json (preventing wipe) and corrupt seeds.json', async (t) => {
+test('S3 B13: Python Core maps corrupt glossary.json and seeds.json to io_error (not invalid_request) and never wipes glossary', async (t) => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s3-py-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const pyScript = `
-import json, sys
+import json, sys, uuid
 from pathlib import Path
 from hana_math_engine.core.factgraph import FactGraph
-from hana_math_engine import proof_artifact as pa
+from hana_math_engine import proof_artifact as pa, research as r
 
-root = Path(sys.argv[1])
-fg = FactGraph(root)
+data = Path(sys.argv[1])
+shared = data / 'context' / 'projects' / 'p-corrupt' / 'shared'
+fg = FactGraph(shared)
 fg.glossary_path.parent.mkdir(parents=True, exist_ok=True)
 fg.glossary_path.write_text('{corrupt glossary', encoding='utf-8')
 try:
     fg.glossary()
     raise AssertionError('corrupt glossary.json must raise')
-except (json.JSONDecodeError, ValueError):
+except (json.JSONDecodeError, OSError, ValueError):
     pass
-# Ensure corrupt glossary.json was NOT overwritten!
 assert fg.glossary_path.read_text(encoding='utf-8') == '{corrupt glossary'
 
-seeds = root / 'fact_graph' / 'seeds.json'
+seeds = shared / 'fact_graph' / 'seeds.json'
 seeds.write_text('{corrupt seeds', encoding='utf-8')
-try:
-    pa._load_seed_hashes(root, lambda p: p.read_bytes())
-    raise AssertionError('corrupt seeds.json must raise')
-except (json.JSONDecodeError, ValueError):
-    pass
+res = r.dispatch(str(data), {
+    'schemaVersion': 1,
+    'requestId': str(uuid.uuid4()),
+    'operation': 'proof_artifact_check_validity',
+    'context': {'projectId': 'p-corrupt', 'runId': 'run-1', 'role': 'main', 'author': 'main'},
+    'arguments': {'closureFactIds': ['0123456789abcdef']},
+})
+assert res['ok'] is False and res['error']['code'] == 'io_error', f'expected io_error, got {res}'
 print('PY_S3_OK')
 `;
-  const { stdout } = await execFileAsync('/Users/austin/.local/bin/python3.12', ['-B', '-c', pyScript, dataDir], {
+  const { stdout } = await execFileAsync(PYTHON, ['-B', '-c', pyScript, dataDir], {
     env: { ...process.env, PYTHONPATH: path.resolve('engine/src') },
   });
   assert.match(stdout, /PY_S3_OK/);

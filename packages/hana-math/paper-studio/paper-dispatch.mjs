@@ -217,7 +217,17 @@ async function isExhaustedDraft(store, paperId, status) {
     loadVersionReviews(store, paperId, status.version, 'referee').catch(() => []),
     loadVersionReviews(store, paperId, status.version, 'citation').catch(() => []),
   ]);
-  return refReviews.length >= limits.referee || citReviews.length >= limits.citation;
+  if (status.status === 'DRAFT') {
+    return refReviews.length >= limits.referee || citReviews.length >= limits.citation;
+  }
+  const refExhausted = refReviews.length >= limits.referee
+    && (computeOpenMustFixIssues(refReviews).length > 0
+      || ['major-revision', 'reject'].includes(refReviews.at(-1)?.verdict));
+  const latestCit = citReviews.at(-1);
+  const citExhausted = citReviews.length >= limits.citation
+    && (latestCit?.verdict === 'issues-found'
+      || (Array.isArray(latestCit?.issues) && latestCit.issues.some(i => i?.severity === 'must-fix')));
+  return refExhausted || citExhausted;
 }
 
 async function revisionPlan(store, { meta, status: base, latest }, args, writes) {

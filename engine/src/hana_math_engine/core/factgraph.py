@@ -249,7 +249,7 @@ class FactGraph:
         if self.glossary_path.exists():
             data = json.loads(self.glossary_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
-                raise ValueError("corrupt glossary.json: expected JSON object")
+                raise OSError("corrupt glossary.json: expected JSON object")
             return data
         return {}
 

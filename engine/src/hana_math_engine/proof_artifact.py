@@ -173,7 +173,7 @@ def _load_project_glossary(shared_root: Path, read_file_bytes: Callable[[Path], 
     raw = read_file_bytes(path).decode('utf-8')
     data = json.loads(raw)
     if not isinstance(data, dict):
-        raise ValueError('corrupt project glossary.json: expected object')
+        raise OSError('corrupt project glossary.json: expected object')
     return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
 
@@ -201,12 +201,12 @@ def _load_seed_hashes(shared_root: Path, read_file_bytes: Callable[[Path], bytes
         return {}
     store = json.loads(read_file_bytes(path).decode('utf-8'))
     if not isinstance(store, dict):
-        raise ValueError('corrupt seeds.json: expected object')
+        raise OSError('corrupt seeds.json: expected object')
     seeds = store.get('seeds')
     if seeds is None:
         return {}
     if not isinstance(seeds, dict):
-        raise ValueError('corrupt seeds.json: seeds must be an object')
+        raise OSError('corrupt seeds.json: seeds must be an object')
     out: Dict[str, str] = {}
     for fid, rec in seeds.items():
         if not (isinstance(fid, str) and isinstance(rec, dict)):
@@ -223,12 +223,12 @@ def _load_invalidated_seeds(shared_root: Path, read_file_bytes: Callable[[Path],
         return {}
     store = json.loads(read_file_bytes(path).decode('utf-8'))
     if not isinstance(store, dict):
-        raise ValueError('corrupt seeds.json: expected object')
+        raise OSError('corrupt seeds.json: expected object')
     inv = store.get('invalidated')
     if inv is None:
         return {}
     if not isinstance(inv, dict):
-        raise ValueError('corrupt seeds.json: invalidated must be an object')
+        raise OSError('corrupt seeds.json: invalidated must be an object')
     out: Dict[str, str] = {}
     for fid, rec in inv.items():
         if isinstance(fid, str) and isinstance(rec, dict):

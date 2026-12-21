@@ -192,9 +192,10 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     onBranchScopeUpdated: ({ projectId, branchId, allowedFactIds }) => {
       research.syncRefinementScope?.(projectId, branchId, allowedFactIds);
     },
-    onFactsRevoked: async ({ projectId, revokedFactIds, reason, actor }) => broadcastFactRevocation({
+    onFactsRevoked: async ({ projectId, revokedFactIds, invalidProofs = [], reason, actor }) => broadcastFactRevocation({
       projectId,
       revokedFactIds,
+      invalidProofs,
       reason,
       actor,
       skipBranchMark: true,
@@ -1335,7 +1336,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   });
   offRoster = pool?.subscribe?.(event => {
     const p = projects.get(event.projectId);
-    if (p && !closing) track(p, roster.update(event), { readOnly: true }).catch(() => {});
+    if (p && !closing) track(p, roster.update(event)).catch(() => {});
   });
   if (typeof research.subscribeProjectWorkerSettlement === 'function') {
     offPoolSettlement = research.subscribeProjectWorkerSettlement(projectId => {
@@ -1353,11 +1354,11 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const next = prev.then(() => !closing && handleRefinementWorkerEvent(event)).catch(() => {});
       const tail = next.finally(() => { if (refinementEventQueues.get(event.projectId) === tail) refinementEventQueues.delete(event.projectId); });
       refinementEventQueues.set(event.projectId, tail);
-      if (proj) track(proj, tail, { readOnly: true });
+      if (proj) track(proj, tail);
       return;
     }
     if (!proj || closing) return;
-    if (event.kind === 'fact_accepted') track(proj, results.fact(proj, event), { readOnly: true });
+    if (event.kind === 'fact_accepted') track(proj, results.fact(proj, event));
     if (event.kind === 'objective_launch') {
       track(proj, objectives.launched(proj, event)).catch(() => { proj.unconfirmedResults = true; });
     }

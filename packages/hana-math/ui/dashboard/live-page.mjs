@@ -33,6 +33,11 @@ export function createLivePage(hana, show, { epoch = createEpoch(), now = () => 
     try {
       await current(entry);
       const response = await fetchPath(`${LIVE_ROUTE}${path}`, entry);
+      if (response.status === 503 || response.status === 409) {
+        const retryable = new Error(`Transient dashboard status ${response.status}`);
+        retryable.retryable = true;
+        throw retryable;
+      }
       if (!response.ok) throw refused();
       const data = await response.json();
       if (!data || typeof data !== 'object' || Array.isArray(data) || Object.hasOwn(data, 'error')) throw refused();
@@ -41,7 +46,7 @@ export function createLivePage(hana, show, { epoch = createEpoch(), now = () => 
       // mount generation check before applying it to DOM.
       return { ok: true, json: () => { if (!active(entry)) throw refused(); return data; } };
     } catch (error) {
-      if (pending === entry) clear(EXPIRED);
+      if (!error?.retryable && pending === entry) clear(EXPIRED);
       throw error;
     }
   }

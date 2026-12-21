@@ -517,7 +517,7 @@ export function createProjectWorkspaceDashboard({
               revision ??= res.inventoryRevision;
               check(res.asOf === asOf && res.inventoryRevision === revision && page.total_nodes === totalNodes
                 && page.total_edges === totalEdges && page.max_depth === maxDepth && page.offset === nodes.length
-                && page.offset === offset && (!page.has_more || page.next_offset === offset + page.returned), 'PROJECT_DASHBOARD_VIEW_CHANGED');
+                && page.offset === offset && (!page.has_more || page.next_offset === offset + page.returned), 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
               if (page.offset === 0 && page.provenance) provenanceOverlay = page.provenance;
               if (page.offset === 0 && Number.isSafeInteger(page.pruned_count) && page.pruned_count > 0) prunedCountOverlay = page.pruned_count;
               for (const n of page.nodes) {
@@ -531,7 +531,7 @@ export function createProjectWorkspaceDashboard({
             }
             const ids = new Set(nodes.map(n => n.id));
             check(nodes.length === totalNodes && ids.size === totalNodes && nodes.length <= GRAPH_FACT_LIMIT
-              && edges.length === totalEdges && edges.length <= GRAPH_EDGE_LIMIT && edges.every(e => ids.has(e.source)), 'PROJECT_DASHBOARD_VIEW_CHANGED');
+              && edges.length === totalEdges && edges.length <= GRAPH_EDGE_LIMIT && edges.every(e => ids.has(e.source)), 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
             return {
               graph: {
                 nodes, edges, max_depth: maxDepth, detailOnDemand: true, ...(!publication ? { asOf } : {}),
@@ -567,7 +567,7 @@ export function createProjectWorkspaceDashboard({
       guard();
       if (factDetail) {
         check(result.fact.id === input.factId && detailAsOf === displayedAsOf && (!detailAsOf || result.asOf === detailAsOf)
-          && (!archiveRevision || result.inventoryRevision === archiveRevision), 'PROJECT_DASHBOARD_VIEW_CHANGED');
+          && (!archiveRevision || result.inventoryRevision === archiveRevision), 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
         result = { ...result, fact: { ...result.fact, asOf: archiveRevision ?? result.asOf } };
       }
       if (graph && !publication) result = { ...result, graph: { ...result.graph, asOf: result.asOf } };

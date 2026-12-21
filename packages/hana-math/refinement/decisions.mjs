@@ -270,11 +270,14 @@ export function createRefinementDecisions({
       check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for objective_fact_revoke');
 
       const revokedSet = new Set();
+      const invalidProofs = [];
       await runWithFactLock(projectId, async () => {
         for (const fid of suspectFactIds) {
           try {
             const res = await invokeCore(projectId, 'objective_fact_revoke', { action: 'revoke_fact', factId: fid, reason: cleanReason });
             for (const r of res?.revokedFactIds || res?.revoked || [fid]) revokedSet.add(r);
+            for (const u of res?.unprovedFactIds || []) revokedSet.add(u);
+            if (Array.isArray(res?.invalidProofs)) invalidProofs.push(...res.invalidProofs);
           } catch (err) {
             const code = err?.coreError?.code || err?.coreCode || err?.cause?.coreError?.code || err?.code;
             if (code === 'revoked' || code === 'fact_revoked') {
@@ -325,6 +328,7 @@ export function createRefinementDecisions({
           downstreamBroadcast = await onFactsRevoked({
             projectId,
             revokedFactIds,
+            invalidProofs,
             reason: cleanReason,
             actor: cleanActor,
             affectedArtifacts,
