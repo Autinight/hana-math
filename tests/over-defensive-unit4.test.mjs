@@ -242,6 +242,15 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
   const rev3 = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure', instructions: 'Round 3 fix.' });
   assert.equal(rev3.version, 'v3');
   assert.equal(rev3.alreadyOpen, false);
+  // Even when v1 is frozen READY (currentVersion: 'v1'), reopening v3 (based on exhausted polish v2) returns alreadyOpen: true instead of forking v4 from v1.
+  const metaWithReadyV1 = await paperStore.readPaperMeta(meta.paperId);
+  metaWithReadyV1.currentVersion = 'v1';
+  await paperStore.writeJson(meta.paperId, 'paper.json', metaWithReadyV1);
+  const v1Status = await paperStore.readVersionStatus(meta.paperId, 'v1');
+  await paperStore.writeJson(meta.paperId, 'versions/v1/status.json', { ...v1Status, status: 'READY', frozenAt: Date.now() });
+  const reopenedV3 = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure' });
+  assert.equal(reopenedV3.version, 'v3');
+  assert.equal(reopenedV3.alreadyOpen, true);
 
   // Stop clears activeRuns immediately and cancels taskId WITHOUT triggering spurious tasks.fail even when handle.stop() resolves handle.done synchronously!
   const taskEvents = [];

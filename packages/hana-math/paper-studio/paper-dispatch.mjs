@@ -230,7 +230,7 @@ async function revisionPlan(store, { meta, status: base, latest }, args, writes)
     const matchesReadyBase = baseVersion && latestVersion !== baseVersion
       && isReadyBaselineStatus(baseStatus) && latest.baseVersion === baseVersion;
     let matchesExhaustedDraft = false;
-    if (!matchesReadyBase && !baseVersion) {
+    if (!matchesReadyBase && (!baseVersion || parseVersionNumber(latest.baseVersion) >= parseVersionNumber(baseVersion))) {
       const priorBase = await store.readVersionStatus(paperId, latest.baseVersion).catch(() => null);
       matchesExhaustedDraft = await isExhaustedDraft(store, paperId, priorBase);
     }
