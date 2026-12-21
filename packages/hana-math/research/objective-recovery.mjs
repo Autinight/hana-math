@@ -1,5 +1,5 @@
 import { ACTIVE, assertWorkerAdmission, bounded, canonical, check, cleanWorkerTerminal, coordinatorBusy, copy, encoded, errorInfo,
-  failure, pathOf, priorJournalSettled, runtime, unregisteredTail, workerResourcesPending } from './primitives.mjs';
+  failure, pathOf, priorJournalReadSettled, priorJournalSettled, reconciledSessionStop, runtime, unregisteredTail, workerResourcesPending } from './primitives.mjs';
 
 // A Host shutdown ends an attempt, not the Objective reservation. An explicit
 // withdrawal/Goal stop is different, even when shutdown races the last write.
@@ -12,7 +12,7 @@ export function uncertainObjective(m) {
   return m.sendingInput !== undefined || m.candidateSettlement !== null || m.pendingMutations.length > 0
     || m.indeterminate || m.runtimeCleanupPending || m.error?.indeterminate || m.error?.cleanup?.confirmed === false
     || m.submissions.some(sub => !['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state))
-    || m.sessions.some(s => s.submitted || s.sendPending || s.sendState === 'unconfirmed');
+    || m.sessions.some(s => s.submitted || s.sendPending || s.sendState === 'unconfirmed' && !reconciledSessionStop(m, s));
 }
 
 // Explicit reconciliation only. A failure between saving the draft and opening
@@ -20,7 +20,7 @@ export function uncertainObjective(m) {
 export function failedDraftOwner(r) {
   const m = r.meta;
   if (m.state !== 'failed' || !m.privateAssignment?.objectiveId || m.candidateSettlement !== null
-    || !priorJournalSettled(m) || workerResourcesPending(r) || r.checkingInterruption) return null;
+    || !priorJournalReadSettled(m) || workerResourcesPending(r) || r.checkingInterruption) return null;
   const sub = unregisteredTail(r);
   if (sub?.state !== 'pending' || sub.assignmentVersion !== m.assignmentVersion
     || sub.reportFile || sub.reportWriting || sub.reportWritten
@@ -58,9 +58,11 @@ export async function confirmInterruption(r, lease, { store, guard, verifyTermin
   // failed task in order to obtain a restart permit.
   const proof = copy(m);
   if (m.state !== 'stopped') {
-    check(['working', 'standby', 'interrupted'].includes(m.phase) && (!m.error || m.error.code === 'INTERRUPTED'), 'PROJECT_HISTORY_UNCONFIRMED');
+    check(['setup', 'working', 'retrying', 'queued', 'standby', 'interrupted'].includes(m.phase)
+      && (!m.error || m.error.code === 'INTERRUPTED'), 'PROJECT_HISTORY_UNCONFIRMED');
     proof.taskTerminalExpected = proof.coreTaskTerminalExpected = 'failed';
-  } else check(['canceled', 'failed'].includes(m.taskTerminalExpected) && ['canceled', 'failed'].includes(m.coreTaskTerminalExpected), 'PROJECT_HISTORY_UNCONFIRMED');
+  } else check(['canceled', 'aborted', 'failed'].includes(m.taskTerminalExpected)
+    && ['canceled', 'aborted', 'failed'].includes(m.coreTaskTerminalExpected), 'PROJECT_HISTORY_UNCONFIRMED');
   const candidate = runtime(proof), batch = { confirmed: new Map() };
   await bounded(verifyTerminalWorkers([candidate], recheck, batch));
   check(batch.confirmed.has(candidate) && canonical(await store.readJson(pathOf(r))) === canonical(m), 'PROJECT_HISTORY_UNCONFIRMED');

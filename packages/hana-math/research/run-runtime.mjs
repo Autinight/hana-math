@@ -10,6 +10,7 @@ import {
   CORE_TASK_KIND,
   TASK_TERMINAL,
   CONTROL_MS,
+  CLEANUP_BOUNDED_MS,
   WORKER_READ_CALL_MS,
   WORKER_READ_ONLY_OPS,
   ACTIVE,
@@ -29,6 +30,7 @@ import {
   bounded,
   coreBinding,
   pathOf,
+  diagnosticCode,
   markRuntimeCleanup,
   clearRuntimeCleanup,
   disposeCore,
@@ -151,7 +153,7 @@ export function createResearchRuntime({
         } catch (e) { errors.push(errorInfo(e)); }
       }));
       // Includes tools that were already authorized before cancellation. Never retry writes.
-      try { await bounded(Promise.allSettled([...r.operations, ...r.pending])); } catch (e) { errors.push(errorInfo(e)); }
+      try { await bounded(Promise.allSettled([...r.operations, ...r.pending]), CLEANUP_BOUNDED_MS); } catch (e) { errors.push(errorInfo(e)); }
       if (r.core) { try { await disposeCore(r, r.core); } catch (e) { errors.push(errorInfo(e)); r.meta.indeterminate ||= e.indeterminate === true; } }
       for (const core of [...r.readCores]) {
         try { await disposeCore(r, core); } catch (e) { errors.push(errorInfo(e)); }
@@ -191,8 +193,11 @@ export function createResearchRuntime({
                 : sdk.tasks.fail(r.meta.taskId, taskFailure(r.meta, state.toUpperCase()))), r.meta);
             check(expected === 'canceled' ? ['canceled', 'aborted'].includes(receipt.status) : receipt.status === expected, 'TASK_RECEIPT_MISMATCH');
             settledHere = receipt.status;
+          } else {
+            if (r.meta.taskTerminalExpected && !['canceled', 'aborted'].includes(task.status) && ['completed', 'failed'].includes(task.status)) check(task.status === r.meta.taskTerminalExpected, 'TASK_RECEIPT_MISMATCH');
+            if (!r.meta.taskTerminalExpected) r.meta.taskTerminalExpected = task.status === 'aborted' ? 'canceled' : task.status;
+            settledHere = task.status;
           }
-          if (r.meta.taskTerminalExpected && !['canceled', 'aborted'].includes(task.status) && ['completed', 'failed'].includes(task.status)) check(task.status === r.meta.taskTerminalExpected, 'TASK_RECEIPT_MISMATCH');
           r.meta.taskSettlementPending = false;
           await delivery(r);
           // The final write owns this receipt, not the earlier terminal intent.
@@ -427,20 +432,19 @@ export function createResearchRuntime({
     const parallelReview = role === 'verifier' && r.meta.privateAssignment?.objectiveId;
     r.meta.sessions.push(entry);
     if (!parallelReview) r.current = entry;
-    await persist(r); ensure(r);
-    if (role === 'worker' && r.assertAdmission) {
-      try { assertWorkerAdmission(r.assertAdmission); }
-      catch (error) {
-        // This invocation was never issued; do not leave a phantom unknown
-        // session for termination/recovery to reconcile. SDK failures below
-        // still retain their creating entry and original uncertainty.
-        r.meta.sessions = r.meta.sessions.filter((item) => item !== entry);
-        entry.active = false; if (r.current === entry) r.current = null;
-        throw error;
+    try {
+      await persist(r); ensure(r);
+      if (role === 'worker' && r.assertAdmission) {
+        assertWorkerAdmission(r.assertAdmission);
+        // Final handoff linearization: no await between this guard and start().
+        // Initialization is now issued work; later rounds are not ticket-controlled.
+        r.assertAdmission = undefined;
       }
-      // Final handoff linearization: no await between this guard and start().
-      // Initialization is now issued work; later rounds are not ticket-controlled.
-      r.assertAdmission = undefined;
+    } catch (error) {
+      // No SDK session was ever requested; remove the phantom creating entry.
+      r.meta.sessions = r.meta.sessions.filter((item) => item !== entry);
+      entry.active = false; if (r.current === entry) r.current = null;
+      throw error;
     }
     const resolvedTitle = sessionTitle || (privateWorker
       ? sanitizeSessionTitle([privateWorker.romanName, shortProjectTag(r.meta.projectId), r.meta.displayTitle].filter(Boolean).join(' · '))
@@ -555,27 +559,33 @@ export function createResearchRuntime({
   }
 
   async function round(r, role, workspaceObj, prompt, submissionId, sessionTitle = null) {
-    const { handle, entry, operations } = await openRound(r, role, workspaceObj, prompt, submissionId, false, sessionTitle);
+    const objectiveVerifier = role === 'verifier' && Boolean(r.meta.privateAssignment?.objectiveId);
+    const runHealthy = () => ACTIVE.has(r.meta.state) && !r.meta.stopRequested && !r.controller.signal.aborted
+      && !r.meta.finalizing && !r.persistenceFailed && !r.meta.resourceBlocked;
+    let opened;
+    try {
+      opened = await openRound(r, role, workspaceObj, prompt, submissionId, false, sessionTitle);
+    } catch (error) {
+      if (objectiveVerifier && runHealthy()) return { interrupted: diagnosticCode(error?.code, 'VERIFIER_FAILED') };
+      throw error;
+    }
+    const { handle, entry, operations } = opened;
     let result;
     try {
       result = await awaitModel(r, handle.done);
       Object.assign(entry, sessionSummary(result));
       await bounded(Promise.all(operations));
       ensure(r);
-      // A closed Verifier can never register a result, even if a report arrived
-      // before its model error. Leave uncertain setup and cleanup on the error path.
-      if (role === 'verifier' && r.meta.privateAssignment?.objectiveId && result.state === 'failed'
-        && result.sessionId === entry.sessionId && result.bound && result.roundEnded && result.sendState === 'accepted'
-        && ['MODEL_TURN_FAILED', 'FINAL_ASSISTANT_MISSING'].includes(result.error)
-        && !result.cleanupPending && !result.setupPending && !result.sendPending && !result.finalizing && !result.updateFailed) {
-        return { interrupted: result.error };
+      // An Objective Verifier failure interrupts only this submission, never the Worker run.
+      if (objectiveVerifier && result.state !== 'completed') {
+        if (runHealthy()) return { interrupted: diagnosticCode(result.error, 'VERIFIER_FAILED') };
       }
       confirmedModelFailure(r, result, entry, handle);
       check(result.state === 'completed' && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.updateFailed && result.roundEnded !== false, 'SESSION_NOT_COMPLETED');
       // A syntactically complete report can still be a truncated/interrupted turn.
       if (role === 'verifier') {
         if (result.modelStopReason !== 'stop') {
-          if (r.meta.privateAssignment?.objectiveId) return { interrupted: 'VERIFIER_NOT_NORMALLY_COMPLETED' };
+          if (objectiveVerifier) return { interrupted: 'VERIFIER_NOT_NORMALLY_COMPLETED' };
           throw failure('VERIFIER_NOT_NORMALLY_COMPLETED');
         }
         // Host receipts may reorder and rename App tools. Only consider opaque
@@ -588,8 +598,17 @@ export function createResearchRuntime({
           entry.reviewToolAliases = tools.resolved.filter(name => !tools.requested.includes(name));
         }
       }
-      text(result.finalText, 512 * 1024, !(role === 'verifier' && r.meta.privateAssignment?.objectiveId));
+      text(result.finalText, 512 * 1024, !objectiveVerifier);
       return { ...result, sessionId: entry.sessionId };
+    } catch (error) {
+      if (objectiveVerifier && runHealthy()) {
+        if (!result) {
+          const stopped = await bounded(Promise.resolve().then(() => handle.stop())).catch(() => null);
+          if (stopped) Object.assign(entry, sessionSummary(stopped));
+        }
+        return { interrupted: diagnosticCode(error?.code || result?.error, 'VERIFIER_FAILED') };
+      }
+      throw error;
     } finally { await closeRound(r, entry); }
   }
 

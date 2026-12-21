@@ -21,10 +21,11 @@ export const MAX_DASHBOARD_HISTORY = 4096;
 export const MAX_DASHBOARD_SCAN = 16384;
 export const dashboardWriteNonce = /^mutation-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const CONTROL_MS = 10000;
+export const CLEANUP_BOUNDED_MS = 15000;
 export const WORKER_READ_CALL_MS = 25000;
 export const WORKER_READ_ONLY_OPS = new Set([
   'objective_fact_get', 'objective_fact_search', 'objective_fact_graph', 'objective_memory_search',
-  'fact_search', 'fact_get',
+  'fact_search', 'fact_get', 'prepare_submission',
 ]);
 const MAX_JSON = 1 << 20;
 export const ACTIVE = new Set(['queued', 'running']);
@@ -352,11 +353,13 @@ export function markRuntimeCleanup(r, error, core) {
 }
 
 export function clearRuntimeCleanup(r) {
-  if (!r.meta.runtimeCleanupPending || r.runtimeCleanupInherited || r.runtimeCleanupUnowned
+  if (!r.meta.runtimeCleanupPending || r.runtimeCleanupInherited
+    || (r.runtimeCleanupUnowned && r.core && !r.coreDisposed)
     || r.runtimeCleanupOwners.size || r.runtimeDisposals.size || r.readCores.size
     || r.operations.size || r.pending.size) return false;
   // Only this generation's original handles can discharge this latch. Nothing
   // here changes mathematical uncertainty, mutation markers or other fences.
+  r.runtimeCleanupUnowned = false;
   r.meta.runtimeCleanupPending = false;
   r.meta.runtimeCleanupError = null;
   return true;
@@ -365,12 +368,21 @@ export function clearRuntimeCleanup(r) {
 export async function disposeCore(r, core) {
   const job = Promise.resolve().then(() => core.dispose());
   r.runtimeDisposals.add(job);
-  job.finally(() => r.runtimeDisposals.delete(job)).catch(() => {});
-  try {
-    await bounded(job);
+  const releaseCore = () => {
     r.runtimeCleanupOwners.delete(core);
     r.readCores.delete(core);
     if (core === r.core) r.coreDisposed = true;
+  };
+  job.then(() => {
+    releaseCore();
+    r.runtimeDisposals.delete(job);
+    clearRuntimeCleanup(r);
+  }, () => {
+    r.runtimeDisposals.delete(job);
+  });
+  try {
+    await bounded(job, CLEANUP_BOUNDED_MS);
+    releaseCore();
   } catch (error) { markRuntimeCleanup(r, error, core); throw error; }
 }
 
@@ -482,7 +494,7 @@ export function cleanWorkerTerminal(meta) {
 
 export function confirmedSessionStop(s) { return ['aborted', 'idle-confirmed'].includes(s.abortOutcome); }
 
-function reconciledSessionStop(m, s) {
+export function reconciledSessionStop(m, s) {
   return Number.isSafeInteger(m.reconciledAt) && m.reconciledAt > 0
     && m.recovery?.sessions === true && confirmedSessionStop(s);
 }
@@ -627,7 +639,7 @@ export function deferredWorkerReady(r) {
 export function isRunFullySettled(r) {
   const m = r.meta;
   return !workerBusy(r) && !workerSettlementPending(r)
-    && (workerSettlementRecorded(m) || priorJournalSettled(m) || r.deferredHistoryReconciled === true && priorJournalReadSettled(m));
+    && (workerSettlementRecorded(m) || priorJournalReadSettled(m));
 }
 
 export function inspectWorkerRunBlockers(r) {

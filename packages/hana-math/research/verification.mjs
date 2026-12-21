@@ -231,7 +231,7 @@ export function createResearchVerification({
     if (!objective) return commit();
     // Judgments run independently. Only publishing to the shared graph and
     // reading back the selected proof use the run's single settlement journal.
-    const job = (r.registration ?? Promise.resolve()).then(commit);
+    const job = (r.registration ?? Promise.resolve()).catch(() => {}).then(commit);
     r.registration = job;
     try { return await job; }
     finally { if (r.registration === job) delete r.registration; }
@@ -321,7 +321,7 @@ export function createResearchVerification({
         'FACT_PERSISTENCE_UNCONFIRMED');
       if (objective) {
         statement = factSections(stored.markdown, outcome.fact_id).statement;
-        check(selectedProofId(stored.markdown) === outcome.proof_id && statement === payload.arguments.statement
+        check(selectedProofId(stored.markdown) === outcome.proof_id && statement.trim() === payload.arguments.statement.trim()
           && (!payload.arguments.factId || payload.arguments.factId === outcome.fact_id), 'FACT_PERSISTENCE_UNCONFIRMED');
       }
       if (!canonicalFact) retireExchange = retireLookup = null;
@@ -604,11 +604,18 @@ export function createResearchVerification({
     check(!sub.reportWriting, 'REPORT_BUSY'); sub.reportWriting = true;
     try {
       await store.write(sub.reportFile, encoded(args));
-      sub.reportDigest = recordDigest(args); sub.reportWritten = true;
-      await persist(r); runStore.ensure(r); return receipt;
+      const digest = recordDigest(args);
+      await persist(r, { commit: meta => {
+        const target = meta.submissions.find((s) => s.submissionId === sub.submissionId);
+        if (target) { target.reportDigest = digest; target.reportWritten = true; }
+      } });
+      runStore.ensure(r);
+      sub.reportWriting = false;
+      return receipt;
     } catch (e) {
       sub.reportWriting = false;
-      void terminate(r, 'failed', e); throw e;
+      if (!binding.objectiveId) void terminate(r, 'failed', e);
+      throw e;
     }
   }
 

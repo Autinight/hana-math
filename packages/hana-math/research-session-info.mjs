@@ -80,7 +80,7 @@ async function readSessionInfo(sdk, reference, options, opening) {
       check(row[key] === expected, `Session projections disagree on ${key}`, `list.${key}`);
     }
     check(Object.hasOwn(row, 'kind') && (row.kind === null || text(row.kind)), 'Session list lacks public kind', 'list.kind');
-    check(['active', 'archived'].includes(row.lifecycle), 'Session list lacks public lifecycle', 'list.lifecycle');
+    check(['active', 'archived', 'deleted'].includes(row.lifecycle), 'Session list lacks public lifecycle', 'list.lifecycle');
     if (session) for (const key of ['kind', 'lifecycle']) check(!Object.hasOwn(session, key) || session[key] === row[key], `Session projections disagree on ${key}`, `list.${key}`);
     if (opening) {
       check(row.kind === opening.kind, 'Created session kind mismatch', 'binding.kind');

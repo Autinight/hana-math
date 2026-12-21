@@ -70,7 +70,7 @@ import {
   assertWorkerAdmission,
   workerBusy,
   cleanWorkerTerminal,
-  priorJournalSettled,
+  priorJournalReadSettled,
   workerSettlementPending,
   deferredWorkerReady,
 } from './primitives.mjs';
@@ -201,8 +201,10 @@ export function createResearchRunExecution({
     watchTurn();
     async function send(text) {
       assertRound(scope);
+      if (r.meta.stopRequested) return false;
       if (!ended) return step(r, () => handle.steer(text));
       const current = await objectives.context(assignment);
+      if (r.meta.stopRequested) return false;
       r.leader = !!current.leaderDuty;
       if (r.meta.phase !== 'working' && !reviewing.size && !candidatePending(r.meta)) await phase(r, 'working');
       const tools = researchToolNames('worker', { objective: true, leader: r.leader });
@@ -235,7 +237,7 @@ export function createResearchRunExecution({
         }
         const review = replies[0];
         const busyInput = started === modelTurn && deferredTurn !== modelTurn && !r.meta.stopRequested && (review || r.meta.inbox.length);
-        if (!ended && !busyInput || !review && reviewing.size) {
+        if (!ended && !busyInput || !review && reviewing.size && (r.meta.stopRequested || !r.meta.inbox.length)) {
           await new Promise(resolve => { r.wakeDelay = resolve; });
           delete r.wakeDelay;
           continue;
@@ -273,7 +275,15 @@ export function createResearchRunExecution({
             : await inbox.next(r);
           if (!input) continue;
           if (r.meta.stopRequested) { await input.cancel?.(); continue; }
-          if (!await send(input.text)) {
+          let sentOk;
+          try { sentOk = await send(input.text); }
+          catch (error) {
+            if (error?.notSent === true || r.meta.stopRequested || ['not-sent', 'rejected'].includes(entry.sendState)) {
+              await input.cancel?.().catch(() => {});
+            }
+            throw error;
+          }
+          if (!sentOk) {
             // No send was invoked. Leave the queue intact and keep admitting reviews.
             deferredTurn = modelTurn;
             if (review) replies.unshift(review);
@@ -529,7 +539,15 @@ export function createResearchRunExecution({
         if (!input) return;
         if (r.meta.stopRequested) { await input.cancel?.(); return; }
         let confirmed;
-        return objectiveWorkerRound(r, worker, input.text, () => confirmed ??= input.accepted());
+        try {
+          return await objectiveWorkerRound(r, worker, input.text, () => confirmed ??= input.accepted());
+        } catch (error) {
+          const workerEntry = r.meta.sessions.findLast(s => s.role === 'worker');
+          if (!confirmed && (!workerEntry || ['not-sent', 'rejected'].includes(workerEntry.sendState) || error?.notSent === true)) {
+            await input.cancel?.().catch(() => {});
+          }
+          throw error;
+        }
       }
       return objectiveWorkerRound(r, worker, opening);
     }
@@ -737,10 +755,15 @@ export function createResearchRunExecution({
     contextId(ref.runId);
     // Read the authoritative record even if a cached runtime is available. An
     // unreadable/missing journal is not evidence that its worker is idle.
-    const meta = await store.readJson(`${BASE}/${ref.runId}/run.json`), previous = runs.get(ref.runId);
+    const meta = await store.readJson(`${BASE}/${ref.runId}/run.json`);
     check(meta?.runId === ref.runId && meta.mode === 'project-worker'
-      && meta.projectId === projectId && meta.workerId === workerId && previous
-      && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
+      && meta.projectId === projectId && meta.workerId === workerId, 'WORKER_RUN_REF_INVALID');
+    let previous = runs.get(ref.runId);
+    if (!previous && deferHistoricalWork) {
+      previous = await runStore.readPriorRun(ref.runId, (m) => check(m?.runId === ref.runId && m.mode === 'project-worker'
+        && m.projectId === projectId && m.workerId === workerId, 'WORKER_RUN_REF_INVALID'));
+    }
+    check(previous && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
     check(cleanWorkerTerminal(meta) && !workerBusy(previous) && !workerSettlementPending(previous), 'WORKER_BUSY');
   }
 
@@ -948,7 +971,7 @@ export function createResearchRunExecution({
 
   async function result(runId, factId, context, options = {}) {
     const r = await owned(runId, context); check(!isDisposed(), 'DISPOSED'); check(!configuring, 'CONFIGURATION_BUSY');
-    check(!r.deferredHistory || priorJournalSettled(r.meta), 'RUN_UNSETTLED');
+    check(!r.deferredHistory || priorJournalReadSettled(r.meta), 'RUN_UNSETTLED');
     check(!candidatePending(r.meta) && !r.meta.runtimeCleanupPending, 'RUN_UNSETTLED');
     const list = factId === undefined || factId === null;
     options = factPageOptions(options, { factId: list ? undefined : factId, projectId: r.meta.projectId ?? undefined, code: 'INVALID_INPUT' });
@@ -964,6 +987,7 @@ export function createResearchRunExecution({
     const reading = Promise.resolve().then(() => core.call(binding, operation, list ? options : { fact_id: factId }));
     r.operations.add(reading);
     let value, primary = null, primaryInfo = null, cleanupError = null, output;
+    const alreadyTerminal = !ACTIVE.has(r.meta.state);
     try {
       value = await reading;
       encoded(value);
@@ -975,7 +999,7 @@ export function createResearchRunExecution({
       }
     } catch (error) {
       primary = error; primaryInfo = errorInfo(error); // Freeze before dispose may restamp the same runtime Error.
-      if (runtimeUnconfirmed(error)) {
+      if (!alreadyTerminal && runtimeUnconfirmed(error)) {
         markRuntimeCleanup(r, error, core);
         try { await persist(r, { preserveRunError: true }); } catch { /* Preserve the read's primary; still dispose its owned handle. */ }
       }
@@ -984,14 +1008,18 @@ export function createResearchRunExecution({
       try { await disposeCore(r, core); }
       catch (error) {
         cleanupError = error;
-        r.meta.cleanupPending = true; r.meta.abortOutcome = 'unconfirmed'; r.meta.cleanupErrors.push(errorInfo(error));
+        if (!alreadyTerminal) {
+          r.meta.cleanupPending = true; r.meta.abortOutcome = 'unconfirmed'; r.meta.cleanupErrors.push(errorInfo(error));
+        }
       }
     }
     clearRuntimeCleanup(r);
     const cleanup = { confirmed: !cleanupError, error: cleanupError ? errorInfo(cleanupError) : null };
-    r.meta.lastResultError = primary || cleanupError ? { primary: primaryInfo, cleanup } : null;
-    try { await persist(r, { preserveRunError: true }); }
-    catch (error) { if (!primary && !cleanupError) throw error; }
+    if (!alreadyTerminal) {
+      r.meta.lastResultError = primary || cleanupError ? { primary: primaryInfo, cleanup } : null;
+      try { await persist(r, { preserveRunError: true }); }
+      catch (error) { if (!primary && !cleanupError) throw error; }
+    }
     if (primary) {
       // Keep the original exception (including internal Core receipt data), but
       // expose only the frozen primary and the independent final dispose result.
@@ -1063,7 +1091,11 @@ export function createResearchRunExecution({
         if (['objective', 'project_notes', 'objective_notes', 'objective_report', 'objective_memory'].includes(name)) {
           const guard = () => { invocationLive(); check(!r.meta.stopRequested, 'POOL_STOP_REQUESTED'); };
           const perform = () => objectives.worker(privateWorker, name, args, guard, observe);
-          if (name !== 'objective_report' && !['write', 'edit'].includes(args.action)) return perform();
+          if (name === 'objective_report' || !['write', 'edit'].includes(args.action)) {
+            const result = await perform();
+            if (name === 'objective_report') r.progressTurn = entry.modelTurn;
+            return result;
+          }
           // Team writes bypass Core. A lost process must leave a durable fence
           // here too, not a seemingly idle journal that permits a replacement.
           const marker = { callTag: `mutation-${randomUUID()}`, operation: name, createdAt: Date.now() };
@@ -1074,9 +1106,11 @@ export function createResearchRunExecution({
           try {
             await persist(r, { commit: m => m.pendingMutations.push(marker) });
             const result = await perform().catch(async error => {
-              // These are pre-write refusals. Never erase an uncertain I/O intent.
+              // These are pre-write or non-write refusals. Never erase an uncertain I/O intent.
               if (['ROLE_DENIED', 'PROJECT_INVALID_INPUT', 'POOL_ASSIGNMENT_STALE', 'POOL_STOP_REQUESTED',
-                'NOTES_MATCH_NOT_UNIQUE', 'OBJECTIVE_MEMBER_REQUIRED'].includes(error.code)) await clear();
+                'NOTES_MATCH_NOT_UNIQUE', 'OBJECTIVE_MEMBER_REQUIRED', 'MAIN_RESULT_UNCONFIRMED',
+                'OBJECTIVE_NOT_FOUND', 'OBJECTIVE_RECORD_INVALID', 'RUN_INACTIVE', 'CALLER_UNBOUND',
+                'PHASE_DENIED', 'STOPPED'].includes(error.code)) await clear();
               throw error;
             });
             await clear();

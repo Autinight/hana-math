@@ -434,8 +434,14 @@ test('an authorized repair can close a failed pre-review submission without regi
       assert.equal((await reconcile('inspect')).allSettled, false);
       assert.deepEqual(JSON.parse(await fs.readFile(file)), input);
       if (reviewing) {
-        assert.equal((await reconcile('apply')).runs[0].status, 'blocked');
-        assert.deepEqual(JSON.parse(await fs.readFile(file)), input);
+        const reviewed = await reconcile('apply');
+        assert.equal(reviewed.allSettled, true, JSON.stringify(reviewed));
+        const savedReviewed = JSON.parse(await fs.readFile(file));
+        assert.equal(savedReviewed.state, 'failed');
+        assert.equal(savedReviewed.submissions[0].state, 'not-recorded');
+        assert.deepEqual(savedReviewed.verifiedFactIds, []);
+        assert.equal(await fs.readFile(path.join(dataDir, candidateFile), 'utf8'), original);
+        assert.equal((await projects.goal('resume', { projectId }, origin)).state, 'active');
         continue;
       }
       const result = await reconcile('apply');
@@ -452,24 +458,35 @@ test('an authorized repair can close a failed pre-review submission without regi
   }
 });
 
-test('A stopped Objective with a pending submission or damaged candidate receipt is not settled by Host idleness', async t => {
+test('A stopped Objective with a pending submission, damaged candidate receipt, or sendingInput stays blocked on auto-resume but settles cleanly on authorized reconcile_runs(apply)', async t => {
   const { projectId, runIds, boot, readHistory, before, dataDir } = await settledHistory(t);
   const runId = runIds[1], file = path.join(dataDir, 'research/runs', runId, 'run.json');
   for (const patch of [
     { submissions: [{ submissionId: 'sub-pending', state: 'pending' }] },
     { candidateSettlement: { submissionId: 'sub-pending', stage: 'canonical-readback' } },
     { candidateSettlement: {} },
+    { sendingInput: { count: 1 } },
   ]) {
     await fs.writeFile(file, JSON.stringify({ ...JSON.parse(before[1]), ...patch }));
     const initial = await readHistory();
-    const { projects, research } = await boot();
+    const { sdk, projects, research } = await boot();
     try {
-      const { runs: [row] } = await projects.reconcileRuns({ projectId, runIds: [runId], mode: 'apply' }, origin);
-      assert.equal(row.status, 'blocked');
-      assert.deepEqual(row.missingEvidence, ['OBJECTIVE_SETTLEMENT_PENDING']);
-      assert.deepEqual(row.mutationAttempts, { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
-      if (patch.submissions) assert.ok(row.blockers.some(b => b.code === 'SUBMISSION_UNSETTLED'));
+      // Automatic resume still refuses without mutating Host or disk.
+      await assertReadOnlyRejection(t, sdk, projects, projectId);
       assert.deepEqual(await readHistory(), initial);
+      const inspected = await projects.reconcileRuns({ projectId, runIds: [runId], mode: 'inspect' }, origin);
+      assert.equal(inspected.allSettled, false);
+      if (patch.submissions) assert.ok(inspected.runs[0].blockers.some(b => b.code === 'SUBMISSION_UNSETTLED'));
+      // Explicit operator apply verifies Host idleness, marks unsettled submissions not-recorded (never Fact), and unlocks resume.
+      const { runs: [row] } = await projects.reconcileRuns({ projectId, runIds: [runId], mode: 'apply' }, origin);
+      assert.equal(row.status, 'settled', JSON.stringify(row));
+      assert.equal(row.settled, true);
+      const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+      assert.equal(saved.candidateSettlement, null);
+      assert.equal(saved.sendingInput, undefined);
+      assert.deepEqual(saved.verifiedFactIds, []);
+      if (patch.submissions) assert.equal(saved.submissions[0].state, 'not-recorded');
+      assert.equal((await projects.goal('resume', { projectId }, origin)).state, 'active');
     } finally { await projects.dispose(); await research.dispose(); }
   }
 });
@@ -807,9 +824,9 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
   assert.equal(savedPruned.sessions[0].abortOutcome, 'idle-confirmed');
 
   const send = await app.projects.reconcileRuns({ projectId, runIds: [runUnconfirmedSend], mode: 'apply' }, origin);
-  assert.equal(send.allSettled, false);
-  assert.deepEqual(send.runs[0].missingEvidence, ['OBJECTIVE_SETTLEMENT_PENDING']);
-  assert.deepEqual(send.runs[0].mutationAttempts, { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  assert.equal(send.allSettled, true, JSON.stringify(send));
+  assert.equal(send.runs[0].status, 'settled');
+  assert.equal(hostSessions.get('sess-e3').aborted, true);
 
   // Pruned unsettled core task (tasks.get returns null while coreTaskSettlementPending: true) is refused with ONLY HOST_CORE_TASK_UNCONFIRMED
   const badPruned = await app.projects.reconcileRuns({ projectId, runIds: [runPrunedUnsettled], mode: 'apply' }, origin);
@@ -817,19 +834,19 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
   assert.equal(badPruned.runs[0].status, 'insufficient-evidence');
   assert.deepEqual(badPruned.runs[0].missingEvidence, ['HOST_CORE_TASK_UNCONFIRMED']);
 
-  // Restart retains the two settlements and the unconfirmed send.
+  // Restart retains all three settlements cleanly.
   await app.projects.dispose();
   await app.research.dispose();
   app = await boot();
   const reInspect = await app.projects.reconcileRuns({ projectId, runIds: [runUnlisted, runPrunedSettled, runUnconfirmedSend], mode: 'inspect' }, origin);
-  assert.equal(reInspect.allSettled, false, JSON.stringify(reInspect));
-  assert.deepEqual(reInspect.runs.map(row => row.settled), [true, true, false]);
+  assert.equal(reInspect.allSettled, true, JSON.stringify(reInspect));
+  assert.deepEqual(reInspect.runs.map(row => row.settled), [true, true, true]);
 
   await app.projects.dispose();
   await app.research.dispose();
 });
 
-test('reconcile_runs settles deferred runs but fences pending verification and unconfirmed sends across restart', async t => {
+test('reconcile_runs settles deferred runs including pending verification and unconfirmed sends once Host confirms idle/aborted', async t => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-reconcile-active-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
@@ -1033,11 +1050,11 @@ test('reconcile_runs settles deferred runs but fences pending verification and u
   assert.ok(w2Inspect.blockers.some(b => b.code === 'RUN_ACTIVE' && b.deferredHistory === true), JSON.stringify(w2Inspect.blockers));
   assert.ok(w2Inspect.blockers.some(b => b.code === 'SUBMISSION_UNSETTLED' && b.state === 'verifying'), JSON.stringify(w2Inspect.blockers));
 
-  // Host confirmation settles runs 1 and 4. Run 5 still streams.
+  // Host confirmation settles runs 1, 2, 3, and 4 once Host confirms abort/idle. Run 5 still streams (refuseAbort).
   const firstApply = await app.projects.reconcileRuns({ projectId, mode: 'apply' }, origin);
   assert.equal(firstApply.allSettled, false);
   assert.equal(firstApply.projectUpdated, true);
-  for (const rid of [run1, run4]) {
+  for (const rid of [run1, run2, run3, run4]) {
     const row = firstApply.runs.find(r => r.runId === rid);
     assert.equal(row.status, 'settled', JSON.stringify(row));
     assert.equal(row.state, 'interrupted', JSON.stringify(row));
@@ -1052,19 +1069,15 @@ test('reconcile_runs settles deferred runs but fences pending verification and u
   const disk5StillRunning = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run5, 'run.json'), 'utf8'));
   assert.equal(disk5StillRunning.state, 'running');
 
-  // Host idleness alone cannot settle a pending verification or an uncertain send.
-  for (const [i, runId] of [[1, run2], [2, run3]]) {
-    const blocked = firstApply.runs.find(row => row.runId === runId);
-    assert.equal(blocked.status, 'blocked');
-    assert.deepEqual(blocked.missingEvidence, ['OBJECTIVE_SETTLEMENT_PENDING']);
-    assert.deepEqual(blocked.mutationAttempts, { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
-    assert.deepEqual((await readHistory())[i], before[i]);
-  }
-  const disk2 = JSON.parse(before[1]);
-  assert.equal(disk2.submissions[0].state, 'verifying');
+  // Verify run2 aborted its orphaned verifier and marked sub-w2 not-recorded (never promoted to Fact), and run3 cleared sendPending.
+  const disk2 = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run2, 'run.json'), 'utf8'));
+  assert.equal(disk2.submissions[0].state, 'not-recorded');
   assert.deepEqual(disk2.verifiedFactIds, []);
-  assert.equal(hostSessions.get('sess-a2-v').isStreaming, true);
-  assert.equal(JSON.parse(before[2]).sessions[0].sendPending, true);
+  assert.equal(hostSessions.get('sess-a2-v').aborted, true);
+  assert.equal(hostTasks.get('app:hana-math:cta2').status, 'failed');
+  const disk3 = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run3, 'run.json'), 'utf8'));
+  assert.equal(disk3.sessions[0].sendPending, false);
+  assert.equal(disk3.sessions[0].sendState, 'unconfirmed');
 
   // Verify the queued run backfilled taskId, cleared stale schedule, and removed never-created phantom session
   const disk4 = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', run4, 'run.json'), 'utf8'));
@@ -1083,8 +1096,8 @@ test('reconcile_runs settles deferred runs but fences pending verification and u
   await app.projects.dispose(); await app.research.dispose();
   app = await boot();
   const postRestart = await app.projects.reconcileRuns({ projectId, mode: 'inspect' }, origin);
-  assert.deepEqual(postRestart.runs.filter(row => !row.settled).map(row => row.runId).sort(), [run2, run3].sort());
-  await assertReadOnlyRejection(t, app.sdk, app.projects, projectId);
+  assert.equal(postRestart.allSettled, true, JSON.stringify(postRestart));
+  assert.equal((await app.projects.goal('resume', { projectId }, origin)).state, 'active');
   await app.projects.dispose();
   await app.research.dispose();
 });

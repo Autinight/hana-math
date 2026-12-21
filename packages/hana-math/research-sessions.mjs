@@ -84,7 +84,7 @@ async function bounded(promise) {
   finally { clearTimeout(timer); }
 }
 function checkSessionIdentity(session, record, allowArchived = false) {
-  check((session.lifecycle === 'active' || allowArchived && session.lifecycle === 'archived')
+  check((session.lifecycle === 'active' || allowArchived && ['archived', 'deleted'].includes(session.lifecycle))
     && session.agentId === record.agentId && session.cwd === record.cwd
     && (record.kind === undefined || session.kind === record.kind), 'STOP_SESSION_MISMATCH');
 }
@@ -100,12 +100,13 @@ export async function verifyResearchSessionIdle(sdk, record, { unlisted }) {
   catch (error) {
     // Retired sessions can disappear after a round. A null/malformed response
     // or a list/get disagreement is not a positive deletion observation.
-    if (unlisted && ['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)) return;
+    if (unlisted && (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
+      || error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing')) return;
     throw error;
   }
   checkSessionIdentity(session, record, true);
   check(session.path === record.sessionPath, 'STOP_SESSION_MISMATCH');
-  if (session.lifecycle !== 'archived') await checkSessionIdle(sdk, record.sessionId);
+  if (!['archived', 'deleted'].includes(session.lifecycle)) await checkSessionIdle(sdk, record.sessionId);
 }
 /** Shared stop gate for live handles and crash recovery. Identity is re-read from
  * the host; an idle observation is never a receipt for an unknown/pending send. */
@@ -115,7 +116,8 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
   let session;
   try { session = await readResearchSessionInfo(sdk, { sessionId }); }
   catch (error) {
-    if (allowMissingSession && ['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)) {
+    if (allowMissingSession && (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
+      || error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing')) {
       return { abortOutcome: 'idle-confirmed', sessionPath: record.sessionPath ?? null };
     }
     if (error?.code === 'SESSION_INFO_INVALID') throw failure('STOP_SESSION_MISMATCH');
@@ -212,6 +214,7 @@ export function createResearchSessions(sdk) {
       // persisted snapshot; all other unfinished writes remain visible.
       const result = await run.input.onUpdate(snapshot(run, job));
       check(result !== false && result?.ok !== false, 'UPDATE_FAILED');
+      run.record.updateFailed = false;
     });
     run.notifications = job; run.updates.add(job);
     job.finally(() => { run.updates.delete(job); refresh(run); }).catch(() => {});
@@ -293,7 +296,17 @@ export function createResearchSessions(sdk) {
       }
     })();
     const finishing = run.finishing;
-    finishing.finally(() => { if (run.finishing === finishing) run.finishing = null; }).catch(() => {});
+    finishing.finally(() => {
+      if (run.finishing === finishing) run.finishing = null;
+      void Promise.allSettled([run.background, run.events, run.aborting, run.notifications, ...run.pending, ...run.followups]).then(() => {
+        refresh(run);
+        if (!disposed && !ACTIVE.has(run.record.state) && !run.finishing && !run.record.cleanupPending
+          && !run.pending.size && !run.followups.size
+          && !run.record.errors.some(item => ['abort', 'unsubscribe', 'dispose'].includes(item.operation))) {
+          runs.delete(run);
+        }
+      });
+    }).catch(() => {});
     return finishing;
   }
   function receiveSession(run, value) {
@@ -346,7 +359,7 @@ export function createResearchSessions(sdk) {
     const empty = !result?.text.trim() && !(result?.stopReason === 'stop' && run.input.allowEmptyTurn?.());
     const issue = result?.stopReason === 'error' ? 'MODEL_TURN_FAILED' : empty ? 'FINAL_ASSISTANT_MISSING' : null;
     if (result?.stopReason === 'aborted') await finish(run, 'stopped', failure('HOST_TURN_ABORTED'));
-    else if (issue && !(run.input.deadlineAt === null && ['stop', 'error'].includes(result?.stopReason))) await finish(run, 'failed', failure(issue));
+    else if (issue && run.input.deadlineAt !== null) await finish(run, 'failed', failure(issue));
     else if (run.input.controlled) {
       phase(run, 'awaiting-feedback');
       if (!await notify(run)) throw failure('UPDATE_FAILED');
@@ -378,22 +391,32 @@ export function createResearchSessions(sdk) {
   }
   async function steer(run, prompt) {
     const turn = run.turn;
-    ensure(run);
-    if (turn.ending) return false;
-    await Promise.race([turn.accepted.promise, run.halt.promise]);
-    ensure(run);
-    check(turn.started && run.record.sendState === 'accepted', 'MODEL_TURN_NOT_STARTED');
-    if (turn.ending) return false;
-    if (run.input.beforeSend) {
-      const ready = await step(run, () => run.input.beforeSend(copy(run.record.toolSelection), 'steer'));
-      if (turn.ending || ready === false) return false; // No SDK call. Use the same input on resume.
+    try {
+      ensure(run);
+      if (turn.ending) return false;
+      await Promise.race([turn.accepted.promise, run.halt.promise]);
+      ensure(run);
+      check(turn.started && run.record.sendState === 'accepted', 'MODEL_TURN_NOT_STARTED');
+      if (turn.ending) return false;
+      if (run.input.beforeSend) {
+        const ready = await step(run, () => run.input.beforeSend(copy(run.record.toolSelection), 'steer'));
+        if (turn.ending || ready === false) return false; // No SDK call. Use the same input on resume.
+      }
+      ensure(run);
+    } catch (cause) {
+      if (cause && typeof cause === 'object') cause.notSent = true;
+      throw cause;
     }
-    ensure(run);
     run.record.sendPending = true;
     const delivery = (async () => {
       try {
         const receipt = await sdk.sessions.send({ sessionId: run.record.sessionId, deliverAs: 'steer', text: prompt });
-        check(acceptedBySession(run, receipt), 'SEND_NOT_ACCEPTED');
+        if (!acceptedBySession(run, receipt)) {
+          const err = failure('SEND_NOT_ACCEPTED');
+          if (receipt?.accepted === false && receipt.sessionPath === run.record.sessionPath
+            && (!receipt.sessionId || receipt.sessionId === run.record.sessionId)) err.notSent = true;
+          throw err;
+        }
         return true;
       } finally {
         run.record.sendPending = false;
@@ -486,6 +509,9 @@ export function createResearchSessions(sdk) {
         ensure(run); run.resuming = false; generation.accepted.resolve();
         return { accepted: true, sessionId: run.record.sessionId, modelTurn: generation.id };
       } catch (cause) {
+        if (cause && typeof cause === 'object' && (!run.sendInvoked || ['not-sent', 'rejected'].includes(run.record.sendState))) {
+          cause.notSent = true;
+        }
         if (ACTIVE.has(run.record.state)) await finish(run, cause.code === 'DEADLINE_EXCEEDED' ? 'timed-out' : 'failed', cause);
         else if (run.finishing) await run.finishing;
         throw cause;
