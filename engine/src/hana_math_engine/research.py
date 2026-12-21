@@ -2375,10 +2375,7 @@ def dispatch(data_dir, request):
             error = Rejected('invalid_cursor', str(error))
         if _win and isinstance(error, _win.UnsafePath):
             error = Rejected('unsafe_path', 'unsafe worker context path' if context_read else str(error))
-        code = (error.code if isinstance(error, Rejected)
-                else 'io_error' if isinstance(error, (OSError, json.JSONDecodeError, UnicodeDecodeError))
-                else 'invalid_request' if isinstance(error, (ValueError, TypeError))
-                else 'internal_error')
+        code = error.code if isinstance(error, Rejected) else 'io_error' if isinstance(error, OSError) else 'invalid_request' if isinstance(error, (ValueError, TypeError)) else 'internal_error'
         # A failed precondition cannot have mutated Core, but an exception after
         # start is conservatively unsettled (including publication/trace errors).
         # Do not carry OS paths or malformed file details into read DTOs.

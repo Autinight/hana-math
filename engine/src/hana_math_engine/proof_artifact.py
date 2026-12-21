@@ -166,14 +166,21 @@ def compute_content_hash(
     return _sha256_bytes(_canonical_json_bytes(canonical_payload))
 
 
+def _load_json_object(path: Path, read_file_bytes: Callable[[Path], bytes], label: str) -> Dict[str, Any]:
+    try:
+        data = json.loads(read_file_bytes(path).decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise OSError(f'corrupt {label}: {err}') from err
+    if not isinstance(data, dict):
+        raise OSError(f'corrupt {label}: expected object')
+    return data
+
+
 def _load_project_glossary(shared_root: Path, read_file_bytes: Callable[[Path], bytes]) -> Dict[str, str]:
     path = shared_root / _GLOSSARY_RELPATH
     if not path.exists():
         return {}
-    raw = read_file_bytes(path).decode('utf-8')
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise OSError('corrupt project glossary.json: expected object')
+    data = _load_json_object(path, read_file_bytes, 'project glossary.json')
     return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
 
@@ -182,16 +189,19 @@ def _load_revocation_reasons(shared_root: Path, read_file_bytes: Callable[[Path]
     if not path.exists():
         return {}
     reasons: Dict[str, str] = {}
-    raw = read_file_bytes(path).decode('utf-8')
-    for line in raw.split('\n'):
-        line = line.strip()
-        if not line:
-            continue
-        row = json.loads(line)
-        if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
-            reason = row.get('reason')
-            if isinstance(reason, str) and reason.strip():
-                reasons[row['fact_id']] = reason
+    try:
+        raw = read_file_bytes(path).decode('utf-8')
+        for line in raw.split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
+                reason = row.get('reason')
+                if isinstance(reason, str) and reason.strip():
+                    reasons[row['fact_id']] = reason
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise OSError(f'corrupt revocation log: {err}') from err
     return reasons
 
 
@@ -199,9 +209,7 @@ def _load_seed_hashes(shared_root: Path, read_file_bytes: Callable[[Path], bytes
     path = shared_root / _subproject.SEEDS_RELPATH
     if not path.exists():
         return {}
-    store = json.loads(read_file_bytes(path).decode('utf-8'))
-    if not isinstance(store, dict):
-        raise OSError('corrupt seeds.json: expected object')
+    store = _load_json_object(path, read_file_bytes, 'seeds.json')
     seeds = store.get('seeds')
     if seeds is None:
         return {}
@@ -221,9 +229,7 @@ def _load_invalidated_seeds(shared_root: Path, read_file_bytes: Callable[[Path],
     path = shared_root / _subproject.SEEDS_RELPATH
     if not path.exists():
         return {}
-    store = json.loads(read_file_bytes(path).decode('utf-8'))
-    if not isinstance(store, dict):
-        raise OSError('corrupt seeds.json: expected object')
+    store = _load_json_object(path, read_file_bytes, 'seeds.json')
     inv = store.get('invalidated')
     if inv is None:
         return {}

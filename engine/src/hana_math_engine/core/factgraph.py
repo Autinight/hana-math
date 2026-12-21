@@ -247,7 +247,10 @@ class FactGraph:
     def glossary(self) -> Dict[str, str]:
         """The accumulated project glossary (symbol -> definition)."""
         if self.glossary_path.exists():
-            data = json.loads(self.glossary_path.read_text(encoding="utf-8"))
+            try:
+                data = json.loads(self.glossary_path.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                raise OSError(f"corrupt glossary.json: {err}") from err
             if not isinstance(data, dict):
                 raise OSError("corrupt glossary.json: expected JSON object")
             return data
