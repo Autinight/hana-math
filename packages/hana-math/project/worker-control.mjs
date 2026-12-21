@@ -441,7 +441,8 @@ export function createProjectWorkerControl({
         let st = w.status;
         if (!st || jobUnsettled(st) || w.start?.state === 'started') {
           try {
-            st = await refreshWorker(p, w);
+            const history = deferHistoricalWork && workerRunsStartedHere.get(w) !== w.lastRun;
+            st = await refreshWorker(p, w, false, { history });
           } catch {
             return true;
           }

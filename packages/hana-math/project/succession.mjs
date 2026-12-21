@@ -530,7 +530,11 @@ export function createProjectSuccession({
             kind,
             ...(childTitle ? { title: childTitle } : {}),
             privatePool: true,
-            onState: async (state) => { child.meta.main = copy(state); await save(child); },
+            onState: async (state) => {
+              if (typeof state?.sessionId === 'string' && state.sessionId) createdMainSessionId = state.sessionId;
+              child.meta.main = copy(state);
+              await save(child);
+            },
           })));
           check(binding?.state === 'ready' && binding.identityConfirmed === true && binding.cwd === cwd && binding.kind === kind
             && binding.namespace === 'home' && binding.visibility === 'public' && binding.ownerPluginId === APP
@@ -741,19 +745,21 @@ export function createProjectSuccession({
     const newFacts = allFacts.filter((f) => typeof f?.fact_id === 'string' && !seedIds.has(f.fact_id));
     check(newFacts.length === 0, 'PROJECT_ROLLBACK_HAS_NEW_FACTS');
 
-    const committed = await lineages.commitRollback({
-      goalLineageId: pLineage.goalLineageId,
-      activeProjectId: projectId,
-      restoreProjectId,
-      reason: input.reason ?? null,
+    let committed;
+    await withFactMutationLock(projectId, async () => {
+      committed = await lineages.commitRollback({
+        goalLineageId: pLineage.goalLineageId,
+        activeProjectId: projectId,
+        restoreProjectId,
+        reason: input.reason ?? null,
+      });
+
+      p.meta.lifecycle = 'archived';
+      p.meta.supersededByProjectId = null;
+      restored.meta.lifecycle = 'active';
+      restored.meta.supersededByProjectId = null;
     });
-
-    p.meta.lifecycle = 'archived';
-    p.meta.supersededByProjectId = null;
     await save(p);
-
-    restored.meta.lifecycle = 'active';
-    restored.meta.supersededByProjectId = null;
     await save(restored);
     invalidateDashboardProjectAvailability(projectId);
     invalidateDashboardProjectAvailability(restoreProjectId);

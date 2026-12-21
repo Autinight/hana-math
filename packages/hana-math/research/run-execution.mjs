@@ -1036,7 +1036,10 @@ export function createResearchRunExecution({
     if (coverageAttempt.handled) return coverageAttempt.promise;
     const binding = await bindings.authorize(name, hostContext);
     const r = runs.get(binding.runId);
-    check(r && researchAppToolNames(binding.role, toolScope(r)).includes(tool), 'ROLE_DENIED');
+    const scope = toolScope(r);
+    // Live leader lease is enforced authoritatively in objective-records.mjs; do not reject mid-turn promotion on stale r.leader.
+    const allowedTools = researchAppToolNames(binding.role, binding.objectiveId && binding.role === 'worker' ? { ...scope, leader: true } : scope);
+    check(r && allowedTools.includes(tool), 'ROLE_DENIED');
     const privateWorker = binding.role === 'worker' && r.meta.privateAssignment;
     if (privateWorker && !binding.objectiveId && name === 'fact_submit' && r.roundSubmission && binding.assignmentVersion === r.meta.assignmentVersion) {
       const code = 'SUBMISSION_ALREADY_PENDING';
@@ -1217,15 +1220,9 @@ export function createResearchRunExecution({
         if (objectiveRead) check(objectiveReadMatches(operation, args, value), 'CORE_RESULT_INVALID');
         const checked = objectiveRead ? value : await checkedWorkerLookup(value, binding.projectId, request);
         if (retire) {
-          // Refresh again AFTER waiting for the IPC lane, before any unlink.
-          // A denial discovered there must both suppress delivery and retain IPC.
-          let refreshed = false, denial;
-          await retire(lookupLive, async () => {
-            try { await reauthorize(); refreshed = true; return true; }
-            catch (error) { denial = error; return false; }
-          });
-          if (denial) throw denial;
-          if (!refreshed) await reauthorize(); // No lane evidence (e.g. timeout); no cleanup.
+          // reauthorize() already confirmed delivery authority immediately above; keep only a
+          // synchronous live check inside the IPC lane to avoid 9 extra Host RPCs while holding serialIpc.
+          await retire(lookupLive, () => { lookupLive(); return true; });
         }
         lookupLive();
         return checked;

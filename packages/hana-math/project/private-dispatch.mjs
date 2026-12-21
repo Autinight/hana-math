@@ -37,11 +37,11 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     launching.get(id)?.resolve();
     launching.delete(id);
   }
-  function deliverObjective(pid, runId, text) {
+  function deliverObjective(pid, runId, text, options) {
     // Membership is visible just before the run's inbox exists. Join the
     // original startup, never look up another assignment by researcher name.
     const startup = [...launching.values()].find(({ lease }) => lease.attempt === runId && lease.projectId === pid);
-    const deliver = () => research.deliverObjective(pid, runId, text);
+    const deliver = () => research.deliverObjective(pid, runId, text, options);
     return startup ? bounded(startup.promise.then(deliver)) : deliver();
   }
   const settlementWaiters = new Set();
@@ -143,6 +143,12 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
         return;
       }
     }
+    if (!current && lease.state === 'unknown') {
+      // If start failed before creating any run journal on disk, release the orphaned unknown lease.
+      const exists = await store.fileIdentity(`research/runs/${lease.attempt}/run.json`)
+        .then(id => id !== null, err => err?.code === 'ENOENT' ? false : true);
+      if (!exists) return finish(tx, lease, 'not-started');
+    }
     if (runSettlementState(current) !== 'settled') return;
     if (current.objectiveRecoveryPending && !lease.stopping) {
       // Goal.stop targets the published worker, not necessarily the pool flag.
@@ -156,7 +162,8 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     return pool.transaction(async tx => {
       for (const lease of Object.values(tx.index.reservations)) {
         if (lease.projectId === projectId && (!runIds || runIds.has(lease.attempt))) {
-          await reconcileLease(tx, lease);
+          try { await reconcileLease(tx, lease); }
+          catch { /* Isolate per-lease failure so other settled leases still release capacity. */ }
         }
       }
     });
@@ -806,14 +813,15 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     transfers.add(previous);
     try {
       withdrawal = await withdrawObjective(p, ctx, [previous], { transfer });
-      // Keep this invocation (and only its live capability) until the old
-      // receipt is settled. The timer rechecks evidence, not a transfer deadline.
-      for (;;) {
+      // Bound settlement waiting so an unresponsive Worker never hangs Main or traps transfers forever.
+      let settled = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
         guard();
         const done = await waitObjectiveSettlement(p, [previous]);
-        if (done.state === 'settled') break;
+        if (done.state === 'settled') { settled = true; break; }
         if (done.error) return { withdrawal, transfer: 'pending-settlement', code: done.error };
       }
+      if (!settled) return { withdrawal, transfer: 'pending-settlement', code: 'TRANSFER_SETTLEMENT_TIMEOUT' };
       guard();
       const fresh = await reload();
       guard();

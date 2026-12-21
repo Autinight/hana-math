@@ -1277,6 +1277,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         return result;
       });
       live(p); check(tools?.state === 'ready' && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
+      if (tools.resynced) p.meta.main.toolSelection = copy(tools.selection);
       if (tools.model) {
         p.meta.main.model = copy(tools.model);
         p.meta.main.sessionModel = copy(tools.model);

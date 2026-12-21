@@ -195,12 +195,19 @@ function confirmToolCatalog(tools) {
       && matches[0].availability?.registered === true && matches[0].availability.modelExposureAllowed !== false;
   }), 'TOOL_NOT_AVAILABLE');
 }
-async function confirmIdentity(sdk, state, { verifySavedModel = true } = {}) {
+async function confirmIdentity(sdk, state, { verifySavedModel = true, newlyCreated = false } = {}) {
   let info;
-  try { info = await readResearchSessionInfo(sdk, { sessionId: state.sessionId }, { namespace: 'home' }); }
-  catch (error) {
-    if (error?.code === 'SESSION_INFO_INVALID') state.modelProjection = projectionInfo(error.modelProjection);
-    throw error;
+  for (let attempt = 0; ; attempt++) {
+    try { info = await readResearchSessionInfo(sdk, { sessionId: state.sessionId }, { namespace: 'home' }); break; }
+    catch (error) {
+      if (newlyCreated && attempt === 0 && error?.code === 'SESSION_INFO_INVALID'
+        && ['get.missing', 'list.missing'].includes(error?.sessionInfoReason)) {
+        await new Promise(resolve => setImmediate(resolve));
+        continue;
+      }
+      if (error?.code === 'SESSION_INFO_INVALID') state.modelProjection = projectionInfo(error.modelProjection);
+      throw error;
+    }
   }
   state.modelProjection = projectionInfo(info.modelProjection);
   // Match stable session identity (sessionId, agentId, cwd, kind); update cached sessionPath if the Host moved it.
@@ -260,7 +267,7 @@ async function hasIdleMainContext(sdk, sessionId, savedModel) {
     const context = await sdk.sessions.context({ sessionId });
     if (!object(context) || context.sessionId !== sessionId) return false;
     const configured = context.model;
-    return object(configured) && configured.id === savedModel.id && configured.provider === savedModel.provider && idle(context);
+    return (configured === null || object(configured) && configured.id === savedModel.id && configured.provider === savedModel.provider) && idle(context);
   } catch { return false; } // No idle proof; keep the original tool-selection failure.
 }
 
@@ -349,7 +356,7 @@ export async function createProjectMainSession(sdk, input) {
       };
       await enqueueSessionTitleUpdate(state.agentId, () => sdk.sessions.update(updatePatch)).catch(() => null);
     }
-    const info = await confirmIdentity(sdk, state);
+    const info = await confirmIdentity(sdk, state, { newlyCreated: true });
     state.phase = 'model-readback';
     state.modelReadback = { source: 'sessions.context', state: 'pending', sessionId: null, model: null, configurationConfirmed: false, error: null };
     await persist(); // Preserve optional disk diagnostics before the independent readback.
@@ -443,7 +450,41 @@ export async function ensureProjectMainGoalTools(sdk, input) {
   try {
     const current = await readProjectMainRecoveryReadiness(sdk, { profiles, binding: snapshot, allowBusyMain: true });
     return { state: 'ready', selection: snapshot.toolSelection, model: current.model };
-  } catch (error) { throw failure(codeOf(error)); }
+  } catch (error) {
+    if (error?.code !== 'TOOL_SELECTION_UNCONFIRMED' || typeof sdk.sessions?.setActiveTools !== 'function'
+      || needsMainToolUpgrade(snapshot) || !snapshot?.sessionId || snapshot.identityConfirmed !== true) {
+      throw failure(codeOf(error));
+    }
+    // In-place resync when a healthy Main's active tools drifted after Host reload, avoiding a full session rebind.
+    try {
+      const selected = await profiles.getRoleModel('main');
+      confirmRole(selected);
+      check(selected.agentId === snapshot.agentId, 'ROLE_SELECTION_CONFLICT');
+      confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...appTools] }), snapshot.agentId);
+      confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
+      await confirmIdentity(sdk, snapshot, { verifySavedModel: false });
+      const requested = [...TEAM_TOOL_NAMES];
+      const setActiveTools = req => sdk.sessions.setActiveTools(req);
+      const getToolSelection = req => sdk.sessions.getToolSelection(req);
+      let selection;
+      try { selection = await setActiveTools({ sessionId: snapshot.sessionId, toolNames: requested }); }
+      catch (setErr) {
+        if (!isPreparedToolSelectionError(setErr) || !await hasIdleMainContext(sdk, snapshot.sessionId, snapshot.sessionModel ?? snapshot.model)) throw setErr;
+        selection = await recoverFreshToolSelection(setErr, { sessionId: snapshot.sessionId, toolNames: requested }, { setActiveTools, getToolSelection });
+      }
+      confirmSelection(selection, snapshot.sessionId);
+      confirmTarget(selectedTarget(selection), requested);
+      const readback = await getToolSelection({ sessionId: snapshot.sessionId });
+      confirmReadback(readback, selection, snapshot.sessionId);
+      const nextSelection = selectionInfo(readback, requested);
+      if (snapshot.toolSelection?.replyAlias && selectedTarget(readback).includes(snapshot.toolSelection.replyAlias)) {
+        nextSelection.replyAlias = snapshot.toolSelection.replyAlias;
+      }
+      snapshot.toolSelection = nextSelection;
+      const current = await readProjectMainRecoveryReadiness(sdk, { profiles, binding: snapshot, allowBusyMain: true });
+      return { state: 'ready', selection: nextSelection, model: current.model, resynced: true };
+    } catch (resyncErr) { throw failure(codeOf(resyncErr)); }
+  }
 }
 
 // Only upgrade a verified legacy selection. A pending target can be saved for

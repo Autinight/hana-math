@@ -135,9 +135,11 @@ export async function verifyResumeMain(sdk, binding) {
     check(projected.state !== 'value' || projected.value === expected, 'PROJECT_RESUME_SETUP_MAIN_MISMATCH');
   }
   const context = await sdk.sessions.context({ sessionId: binding.sessionId });
+  const unloaded = context?.pendingMessageCount === null && context?.systemPrompt === null && context?.model === null;
   check(context?.ok !== false && !context?.error && context?.sessionId === binding.sessionId
-    && sameModel(binding.model, context.model), 'PROJECT_RESUME_SETUP_MAIN_MISMATCH');
-  check(context.isStreaming === false && context.isCompacting === false && context.pendingMessageCount === 0, 'PROJECT_RESUME_SETUP_MAIN_NOT_IDLE');
+    && (unloaded || sameModel(binding.model, context.model)), 'PROJECT_RESUME_SETUP_MAIN_MISMATCH');
+  check(context.isStreaming === false && context.isCompacting === false
+    && (context.pendingMessageCount === 0 || unloaded), 'PROJECT_RESUME_SETUP_MAIN_NOT_IDLE');
 }
 
 export async function verifyRecoveredSetupTools(sdk, binding) {

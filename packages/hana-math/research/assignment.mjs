@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { matchesWorkerTools, readWorkerAssignment } from '../worker-context.mjs';
 import { createPrivatePool, memberState, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
 import { assignmentMatchesRun } from '../project-workers.mjs';
-import { readOpeningWorkerSession, readResearchSessionInfo } from '../research-session-info.mjs';
+import { readFastSessionInfo, readOpeningWorkerSession } from '../research-session-info.mjs';
 import { researcherStatus } from '../researcher-host.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -48,6 +48,7 @@ export async function exactAssignment(store, meta, cwd, guard) {
 
 export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard, delivery) {
   const opening = meta.privateAssignment.objectiveId && entry.setupPending === true && entry.modelTurn === 1;
+  const steering = delivery === 'steer';
   if (opening) {
     const { binding } = entry;
     check(entry.sendPending && entry.sendState === 'pending' && entry.role === 'worker'
@@ -60,19 +61,35 @@ export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard,
     guard();
     entry.sessionListEvidence = sessionListEvidence;
   } else {
-    const info = await readResearchSessionInfo(sdk, { sessionId: entry.sessionId });
-    check(info.lifecycle === 'active' && info.path === entry.sessionPath && info.agentId === entry.agentId
-      && info.cwd === entry.cwd && (!info.kind || entry.kind === info.kind), 'POOL_INSTANCE_UNCONFIRMED');
+    let info;
+    try {
+      info = await readFastSessionInfo(sdk, { sessionId: entry.sessionId });
+    } catch (error) {
+      guard();
+      if (steering) return false;
+      throw error;
+    }
+    if (!(info.lifecycle === 'active' && info.path === entry.sessionPath && info.agentId === entry.agentId
+      && info.cwd === entry.cwd && (!info.kind || entry.kind === info.kind))) {
+      if (steering) return false;
+      check(false, 'POOL_INSTANCE_UNCONFIRMED');
+    }
     guard();
   }
-  const [tools, status, task] = await Promise.all([
-    sdk.sessions.getToolSelection({ sessionId: entry.sessionId }),
-    researcherStatus(sdk, meta.selections.worker, { refinement: !!meta.refinementScope,
-      leader: snapshot?.requested?.includes('objective_report') }),
-    sdk.tasks.get(meta.taskId),
-  ]);
+  let tools, status, task;
+  try {
+    [tools, status, task] = await Promise.all([
+      sdk.sessions.getToolSelection({ sessionId: entry.sessionId }),
+      researcherStatus(sdk, meta.selections.worker, { refinement: !!meta.refinementScope,
+        leader: snapshot?.requested?.includes('objective_report') }),
+      sdk.tasks.get(meta.taskId),
+    ]);
+  } catch (error) {
+    guard();
+    if (steering) return false;
+    throw error;
+  }
   guard();
-  const steering = delivery === 'steer';
   const ready = status.appEnabled && status.resolvedMode === 'full' && !status.disabledTools.length
     && matchesWorkerTools(entry.sessionId, tools, snapshot, !opening && !steering);
   if (steering && !ready) return false;

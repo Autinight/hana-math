@@ -127,7 +127,7 @@ function serialized(key, run) {
   return result;
 }
 
-export function createPrivatePool(sdk) {
+export function createPrivatePool(sdk, { modelCatalogTimeoutMs = 15000 } = {}) {
   const store = createContextStore(sdk.dataDir);
   const scope = store.absolute(INDEX);
   function subscribe(fn) {
@@ -143,7 +143,14 @@ export function createPrivatePool(sdk) {
   }
   const profilePath = (id, sha) => `${POOL_ROOT}/profiles/${id}/${sha}.json`;
   async function models() {
-    const catalog = await sdk.models.listAvailable();
+    let timer;
+    const catalog = await Promise.race([
+      Promise.resolve().then(() => sdk.models.listAvailable()),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error('MODEL_CATALOG_TIMEOUT'), { code: 'MODEL_CATALOG_TIMEOUT' })), modelCatalogTimeoutMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
     requirePool(catalog?.ok !== false && !catalog?.error && Array.isArray(catalog?.models), 'MODEL_CATALOG_INVALID');
     return catalog.models;
   }

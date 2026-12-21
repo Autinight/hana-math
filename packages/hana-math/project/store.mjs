@@ -207,7 +207,9 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
         catch { g = null; }
       }
       if (object(g)) {
-        if (typeof g.state === 'string') goalState = g.state;
+        if (typeof g.state === 'string') {
+          goalState = liveGoal?.historicalDeferred === true && ['active', 'stopping'].includes(g.state) ? 'blocked' : g.state;
+        }
         if (typeof g.goalId === 'string') goalId = g.goalId;
         if (object(g.completion) && Array.isArray(g.completion.factIds)) {
           completionFactIds = [...g.completion.factIds];

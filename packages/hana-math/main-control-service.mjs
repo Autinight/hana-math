@@ -511,9 +511,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       if (handle.ready) await bounded(handle.ready);
       if (disposed) await bounded(Promise.resolve().then(() => handle.disposeAsync ? handle.disposeAsync() : handle()));
     }, error => {
-      // No handle was returned. A subsequent explicit resume can subscribe;
-      // a timeout of the outer wait alone does not release a pending request.
-      if (p.meta.handoffWake?.state === 'not-sent') p.subscriptionJob = null;
+      // No handle was returned; always clear so a later start/resume can resubscribe.
+      p.subscriptionJob = null;
       throw error;
     }));
     await bounded(p.subscriptionJob);
@@ -610,22 +609,25 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const transfer = inspectMainHandoff?.(p.meta);
     check(transfer?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
     check(transfer?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
-    check(!['pending', 'unknown'].includes(p.meta.handoffWake?.state), 'MAIN_CONTROL_SEND_UNSETTLED');
-    const resumeWake = transfer?.state === 'aligned' && ['not-sent', 'rejected'].includes(p.meta.handoffWake?.state);
+    check(p.meta.handoffWake?.state !== 'pending' && (!selfResume && !p.sendJob || p.meta.handoffWake?.state !== 'unknown'), 'MAIN_CONTROL_SEND_UNSETTLED');
+    const resumeWake = transfer?.state === 'aligned' && (['not-sent', 'rejected'].includes(p.meta.handoffWake?.state)
+      || !selfResume && !p.sendJob && p.meta.handoffWake?.state === 'unknown');
     const receipt = mainDelivery(p, transfer);
     const retired = transfer?.state === 'committed' && Object.hasOwn(transfer, 'retiredReview');
     if (retired) {
       check(!selfResume && receipt.state === 'interrupted' && receipt.recovery === 'resume', 'MAIN_CONTROL_SEND_UNSETTLED');
       check(typeof checkRetiredMain === 'function', 'MAIN_CONTROL_RECOVERY_UNAVAILABLE');
-    } else if (transfer) check(receipt.state === 'settled', 'MAIN_CONTROL_SEND_UNSETTLED');
+    } else if (transfer) {
+      const creatorAlignedRecovery = !selfResume && !p.sendJob && transfer.state === 'aligned';
+      check(receipt.state === 'settled' || creatorAlignedRecovery, 'MAIN_CONTROL_SEND_UNSETTLED');
+    }
     // An aligned handoff needs fresh settlement evidence for an uncertain stop.
     const allowAlignedWorkerStopRecovery = transfer?.state === 'aligned'
-      && receipt.state === 'settled'
-      && !resumeWake
+      && (receipt.state === 'settled' || !selfResume && !p.sendJob)
       && !p.historical
-      && p.meta.workerStop.state === 'unknown';
+      && (p.meta.workerStop.state === 'unknown' || p.meta.workerStop.state === 'requested' && !workerStopSettled(p));
     if (selfResume) check(p.meta.state === 'stopped', 'MAIN_CONTROL_FORBIDDEN');
-    const resumePolicy = { creatorOverride: !transfer && !selfResume, retired, allowAlignedWorkerStopRecovery };
+    const resumePolicy = { creatorOverride: !selfResume && (!transfer || transfer.state === 'aligned'), retired, allowAlignedWorkerStopRecovery };
     const retiredGuard = retired ? retirementGuard(p, transfer) : null;
     const historical = p.historical || resumeWake && p.recoveryReview, generation = p.meta.generation;
     const initialSendState = p.meta.send?.state, initialSessionError = p.meta.sessionError;
@@ -748,7 +750,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   function exactGoal(p, args) { check(args.goalId === p.meta.goalId && args.generation === p.meta.generation, 'MAIN_CONTROL_STALE'); }
   async function deactivate(p, state, ctx, force = false) {
     const stoppingWorkers = state === 'stopping' || state === 'completed';
-    if (stoppingWorkers) check(!['pending', 'unknown'].includes(p.meta.workerStop.state), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+    if (stoppingWorkers) check(p.meta.workerStop.state !== 'pending' && (force || p.meta.workerStop.state !== 'unknown'), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
     const finalState = state === 'stopping' ? 'stopped' : state;
     const activation = p.monitorActivation;
     const terminating = ['completed', 'stopped', 'paused'].includes(finalState) && activation?.generation === p.meta.generation

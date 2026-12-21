@@ -91,7 +91,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   }
   async function sendToMain(main, text) {
     const receipt = await sdk.sessions.send({ sessionId: main.sessionId, deliverAs: 'steer', text });
-    const correct = receipt?.sessionPath === main.sessionPath && receipt.sessionId === main.sessionId &&
+    const correct = receipt?.sessionPath === main.sessionPath && (!receipt.sessionId || receipt.sessionId === main.sessionId) &&
       (!receipt.sessionRef || receipt.sessionRef.sessionId === main.sessionId && receipt.sessionRef.sessionPath === main.sessionPath);
     return correct && receipt.accepted === true && receipt.ok !== false && !receipt.error ? 'accepted'
       : correct && receipt.accepted === false ? 'rejected' : 'unknown';

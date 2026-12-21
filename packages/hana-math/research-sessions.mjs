@@ -71,7 +71,8 @@ function confirmTools(value, sessionId, requested, previous) {
   const deferred = value.effective === 'next-turn';
   const target = deferred ? value.pendingToolNames : value.toolNames;
   check(value.sessionId === sessionId && (deferred
-    ? previous && sameToolNames(value.toolNames, previous.pendingToolNames ?? previous.resolved)
+    ? previous && (sameToolNames(value.toolNames, previous.resolved)
+      || Boolean(previous.pendingToolNames) && sameToolNames(value.toolNames, previous.pendingToolNames))
     : value.effective === 'current' && value.pendingToolNames === null)
     && Array.isArray(target) && target.length === requested.length && new Set(target).size === target.length
     && requested.filter(isNativeResearchTool).every(name => target.includes(name))
@@ -462,12 +463,21 @@ export function createResearchSessions(sdk) {
     try {
       selected = await setActiveTools({ sessionId, toolNames: ordered }, {
         onError: (cause) => {
-          if (!(initial && toolNames.length > 0 && isPreparedToolSelectionError(cause))) error(run, 'operation', cause);
+          if (!(toolNames.length > 0 && isPreparedToolSelectionError(cause))) error(run, 'operation', cause);
         },
       });
     } catch (cause) {
-      if (!initial) throw cause;
-      selected = await recoverFreshToolSelection(cause, { sessionId, toolNames }, { setActiveTools, getToolSelection });
+      let canRecover = toolNames.length > 0 && isPreparedToolSelectionError(cause);
+      if (canRecover && !initial) {
+        try {
+          await step(run, () => checkSessionIdle(sdk, sessionId));
+        } catch { canRecover = false; }
+      }
+      if (!canRecover) {
+        if (toolNames.length > 0 && isPreparedToolSelectionError(cause)) error(run, 'operation', cause);
+        throw cause;
+      }
+      selected = await recoverFreshToolSelection(cause, { sessionId, toolNames: ordered }, { setActiveTools, getToolSelection });
       reapplied = true;
     }
     const selection = confirmTools(selected, sessionId, ordered, previous);

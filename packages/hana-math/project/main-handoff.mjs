@@ -54,7 +54,8 @@ export function createProjectMainHandoff({
     const changed = previous.sessionId !== main?.sessionId;
     const ids = { previousSessionId: previous.sessionId, sessionId: main?.sessionId ?? null };
     const mismatch = reason => ({ state: 'mismatch', ...ids, reason });
-    if (attempt && attempt.state !== 'bound' && !(attempt.state === 'failed' && attempt.candidate?.createState === 'not-attempted')) {
+    if (attempt && attempt.state !== 'bound' && !(attempt.state === 'failed'
+      && (!attempt.candidate?.sessionId || attempt.candidate?.createState === 'not-attempted'))) {
       const candidate = attempt.candidate?.sessionId;
       return { state: 'unconfirmed', ...ids, candidateSessionId: typeof candidate === 'string' ? candidate : null };
     }
@@ -110,16 +111,28 @@ export function createProjectMainHandoff({
 
   async function confirmRetiredMainIdle(main, guard) {
     const { sessionId } = main;
-    const info = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' })); guard();
+    let info;
+    try {
+      info = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' }));
+    } catch (error) {
+      guard();
+      if (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
+        || error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing') return;
+      throw error;
+    }
+    guard();
+    if (['archived', 'deleted'].includes(info.lifecycle) && info.agentId === main.agentId
+      && info.cwd === main.cwd && info.kind === main.kind) return;
     check(info.lifecycle === 'active' && info.path === main.sessionPath && info.agentId === main.agentId
       && info.cwd === main.cwd && info.kind === main.kind, 'MAIN_CONTROL_BINDING_MISMATCH');
     const context = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId })))
       .catch(() => { throw failure('MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED'); });
     guard();
     check(context?.sessionId === sessionId, 'MAIN_CONTROL_BINDING_MISMATCH');
+    const unloaded = context.pendingMessageCount === null && context.systemPrompt === null && context.model === null;
     check(typeof context.isStreaming === 'boolean' && typeof context.isCompacting === 'boolean'
-      && Number.isSafeInteger(context.pendingMessageCount), 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED');
-    check(!context.isStreaming && !context.isCompacting && context.pendingMessageCount === 0, 'MAIN_CONTROL_MAIN_NOT_IDLE');
+      && (Number.isSafeInteger(context.pendingMessageCount) || unloaded), 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED');
+    check(!context.isStreaming && !context.isCompacting && (context.pendingMessageCount === 0 || unloaded), 'MAIN_CONTROL_MAIN_NOT_IDLE');
   }
 
   async function checkRetiredMain({ projectId, main, guard }, rebindJob) {
@@ -157,6 +170,23 @@ export function createProjectMainHandoff({
         check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
         p.rebindingMain = owned = true;
         let goal = await goals.status({ projectId }, ctx);
+        // Creator explicitly invoking resumeWithNewMain can recover a crashed/failed prior mainRebind
+        // once any orphan candidate session is confirmed non-streaming (and archived best-effort).
+        if (goal.mainHandoff?.state === 'unconfirmed') {
+          const orphanId = p.meta.mainRebind?.candidate?.sessionId;
+          if (typeof orphanId === 'string' && orphanId && orphanId !== old.sessionId) {
+            let ctxInfo = null;
+            try { ctxInfo = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId: orphanId }))); }
+            catch { ctxInfo = null; }
+            check(!ctxInfo?.isStreaming && !ctxInfo?.isCompacting, 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+            if (typeof sdk.sessions?.archive === 'function') {
+              await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: orphanId }))).catch(() => {});
+            }
+          }
+          delete p.meta.mainRebind;
+          await save(p);
+          goal = await goals.status({ projectId }, ctx);
+        }
         check(goal.mainHandoff?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
         check(goal.mainHandoff?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
         check(goal.mainHandoff?.state !== 'committed' && !['not-sent', 'rejected'].includes(goal.mainHandoff?.wakeState), 'PROJECT_MAIN_HANDOFF_PENDING');
@@ -211,20 +241,31 @@ export function createProjectMainHandoff({
           await save(p); guard();
           throw error;
         }
-        await followConsent.rebind(p, next, policy => save(p, {
-          ...policy,
-          main: copy(next),
-          mainRebind: { ...attempt, state: 'bound' },
-          mainHandoff: {
-            goalId: goal.goalId,
-            previousSessionId: goal.main.sessionId,
-            sessionId: next.sessionId,
-            ...(retirement ? { retiredReview: retirement.retiredReview } : {}),
-          },
-        }, guard, async () => {
-          check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
-          if (retirement) await confirmRetiredMainIdle(goal.main, guard);
-        }));
+        try {
+          await followConsent.rebind(p, next, policy => save(p, {
+            ...policy,
+            main: copy(next),
+            mainRebind: { ...attempt, state: 'bound' },
+            mainHandoff: {
+              goalId: goal.goalId,
+              previousSessionId: goal.main.sessionId,
+              sessionId: next.sessionId,
+              ...(retirement ? { retiredReview: retirement.retiredReview } : {}),
+            },
+          }, guard, async () => {
+            check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
+            if (retirement) await confirmRetiredMainIdle(goal.main, guard);
+          }));
+        } catch (error) {
+          if (typeof sdk.sessions?.archive === 'function' && next?.sessionId && next.sessionId !== old.sessionId) {
+            await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: next.sessionId }))).catch(() => {});
+          }
+          if (p.meta.main === old && p.meta.mainRebind === attempt) {
+            attempt.state = 'failed'; attempt.error = code(error);
+            await save(p).catch(() => {});
+          }
+          throw error;
+        }
         workspaceDashboardGrants.delete(p);
         invalidateDashboardProjectAvailability(projectId);
         // Drain reply cleanup at shutdown, not in the recovery fence for mathematical work.

@@ -20,7 +20,7 @@ export function createObjectiveTeam({ records, dispatch, research, ready, queueC
     return { ...result, queued: sent.length - unconfirmed.length,
       ...(unconfirmed.length && { unconfirmed: unconfirmed.length }) };
   }
-  const rosterUpdate = (pid, runId, text) => research.deliverObjective(pid, runId, text, { roster: true });
+  const rosterUpdate = (pid, runId, text) => dispatch.deliverObjective(pid, runId, text, { roster: true });
   async function teamUpdate(lease, effects, eventId) {
     const result = await publish(lease.projectId, effects, rosterUpdate);
     if (!effects.main) return result;
