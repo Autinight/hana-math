@@ -195,6 +195,15 @@ export function createProofArtifactsController({
     render();
   }
 
+  function bytesToBase64(bytes) {
+    const chunkSize = 0x8000;
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join(''));
+  }
+
   async function handleExportZip(artifact) {
     state.error = null;
     state.statusMessage = `正在打包 ${artifact.displayVersion} 独立物理成果包…`;
@@ -210,10 +219,36 @@ export function createProofArtifactsController({
       const buf = new Uint8Array(await res.arrayBuffer());
       const filename = `${artifact.projectId}-${artifact.artifactId}-${artifact.displayVersion || 'v1'}.zip`;
       if (typeof saveFile === 'function') {
-        await saveFile({ bytes: buf, filename, mimeType: 'application/zip' });
-      } else {
-        defaultTriggerDownload(buf, filename);
+        const saved = await saveFile({
+          suggestedName: filename,
+          mimeType: 'application/zip',
+          contentBase64: bytesToBase64(buf),
+        });
+        if (saved?.kind === 'canceled') {
+          state.statusMessage = null;
+          render();
+          return;
+        }
+        if (saved?.kind === 'conflict') {
+          state.statusMessage = null;
+          state.error = '导出冲突，目标文件已变化，请重试';
+          render();
+          return;
+        }
+        if (saved?.kind !== 'saved' && saved?.kind !== 'download-started') {
+          state.statusMessage = null;
+          state.error = '导出未确认，请重试';
+          render();
+          return;
+        }
+        const savedPath = typeof saved.resource?.path === 'string' ? saved.resource.path : null;
+        state.statusMessage = savedPath
+          ? `已导出 ${savedPath}（时点验证快照）`
+          : `已导出 ${filename}（时点验证快照）`;
+        render();
+        return;
       }
+      defaultTriggerDownload(buf, filename);
       state.statusMessage = `已导出 ${filename}（时点验证快照）`;
       render();
     } catch {

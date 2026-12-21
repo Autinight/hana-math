@@ -247,7 +247,7 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
   metaWithReadyV1.currentVersion = 'v1';
   await paperStore.writeJson(meta.paperId, 'paper.json', metaWithReadyV1);
   const v1Status = await paperStore.readVersionStatus(meta.paperId, 'v1');
-  await paperStore.writeJson(meta.paperId, 'versions/v1/status.json', { ...v1Status, status: 'READY', frozenAt: Date.now() });
+  await paperStore.writeJson(meta.paperId, 'versions/v1/status.json', { ...v1Status, status: 'READY', frozen: true, frozenAt: Date.now() });
   const reopenedV3 = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure' });
   assert.equal(reopenedV3.version, 'v3');
   assert.equal(reopenedV3.alreadyOpen, true);

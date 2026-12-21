@@ -264,20 +264,20 @@ export function createRefinementDecisions({
         return { projectId, branchId, outcome: 'no_error', unfrozenBranchIds, errorFreeze: structuredClone(branch.errorFreeze) };
       }
 
-      // confirmed_error -> require explicit confirmation and execute Core fact_revoke
+      // confirmed_error -> require explicit confirmation and execute Core objective_fact_revoke
       check(confirmRevoke === true, 'REFINEMENT_CONFIRMATION_REQUIRED',
         'confirmRevoke: true is required to revoke confirmed erroneous facts');
-      check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for fact_revoke');
+      check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for objective_fact_revoke');
 
       const revokedSet = new Set();
       await runWithFactLock(projectId, async () => {
         for (const fid of suspectFactIds) {
           try {
-            const res = await invokeCore(projectId, 'fact_revoke', { fact_id: fid, reason: cleanReason });
-            for (const r of res?.revoked || [fid]) revokedSet.add(r);
+            const res = await invokeCore(projectId, 'objective_fact_revoke', { action: 'revoke_fact', factId: fid, reason: cleanReason });
+            for (const r of res?.revokedFactIds || res?.revoked || [fid]) revokedSet.add(r);
           } catch (err) {
             const code = err?.coreError?.code || err?.coreCode || err?.cause?.coreError?.code || err?.code;
-            if (code === 'revoked') {
+            if (code === 'revoked' || code === 'fact_revoked') {
               revokedSet.add(fid);
             } else {
               throw err;

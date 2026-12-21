@@ -93,7 +93,7 @@ export function mountPapersView(root, { fetchApi, saveFile = null, selection = {
       }
       if (result?.kind === 'download-started') return { status: 'download-started' };
       if (result?.kind === 'conflict') throw new Error('SAVE_CONFLICT');
-      return { status: 'saved', path: null };
+      throw new Error('SAVE_UNCONFIRMED');
     }
     const url = URL.createObjectURL(blob);
     activeObjectUrls.push(url);

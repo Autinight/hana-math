@@ -1,4 +1,5 @@
 import { line, message } from './messages.mjs';
+import { researchToolName } from './research-bindings.mjs';
 
 // Issue annotations, never verdicts or operational failure codes.
 export const VERIFICATION_REASONS = Object.freeze(['incorrect', 'incomplete', 'unresolved']);

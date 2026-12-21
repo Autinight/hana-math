@@ -37,7 +37,6 @@ const ROLE_STATUS_APP_TOOLS = new Set([
 const previousToolName = {
   ...researchOperations,
   paper_writer_file: 'paper_file', paper_review_file: 'paper_file', paper_citation_file: 'paper_file', paper_reader_file: 'paper_file',
-  math_team_refinement: 'math_proof_refinement',
 };
 const APP_ID = 'hana-math';
 export const PERSONA_MAX_BYTES = 128 * 1024;
