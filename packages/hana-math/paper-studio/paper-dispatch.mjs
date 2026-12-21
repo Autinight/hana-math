@@ -211,7 +211,7 @@ export function openRevision(store, { paperId }, args, prepareDelivery) {
 }
 
 async function isExhaustedDraft(store, paperId, status) {
-  if (!status || status.status !== 'DRAFT' || isFrozenVersionStatus(status)) return false;
+  if (!status || !['DRAFT', 'IN_PROGRESS'].includes(status.status) || isFrozenVersionStatus(status)) return false;
   const limits = reviewLimits(status.pipeline || 'draft');
   const [refReviews, citReviews] = await Promise.all([
     loadVersionReviews(store, paperId, status.version, 'referee').catch(() => []),
@@ -247,7 +247,7 @@ async function revisionPlan(store, { meta, status: base, latest }, args, writes)
     baseVersion = latest.version;
     baseStatus = latest;
   }
-  const exhaustedDraft = baseStatus?.status === 'DRAFT' && !isFrozenVersionStatus(baseStatus) && baseVersion === latest?.version;
+  const exhaustedDraft = latestExhausted && baseVersion === latest?.version;
   check(baseVersion && (isReadyBaselineStatus(baseStatus) || exhaustedDraft), 'PAPER_POLISH_REQUIRES_READY',
     'A guided revision needs a current frozen READY version.');
   const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';

@@ -846,9 +846,8 @@ export function mountMathPanel(root, { request }) {
           if (session.disposed || !alive) return;
           session.saveStatus = 'idle';
           const detail = error.detail || error;
-          session.blocked = (editor.editableErrors ? !editor.editableErrors.has(detail.code)
-            : ['CONFLICT', 'PARTIAL_SAVE', 'SAVE_NOT_CONFIRMED', 'AMBIGUOUS_INSTANCE', 'VERSION_UNAVAILABLE'].includes(detail.code))
-            || (Array.isArray(detail.applied) && detail.applied.length > 0);
+          const hardBlocked = ['CONFLICT', 'PARTIAL_SAVE', 'SAVE_NOT_CONFIRMED', 'AMBIGUOUS_INSTANCE', 'VERSION_UNAVAILABLE'].includes(detail.code);
+          session.blocked = hardBlocked || (Array.isArray(detail.applied) && detail.applied.length > 0);
           showMessage(saveErrorMessage(detail), true);
         } finally { session.pending = false; update(); }
       }

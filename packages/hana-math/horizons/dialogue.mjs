@@ -219,7 +219,17 @@ export function createHorizonDialogue({ sdk, projects, access }) {
       actor = await projects.authorizeOperator(context);
     }
     sameAuthor(record, actor);
-    requireThat(await horizonProject(sdk.dataDir, record.projectId));
+    const projectLive = await horizonProject(sdk.dataDir, record.projectId);
+    if (!projectLive) {
+      if (fingerprint || !['accepted', 'unconfirmed'].includes(record.status) || !record.taskId) {
+        throw failure();
+      }
+      const previous = { ...record };
+      record.status = 'retired';
+      try { record.settlement = await cancelRequest(sdk, record); await save(record); }
+      catch { record.cleanupPending = true; }
+      return view(record, guard, previous);
+    }
     if (fingerprint) requireThat(record.fingerprint === fingerprint, 'HORIZONS_IDEMPOTENCY_CONFLICT');
     const previous = { ...record };
     if (record.status === 'replied' && record.settlement === 'unconfirmed') {
@@ -232,8 +242,8 @@ export function createHorizonDialogue({ sdk, projects, access }) {
       let current = null;
       try { current = await projects.horizonTarget(record.projectId); }
       catch (err) {
-        const terminal = ['PROJECT_NOT_FOUND', 'PROJECT_SUPERSEDED_READONLY',
-          'SESSION_NOT_FOUND', 'NOT_FOUND', 'HORIZONS_PROJECT_NOT_FOUND'].includes(err?.code);
+        const terminal = ['PROJECT_NOT_FOUND', 'PROJECT_SUPERSEDED_READONLY', 'SESSION_NOT_FOUND', 'NOT_FOUND'].includes(err?.code)
+          || (err?.code === 'SESSION_INFO_INVALID' && err?.sessionInfoReason === 'get.missing');
         if (fingerprint || !terminal) throw err;
         // Project superseded/archived/unavailable: retire the dangling dialogue task cleanly on check.
         record.status = 'retired';

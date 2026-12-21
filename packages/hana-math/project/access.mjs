@@ -296,10 +296,15 @@ export function createProjectAccess({
     check(isDeepStrictEqual(input.derivedFrom ?? null, derivedFrom ?? null), 'PROJECT_INVALID_INPUT');
     let problem = input.problem;
     if (derivedFrom) {
+      check(derivedFrom.mode === 'derive_new_goal', 'PROJECT_INVALID_INPUT');
       const suffix = '\n\n---\n<!-- Derived Research Goal (seeded from ' + derivedFrom.sourceProjectId + ' / ' + derivedFrom.sourceArtifactId + ') -->\n';
       const marker = problem.lastIndexOf(suffix);
-      check(marker > 0 && derivedFrom.mode === 'derive_new_goal', 'PROJECT_INVALID_INPUT');
-      problem = problem.slice(0, marker);
+      if (marker > 0) {
+        problem = problem.slice(0, marker);
+      } else {
+        // succession.mjs omits seedNote when question + seedNote exceeds 128 KiB.
+        check(Buffer.byteLength(problem) + Buffer.byteLength(suffix) > 128 * 1024 - 1024, 'PROJECT_INVALID_INPUT');
+      }
     }
     live(p);
     return {

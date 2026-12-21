@@ -1247,30 +1247,35 @@ def _prune_completed_journals(control, *, keep=MAX_RETAINED_COMPLETED_JOURNALS):
 
     Never removes in-progress ('started') journals, lock files, snapshot directories, or non-UUID files.
     """
-    if _win:
-        return 0
     completed = []
     try:
         with os.scandir(os.fspath(control)) as it:
             for entry in it:
                 if not _UUID_JOURNAL_RE.fullmatch(entry.name):
                     continue
+                target_path = Path(entry.path)
                 try:
-                    info = entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_nlink != 1:
-                    continue
-                if info.st_size > MAX_JSON:
-                    continue
-                try:
-                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                    with os.fdopen(fd, 'rb') as handle:
-                        doc = json.loads(handle.read(MAX_JSON + 1).decode('utf-8'))
+                    if _win:
+                        meta = _win.inspect(target_path, False, missing=True)
+                        if meta is None or meta[0] or meta[1] > MAX_JSON:
+                            continue
+                        raw = _win.read_bytes(target_path, MAX_JSON)
+                        mtime = os.lstat(entry.path).st_mtime_ns
+                    else:
+                        info = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_nlink != 1:
+                            continue
+                        if info.st_size > MAX_JSON:
+                            continue
+                        fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        with os.fdopen(fd, 'rb') as handle:
+                            raw = handle.read(MAX_JSON + 1)
+                        mtime = info.st_mtime_ns
+                    doc = json.loads(raw.decode('utf-8'))
                 except Exception:
                     continue
                 if isinstance(doc, dict) and doc.get('state') == 'ended':
-                    completed.append((info.st_mtime_ns, entry.path))
+                    completed.append((mtime, entry.path))
     except OSError:
         return 0
     if len(completed) <= keep:
@@ -1279,7 +1284,10 @@ def _prune_completed_journals(control, *, keep=MAX_RETAINED_COMPLETED_JOURNALS):
     removed = 0
     for _, target in completed[:-keep]:
         try:
-            os.unlink(target)
+            if _win:
+                _win.unlink(Path(target))
+            else:
+                os.unlink(target)
             removed += 1
         except OSError:
             pass
@@ -2190,7 +2198,8 @@ def dispatch(data_dir, request):
                 require(previous['state'] == 'ended', 'indeterminate', 'unsettled request; reconcile before retry')
                 return previous['response']
         if not worker_context:
-            check_control_capacity(control, op, objective_write=objective_write)
+            if op in MUTATIONS or objective_write:
+                check_control_capacity(control, op, objective_write=objective_write)
             if objective_write:
                 directories = set()
                 shared_files = inventory(root, _shared=True, _directories=directories)

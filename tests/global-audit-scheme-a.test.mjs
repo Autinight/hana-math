@@ -105,3 +105,136 @@ test('S1 #3: refinement confirmed_error calls objective_fact_revoke (in PROJECT_
   assert.deepEqual(coreCalls[0].args, { action: 'revoke_fact', factId: fid, reason: 'Confirmed gap' });
   await svc.dispose();
 });
+
+import { createManagedReadOwner, managedReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
+import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
+import { openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
+import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+test('S2 A2: managed-read-owner retires non-tampered factSlots and preserves caller error / ioError cause', async (t) => {
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') return;
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-mro-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const sdk = { dataDir };
+  const owner = createManagedReadOwner(sdk);
+  const prepareFact = managedReadOwnerFor(owner, sdk);
+  const req = JSON.stringify({ schemaVersion: 1, requestId: '11111111-1111-4111-8111-111111111111', operation: 'fact_get', context: { projectId: 'p1', role: 'main' }, arguments: { fact_id: '0123456789abcdef' } });
+  const root = path.join(dataDir, 'research', 'core-calls');
+  await fs.mkdir(root, { recursive: true, mode: 0o700 });
+  const reserve = async (_fresh, fn) => fn(root);
+  const frame1 = await prepareFact({
+    data: dataDir, projectId: 'p1', requestId: '11111111-1111-4111-8111-111111111111', request: req,
+    reserve, guard: () => true, beforeStart: () => {},
+  });
+  assert.equal(frame1.retire(), true, 'non-tampered factSlot must support clean retire()');
+  // Next prepare allocates a fresh O_EXCL slot instead of permanently fencing.
+  const frame2 = await prepareFact({
+    data: dataDir, projectId: 'p1', requestId: '22222222-2222-4222-8222-222222222222', request: req.replace('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'),
+    reserve, guard: () => true, beforeStart: () => {},
+  });
+  assert.ok(frame2.args.length > 0);
+  await frame2.abandonBeforeStart();
+
+  // Caller cancellation error must propagate directly (not rewritten to READ_SLOT_FENCED).
+  await assert.rejects(prepareFact({
+    data: dataDir, projectId: 'p1', requestId: '33333333-3333-4333-8333-333333333333', request: req.replace('11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333'),
+    reserve,
+    guard: () => { throw Object.assign(new Error('view denied'), { code: 'PROJECT_DASHBOARD_VIEW_DENIED' }); },
+    beforeStart: () => {},
+  }), { code: 'PROJECT_DASHBOARD_VIEW_DENIED' });
+  await owner.dispose();
+});
+
+test('S2 A5: horizons/dialogue retires dangling task when project disappears before horizonProject check', async (t) => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-hz-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const projPath = path.join(dataDir, 'research', 'projects', 'p-gone', 'project.json');
+  await fs.mkdir(path.dirname(projPath), { recursive: true });
+  await fs.writeFile(projPath, JSON.stringify({
+    schemaVersion: 2, collaboration: 'objective', projectId: 'p-gone', state: 'ready',
+    main: { privatePool: true, state: 'ready', sessionId: 'main-s1', agentId: 'a-main' },
+  }));
+  const tasks = new Map();
+  const canceled = [];
+  const sdk = {
+    dataDir,
+    sessions: {
+      async get() { return { ok: true, session: { sessionId: 'caller-s1', path: '/caller.jsonl', ownerPluginId: null, lifecycle: 'active' } }; },
+      async send() { return { accepted: true, ok: true, sessionId: 'main-s1' }; },
+    },
+    tasks: {
+      async create(input) {
+        const row = {
+          taskId: 't-hz-1', scope: 'session', delivery: 'next-step', pluginId: 'hana-math',
+          metadata: input.metadata, parentSessionId: 'caller-s1', parentSessionPath: '/caller.jsonl', status: 'running',
+        };
+        tasks.set(row.taskId, row);
+        return row;
+      },
+      async get(id) { return tasks.get(id); },
+      async cancel(id) { canceled.push(id); const row = { ...tasks.get(id), status: 'canceled' }; tasks.set(id, row); return row; },
+      async complete() {},
+      async fail() {},
+    },
+  };
+  const dialogue = createHorizonDialogue({
+    sdk,
+    projects: {
+      async horizonTarget(projectId) { return { projectId, sessionId: 'main-s1', agentId: 'a-main', assertCurrent() {} }; },
+      async prepareHorizonReply() { return true; },
+    },
+  });
+  const actor = { role: 'operator', agentId: 'session-' + 'b'.repeat(24) };
+  const ctx = { callToken: 'tok', sessionPath: '/caller.jsonl', sessionId: 'caller-s1' };
+  const asked = await dialogue.ask(actor, { projectId: 'p-gone', mode: 'discussion', body: 'Hi', idempotencyKey: 'k-gone' }, ctx, () => true);
+  assert.equal(asked.status, 'accepted');
+  // Delete project on disk: check() must retire and cancel task cleanly instead of throwing HORIZONS_DIALOGUE_DENIED!
+  await fs.rm(projPath);
+  const checked = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);
+  assert.equal(checked.status, 'retired');
+  assert.equal(checked.settlement, 'canceled');
+  assert.deepEqual(canceled, ['t-hz-1']);
+});
+
+test('S2 A6: paper-studio openRevision unblocks exhausted IN_PROGRESS version without deliver()', async (t) => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-paper-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const paperStore = createPaperStore({ dataDir });
+  const meta = await paperStore.createPaper({ paperId: 'paper-s2-inprog', title: 'InProgress Test', sources: [{ projectId: 'p1' }] });
+  // v1 starts as IN_PROGRESS (deliver() never called); exhaust 2 referee rounds:
+  await paperStore.writeJson(meta.paperId, 'versions/v1/reviews/referee-round-1.json', { role: 'paper-referee', round: 1, verdict: 'major-revision', summary: 'r1', issues: [], resolutions: [] });
+  await paperStore.writeJson(meta.paperId, 'versions/v1/reviews/referee-round-2.json', { role: 'paper-referee', round: 2, verdict: 'major-revision', summary: 'r2', issues: [], resolutions: [] });
+  const rev = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure' });
+  assert.equal(rev.version, 'v2');
+  assert.equal(rev.alreadyOpen, false);
+});
+
+test('S2 A8: Python Core read-only fact_list skips check_control_capacity even when control dir exceeds capacity', async (t) => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-pycap-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const pyScript = `
+import sys, uuid
+from unittest.mock import patch
+from hana_math_engine import research as r
+
+data = sys.argv[1]
+with patch.object(r, 'check_control_capacity', side_effect=AssertionError('read-only op must not call check_control_capacity')):
+    res = r.dispatch(data, {
+        'schemaVersion': 1,
+        'requestId': str(uuid.uuid4()),
+        'operation': 'fact_list',
+        'context': {'projectId': 'p-ro', 'runId': 'run-1', 'role': 'main', 'author': 'main'},
+        'arguments': {},
+    })
+assert res['ok'] is True, res
+print('PY_RO_OK')
+`;
+  const { stdout } = await execFileAsync('/Users/austin/.local/bin/python3.12', ['-B', '-c', pyScript, dataDir], {
+    env: { ...process.env, PYTHONPATH: path.resolve('engine/src') },
+  });
+  assert.match(stdout, /PY_RO_OK/);
+});

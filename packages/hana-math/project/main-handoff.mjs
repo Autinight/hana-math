@@ -175,19 +175,31 @@ export function createProjectMainHandoff({
         if (goal.mainHandoff?.state === 'unconfirmed') {
           const orphanId = p.meta.mainRebind?.candidate?.sessionId;
           if (typeof orphanId === 'string' && orphanId && orphanId !== old.sessionId) {
-            let ctxInfo = null;
-            try { ctxInfo = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId: orphanId }))); }
-            catch (ctxErr) {
-              if (!['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(ctxErr?.code)) {
-                throw failure('PROJECT_MAIN_REBIND_UNCONFIRMED');
+            let orphanGone = false;
+            try {
+              const info = await readResearchSessionInfo(sdk, { sessionId: orphanId }, { namespace: 'home' });
+              if (['archived', 'deleted'].includes(info.lifecycle)) orphanGone = true;
+            } catch (infoErr) {
+              if (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(infoErr?.code)
+                || (infoErr?.code === 'SESSION_INFO_INVALID' && infoErr?.sessionInfoReason === 'get.missing')) {
+                orphanGone = true;
               }
             }
-            const orphanUnloaded = ctxInfo && ctxInfo.pendingMessageCount === null && ctxInfo.systemPrompt == null && ctxInfo.model == null;
-            check(!ctxInfo || (ctxInfo.ok !== false && !ctxInfo.error && ctxInfo.sessionId === orphanId
-              && ctxInfo.isStreaming === false && ctxInfo.isCompacting === false
-              && (ctxInfo.pendingMessageCount === 0 || orphanUnloaded)), 'PROJECT_MAIN_REBIND_UNCONFIRMED');
-            if (ctxInfo && typeof sdk.sessions?.archive === 'function') {
-              await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: orphanId }))).catch(() => {});
+            if (!orphanGone) {
+              let ctxInfo = null;
+              try { ctxInfo = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId: orphanId }))); }
+              catch (ctxErr) {
+                if (!['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(ctxErr?.code)) {
+                  throw failure('PROJECT_MAIN_REBIND_UNCONFIRMED');
+                }
+              }
+              const orphanUnloaded = ctxInfo && ctxInfo.pendingMessageCount === null && ctxInfo.systemPrompt == null && ctxInfo.model == null;
+              check(!ctxInfo || (ctxInfo.ok !== false && !ctxInfo.error && ctxInfo.sessionId === orphanId
+                && ctxInfo.isStreaming === false && ctxInfo.isCompacting === false
+                && (ctxInfo.pendingMessageCount === 0 || orphanUnloaded)), 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+              if (ctxInfo && typeof sdk.sessions?.archive === 'function') {
+                await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: orphanId }))).catch(() => {});
+              }
             }
           }
           delete p.meta.mainRebind;

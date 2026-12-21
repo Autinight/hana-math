@@ -417,7 +417,7 @@ export function createResearchRunStore({
     return rows;
   }
 
-  async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false } = {}) {
+  async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false, allowUnconfirmedSend = allowUnlistedKnownTasks } = {}) {
     const meta = r.meta, errors = [];
     const attempt = async (fn) => { try { await fn(); return true; } catch (e) { errors.push(errorInfo(e)); return false; } };
     const schedulesKnown = await attempt(async () => {
@@ -471,7 +471,7 @@ export function createResearchRunStore({
         check(ids.length > 0, 'SESSION_CREATE_UNCONFIRMED');
         for (const sessionId of ids) {
           const receipt = await confirmResearchSessionStop(host, { ...entry, sessionId }, {
-            allowUnconfirmedSend: allowUnlistedKnownTasks,
+            allowUnconfirmedSend,
             allowMissingSession: allowUnlistedKnownTasks,
           });
           entry.sessionId = sessionId;
@@ -712,13 +712,13 @@ export function createResearchRunStore({
           // Run host cleanup through the existing identity checks, but retain the
           // terminal project's exact persisted uncertainty and business state.
           const cleanup = runtime(copy(meta)); cleanup.recoveryReadOnly = true;
-          await reconcile(cleanup, host);
+          await reconcile(cleanup, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: false });
           if (cleanup.meta.cleanupPending) { r.recoveryUnsettled = true; recoveryErrors.push({ runId: id, error: errorInfo(failure('RECOVERY_CLEANUP_PENDING')) }); }
           continue;
         }
         meta.state = 'interrupted'; meta.phase = 'recovering'; meta.finalizing = true; closeRunBindings(id);
         await persist(r); // Never lose the mutation fence even if a later cleanup lookup fails.
-        await reconcile(r, host);
+        await reconcile(r, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: false });
         meta.finalizing = false; meta.phase = 'interrupted';
         if (!validTerminalEnd(meta.endedAt)) meta.endedAt = Date.now();
         meta.abortOutcome = meta.cleanupPending ? 'unconfirmed' : 'confirmed';
@@ -969,11 +969,13 @@ export function createResearchRunStore({
   async function confirmGlobalResearchIdle() {
     check(!isDisposed() && !dataRootFailed, 'RECOVERY_BLOCKED');
     check(!active && ![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
+    let blockingRunId = null;
     try {
       let ids;
       try { ids = await store.list(BASE); }
       catch (error) { if (error.code !== 'ENOENT') throw error; ids = []; }
       for (const id of ids) {
+        blockingRunId = id;
         const r = await readPriorRun(id, () => {}, { skipRetired: true });
         if (!r) continue;
         const m = r.meta;
@@ -999,7 +1001,14 @@ export function createResearchRunStore({
           }
         } else check(!workerBusy(r), 'RECOVERY_BLOCKED');
       }
-    } catch { throw failure('RECOVERY_BLOCKED'); }
+      blockingRunId = null;
+    } catch (error) {
+      throw Object.assign(failure('RECOVERY_BLOCKED'), {
+        ...(blockingRunId ? { blockingRunId } : {}),
+        ...(error?.code && error.code !== 'RECOVERY_BLOCKED' ? { causeCode: error.code } : {}),
+        cause: error,
+      });
+    }
   }
 
   async function owned(runId, context) {
@@ -1251,7 +1260,7 @@ export function createResearchRunStore({
       let drainAttempted = false;
       try {
         job.guard(); const cleanup = runtime(copy(meta)); cleanup.recoveryReadOnly = true;
-        await reconcile(cleanup, host);
+        await reconcile(cleanup, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: false });
         // Bound pending drain so a permanently hung SDK call cannot trap recoveryCheck forever.
         drainAttempted = true;
         const drained = await drainPending();

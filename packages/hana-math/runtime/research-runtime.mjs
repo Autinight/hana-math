@@ -1266,9 +1266,10 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
           completedDashboardBusy.set(s.invocation.promise, { bridge: s.invocation.bridge, operation: s.operation, error: busyError, accept: s.frame.accept });
         } else if (settled && graphFallbackError && s.error === graphFallbackError) {
           completedDashboardGraphFallback.set(s.invocation.promise, { bridge: s.invocation.bridge, operation: s.operation, error: graphFallbackError, accept: s.frame.accept });
-        } else if (s.viewGuard && result.confirmed && (s.terminal || ['not-attempted', 'rejected-before-spawn'].includes(s.startOutcome))
+        } else if (result.confirmed && (s.terminal || ['not-attempted', 'rejected-before-spawn'].includes(s.startOutcome))
           && s.error?.code !== 'RESEARCH_RUNTIME_READ_SLOT_FENCED'
           && (s.cancelled || signal?.aborted || s.error?.code === 'RESEARCH_RUNTIME_TIMEOUT'
+            || s.error?.code === 'RESEARCH_RUNTIME_CORE_ERROR'
             || ['WORKSPACE_MONITOR_UNAVAILABLE', 'PROJECT_DASHBOARD_VIEW_DENIED', 'PROJECT_DASHBOARD_VIEW_CHANGED', 'PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(s.error?.cause?.code))) {
           s.frame.retire?.();
         } else s.frame.fence();

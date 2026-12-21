@@ -41,6 +41,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     persistenceFailed: false,
     coreBlocked: false,
     jobs: new Set(),
+    readJobs: new Set(),
     scheduleCleanups: new Map(),
     nonce: null,
     setup: null,
@@ -115,7 +116,12 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     Object.assign(p.meta, recovered);
   }
 
-  function track(p, job) { p.jobs.add(job); job.finally(() => p.jobs.delete(job)).catch(() => {}); return job; }
+  function track(p, job, { readOnly = false } = {}) {
+    const bucket = readOnly ? (p.readJobs ??= new Set()) : p.jobs;
+    bucket.add(job);
+    job.finally(() => bucket.delete(job)).catch(() => {});
+    return job;
+  }
   function targetExclusive(p, action) {
     const job = p.targetControl.catch(() => {}).then(action);
     p.targetControl = job;

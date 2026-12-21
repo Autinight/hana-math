@@ -976,7 +976,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (name === MATERIAL_READ) return readMaterial(store, { ...actor, projectId, role: 'main' }, args, recheck);
       return referenceReader.readObjective(projectId, args, { subject: ['main', actor.sessionId], recheck });
     }
-    if (!name.startsWith('fact_')) return track(p, objectives.main(p, ctx, name, args, readOnly));
+    if (!name.startsWith('fact_')) return track(p, objectives.main(p, ctx, name, args, readOnly), { readOnly });
     const operation = 'objective_' + name;
     const input = normalizeProjectCoreArguments(operation, args);
     const call = () => queueCore(p, operation, input, ctx, true);
@@ -1090,7 +1090,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
           && worker.runOwnership?.[worker.lastRun]?.kind === 'goal') continue; // ResearchService records DISPOSED.
         try { await refreshWorker(p, worker, true, { force: true }); } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
       }
-      try { await bounded(Promise.allSettled([...p.jobs])); await p.writes; await p.coreWrites; await p.targetWrites.catch(() => {});
+      try { await bounded(Promise.allSettled([...p.jobs, ...(p.readJobs ?? [])])); await p.writes; await p.coreWrites; await p.targetWrites.catch(() => {});
         if (ownsSetup && p.meta.taskSettlement !== 'confirmed') await settle(p, false);
       } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
     }
@@ -1335,7 +1335,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   });
   offRoster = pool?.subscribe?.(event => {
     const p = projects.get(event.projectId);
-    if (p && !closing) track(p, roster.update(event)).catch(() => {});
+    if (p && !closing) track(p, roster.update(event), { readOnly: true }).catch(() => {});
   });
   if (typeof research.subscribeProjectWorkerSettlement === 'function') {
     offPoolSettlement = research.subscribeProjectWorkerSettlement(projectId => {
@@ -1353,11 +1353,11 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const next = prev.then(() => !closing && handleRefinementWorkerEvent(event)).catch(() => {});
       const tail = next.finally(() => { if (refinementEventQueues.get(event.projectId) === tail) refinementEventQueues.delete(event.projectId); });
       refinementEventQueues.set(event.projectId, tail);
-      if (proj) track(proj, tail);
+      if (proj) track(proj, tail, { readOnly: true });
       return;
     }
     if (!proj || closing) return;
-    if (event.kind === 'fact_accepted') track(proj, results.fact(proj, event));
+    if (event.kind === 'fact_accepted') track(proj, results.fact(proj, event), { readOnly: true });
     if (event.kind === 'objective_launch') {
       track(proj, objectives.launched(proj, event)).catch(() => { proj.unconfirmedResults = true; });
     }

@@ -19,9 +19,11 @@ const DARWIN_O_EXLOCK = 32;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const NONCE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const zero = Buffer.alloc(STATE), zeros = Buffer.alloc(FRAME), zeroHash = sha(zeros);
-const fault = (code = 'READ_SLOT_FENCED') => Object.assign(new Error('Managed read slot could not be used safely'), { code: `RESEARCH_RUNTIME_${code}` });
+const fault = (code = 'READ_SLOT_FENCED', cause = null) => Object.assign(new Error('Managed read slot could not be used safely'), {
+  code: `RESEARCH_RUNTIME_${code}`, ...(cause ? { cause } : {}),
+});
 const need = (ok, code) => { if (!ok) throw fault(code); };
-const ioError = e => fault(['EACCES', 'EPERM', 'ERR_ACCESS_DENIED'].includes(e?.code) ? 'DENIED' : 'READ_SLOT_FENCED');
+const ioError = e => fault(['EACCES', 'EPERM', 'ERR_ACCESS_DENIED'].includes(e?.code) ? 'DENIED' : 'READ_SLOT_FENCED', e);
 const uuidBytes = id => Buffer.from(id.replaceAll('-', ''), 'hex');
 
 const WINDOWS_MAGIC = Buffer.from('HMRWIN01'), WINDOWS_HEAD = 68, WINDOWS_RECEIPT = WINDOWS_HEAD + 32;
@@ -150,8 +152,8 @@ export function createManagedReadOwner(sdk) {
     const payload = Buffer.from(request);
     need(payload.length > 0 && payload.length <= FRAME, 'INVALID_REQUEST');
     let s = slots.get(projectId);
-    if (slots === dashboardSlots && s && s.phase === 'fenced' && !s.tampered && !s.activity) {
-      dashboardSlots.delete(projectId);
+    if (s && s.phase === 'fenced' && !s.tampered && !s.activity) {
+      slots.delete(projectId);
       void closeOriginals(s).catch(() => {});
       s = undefined;
     }
@@ -243,18 +245,18 @@ export function createManagedReadOwner(sdk) {
         },
         fence() { if (s.generation === generation && s.phase !== 'reusable') s.phase = 'fenced'; },
         retire() {
-          // Safe clean retirement for dashboard slots after browser abort/timeout once child settled.
-          // Never reuses old FDs/directory; closes them and allows a fresh O_EXCL slot on next poll.
-          if (slots !== dashboardSlots || s.generation !== generation || s.phase === 'reusable' || s.tampered) return false;
+          // Safe clean retirement for non-tampered read slots (dashboard or fact) once child settled.
+          // Never reuses old FDs/directory; closes them and allows a fresh O_EXCL slot on next read.
+          if (s.generation !== generation || s.phase === 'reusable' || s.tampered) return false;
           s.phase = 'fenced';
-          if (dashboardSlots.get(projectId) === s) dashboardSlots.delete(projectId);
+          if (slots.get(projectId) === s) slots.delete(projectId);
           void closeOriginals(s).catch(() => {});
           return true;
         },
         async abandonBeforeStart() {
           if (s.generation === generation && ['launched','fenced'].includes(s.phase)) {
             s.phase = 'fenced'; await closeOriginals(s);
-            if (slots === dashboardSlots && !s.tampered && dashboardSlots.get(projectId) === s) dashboardSlots.delete(projectId);
+            if (!s.tampered && slots.get(projectId) === s) slots.delete(projectId);
           }
         },
         accept() {
@@ -280,11 +282,11 @@ export function createManagedReadOwner(sdk) {
         // Preserve the first failure, including exact admission evidence. A
         // failed close stays recorded in closeJob; there is no path deletion.
         await closeOriginals(s).catch(() => {});
-        if (slots === dashboardSlots && callerCancelled && !s.tampered && dashboardSlots.get(projectId) === s) {
-          dashboardSlots.delete(projectId);
+        if (callerCancelled && !s.tampered && slots.get(projectId) === s) {
+          slots.delete(projectId);
         }
       }
-      throw e?.code?.startsWith('RESEARCH_RUNTIME_') ? e : ioError(e);
+      throw (callerCancelled || e?.code?.startsWith('RESEARCH_RUNTIME_')) ? e : ioError(e);
     }
     finally { if (s.activity === activity) s.activity = null; }
   }
