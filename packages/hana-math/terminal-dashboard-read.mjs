@@ -19,7 +19,7 @@ export function createTerminalReadFence(writeState) {
   function assert(token) {
     if (!token || token !== latest || token.changed) changed();
     const write = writeState();
-    if (write && (write.pending || !Number.isSafeInteger(write.endedAt) || write.endedAt >= token.endedAt)) changed();
+    if (write && (write.pending || !Number.isSafeInteger(write.endedAt) || write.endedAt > token.endedAt)) changed();
   }
   return Object.freeze({
     begin(endedAt) {

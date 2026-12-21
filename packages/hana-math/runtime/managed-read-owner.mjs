@@ -150,6 +150,11 @@ export function createManagedReadOwner(sdk) {
     const payload = Buffer.from(request);
     need(payload.length > 0 && payload.length <= FRAME, 'INVALID_REQUEST');
     let s = slots.get(projectId);
+    if (slots === dashboardSlots && s && s.phase === 'fenced' && !s.tampered && !s.activity) {
+      dashboardSlots.delete(projectId);
+      void closeOriginals(s).catch(() => {});
+      s = undefined;
+    }
     const fresh = !s;
     if (fresh) {
       s = { data, generation: 0, previous: [zero, zeroHash, zeroHash], files: [], phase: 'fresh' };

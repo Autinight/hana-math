@@ -151,6 +151,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
         if (state === 'accepted' && sending.points.audit != null) m.lastAuditAt = sending.points.audit;
       }
       if (!sending.late && state === 'accepted') {
+        if (idle) p.idleKey = idle;
         p.recoveryReview = false;
         if (wake === p.wake) p.wake = null;
         if (p.startupPrefix) {
@@ -180,7 +181,6 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       const text = join(wake && wake !== 'handedOver' && line(wake), resume || startupPrefix,
         modeChange && line('changedMode'), modeChange && strategyText(currentMode(projectId)),
         body, review && reviewFor(points), idle && objectiveEvent('mainContinue'));
-      if (idle) p.idleKey = idle;
       check(text && fits(text), 'MAIN_CONTROL_MESSAGE_TOO_LARGE');
       sending.invoked = true;
       raw = sendToMain(main, text).catch(() => 'unknown');
@@ -203,11 +203,22 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     if ((wake || p.startupPrefix) && !sending.late) check(sending.state === 'accepted',
       sending.state === 'rejected' ? 'MAIN_CONTROL_SEND_REJECTED' : 'MAIN_CONTROL_SEND_UNKNOWN');
   }
+  const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
   function kick(p) {
     if (p.sendJob || !wanted(p)) return;
     const { generation } = p.meta;
-    const job = Promise.resolve().then(() => submit(p, generation))
-      .catch(error => { if (active(p, generation)) return block(p, error); });
+    const job = Promise.resolve().then(() => submit(p, generation)).then(
+      () => { p.consecutiveDeliveryErrors = 0; },
+      error => {
+        if (!active(p, generation)) return;
+        const errCode = error?.code;
+        if (TRANSIENT_DELIVERY_ERRORS.has(errCode)) {
+          p.consecutiveDeliveryErrors = (p.consecutiveDeliveryErrors || 0) + 1;
+          if (p.consecutiveDeliveryErrors < 3) return;
+        }
+        return block(p, error);
+      },
+    );
     p.sendJob = track(p, job);
     job.finally(() => {
       if (p.sendJob === job) p.sendJob = null;

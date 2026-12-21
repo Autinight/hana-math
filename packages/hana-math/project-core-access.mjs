@@ -320,23 +320,29 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
   check(typeof projectId === 'string' && ID.test(projectId) && typeof author === 'string' && AUTHOR.test(author), 'PROJECT_CORE_INVALID_BINDING');
   check(typeof createCore === 'function' && typeof onState === 'function'
     && ['create', 'get', 'complete', 'fail'].every((key) => typeof sdk?.tasks?.[key] === 'function'), 'PROJECT_CORE_INVALID_BINDING');
-  let disposed = false, active = null, last = null, recycleOpen = true;
+  let disposed = false, active = null, last = null, recycleInFlight = false, recycleCooldownUntil = 0;
   function recycleTask(taskId, guard) {
-    if (disposed || !recycleOpen) return;
+    if (disposed || recycleInFlight || Date.now() < recycleCooldownUntil) return;
     guard?.();
-    // No queue/retry. Only a positive reply reopens the gate; a timed-out
-    // request may still be running, so even a late success cannot reopen it.
-    recycleOpen = false;
+    if (typeof sdk.tasks.recycle !== 'function') return;
+    recycleInFlight = true;
     try {
-      if (typeof sdk.tasks.recycle !== 'function') return;
       return bounded(Promise.resolve(sdk.tasks.recycle(taskId)), RECYCLE_MS).then(receipt => {
-        recycleOpen = receipt?.ok === true;
-      }).catch(() => {});
-    } catch {} // Optional Host accounting never changes the operation outcome.
+        if (receipt?.ok !== true) recycleCooldownUntil = Date.now() + 60000;
+      }).catch(() => {
+        recycleCooldownUntil = Date.now() + 60000;
+      }).finally(() => {
+        recycleInFlight = false;
+      });
+    } catch {
+      recycleInFlight = false;
+      recycleCooldownUntil = Date.now() + 60000;
+    } // Optional Host accounting never changes the operation outcome.
   }
   function snapshot() { return stateFor(active || last); }
   function stateFor(s) {
     return copyOperation(s?.meta.operation, { projectId, author, disposed, busy: active !== null, pending: s ? unresolved(s) : false,
+      ownershipBlocked: s ? isOwnershipBlocked(s) : false,
       current: s?.meta || null, persistencePending: !!s?.writing, persistenceError: s?.persistenceError || null }, 2 * MAX_JSON);
   }
   function touch(s) { s.meta.revision++; s.meta.updatedAt = Date.now(); }
@@ -391,21 +397,25 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
   function refreshFailure(s) {
     if (s.coreError) s.meta.outcome.failure = diagnostic(s.coreError, 'PROJECT_CORE_CALL_FAILED');
   }
+  function isOwnershipBlocked(s) {
+    refreshFailure(s);
+    const runtime = s.meta.outcome.failure?.runtime;
+    const unconfirmedCreate = s.createAttempted && !s.meta.taskId && s.meta.taskCreation !== 'failed';
+    return !!(s.pending.size || s.writing || unconfirmedCreate
+      || (s.core && !s.meta.cleanup.confirmed) || runtime?.startOutcome === 'unknown' || runtime?.cleanup?.confirmed === false);
+  }
   function unresolved(s) {
     refreshFailure(s);
     const runtime = s.meta.outcome.failure?.runtime;
-    return !!(s.meta.phase !== 'finished' || s.pending.size || s.writing || s.persisted !== s.meta.revision || s.createAttempted && !s.meta.taskId
+    const unconfirmedCreate = s.createAttempted && !s.meta.taskId && s.meta.taskCreation !== 'failed';
+    return !!(s.meta.phase !== 'finished' || s.pending.size || s.writing || s.persisted !== s.meta.revision || unconfirmedCreate
       || s.core && !s.meta.cleanup.confirmed || s.meta.taskId && !s.meta.settlement.confirmed
       || runtime?.startOutcome === 'unknown' || runtime?.cleanup?.confirmed === false);
   }
   function release(s) {
     // Release active slot once execution/cleanup finished and Core/task ownership is settled,
     // even if Host task settlement or final audit persistence had a transient failure.
-    refreshFailure(s);
-    const runtime = s.meta.outcome.failure?.runtime;
-    const ownershipBlocked = !!(s.pending.size || s.writing || (s.createAttempted && !s.meta.taskId)
-      || (s.core && !s.meta.cleanup.confirmed) || runtime?.startOutcome === 'unknown' || runtime?.cleanup?.confirmed === false);
-    if (active === s && !s.executing && !s.finishing && !ownershipBlocked) active = null;
+    if (active === s && !s.executing && !s.finishing && !isOwnershipBlocked(s)) active = null;
   }
   function late(s) {
     if (!s.cancelled && !disposed && !s.finalizationRequested) return;
@@ -446,12 +456,12 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           const disposing = s.disposing;
           try { await wait(() => disposing); }
           catch (cause) { s.meta.cleanup = { confirmed: false, failure: diagnostic(cause, 'PROJECT_CORE_CLEANUP_FAILED') }; throw cause; }
-        } else if (!s.core && !s.factory) s.meta.cleanup = { confirmed: !s.createAttempted || !!s.meta.taskId, failure: null };
+        } else if (!s.core && !s.factory) s.meta.cleanup = { confirmed: !s.createAttempted || !!s.meta.taskId || s.meta.taskCreation === 'failed', failure: null };
         const calling = s.callPending;
         if (calling) await wait(() => calling.catch(() => {}));
         refreshFailure(s);
         const runtime = s.meta.outcome.failure?.runtime;
-        check(!s.createAttempted || !!s.meta.taskId, 'PROJECT_CORE_TASK_CREATE_FAILED');
+        check(!s.createAttempted || !!s.meta.taskId || s.meta.taskCreation === 'failed', 'PROJECT_CORE_TASK_CREATE_FAILED');
         check(!s.pending.size && s.meta.cleanup.confirmed && runtime?.startOutcome !== 'unknown' && runtime?.cleanup?.confirmed !== false, 'PROJECT_CORE_CLEANUP_FAILED');
         if (s.meta.taskId && !s.meta.settlement.confirmed) {
           const expected = s.meta.outcome.state === 'succeeded' ? 'completed' : 'failed';
@@ -568,7 +578,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
         }).then((receipt) => {
           const created = task(s, receipt); s.meta.taskId = created.taskId; s.meta.taskCreation = 'confirmed'; s.meta.taskStatus = created.status;
           s.meta.settlement = { state: 'not-started', confirmed: false, expected: null, failure: null }; touch(s); return created;
-        }).catch((cause) => { s.meta.taskCreation = s.createAttempted ? 'unconfirmed' : 'not-attempted'; s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_TASK_CREATE_FAILED'); touch(s); throw cause; }));
+        }).catch((cause) => { s.meta.taskCreation = s.createAttempted ? 'failed' : 'not-attempted'; s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_TASK_CREATE_FAILED'); touch(s); throw cause; }));
         s.creating = promise;
         promise.finally(() => { s.creating = null; late(s); }).catch(() => {}); return promise;
       });

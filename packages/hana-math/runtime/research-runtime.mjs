@@ -313,47 +313,55 @@ const scratchFile = s => !!s && s.isFile() && s.nlink === 1n && ownedMode(s, 0o6
 const sameScratchFile = (a, b) => scratchFile(a) && scratchFile(b) && sameNode(a, b)
   && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 async function scratchStat(handle) { try { return await handle.stat({ bigint: true }); } catch { return null; } }
+function retireScratchBody(s) {
+  const root = path.dirname(s.directory);
+  const remaining = [...scratchFiles];
+  const verify = () => {
+    if (filesystem.realpathSync(s.dataRoot) !== s.dataRoot) return false;
+    for (const [name, before] of s.scratchDirectories) {
+      const now = localStat(name);
+      // ContextStore may create the research parent with 0755; only the
+      // owner can write there. The data root and IPC directories are private.
+      const mode = ownedMode(now, 0o700n) || name === path.dirname(root) && ownedMode(now, 0o755n);
+      if (!now.isDirectory() || !mode || !sameNode(now, before)) return false;
+    }
+    const dir = filesystem.opendirSync(s.directory, { bufferSize: 4 });
+    try {
+      const expected = new Set(remaining);
+      for (let i = 0; i <= remaining.length; i++) {
+        const entry = dir.readSync();
+        if (!entry) return expected.size === 0;
+        if (!expected.delete(entry.name) || !sameScratchFile(s.scratchIdentity[entry.name], localStat(path.join(s.directory, entry.name)))) return false;
+      }
+      return false;
+    } finally { dir.closeSync(); }
+  };
+  // Node has no identity-conditional unlink/rmdir. Mode/identity and the
+  // in-process queue are supplemental checks, not whole-root exclusivity.
+  // The injected host lifetime must exclude other owners for this whole callback.
+  while (remaining.length) {
+    if (!verify()) return;
+    filesystem.unlinkSync(path.join(s.directory, remaining[0]));
+    remaining.shift(); // .complete is intentionally last; partial work is not a release receipt.
+  }
+  if (verify()) {
+    filesystem.rmdirSync(s.directory);
+    ipcUsageCache.delete(root);
+  }
+}
 function retireScratch(s) {
   const root = path.dirname(s.directory);
-  // Do not wait behind a reservation or detach deletion from its caller. This
-  // synchronous lease uses the same queue key as reservation and settlement.
-  if (ipcQueues.has(root)) return;
+  if (ipcQueues.has(root)) {
+    // Queue deferred reclamation behind active IPC traffic instead of silently leaking directories.
+    void serialIpc(root, () => {
+      try { s.withScratchLifetime?.(() => retireScratchBody(s), s.scratchTenure); }
+      catch { /* Optional transport reclamation cannot change a settled read. */ }
+    }).catch(() => {});
+    return;
+  }
   const lease = Promise.resolve(); ipcQueues.set(root, lease);
-  try {
-    const remaining = [...scratchFiles];
-    const verify = () => {
-      if (filesystem.realpathSync(s.dataRoot) !== s.dataRoot) return false;
-      for (const [name, before] of s.scratchDirectories) {
-        const now = localStat(name);
-        // ContextStore may create the research parent with 0755; only the
-        // owner can write there. The data root and IPC directories are private.
-        const mode = ownedMode(now, 0o700n) || name === path.dirname(root) && ownedMode(now, 0o755n);
-        if (!now.isDirectory() || !mode || !sameNode(now, before)) return false;
-      }
-      const dir = filesystem.opendirSync(s.directory, { bufferSize: 4 });
-      try {
-        const expected = new Set(remaining);
-        for (let i = 0; i <= remaining.length; i++) {
-          const entry = dir.readSync();
-          if (!entry) return expected.size === 0;
-          if (!expected.delete(entry.name) || !sameScratchFile(s.scratchIdentity[entry.name], localStat(path.join(s.directory, entry.name)))) return false;
-        }
-        return false;
-      } finally { dir.closeSync(); }
-    };
-    // Node has no identity-conditional unlink/rmdir. Mode/identity and the
-    // in-process queue are supplemental checks, not whole-root exclusivity.
-    // The injected host lifetime must exclude other owners for this whole callback.
-    while (remaining.length) {
-      if (!verify()) return;
-      filesystem.unlinkSync(path.join(s.directory, remaining[0]));
-      remaining.shift(); // .complete is intentionally last; partial work is not a release receipt.
-    }
-    if (verify()) {
-      filesystem.rmdirSync(s.directory);
-      ipcUsageCache.delete(root);
-    }
-  } catch { /* Optional transport reclamation cannot change a settled read. */ }
+  try { retireScratchBody(s); }
+  catch { /* Optional transport reclamation cannot change a settled read. */ }
   finally { if (ipcQueues.get(root) === lease) ipcQueues.delete(root); }
 }
 export function takeProjectReadScratch(bridge, attempt, operation, value) {

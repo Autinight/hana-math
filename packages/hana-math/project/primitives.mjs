@@ -11,6 +11,14 @@ export const PROJECT_CONTROL_MS = 30000;
 export const CORE_MUTATIONS = new Set([
   'objective_fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'seed_mount_closure', 'seed_invalidate',
 ]);
+export function isCoreMutation(operation, args) {
+  if (!CORE_MUTATIONS.has(operation)) return false;
+  if (!object(args)) return true;
+  if (operation === 'objective_fact_graph') return args.action === 'switch_proof';
+  if (operation === 'objective_fact_prune') return !['preview', 'search'].includes(args.action);
+  if (operation === 'objective_fact_revoke') return args.action !== 'preview';
+  return true;
+}
 export const FACT_ID = /^[a-f0-9]{16}$/;
 const MAIN_IDENTITY = [
   'sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace',
@@ -89,6 +97,7 @@ export function boundedFor(promise, ms) {
   return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('PROJECT_CONTROL_TIMEOUT')), ms); })]).finally(() => clearTimeout(timer));
 }
 export function mathematicalUnsettled(record) {
+  if (record.mutatesCore === false) return false;
   return CORE_MUTATIONS.has(record.operation) && (record.mathematicalUnsettled === true
     || record.outcome?.state === 'pending' || record.outcome?.failure?.runtime?.indeterminate === true);
 }

@@ -132,7 +132,9 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
   }
 
   function coreGate(p) {
-    check(!p.detailsDeferred && !p.coreBlocked && !hasRecord(p.records, mathematicalUnsettled) && !p.core?.snapshot().pending, 'PROJECT_CORE_UNSETTLED');
+    const snap = p.core?.snapshot();
+    check(!p.detailsDeferred && !p.coreBlocked && !hasRecord(p.records, mathematicalUnsettled)
+      && !(snap?.ownershipBlocked ?? snap?.pending), 'PROJECT_CORE_UNSETTLED');
   }
 
   function view(p) {
@@ -248,8 +250,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
       let files; try { files = await store.list(location(p, 'core')); } catch (error) { if (error.code === 'ENOENT') files = []; else throw error; }
       const ids = [];
       for (const file of files) {
-        if (file.endsWith('.tmp') || file === '.DS_Store' || file.startsWith('._')) continue;
-        check(file.endsWith('.json'), 'PROJECT_CORE_RECORD_INVALID');
+        if (!file.endsWith('.json') || file.startsWith('._')) continue;
         ids.push(contextId(file.slice(0, -5)));
       }
       let next = 0, failed = null;
@@ -267,7 +268,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
         }
       }));
       if (failed) throw failed;
-    } catch { p.coreBlocked = true; }
+    } catch { p.coreBlocked = true; p.coreLoadCorrupt = true; }
     try {
       let files; try { files = await store.list(location(p, 'targets')); } catch (error) { if (error.code === 'ENOENT') files = []; else throw error; }
       const targetFiles = files.filter(file => !file.endsWith('.tmp')); // Leftover atomic-write temporary, never a record.

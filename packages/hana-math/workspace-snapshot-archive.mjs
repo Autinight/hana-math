@@ -379,7 +379,8 @@ export function createWorkspaceSnapshotArchive(store) {
     try {
       target = store.absolute(MANIFEST); source = store.absolute(STAGED);
       const parent = path.dirname(target);
-      need(parent === path.dirname(source) && realpathSync(parent) === parent
+      const rootReal = realpathSync(path.dirname(path.dirname(parent)));
+      need(parent === path.dirname(source) && realpathSync(parent) === path.join(rootReal, BASE)
         && fileIdentity(target) === identity && fileIdentity(source) === staged.identity, 'STORAGE');
     } catch (e) { blocked = true; forget(); throw fault('STORAGE', e); }
     // No await from this final guard to the atomic rename: cancellation during

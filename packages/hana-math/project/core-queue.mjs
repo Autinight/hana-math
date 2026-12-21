@@ -24,7 +24,7 @@ import { collectProjectGraph } from '../project-graph.mjs';
 import { callerLabel } from '../operator-identity.mjs';
 import { workspaceProjectBusy } from '../dashboard-monitor-transport.mjs';
 import {
-  CORE_QUEUE_LIMIT, CORE_MUTATIONS, FACT_ID, PAPER_ID, MAX_TARGET_FACTS,
+  CORE_QUEUE_LIMIT, isCoreMutation, FACT_ID, PAPER_ID, MAX_TARGET_FACTS,
   object, copy, failure, check, fields, json, factPageChanged,
   assertNotSuperseded, invocation,
 } from './primitives.mjs';
@@ -230,21 +230,26 @@ export function createProjectCoreQueue({
     ready(p, view?.publication === true); coreGate(p); check(!p.coreBusy, 'PROJECT_CORE_BUSY'); p.coreBusy = true;
     let releaseCoreJob;
     p.coreActiveJob = new Promise(resolve => { releaseCoreJob = resolve; });
-    const writesShared = CORE_MUTATIONS.has(operation);
+    const writesShared = isCoreMutation(operation, args);
+    p.currentCoreMutates = writesShared;
     if (writesShared) workspaceCoreWrites.set(p, { pending:true, endedAt:0 });
     try {
       p.core ||= createProjectCoreAccess(sdk, { projectId: p.meta.projectId, author: p.meta.main.agentId, createCore, onState: record => {
+        const mutates = p.records.has(record.operationId)
+          ? (p.records.get(record.operationId).mutatesCore ?? isCoreMutation(record.operation))
+          : (p.currentCoreMutates ?? isCoreMutation(record.operation));
         const writing = p.coreWrites.catch(() => {}).then(async () => {
           contextId(record.operationId);
           check(record.projectId === p.meta.projectId && record.author === p.meta.main.agentId && record.role === 'main'
             && Number.isSafeInteger(record.revision) && record.revision >= 0, 'PROJECT_CORE_RECORD_INVALID');
           const prior = p.records.get(record.operationId);
-          const packet = { ...copy(record), mathematicalUnsettled: CORE_MUTATIONS.has(record.operation) && (p.mathematicalFences.has(record.operationId) || prior?.mathematicalUnsettled === true
+          const packet = { ...copy(record), mutatesCore: mutates, mathematicalUnsettled: mutates && (p.mathematicalFences.has(record.operationId) || prior?.mathematicalUnsettled === true
             || prior?.outcome?.failure?.runtime?.indeterminate === true || record.outcome?.failure?.runtime?.indeterminate === true) };
           if (packet.mathematicalUnsettled) p.mathematicalFences.add(record.operationId);
           check(!prior || record.revision > prior.revision || record.revision === prior.revision && json(packet) === json(prior), 'PROJECT_CORE_REVISION_INVALID');
           await store.write(location(p, `core/${record.operationId}.json`), json(packet), true);
           p.records.set(record.operationId, packet);
+          if (!p.coreLoadCorrupt) p.coreBlocked = false;
           return PROJECT_CORE_STATE_PERSISTED;
         });
         p.coreWrites = writing; writing.catch(() => { p.coreBlocked = true; }); return writing;
@@ -261,6 +266,7 @@ export function createProjectCoreQueue({
       }
     } finally {
       if (writesShared) workspaceCoreWrites.set(p, { pending:false, endedAt:Date.now() });
+      p.currentCoreMutates = undefined;
       p.coreBusy = false;
       p.coreActiveJob = null;
       releaseCoreJob();

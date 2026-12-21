@@ -230,7 +230,9 @@ export function createProjectWorkspaceDashboard({
       check(projects.get(projectId) === p && p.meta === meta && meta.projectId === projectId && meta.creator === creator
         && creatorId && creator?.sessionId === creatorId && creator?.sessionPath === creatorPath && !meta.creatorRejected,
       'PROJECT_DASHBOARD_FOLLOW_CHANGED');
-      check(typeof taskId === 'string' && TASK_ID.test(taskId) && meta.taskId === taskId && meta.taskCreation === 'confirmed'
+      const hasConfirmedOrigin = (typeof taskId === 'string' && TASK_ID.test(taskId) && meta.taskId === taskId)
+        || (meta.taskId === null && Boolean(meta.derivedFrom || meta.supersedesProjectId));
+      check(hasConfirmedOrigin && meta.taskCreation === 'confirmed'
         && meta.taskSettlement === 'confirmed' && !meta.taskError, 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
       check(ctx.sessionId === sessionId && ctx.sessionPath === sessionPath
         && ctx.callToken === callToken && ctx.document == null && ctx.principal?.kind !== 'app', 'PROJECT_OWNER_DENIED');
@@ -383,7 +385,7 @@ export function createProjectWorkspaceDashboard({
 
   // Preserve the archive's state vocabulary; allocation, duty and live run
   // status come from the same pool snapshot as team.status and Main recovery.
-  function dashboardTeam({ capacity, remaining, researchers }) {
+  function dashboardTeam({ capacity = null, remaining = null, researchers } = {}) {
     if (!researchers) return { capacity: null, remaining: null, members: [] };
     const states = { started: 'active', suspended: 'idle', available: 'idle', unavailable: 'active' };
     const members = researchers.map(row => {
@@ -414,6 +416,12 @@ export function createProjectWorkspaceDashboard({
           && Object.entries(identity).every(([k,v]) => main[k] === v), 'PROJECT_DASHBOARD_VIEW_CHANGED');
         ready(p, publication);
       };
+      if (fence && deferHistoricalWork && research.projectDashboardWriteState(projectId) === null
+        && typeof research.prepareProjectHistory === 'function') {
+        const expected = workersOf(meta).flatMap(w => w.runs.map(runId => ({ workerId: w.workerId, runId })));
+        await research.prepareProjectHistory(projectId, expected, () => { assertProjectOwned(); return true; },
+          { fresh: freshProjects.has(p) });
+      }
       const terminal = fence && fence.begin(endedAt);
       check(typeof viewGuard === 'function' && !types.isAsyncFunction(viewGuard), 'PROJECT_DASHBOARD_VIEW_GUARD_REQUIRED');
       const guard = () => {
@@ -570,8 +578,11 @@ export function createProjectWorkspaceDashboard({
         if (graph || input.view === 'overview') {
           const snapshot = data.collaboration ?? await readCollaboration(meta, guard);
           const digest = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
-          terminal.collaboration ??= digest;
-          if (terminal.collaboration !== digest) terminal.changed = true;
+          if (input.view === 'overview' && !publication) terminal.collaboration = digest;
+          else {
+            terminal.collaboration ??= digest;
+            check(terminal.collaboration === digest, 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
+          }
           fence.assert(terminal);
         }
         recordRevision?.(endedAt, result.inventoryRevision);
@@ -647,6 +658,15 @@ export function createProjectWorkspaceDashboard({
     return policy === 'enabled' && !!getFollowStamp(p) || policy === 'absent';
   }
 
+  function settleSnapshotEndedAt(p, goal, snap) {
+    if (snap?.lifecycle !== 'snapshot' || goal?.state === 'completed') return snap;
+    try {
+      const writes = terminalWriteState(workspaceCoreWrites.get(p) ?? null, research.projectDashboardWriteState(p.meta.projectId));
+      if (!writes.pending && writes.endedAt > snap.endedAt) return { ...snap, endedAt: writes.endedAt };
+    } catch { /* absent write observer leaves original endedAt */ }
+    return snap;
+  }
+
   function observeWorkspaceProjects(forDashboard = false) {
     const goals = getGoalDashboard();
     if (isClosing()) return [{ lifecycle: 'unknown' }];
@@ -659,7 +679,7 @@ export function createProjectWorkspaceDashboard({
       const workers = reliable ? workersOf(p.meta).map(worker => monitorWorker(projectId, worker, forDashboard)) : [];
       const lifecycle = observeProjectLifecycle({ reliable, goal, workers });
       return [{ project: p, projectId, ...lifecycle,
-        snapshot: lifecycle.lifecycle === 'active' || lifecycle.lifecycle === 'unknown' ? undefined : observeProjectSnapshot(goal, workers) }];
+        snapshot: lifecycle.lifecycle === 'active' || lifecycle.lifecycle === 'unknown' ? undefined : settleSnapshotEndedAt(p, goal, observeProjectSnapshot(goal, workers)) }];
     });
     if (!forDashboard && damaged.size) rows.push({ lifecycle: 'unknown' });
     return rows;
@@ -767,7 +787,7 @@ export function createProjectWorkspaceDashboard({
     if ((!runIds.length && !completion) || new Set(runIds).size !== runIds.length) return null;
     const history = research.projectDashboardHistorySeal?.(id, runIds);
     if (typeof history !== 'string' || !SHA256.test(history)) return null;
-    const mutations = [...p.records.values()].filter(r => CORE_MUTATIONS.has(r.operation));
+    const mutations = [...p.records.values()].filter(r => r.mutatesCore !== false && CORE_MUTATIONS.has(r.operation));
     if (mutations.some(coreUnsettled)) return null;
     return json([workers.map(w => [w.workerId, w.lastRun, w.runs]), history, completion,
       goalState && [goalState.state, goalState.generation],
@@ -785,9 +805,9 @@ export function createProjectWorkspaceDashboard({
       const writes = terminalWriteState(workspaceCoreWrites.get(p) ?? null, research.projectDashboardWriteState(projectId));
       if (writes.pending) return clear();
       if (savedFollowReader?.choice === choice && savedFollowReader.seal === seal && savedFollowReader.creator === creator
-        && savedFollowReader.main === main && writes.endedAt < savedFollowReader.asOf) return savedFollowReader;
-      const asOf = Date.now(); // Reading basis for current saved bytes; never a run's end time.
-      if (!Number.isSafeInteger(asOf) || asOf <= writes.endedAt || asOf > 8640000000000000) return clear();
+        && savedFollowReader.main === main && writes.endedAt <= savedFollowReader.asOf) return savedFollowReader;
+      const asOf = Math.max(Date.now(), writes.endedAt); // Reading basis for current saved bytes; never a run's end time.
+      if (!Number.isSafeInteger(asOf) || asOf < writes.endedAt || asOf > 8640000000000000) return clear();
       savedFollowReader = Object.freeze({ choice, seal, creator, main, projectId, asOf,
         authorize: guard => verifyPublicationOwner(p, guard, 'history'), read: makeDashboardViewReader(p, 'snapshot', undefined, stamp) });
       return savedFollowReader;
@@ -827,7 +847,7 @@ export function createProjectWorkspaceDashboard({
       const rp = row.project;
       if (!rp || !dashboardProjectReliable(rp) || rp.control || waitingForPublication.has(rp)
         || !setupTaskSettled(rp.meta) || rp.meta.taskError || workspaceCoreWrites.get(rp)?.pending
-        || [...rp.records.values()].some(r => CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
+        || [...rp.records.values()].some(r => r.mutatesCore !== false && CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
       if (row.lifecycle === 'active') return null;
       if (row.snapshot?.lifecycle === 'snapshot') {
         // The only terminal this branch may select is A's existing exact
@@ -849,7 +869,7 @@ export function createProjectWorkspaceDashboard({
     const p = ticket ? projects.get(ticket.projectId) : follow?.project;
     if (!p || !dashboardProjectReliable(p) || !setupTaskSettled(p.meta) || p.meta.taskError
       || p.control || waitingForPublication.has(p) || workspaceCoreWrites.get(p)?.pending
-      || [...p.records.values()].some(r => CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
+      || [...p.records.values()].some(r => r.mutatesCore !== false && CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
     const policy = getFollowState(p), stamp = getFollowStamp(p);
     if (ticket ? archive.latest() !== ticket || barrier?.state !== 'published' || barrier.endedAt !== ticket.endedAt
       || !dashboardFollowPermits(p, policy)
@@ -894,13 +914,14 @@ export function createProjectWorkspaceDashboard({
   function archiveScope(p) {
     const goals = getGoalDashboard();
     const m = p.meta, owner = m.creator, main = m.main;
-    check(!p.detailsDeferred && dashboardProjectReliable(p) && setupTaskSettled(m) && owner?.sessionId && owner.sessionPath && m.taskId, 'PROJECT_DASHBOARD_VIEW_CHANGED');
+    const hasOrigin = Boolean(m.taskId) || Boolean(m.derivedFrom || m.supersedesProjectId);
+    check(!p.detailsDeferred && dashboardProjectReliable(p) && setupTaskSettled(m) && owner?.sessionId && owner.sessionPath && hasOrigin, 'PROJECT_DASHBOARD_VIEW_CHANGED');
     const goal = goals.monitorLifecycle(m.projectId);
     const workerSet = workersOf(m).map(w => [w.workerId,w.lastRun,w.runs]);
     const history=research.projectDashboardHistorySeal?.(m.projectId,workersOf(m).flatMap(w=>w.runs));
     const completion=goal === null ? null : goals.dashboardCompletionSeal(m.projectId);
     check(typeof history === 'string' && SHA256.test(history) && (goal === null || typeof completion === 'string' && SHA256.test(completion)), 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
-    const mutations = [...p.records.values()].filter(r=>CORE_MUTATIONS.has(r.operation)).map(r=>[r.operationId,r.revision,r.phase,r.outcome?.state]).sort((a,b)=>a[0].localeCompare(b[0]));
+    const mutations = [...p.records.values()].filter(r=>r.mutatesCore !== false && CORE_MUTATIONS.has(r.operation)).map(r=>[r.operationId,r.revision,r.phase,r.outcome?.state]).sort((a,b)=>a[0].localeCompare(b[0]));
     const policy = getFollowState(p);
     check(dashboardFollowPermits(p, policy), 'PROJECT_DASHBOARD_VIEW_DENIED');
     // Byte-identical pre-opt-in scope for 0.36.3 publications; once a project
@@ -914,7 +935,7 @@ export function createProjectWorkspaceDashboard({
     const goals = getGoalDashboard();
     if (!p || !dashboardProjectReliable(p)) return null;
     const id=p.meta.projectId, goal=goals.monitorLifecycle(id), workers=workersOf(p.meta).map(w=>monitorWorker(id,w,true));
-    const row=observeProjectSnapshot(goal,workers);
+    const row=settleSnapshotEndedAt(p, goal, observeProjectSnapshot(goal,workers));
     return row.lifecycle === 'snapshot' ? row : null;
   }
 
@@ -931,7 +952,7 @@ export function createProjectWorkspaceDashboard({
       const latest=terminalOf(p);
       if (!latest || latest.endedAt!==endedAt || latest.source!==source || latest.activation.order!==activation.order) return false;
       const writes=terminalWriteState(workspaceCoreWrites.get(p) ?? null,research.projectDashboardWriteState(id));
-      return !writes.pending && writes.endedAt < endedAt;
+      return !writes.pending && writes.endedAt <= endedAt;
     };
     return {endedAt,scopeSeal,guard,authorize:checkFn=>verifyPublicationOwner(p,checkFn),
       getRevision:()=>grant.snapshotRevision(endedAt),read:grant.readSnapshot};
@@ -942,12 +963,13 @@ export function createProjectWorkspaceDashboard({
     const p=projects.get(ticket.projectId);
     if (!p || archiveScope(p)!==ticket.scopeSeal) return false;
     const writes=terminalWriteState(workspaceCoreWrites.get(p) ?? null,research.projectDashboardWriteState(ticket.projectId));
-    return !writes.pending && writes.endedAt < ticket.endedAt;
+    return !writes.pending && writes.endedAt <= ticket.endedAt;
   }
 
   async function readSetupReceipt(p, guard) {
     const { taskId, taskCreation, taskSettlement, taskError } = p.meta;
     const confirmed = taskCreation === 'confirmed' && taskSettlement === 'confirmed' && !taskError;
+    if (taskId === null && confirmed && Boolean(p.meta.derivedFrom || p.meta.supersedesProjectId)) return null;
     let raw;
     try { raw = await bounded(sdk.tasks.get(taskId)); }
     catch (error) {

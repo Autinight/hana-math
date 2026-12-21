@@ -293,6 +293,7 @@ export function createProjectWorkerControl({
       return view(p);
     }
     await authorize(p, ctx); openForBusiness();
+    if (p.persistenceFailed && !p.control) await save(p).catch(() => {});
     for (const worker of workersOf(p.meta)) {
       const runId = worker.lastRun;
       const history = deferHistoricalWork && workerRunsStartedHere.get(worker) !== runId;

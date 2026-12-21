@@ -1089,7 +1089,7 @@ export function createResearchRunStore({
     if (m.stopRequested === true) return { state: 'idle', snapshotUnconfirmed: true };
     if (m.state === 'queued' || m.state === 'running' && m.phase === 'setup') return { state: 'idle', snapshotUnconfirmed: true };
     if (m.state !== 'running' || !r.pipelinePending || m.error
-      || !['working', 'verifying', 'submitting', 'between-rounds'].includes(m.phase)) return unknown;
+      || !['working', 'verifying', 'submitting', 'between-rounds', 'standby', 'retrying'].includes(m.phase)) return unknown;
     return { state: 'active' };
   }
 
