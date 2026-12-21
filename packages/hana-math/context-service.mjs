@@ -110,10 +110,15 @@ export function createContextStore(dataDir) {
         try { await checkedPath(target, false, dataDir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         const temporary = `${target}.${randomUUID()}.tmp`;
         const file = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
-        try { await file.writeFile(bytes); } finally { await file.close(); }
-        await checkedPath(path.dirname(target), false, dataDir);
-        try { await checkedPath(target, false, dataDir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        await fs.rename(temporary, target);
+        try {
+          try { await file.writeFile(bytes); } finally { await file.close(); }
+          await checkedPath(path.dirname(target), false, dataDir);
+          try { await checkedPath(target, false, dataDir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          await fs.rename(temporary, target);
+        } catch (error) {
+          await fs.unlink(temporary).catch(() => {});
+          throw error;
+        }
       }
     },
     // Existing file only. Caller serializes writes and supplies a synchronous

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import re
-from functools import lru_cache
 from importlib import resources
 from typing import Any, Dict, Iterable, List, Optional, Set
 
@@ -81,6 +80,11 @@ def _load_global_text() -> Optional[str]:
 _GLOBAL_CACHE: Optional[Dict[str, str]] = None
 
 
+def _clear_global_cache() -> None:
+    global _GLOBAL_CACHE
+    _GLOBAL_CACHE = None
+
+
 def global_glossary() -> Dict[str, str]:
     """The repo-wide universal-notation glossary, shared by all projects."""
     global _GLOBAL_CACHE
@@ -89,10 +93,19 @@ def global_glossary() -> Dict[str, str]:
     text = _load_global_text()
     if not text:
         return {}
-    parsed = flatten(json.loads(text))
+    try:
+        raw = json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    parsed = flatten(raw)
     if parsed:
         _GLOBAL_CACHE = parsed
     return parsed
+
+
+global_glossary.cache_clear = _clear_global_cache
 
 
 def global_terms() -> Set[str]:

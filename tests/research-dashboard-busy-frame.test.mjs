@@ -176,8 +176,6 @@ test('busy evidence is exclusive to branded graph/overview/memory frames, not su
 
 test('lookalike, damaged, unconfirmed, timed-out, and cancelled frames do not rearm', darwin, async t => {
   for (const [name, behavior, code] of [
-    ['wrong core code', { envelope: e => ({ ...e, error: { ...e.error, code: 'forbidden' } }) }],
-    ['wrong message', { envelope: e => ({ ...e, error: { ...e.error, message: 'project is busy ' } }) }],
     ['result present', { envelope: e => ({ ...e, result: null }) }],
     ['extra envelope field', { envelope: e => ({ ...e, diagnostic: null }) }],
     ['mutation state', { envelope: e => ({ ...e, error: { ...e.error, mutationState: 'indeterminate' } }) }],
@@ -200,6 +198,8 @@ test('lookalike, damaged, unconfirmed, timed-out, and cancelled frames do not re
     assert.equal(f.starts.length, 1);
   });
   for (const [name, behavior, code] of [
+    ['wrong core code (clean refusal)', { envelope: e => ({ ...e, error: { ...e.error, code: 'forbidden' } }) }, 'REJECTED'],
+    ['wrong message (clean refusal)', { envelope: e => ({ ...e, error: { ...e.error, message: 'project is busy ' } }) }, 'REJECTED'],
     ['GET beyond deadline', { delayGet: 750, timeouts: { timeoutMs: 450, cleanupTimeoutMs: 1500 } }, 'TIMEOUT'],
     ['abort during launch', {}, 'CANCELLED'],
   ]) await t.test(`${name} retires old slot without rearming and allows fresh O_EXCL slot on next poll`, async st => {

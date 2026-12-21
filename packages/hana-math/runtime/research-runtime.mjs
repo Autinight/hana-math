@@ -418,6 +418,17 @@ function dashboardFactgraphFallbackEnvelope(operation, envelope) {
     && (!hasDiagnostic || checkedDiagnostic(envelope.diagnostic, envelope.error.code, operation) !== null)
     && typeof envelope.error.message === 'string' && envelope.error.message.length > 0 && envelope.error.message.length <= 256;
 }
+function cleanCoreRejectionEnvelope(operation, envelope) {
+  // Strictly validated pre-mutation Core refusal: exact canonical keys, no result payload,
+  // no indeterminate mutation state, and valid optional diagnostic. Eligible for clean slot
+  // retirement (fresh O_EXCL slot next read), never for in-place slot rearming.
+  const hasDiagnostic = Object.hasOwn(envelope, 'diagnostic');
+  return exactKeys(envelope, hasDiagnostic ? ['schemaVersion', 'requestId', 'ok', 'error', 'diagnostic'] : ['schemaVersion', 'requestId', 'ok', 'error'])
+    && exactKeys(envelope.error, ['code', 'message'])
+    && typeof envelope.error.code === 'string' && envelope.error.code.length > 0 && envelope.error.code.length <= 64
+    && typeof envelope.error.message === 'string' && envelope.error.message.length > 0 && envelope.error.message.length <= 4096
+    && (!hasDiagnostic || checkedDiagnostic(envelope.diagnostic, envelope.error.code, operation) !== null);
+}
 // Only local admission faults can mint this evidence for the exact call promise.
 const ipcRefusals = new WeakMap();
 function ipcCapacity(s, reason, message) {
@@ -1114,7 +1125,7 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
   async function execute(s, request, signal) {
     const race = (p) => Promise.race([p, s.interrupted]);
     const abort = () => s.cancel(fault('CANCELLED', 'Host cancelled research call'));
-    let timer, releaseSlot = null, scratchValue, exchangeValue, busyError, graphFallbackError;
+    let timer, releaseSlot = null, scratchValue, exchangeValue, busyError, graphFallbackError, cleanRejectionError;
     s.preparing = true;
     try {
       if (disposed) throw fault('DISPOSED', 'Bridge disposed');
@@ -1235,9 +1246,10 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
         e.indeterminate = envelope.error?.mutationState === 'indeterminate';
         const diagnostic = checkedDiagnostic(member(envelope, 'diagnostic'), member(envelope.error, 'code'), s.operation);
         if (diagnostic && !s.cancelled) checkedRejections.set(e, { requestId: s.requestId, operation: s.operation, value: diagnostic });
-        if (s.viewGuard && s.frame && s.finalGetExited && final.signal == null) {
-          if (dashboardBusyEnvelope(envelope)) busyError = e;
-          else if (dashboardFactgraphFallbackEnvelope(s.operation, envelope)) graphFallbackError = e;
+        if (s.frame && s.finalGetExited && final.signal == null) {
+          if (s.viewGuard && dashboardBusyEnvelope(envelope)) busyError = e;
+          else if (s.viewGuard && dashboardFactgraphFallbackEnvelope(s.operation, envelope)) graphFallbackError = e;
+          else if (cleanCoreRejectionEnvelope(s.operation, envelope)) cleanRejectionError = e;
         }
         throw e;
       }
@@ -1269,7 +1281,7 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
         } else if (result.confirmed && (s.terminal || ['not-attempted', 'rejected-before-spawn'].includes(s.startOutcome))
           && s.error?.code !== 'RESEARCH_RUNTIME_READ_SLOT_FENCED'
           && (s.cancelled || signal?.aborted || s.error?.code === 'RESEARCH_RUNTIME_TIMEOUT'
-            || s.error?.code === 'RESEARCH_RUNTIME_REJECTED'
+            || (settled && cleanRejectionError && s.error === cleanRejectionError)
             || ['WORKSPACE_MONITOR_UNAVAILABLE', 'PROJECT_DASHBOARD_VIEW_DENIED', 'PROJECT_DASHBOARD_VIEW_CHANGED', 'PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(s.error?.cause?.code))) {
           s.frame.retire?.();
         } else s.frame.fence();

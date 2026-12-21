@@ -235,7 +235,7 @@ export function createObjectiveRecords({ store, pool }) {
         check(member && action === 'write', 'ROLE_DENIED'); text(args.content);
         const entry = { id: newId('m'), author: member.romanName, workerId: member.person, time: Date.now(), content: args.content };
         guard();
-        await store.write(`${memory(pid, id)}/${entry.id}.json`, JSON.stringify(entry));
+        await store.write(`${memory(pid, id)}/${entry.id}.json`, JSON.stringify(entry), true);
         return { result: { id: entry.id, saved: true }, messages: send(team.filter(a => a.id !== member.id),
           objectiveEvent('memory', entry)) };
       }

@@ -188,7 +188,9 @@ export function createIdempotencyStore({ dataDir } = {}) {
           throw err;
         }
         if (confirmedAbsent) {
-          await fs.unlink(filePath).catch((unlinkErr) => { if (unlinkErr?.code !== 'ENOENT') throw unlinkErr; }).catch(() => {});
+          await fs.unlink(filePath).catch((unlinkErr) => {
+            if (unlinkErr?.code !== 'ENOENT') console.warn?.(`[hana-math:idempotency] unlink failed: ${unlinkErr?.code || unlinkErr?.message}`);
+          });
         }
         throw err;
       }

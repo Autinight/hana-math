@@ -157,7 +157,7 @@ test('C4: disposeCore late resolution discharges runtimeCleanupPending cleanly',
   assert.equal(r.meta.runtimeCleanupPending, true);
 });
 
-test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FOUND, stamps endedAt, and clears taskCreatePending when tasksKnown', async t => {
+test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FOUND, stamps endedAt, and keeps taskCreatePending fail-closed', async t => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-u1-c6-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const runId = 'run-c6-test';
@@ -167,9 +167,22 @@ test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FO
     state: 'running', phase: 'queued', round: 0, createdAt: 1000, deadlineAt: 9999999999999,
     finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null,
     indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+    taskCreatePending: false, taskSettlementPending: false,
+    coreTaskId: null, coreTaskCreatePending: false, coreTaskSettlementPending: false,
+    schedulePending: true, scheduleIds: ['sched-already-fired'],
+    sessions: [], submissions: [], candidateSettlement: null, pendingMutations: [],
+    verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+  }));
+  const runIdPending = 'run-c6-create-pending';
+  await fs.mkdir(path.join(dataDir, 'research/runs', runIdPending), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'research/runs', runIdPending, 'run.json'), JSON.stringify({
+    schemaVersion: 1, runId: runIdPending, projectId: null, taskId: null, owner: null,
+    state: 'running', phase: 'queued', round: 0, createdAt: 1000, deadlineAt: 9999999999999,
+    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null,
+    indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null,
     taskCreatePending: true, taskSettlementPending: true,
     coreTaskId: null, coreTaskCreatePending: true, coreTaskSettlementPending: true,
-    schedulePending: true, scheduleIds: ['sched-already-fired'],
+    schedulePending: false, scheduleIds: [],
     sessions: [], submissions: [], candidateSettlement: null, pendingMutations: [],
     verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
   }));
@@ -212,7 +225,11 @@ test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FO
   assert.equal(typeof saved.reconciledAt, 'number');
   assert.equal(saved.cleanupPending, false);
   assert.equal(saved.abortOutcome, 'confirmed');
-  assert.equal(saved.taskCreatePending, false);
-  assert.equal(saved.coreTaskCreatePending, false);
   assert.deepEqual(saved.scheduleIds, []);
+
+  // Unconfirmed task creation stays fail-closed during automatic startup recovery.
+  const savedPending = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', runIdPending, 'run.json'), 'utf8'));
+  assert.equal(savedPending.taskCreatePending, true);
+  assert.equal(savedPending.coreTaskCreatePending, true);
+  assert.equal(savedPending.cleanupPending, true);
 });

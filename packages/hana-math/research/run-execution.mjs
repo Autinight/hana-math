@@ -1106,19 +1106,29 @@ export function createResearchRunExecution({
             if (name === 'objective_report') r.progressTurn = entry.modelTurn;
             return result;
           }
-          // Team writes bypass Core. Keep a durable fence only during the write itself
-          // and on genuine write-outcome uncertainty (I/O failure or process crash).
+          // Team writes bypass Core. Keep a durable fence only across the disk write itself;
+          // once records.worker() commits, clear() runs via onCommitted before publish() broadcast.
           const marker = { callTag: `mutation-${randomUUID()}`, operation: name, createdAt: Date.now() };
-          const clear = () => persist(r, { commit: m => {
-            m.pendingMutations = m.pendingMutations.filter(item => item.callTag !== marker.callTag);
-          } });
+          let cleared = false;
+          const clear = async () => {
+            if (cleared) return;
+            cleared = true;
+            await persist(r, { commit: m => {
+              m.pendingMutations = m.pendingMutations.filter(item => item.callTag !== marker.callTag);
+            } });
+          };
           liveTeamWrites.add(marker);
           try {
             await persist(r, { commit: m => m.pendingMutations.push(marker) });
-            const result = await perform().catch(async error => {
-              const uncertainIo = error?.indeterminate === true
-                || ['EIO', 'ENOSPC', 'EROFS', 'EBUSY', 'PERSIST_FAILED', 'UNKNOWN'].includes(error?.code);
-              if (!uncertainIo) await clear().catch(() => {});
+            const result = await objectives.worker(privateWorker, name, args, guard, observe, clear).catch(async error => {
+              // Only proven pre-write validation/auth refusals may clear the write fence.
+              // Any OS/storage/uncertain error keeps pendingMutations intact.
+              if (!cleared && ['ROLE_DENIED', 'PROJECT_INVALID_INPUT', 'POOL_ASSIGNMENT_STALE', 'POOL_ASSIGNMENT_INVALID',
+                'POOL_STOP_REQUESTED', 'NOTES_MATCH_NOT_UNIQUE', 'OBJECTIVE_MEMBER_REQUIRED', 'OBJECTIVE_LEADER_REQUIRED',
+                'MAIN_RESULT_UNCONFIRMED', 'OBJECTIVE_NOT_FOUND', 'OBJECTIVE_RECORD_INVALID', 'RUN_INACTIVE',
+                'CALLER_UNBOUND', 'PHASE_DENIED', 'STOPPED', 'INVALID_INPUT', 'INVALID_FILE'].includes(error?.code)) {
+                await clear().catch(() => {});
+              }
               throw error;
             });
             await clear();

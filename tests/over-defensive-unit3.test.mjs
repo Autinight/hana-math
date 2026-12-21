@@ -505,7 +505,7 @@ test('U3 #9b: projectWorkerMonitor reports standby and retrying phases as active
   }
 });
 
-test('U3 #9c: managed-read-owner auto-recovers non-tampered fenced dashboard slot while keeping tampered slot fenced', async (t) => {
+test('U3 #9c: managed-read-owner cleanly retires non-tampered dashboard slot via retire() while keeping fence() permanently fenced', async (t) => {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return;
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-u3-slot-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -523,9 +523,9 @@ test('U3 #9c: managed-read-owner auto-recovers non-tampered fenced dashboard slo
     reserve: async (_fresh, fn) => fn(root),
     guard: () => {},
   });
-  // Fence slot1 without tampering (simulating an aborted/failed dashboard poll).
-  slot1.fence();
-  // Next prepareDashboard MUST auto-retire the non-tampered fenced slot and allocate a fresh one!
+  // Cleanly retire slot1 (e.g. settled timeout/abort/clean Core refusal).
+  assert.equal(slot1.retire(), true);
+  // Next prepareDashboard allocates a fresh O_EXCL slot!
   const slot2 = await prepareDashboard({
     data: dataDir,
     projectId: 'project-u3-slot',
@@ -535,6 +535,17 @@ test('U3 #9c: managed-read-owner auto-recovers non-tampered fenced dashboard slo
     guard: () => {},
   });
   assert.notEqual(slot2.directory, slot1.directory);
+  // Explicit fence() MUST stay permanently fenced (never auto-unfenced on next prepareDashboard).
+  slot2.fence();
+  assert.equal(slot2.retire(), false);
+  await assert.rejects(prepareDashboard({
+    data: dataDir,
+    projectId: 'project-u3-slot',
+    requestId: '33333333-4444-4555-8666-777777777777',
+    request: req.replace('11111111-2222-4333-8444-555555555555', '33333333-4444-4555-8666-777777777777'),
+    reserve: async (_fresh, fn) => fn(root),
+    guard: () => {},
+  }), { code: 'RESEARCH_RUNTIME_READ_SLOT_FENCED' });
   await owner.dispose();
 });
 

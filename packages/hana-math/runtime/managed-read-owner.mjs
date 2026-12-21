@@ -152,11 +152,6 @@ export function createManagedReadOwner(sdk) {
     const payload = Buffer.from(request);
     need(payload.length > 0 && payload.length <= FRAME, 'INVALID_REQUEST');
     let s = slots.get(projectId);
-    if (s && s.phase === 'fenced' && !s.tampered && !s.activity) {
-      slots.delete(projectId);
-      void closeOriginals(s).catch(() => {});
-      s = undefined;
-    }
     const fresh = !s;
     if (fresh) {
       s = { data, generation: 0, previous: [zero, zeroHash, zeroHash], files: [], phase: 'fresh' };
@@ -243,7 +238,7 @@ export function createManagedReadOwner(sdk) {
           }
           finally { if (s.activity === reading) s.activity = null; }
         },
-        fence() { if (s.generation === generation && s.phase !== 'reusable') s.phase = 'fenced'; },
+        fence() { if (s.generation === generation && s.phase !== 'reusable') { s.phase = 'fenced'; s.tampered = true; } },
         retire() {
           // Safe clean retirement for non-tampered read slots (dashboard or fact) once child settled.
           // Never reuses old FDs/directory; closes them and allows a fresh O_EXCL slot on next read.
@@ -278,6 +273,7 @@ export function createManagedReadOwner(sdk) {
         || e?.code === 'PROJECT_OWNER_DENIED' || e?.code === 'PROJECT_MAIN_DENIED';
       if (fresh && !s.creationAttempted) slots.delete(projectId);
       else {
+        if (!callerCancelled) s.tampered = true;
         // No command can have started: prepare never returned its descriptor.
         // Preserve the first failure, including exact admission evidence. A
         // failed close stays recorded in closeJob; there is no path deletion.
@@ -286,7 +282,7 @@ export function createManagedReadOwner(sdk) {
           slots.delete(projectId);
         }
       }
-      throw (callerCancelled || e?.code?.startsWith('RESEARCH_RUNTIME_')) ? e : ioError(e);
+      throw e?.code?.startsWith('RESEARCH_RUNTIME_') ? e : ioError(e);
     }
     finally { if (s.activity === activity) s.activity = null; }
   }

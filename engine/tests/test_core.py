@@ -167,10 +167,16 @@ def test_factgraph_edge_cases():
             fg.add(problem_id="P", author="w", statement=s, proof="about B")
         assert len(fg.search("B", limit=2)) == 2
 
-        # glossary() with corrupt JSON on disk -> {} (never raises)
+        # glossary() with corrupt JSON on disk must fail closed (raise OSError)
+        # so _merge_glossary() cannot overwrite and destroy existing terms.
         fg.glossary_path.parent.mkdir(parents=True, exist_ok=True)
         fg.glossary_path.write_text("{not json", encoding="utf-8")
-        assert fg.glossary() == {}
+        try:
+            fg.glossary()
+            assert False, "should raise OSError on corrupt glossary.json"
+        except OSError:
+            pass
+        assert fg.glossary_path.read_text(encoding="utf-8") == "{not json"
 
         # revoke of an unknown fact_id raises
         try:

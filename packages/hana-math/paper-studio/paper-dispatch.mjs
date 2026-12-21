@@ -226,7 +226,7 @@ async function isExhaustedDraft(store, paperId, status) {
   const latestCit = citReviews.at(-1);
   const citExhausted = citReviews.length >= limits.citation
     && (latestCit?.verdict === 'issues-found'
-      || (Array.isArray(latestCit?.issues) && latestCit.issues.some(i => i?.severity === 'must-fix')));
+      || (Array.isArray(latestCit?.issues) && latestCit.issues.some(i => (i?.severity || 'must-fix') === 'must-fix')));
   return refExhausted || citExhausted;
 }
 

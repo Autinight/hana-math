@@ -117,7 +117,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const PYTHON = process.env.PYTHON || (existsSync(path.join(os.homedir(), '.local/bin/python3.12')) ? path.join(os.homedir(), '.local/bin/python3.12') : 'python3.12');
 
-test('S2 A2: managed-read-owner retires non-tampered factSlots and preserves caller error / ioError cause', async (t) => {
+test('S2 A2: managed-read-owner retires clean factSlots, preserves ioError cause, and keeps fenced/tampered slots fenced', async (t) => {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return;
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-mro-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -141,13 +141,39 @@ test('S2 A2: managed-read-owner retires non-tampered factSlots and preserves cal
   assert.ok(frame2.args.length > 0);
   await frame2.abandonBeforeStart();
 
-  // Caller cancellation error must propagate directly (not rewritten to READ_SLOT_FENCED).
+  // Mid-prepare caller cancellation wraps as READ_SLOT_FENCED with original cause and still releases the slot cleanly.
   await assert.rejects(prepareFact({
     data: dataDir, projectId: 'p1', requestId: '33333333-3333-4333-8333-333333333333', request: req.replace('11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333'),
     reserve,
     guard: () => { throw Object.assign(new Error('view denied'), { code: 'PROJECT_DASHBOARD_VIEW_DENIED' }); },
     beforeStart: () => {},
-  }), { code: 'PROJECT_DASHBOARD_VIEW_DENIED' });
+  }), (err) => err?.code === 'RESEARCH_RUNTIME_READ_SLOT_FENCED' && err?.cause?.code === 'PROJECT_DASHBOARD_VIEW_DENIED');
+
+  // After clean caller cancellation, a subsequent prepare succeeds with a fresh slot.
+  const frame3 = await prepareFact({
+    data: dataDir, projectId: 'p1', requestId: '44444444-4444-4444-8444-444444444444', request: req.replace('11111111-1111-4111-8111-111111111111', '44444444-4444-4444-8444-444444444444'),
+    reserve, guard: () => true, beforeStart: () => {},
+  });
+  // Explicit fence() MUST stay permanently fenced (never auto-unfenced on next prepare).
+  frame3.fence();
+  assert.equal(frame3.retire(), false);
+  await assert.rejects(prepareFact({
+    data: dataDir, projectId: 'p1', requestId: '55555555-5555-4555-8555-555555555555', request: req.replace('11111111-1111-4111-8111-111111111111', '55555555-5555-4555-8555-555555555555'),
+    reserve, guard: () => true, beforeStart: () => {},
+  }), { code: 'RESEARCH_RUNTIME_READ_SLOT_FENCED' });
+
+  // Non-cancelled mid-prepare IO/tamper error on another project MUST also stay permanently fenced.
+  let ioCalls = 0;
+  await assert.rejects(prepareFact({
+    data: dataDir, projectId: 'p2', requestId: '66666666-6666-4666-8666-666666666666', request: req.replace('11111111-1111-4111-8111-111111111111', '66666666-6666-4666-8666-666666666666'),
+    reserve,
+    guard: () => { if (++ioCalls === 3) throw Object.assign(new Error('disk error'), { code: 'EIO' }); },
+    beforeStart: () => {},
+  }), (err) => err?.code === 'RESEARCH_RUNTIME_READ_SLOT_FENCED' && err?.cause?.code === 'EIO');
+  await assert.rejects(prepareFact({
+    data: dataDir, projectId: 'p2', requestId: '77777777-7777-4777-8777-777777777777', request: req.replace('11111111-1111-4111-8111-111111111111', '77777777-7777-4777-8777-777777777777'),
+    reserve, guard: () => true, beforeStart: () => {},
+  }), { code: 'RESEARCH_RUNTIME_READ_SLOT_FENCED' });
   await owner.dispose();
 });
 
@@ -200,6 +226,10 @@ test('S2 A5: horizons/dialogue retires dangling task when project disappears bef
   assert.equal(checked.status, 'retired');
   assert.equal(checked.settlement, 'canceled');
   assert.deepEqual(canceled, ['t-hz-1']);
+  // Repeated check() on the already-retired dialogue returns the retired view instead of throwing.
+  const checkedAgain = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);
+  assert.equal(checkedAgain.status, 'retired');
+  assert.equal(checkedAgain.settlement, 'canceled');
 });
 
 test('S2 A6: paper-studio openRevision unblocks failing exhausted IN_PROGRESS version while rejecting passing IN_PROGRESS version', async (t) => {

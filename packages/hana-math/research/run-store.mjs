@@ -417,7 +417,7 @@ export function createResearchRunStore({
     return rows;
   }
 
-  async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false, allowUnconfirmedSend = allowUnlistedKnownTasks } = {}) {
+  async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false, allowUnconfirmedSend = allowUnlistedKnownTasks, allowEvictedSettledTasks = allowUnlistedKnownTasks } = {}) {
     const meta = r.meta, errors = [];
     const attempt = async (fn) => { try { await fn(); return true; } catch (e) { errors.push(errorInfo(e)); return false; } };
     const schedulesKnown = await attempt(async () => {
@@ -433,6 +433,10 @@ export function createResearchRunStore({
       meta.schedulePending = false;
     });
     for (const sid of [...r.scheduleIds]) await attempt(() => unschedule(r, sid, host));
+    const priorRootSettledMeta = allowEvictedSettledTasks && !meta.finalizing && validTerminalEnd(meta.endedAt)
+      && meta.taskCreatePending === false && meta.taskSettlementPending === false && ['completed', 'canceled', 'failed'].includes(meta.taskTerminalExpected);
+    const priorCoreSettledMeta = allowEvictedSettledTasks && !meta.finalizing && validTerminalEnd(meta.endedAt)
+      && meta.coreTaskCreatePending === false && meta.coreTaskSettlementPending === false && ['completed', 'canceled', 'failed'].includes(meta.coreTaskTerminalExpected);
     const taskIds = new Set(meta.taskId ? [meta.taskId] : []), coreTaskIds = new Set(meta.coreTaskId ? [meta.coreTaskId] : []);
     let listedTaskIds = new Set();
     const tasksKnown = await attempt(async () => {
@@ -448,7 +452,9 @@ export function createResearchRunStore({
         }
       }
       if (!allowUnlistedKnownTasks) {
-        check([...taskIds, ...coreTaskIds].every((id) => listedTaskIds.has(id)), 'TASK_RECONCILIATION_MISSING');
+        check([...taskIds, ...coreTaskIds].every((id) => listedTaskIds.has(id)
+          || (id === meta.taskId && priorRootSettledMeta)
+          || (id === meta.coreTaskId && priorCoreSettledMeta)), 'TASK_RECONCILIATION_MISSING');
       }
       check(taskIds.size <= 1 && coreTaskIds.size <= 1, 'TASK_RECONCILIATION_CONFLICT');
       // Listing is discovery for controlled shutdown, never a create receipt or owner binding.
@@ -481,10 +487,8 @@ export function createResearchRunStore({
         }
       });
     }
-    const priorRootTaskSettled = allowUnlistedKnownTasks && tasksKnown && !meta.finalizing && validTerminalEnd(meta.endedAt)
-      && meta.taskCreatePending === false && meta.taskSettlementPending === false && ['completed', 'canceled', 'failed'].includes(meta.taskTerminalExpected);
-    const priorCoreTaskSettled = allowUnlistedKnownTasks && tasksKnown && !meta.finalizing && validTerminalEnd(meta.endedAt)
-      && meta.coreTaskCreatePending === false && meta.coreTaskSettlementPending === false && ['completed', 'canceled', 'failed'].includes(meta.coreTaskTerminalExpected);
+    const priorRootTaskSettled = tasksKnown && priorRootSettledMeta;
+    const priorCoreTaskSettled = tasksKnown && priorCoreSettledMeta;
     let settled = tasksKnown, coreSettled = tasksKnown;
     for (const taskId of taskIds) {
       const confirmed = await attempt(async () => {
@@ -510,7 +514,7 @@ export function createResearchRunStore({
     for (const taskId of coreTaskIds) {
       const confirmed = await attempt(async () => {
         if (taskId === meta.coreTaskId) {
-          if (allowUnlistedKnownTasks && !listedTaskIds.has(taskId)) {
+          if ((allowUnlistedKnownTasks || priorCoreTaskSettled) && !listedTaskIds.has(taskId)) {
             let fetched;
             try { fetched = await bounded(host.tasks.get(taskId)); }
             catch (e) {
@@ -533,11 +537,11 @@ export function createResearchRunStore({
       coreSettled = coreSettled && confirmed;
     }
     if (meta.taskCreatePending) {
-      if (tasksKnown && settled) meta.taskCreatePending = false;
+      if (allowUnlistedKnownTasks && tasksKnown && settled) meta.taskCreatePending = false;
       else { errors.push(errorInfo(failure('TASK_CREATE_UNCONFIRMED'))); settled = false; }
     }
     if (meta.coreTaskCreatePending) {
-      if (tasksKnown && coreSettled) meta.coreTaskCreatePending = false;
+      if (allowUnlistedKnownTasks && tasksKnown && coreSettled) meta.coreTaskCreatePending = false;
       else { errors.push(errorInfo(failure('CORE_TASK_CREATE_UNCONFIRMED'))); coreSettled = false; }
     }
     if (allowUnlistedKnownTasks && tasksKnown) {
@@ -712,13 +716,13 @@ export function createResearchRunStore({
           // Run host cleanup through the existing identity checks, but retain the
           // terminal project's exact persisted uncertainty and business state.
           const cleanup = runtime(copy(meta)); cleanup.recoveryReadOnly = true;
-          await reconcile(cleanup, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: false });
+          await reconcile(cleanup, host, { allowEvictedSettledTasks: true });
           if (cleanup.meta.cleanupPending) { r.recoveryUnsettled = true; recoveryErrors.push({ runId: id, error: errorInfo(failure('RECOVERY_CLEANUP_PENDING')) }); }
           continue;
         }
         meta.state = 'interrupted'; meta.phase = 'recovering'; meta.finalizing = true; closeRunBindings(id);
         await persist(r); // Never lose the mutation fence even if a later cleanup lookup fails.
-        await reconcile(r, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: false });
+        await reconcile(r, host);
         meta.finalizing = false; meta.phase = 'interrupted';
         if (!validTerminalEnd(meta.endedAt)) meta.endedAt = Date.now();
         meta.abortOutcome = meta.cleanupPending ? 'unconfirmed' : 'confirmed';
@@ -1263,7 +1267,7 @@ export function createResearchRunStore({
       let drainAttempted = false;
       try {
         job.guard(); const cleanup = runtime(copy(meta)); cleanup.recoveryReadOnly = true;
-        await reconcile(cleanup, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: false });
+        await reconcile(cleanup, host, { allowEvictedSettledTasks: true });
         // Bound pending drain so a permanently hung SDK call cannot trap recoveryCheck forever.
         drainAttempted = true;
         const drained = await drainPending();
@@ -1458,6 +1462,7 @@ export function createResearchRunStore({
       cleanup.recoveryReadOnly = true;
       if (r.deferredHistory) projectPreparations.delete(projectId);
       r.reconciling = true;
+      let verificationError = null;
       try {
         if (draftOwner) {
           // Only the submission is unsettled. Observe the old owner; do not abort
@@ -1471,7 +1476,10 @@ export function createResearchRunStore({
               }
             }
             cleanup.meta.recovery = { schedules: true, tasks: true, coreTasks: true, sessions: true };
-          } else cleanup.meta.recovery = null;
+          } else {
+            cleanup.meta.recovery = null;
+            verificationError = batch.errors?.get(cleanup) ?? null;
+          }
         } else await reconcile(cleanup, host, { allowUnlistedKnownTasks: true });
       } finally { r.reconciling = false; }
       callerGuard();
@@ -1487,6 +1495,7 @@ export function createResearchRunStore({
           workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
           status: 'insufficient-evidence', settled: false, persisted: false,
           blockers: inspectWorkerRunBlockers(cleanup), missingEvidence,
+          ...(verificationError ? { verificationError } : {}),
           mutationAttempts,
           view: view(r),
         });

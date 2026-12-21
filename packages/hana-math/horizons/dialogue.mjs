@@ -221,10 +221,20 @@ export function createHorizonDialogue({ sdk, projects, access }) {
     sameAuthor(record, actor);
     const projectLive = await horizonProject(sdk.dataDir, record.projectId);
     if (!projectLive) {
-      if (fingerprint || !['accepted', 'unconfirmed'].includes(record.status) || !record.taskId) {
-        throw failure();
-      }
+      if (fingerprint) throw failure();
       const previous = { ...record };
+      if (record.status === 'retired') return view(record, guard, previous);
+      if (record.status === 'replied' && record.settlement === 'unconfirmed') {
+        await reconcileReply(record, replyNotice(record.requestId)).catch(() => {});
+        if (record.settlement !== previous.settlement) await save(record);
+        return view(record, guard, previous);
+      }
+      if (record.status === 'failed' && (record.taskId || record.cleanupPending) && !stopped.includes(record.settlement)) {
+        await settleFailure(record);
+        await save(record);
+        return view(record, guard, previous);
+      }
+      if (!['accepted', 'unconfirmed'].includes(record.status) || !record.taskId) throw failure();
       record.status = 'retired';
       try { record.settlement = await cancelRequest(sdk, record); await save(record); }
       catch { record.cleanupPending = true; }

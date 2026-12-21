@@ -55,8 +55,9 @@ export function createObjectiveTeam({ records, dispatch, research, ready, queueC
     const outcome = await teamUpdate(lease, effects, 'left-' + lease.id);
     check(!outcome?.mainUnconfirmed, 'MAIN_RESULT_UNCONFIRMED');
   }
-  async function worker(lease, name, args, guard, observe) {
+  async function worker(lease, name, args, guard, observe, onCommitted) {
     const effects = await records.worker(lease, name, args, guard, observe);
+    await onCommitted?.();
     if (effects.main) return notify(lease, effects.main);
     return publish(lease.projectId, effects);
   }
