@@ -79,16 +79,9 @@ async function artifactEvidence(file) {
 
 async function checkFrozenArtifacts(status, digest, pdf, zipPath, manifestPath) {
   const evidence = status.artifacts;
+  if (!evidence) return [{ gate: 'artifacts', waivable: false,
+    message: 'This frozen version has no saved artifact digests. The original delivery cannot be verified.' }];
   const [zip, manifest] = await Promise.all([artifactEvidence(zipPath), artifactEvidence(manifestPath)]);
-  if (!evidence) {
-    // Pre-upgrade frozen READY version without saved artifact digests: verify manuscript digest + file presence instead of permanently blocking.
-    const issues = [];
-    if (status.manuscriptDigest !== digest) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen manuscript differs from recorded digest.' });
-    if (!pdf?.sha256) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen main.pdf is missing.' });
-    if (!zip?.sha256) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen arxiv-source.zip is missing.' });
-    if (!manifest?.sha256) issues.push({ gate: 'artifacts', waivable: false, message: 'Frozen DELIVERY_MANIFEST.md is missing.' });
-    return issues;
-  }
   return [
     ['manuscript', status.manuscriptDigest, digest],
     ['main.pdf', evidence.pdf?.sha256, pdf?.sha256],

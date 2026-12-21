@@ -43,16 +43,13 @@ export function createReader(fetchApi, render, { selection, wide = () => false }
     return detail;
   }
 
-  function fail(request, error, { resetAll = false } = {}) {
+  function fail(request, error) {
     if (request !== generation) return;
     ++generation;
-    const denied = [401, 403].includes(error?.cause);
-    if (denied || resetAll) {
-      picks.clear();
-      page = { items: [], total: 0 };
-      location = { kind: location.kind, query: '', offset: 0, path: [], listTop: 0 };
-    }
-    show(denied ? 'denied' : 'unavailable');
+    picks.clear();
+    page = { items: [], total: 0 };
+    location = { kind: location.kind, query: '', offset: 0, path: [], listTop: 0 };
+    show([401, 403].includes(error?.cause) ? 'denied' : 'unavailable');
   }
 
   async function load(search) {
@@ -89,7 +86,7 @@ export function createReader(fetchApi, render, { selection, wide = () => false }
       } else detail = await read(target);
       if (request === generation) show('ready', detail);
     } catch (error) {
-      fail(request, error, { resetAll: Boolean(search) });
+      fail(request, error);
     }
   }
 

@@ -363,7 +363,7 @@ export function createResearchSessions(sdk) {
     else if (issue && run.input.deadlineAt !== null) await finish(run, 'failed', failure(issue));
     else if (run.input.controlled) {
       phase(run, 'awaiting-feedback');
-      await notify(run);
+      if (!await notify(run)) throw failure('UPDATE_FAILED');
       if (ACTIVE.has(run.record.state) && generation === run.turn) {
         generation.ready = true;
         generation.ended.resolve({ ...snapshot(run), ...(issue && { turnFailure: issue }) });
