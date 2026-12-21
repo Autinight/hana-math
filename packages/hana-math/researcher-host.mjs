@@ -116,7 +116,7 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     const nextDisplayNameRevision = Math.max(recordedRevision, revision);
     const agentPatch = canUpdateDisplayName ? names : { latinName: romanName, latinNameSource: 'user' };
     const existingAgent = prior !== undefined ? await byId(sdk, agentId, true) : null;
-    const needsCreate = prior === undefined || ((prior.state === 'creating' || prior.state === 'ready') && !existingAgent);
+    const needsCreate = prior === undefined || !existingAgent;
     if (needsCreate) {
       if (prior === undefined) check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
       assertAdmission();

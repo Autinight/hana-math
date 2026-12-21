@@ -231,9 +231,11 @@ export function createHorizonDialogue({ sdk, projects, access }) {
     } else if (['accepted', 'unconfirmed'].includes(record.status) && record.taskId) {
       let current = null;
       try { current = await projects.horizonTarget(record.projectId); }
-      catch {
+      catch (err) {
+        const terminal = ['PROJECT_NOT_FOUND', 'PROJECT_SUPERSEDED_READONLY', 'PROJECT_MAIN_DENIED',
+          'SESSION_NOT_FOUND', 'NOT_FOUND', 'HORIZONS_PROJECT_NOT_FOUND'].includes(err?.code);
+        if (fingerprint || !terminal) throw err;
         // Project superseded/archived/unavailable: retire the dangling dialogue task cleanly on check.
-        if (fingerprint) throw failure();
         record.status = 'retired';
         try { record.settlement = await cancelRequest(sdk, record); await save(record); }
         catch { record.cleanupPending = true; }

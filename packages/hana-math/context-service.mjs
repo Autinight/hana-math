@@ -109,7 +109,7 @@ export function createContextStore(dataDir) {
       } else {
         try { await checkedPath(target, false, dataDir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         const temporary = `${target}.${randomUUID()}.tmp`;
-        const file = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        const file = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
         try { await file.writeFile(bytes); } finally { await file.close(); }
         await checkedPath(path.dirname(target), false, dataDir);
         try { await checkedPath(target, false, dataDir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -132,13 +132,12 @@ export function createContextStore(dataDir) {
       const identity = file => regularIdentity(lstatSync(file, { bigint: true })).identity;
       if (!parentPinned()) fail('UNSAFE_PATH', 'Guarded material parent changed');
       const before = identity(target);
-      let created, staged, committed = false;
+      let created, committed = false;
       try {
         const file = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
         try {
           created = await file.stat({ bigint: true });
           await file.writeFile(bytes);
-          staged = (await readIdentity(file)).identity;
         } finally { await file.close(); }
         await checkedPath(target, false, dataDir);
         await recheck?.();

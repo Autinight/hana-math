@@ -147,11 +147,14 @@ test('C4: disposeCore late resolution discharges runtimeCleanupPending cleanly',
   assert.equal(r.runtimeCleanupOwners.size, 0);
   assert.equal(r.runtimeDisposals.size, 0);
   assert.equal(r.meta.runtimeCleanupPending, false);
-  // Also verify clearRuntimeCleanup clears runtimeCleanupUnowned once core is disposed
+  // Owned core disposal discharges runtimeCleanupPending, while runtimeCleanupUnowned stays fail-closed until explicit reconcile.
   r.meta.runtimeCleanupPending = true;
-  r.runtimeCleanupUnowned = true;
   assert.equal(clearRuntimeCleanup(r), true);
   assert.equal(r.meta.runtimeCleanupPending, false);
+  r.meta.runtimeCleanupPending = true;
+  r.runtimeCleanupUnowned = true;
+  assert.equal(clearRuntimeCleanup(r), false);
+  assert.equal(r.meta.runtimeCleanupPending, true);
 });
 
 test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FOUND, stamps endedAt, and clears taskCreatePending when tasksKnown', async t => {

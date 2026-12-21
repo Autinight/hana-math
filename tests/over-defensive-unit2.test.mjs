@@ -127,15 +127,11 @@ test('M8: ensureProjectMainGoalTools resyncs drifted tools in-place when Main is
   f.setCalls.length = 0;
   f.setLiveTools(['web_search']);
   f.setContext({ sessionId: f.identity.sessionId, model: { ...MODEL }, isStreaming: true, isCompacting: false, pendingMessageCount: 0 });
-  const preparedErr = Object.assign(new Error('Pi did not apply the complete prepared session tool selection'), {
-    code: 'APP_HOST_ERROR', operation: 'session:set-active-tools', kind: 'host',
-  });
-  f.hooks.setActiveTools = () => { throw preparedErr; };
   await assert.rejects(
     ensureProjectMainGoalTools(f.sdk, { profiles: f.profiles, binding: f.binding }),
-    { code: 'APP_HOST_ERROR' },
+    { code: 'TOOL_SELECTION_UNCONFIRMED' },
   );
-  assert.equal(f.setCalls.some(c => c.toolNames.length === 0), false);
+  assert.equal(f.setCalls.length, 0, 'busy streaming Main must not have tools mutated in-place');
 });
 
 test('M4: verifyResumeMain accepts cold unloaded Main but still rejects loaded Main with null pendingMessageCount', async () => {
@@ -250,6 +246,8 @@ test('M3: main-delivery sendToMain accepts omitted receipt.sessionId while still
 test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives failed rebind candidate, and tolerates archived retired Main', async () => {
   const archived = [];
   let orphanStreaming = false;
+  let orphanPendingCount = 0;
+  let orphanContextError = null;
   let followRebindShouldFail = false;
   let retiredSessionMissing = true;
   const oldMain = {
@@ -286,7 +284,10 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
     },
     sessions: {
       async context({ sessionId }) {
-        if (sessionId === 'orphan-s') return { sessionId, isStreaming: orphanStreaming, isCompacting: false, pendingMessageCount: 0 };
+        if (sessionId === 'orphan-s') {
+          if (orphanContextError) throw orphanContextError;
+          return { sessionId, isStreaming: orphanStreaming, isCompacting: false, pendingMessageCount: orphanPendingCount };
+        }
         if (sessionId === 'old-main') {
           if (retiredSessionMissing) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
           return { sessionId, isStreaming: false, isCompacting: false, pendingMessageCount: null, systemPrompt: null, model: null };
@@ -364,13 +365,26 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
   const inspected = handoff.inspectMainHandoff({ projectId: 'p1', goalId: 'g1', main: oldMain });
   assert.equal(inspected.state, 'failed');
 
-  // 2) Streaming orphan blocks recovery of unconfirmed mainRebind.
+  // 2) Streaming orphan, pendingMessageCount > 0, or RPC error on orphan context all fail closed with PROJECT_MAIN_REBIND_UNCONFIRMED.
   p.meta.mainRebind = { state: 'creating', candidate: { sessionId: 'orphan-s', createState: 'created' } };
   orphanStreaming = true;
   await assert.rejects(
     handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
     { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
   );
+  orphanStreaming = false;
+  orphanPendingCount = 2;
+  await assert.rejects(
+    handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
+    { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
+  );
+  orphanPendingCount = 0;
+  orphanContextError = Object.assign(new Error('rpc timeout'), { code: 'RPC_TIMEOUT' });
+  await assert.rejects(
+    handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
+    { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
+  );
+  orphanContextError = null;
 
   // 3) Non-streaming orphan is archived and recovery proceeds; if followConsent.rebind fails, newMain is archived and mainRebind becomes 'failed'.
   orphanStreaming = false;

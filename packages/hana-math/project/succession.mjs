@@ -729,24 +729,24 @@ export function createProjectSuccession({
     const restored = get(restoreProjectId);
     live(restored);
 
-    // Target project must be stationary before rollback (R2 fix: use canonical settled worker check).
-    const peekedGoal = goals?.peekState(projectId)?.state ?? null;
-    const resolvedState = await resolveProofProjectState(projectId);
-    check(peekedGoal !== 'active' && resolvedState.state !== 'active', 'PROJECT_ROLLBACK_GOAL_ACTIVE');
-    check(!(await isAnyWorkerBusy(p)), 'PROJECT_ROLLBACK_BUSY');
-
-    // Enforce 0-new-facts invariant: rollback is only allowed when the new generation has 0 new non-seed facts.
-    const [seedRes, factListRes] = await Promise.all([
-      queueSeedCore(p, 'seed_status', {}),
-      queueSeedCore(p, 'fact_list', {}),
-    ]);
-    const seedIds = new Set(Array.isArray(seedRes?.seedFactIds) ? seedRes.seedFactIds : []);
-    const allFacts = Array.isArray(factListRes?.facts) ? factListRes.facts : [];
-    const newFacts = allFacts.filter((f) => typeof f?.fact_id === 'string' && !seedIds.has(f.fact_id));
-    check(newFacts.length === 0, 'PROJECT_ROLLBACK_HAS_NEW_FACTS');
-
     let committed;
     await withFactMutationLock(projectId, async () => {
+      // Target project must be stationary before rollback (checked inside fact mutation lock to avoid TOCTOU).
+      const peekedGoal = goals?.peekState(projectId)?.state ?? null;
+      const resolvedState = await resolveProofProjectState(projectId);
+      check(peekedGoal !== 'active' && resolvedState.state !== 'active', 'PROJECT_ROLLBACK_GOAL_ACTIVE');
+      check(!(await isAnyWorkerBusy(p)), 'PROJECT_ROLLBACK_BUSY');
+
+      // Enforce 0-new-facts invariant: rollback is only allowed when the new generation has 0 new non-seed facts.
+      const [seedRes, factListRes] = await Promise.all([
+        queueSeedCore(p, 'seed_status', {}),
+        queueSeedCore(p, 'fact_list', {}),
+      ]);
+      const seedIds = new Set(Array.isArray(seedRes?.seedFactIds) ? seedRes.seedFactIds : []);
+      const allFacts = Array.isArray(factListRes?.facts) ? factListRes.facts : [];
+      const newFacts = allFacts.filter((f) => typeof f?.fact_id === 'string' && !seedIds.has(f.fact_id));
+      check(newFacts.length === 0, 'PROJECT_ROLLBACK_HAS_NEW_FACTS');
+
       committed = await lineages.commitRollback({
         goalLineageId: pLineage.goalLineageId,
         activeProjectId: projectId,

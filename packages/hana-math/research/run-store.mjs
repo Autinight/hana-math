@@ -51,6 +51,7 @@ import {
   workerBusy,
   cleanWorkerTerminal,
   confirmedSessionStop,
+  naturallyCompletedSession,
   priorJournalSettled,
   priorJournalReadSettled,
   workerResourcesPending,
@@ -857,7 +858,7 @@ export function createResearchRunStore({
     if (!deferHistoricalWork) return verifyTerminal ? true : undefined;
     contextId(projectId);
     check(typeof guard === 'function' && typeof fresh === 'boolean' && typeof verifyTerminal === 'boolean', 'INVALID_INPUT');
-    const permit = { observingHost: false, invalid: false };
+    const permit = { observingHost: false, verifyTerminal: !!verifyTerminal, invalid: false };
     const recheck = () => {
       check(!isDisposed() && !permit.invalid, 'PROJECT_HISTORY_UNCONFIRMED');
       try { assertWorkerAdmission(guard); }
@@ -866,7 +867,8 @@ export function createResearchRunStore({
       // concurrently. Only a new Host observation needs exclusive publication.
       check(!permit.observingHost || projectPreparations.get(projectId) === permit, 'PROJECT_HISTORY_UNCONFIRMED');
     };
-    if (verifyTerminal || !projectPreparations.get(projectId)?.observingHost) {
+    const existingPermit = projectPreparations.get(projectId);
+    if (verifyTerminal || !(existingPermit?.observingHost || existingPermit?.verifyTerminal)) {
       projectPreparations.set(projectId, permit);
     }
     try {
@@ -1246,10 +1248,12 @@ export function createResearchRunStore({
       return true;
     };
     const checking = Promise.resolve().then(async () => {
+      let drainAttempted = false;
       try {
         job.guard(); const cleanup = runtime(copy(meta)); cleanup.recoveryReadOnly = true;
         await reconcile(cleanup, host);
         // Bound pending drain so a permanently hung SDK call cannot trap recoveryCheck forever.
+        drainAttempted = true;
         const drained = await drainPending();
         job.guard();
         if (drained && cleanWorkerTerminal(meta) && cleanWorkerTerminal(cleanup.meta)
@@ -1268,7 +1272,7 @@ export function createResearchRunStore({
         job.state = 'unknown'; job.code = job.invalid ? 'RECHECK_GUARD_INVALID' : 'RECHECK_UNCONFIRMED';
         if (!job.invalid) throw error;
       } finally {
-        await drainPending();
+        if (!drainAttempted && job.pending.size) await drainPending();
         // Completion barrier: all forwarded operations have settled or timed out.
         job.done = true;
       }
@@ -1448,8 +1452,14 @@ export function createResearchRunStore({
           // a session or fail a task to manufacture evidence for closing a draft.
           const batch = { confirmed: new Map() };
           await bounded(verifyTerminalWorkers([cleanup], callerGuard, batch));
-          cleanup.meta.recovery = batch.confirmed.has(cleanup)
-            ? { schedules: true, tasks: true, coreTasks: true, sessions: true } : null;
+          if (batch.confirmed.has(cleanup)) {
+            for (const s of cleanup.meta.sessions) {
+              if (naturallyCompletedSession(s) && (!s.abortOutcome || s.abortOutcome === 'not-requested')) {
+                s.abortOutcome = 'idle-confirmed';
+              }
+            }
+            cleanup.meta.recovery = { schedules: true, tasks: true, coreTasks: true, sessions: true };
+          } else cleanup.meta.recovery = null;
         } else await reconcile(cleanup, host, { allowUnlistedKnownTasks: true });
       } finally { r.reconciling = false; }
       callerGuard();
@@ -1569,7 +1579,6 @@ export function createResearchRunStore({
       callerGuard();
       r.recoveryUnsettled = false;
       if (r.deferredHistory) r.deferredHistoryReconciled = true;
-      unconfirmedWorkers.delete(workerKey(projectId, workerId));
       for (let i = recoveryErrors.length - 1; i >= 0; i--) {
         if (recoveryErrors[i].runId === runId && recoveryErrors[i].error?.code === 'RECOVERY_CLEANUP_PENDING') recoveryErrors.splice(i, 1);
       }

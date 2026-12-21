@@ -143,8 +143,8 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
         return;
       }
     }
-    if (!current && lease.state === 'unknown') {
-      // If start failed before creating any run journal on disk, release the orphaned unknown lease.
+    if (!current && lease.state === 'unknown' && !lease.resumed) {
+      // If initial start failed before creating any run journal on disk, release the orphaned unknown lease.
       const exists = await store.fileIdentity(`research/runs/${lease.attempt}/run.json`)
         .then(id => id !== null, err => err?.code === 'ENOENT' ? false : true);
       if (!exists) return finish(tx, lease, 'not-started');
@@ -479,6 +479,7 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
             await saveRequest({ ...request, attempt, actor: p.meta.main.sessionId,
               generation: getGoals().peekState(projectId).generation, snapshot: { ...request.snapshot, attempt } });
             current.attempt = attempt;
+            current.resumed = true;
           } else next = await writeAssignment(lease, args, assertAdmission);
           current.state = 'dispatching';
           await commit({ guard: assertAdmission, recheck: authority.recheck });

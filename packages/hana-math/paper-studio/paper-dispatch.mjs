@@ -210,32 +210,45 @@ export function openRevision(store, { paperId }, args, prepareDelivery) {
   });
 }
 
+async function isExhaustedDraft(store, paperId, status) {
+  if (!status || status.status !== 'DRAFT' || isFrozenVersionStatus(status)) return false;
+  const limits = reviewLimits(status.pipeline || 'draft');
+  const [refReviews, citReviews] = await Promise.all([
+    loadVersionReviews(store, paperId, status.version, 'referee').catch(() => []),
+    loadVersionReviews(store, paperId, status.version, 'citation').catch(() => []),
+  ]);
+  return refReviews.length >= limits.referee || citReviews.length >= limits.citation;
+}
+
 async function revisionPlan(store, { meta, status: base, latest }, args, writes) {
   const { paperId, currentVersion, latestVersion } = meta;
   let baseVersion = currentVersion;
   let baseStatus = base;
+  // Reopen an already-open polish version cleanly even when opened from an exhausted DRAFT (where currentVersion is null).
+  if (latest && !isFrozenVersionStatus(latest) && latest.pipeline === 'polish' && latest.baseVersion) {
+    const matchesReadyBase = baseVersion && latestVersion !== baseVersion
+      && isReadyBaselineStatus(baseStatus) && latest.baseVersion === baseVersion;
+    let matchesExhaustedDraft = false;
+    if (!matchesReadyBase && !baseVersion) {
+      const priorBase = await store.readVersionStatus(paperId, latest.baseVersion).catch(() => null);
+      matchesExhaustedDraft = await isExhaustedDraft(store, paperId, priorBase);
+    }
+    if (matchesReadyBase || matchesExhaustedDraft) {
+      const plan = await store.readPolishPlan(paperId, latestVersion);
+      check(plan, 'PAPER_META_INVALID', `Cannot reopen ${latestVersion} without its saved revision plan.`);
+      return { meta, version: latestVersion, alreadyOpen: true, plan };
+    }
+  }
   // Break Round-2 review budget deadlock: if the latest DRAFT version exhausted its
   // review budget (cannot be promoted to READY and cannot run another review round),
   // allow opening a fresh polish/revision version from that DRAFT.
-  if (!(baseVersion && isReadyBaselineStatus(baseStatus)) && latest && latest.status === 'DRAFT' && !isFrozenVersionStatus(latest)) {
-    const limits = reviewLimits(latest.pipeline || 'draft');
-    const [refReviews, citReviews] = await Promise.all([
-      loadVersionReviews(store, paperId, latest.version, 'referee').catch(() => []),
-      loadVersionReviews(store, paperId, latest.version, 'citation').catch(() => []),
-    ]);
-    if (refReviews.length >= limits.referee || citReviews.length >= limits.citation) {
-      baseVersion = latest.version;
-      baseStatus = latest;
-    }
+  if (!(baseVersion && isReadyBaselineStatus(baseStatus)) && await isExhaustedDraft(store, paperId, latest)) {
+    baseVersion = latest.version;
+    baseStatus = latest;
   }
   const exhaustedDraft = baseStatus?.status === 'DRAFT' && !isFrozenVersionStatus(baseStatus) && baseVersion === latest?.version;
   check(baseVersion && (isReadyBaselineStatus(baseStatus) || exhaustedDraft), 'PAPER_POLISH_REQUIRES_READY',
     'A guided revision needs a current frozen READY version.');
-  if (latest && latestVersion !== baseVersion && !isFrozenVersionStatus(latest) && latest.pipeline === 'polish' && latest.baseVersion === baseVersion) {
-    const plan = await store.readPolishPlan(paperId, latestVersion);
-    check(plan, 'PAPER_META_INVALID', `Cannot reopen ${latestVersion} without its saved revision plan.`);
-    return { meta, version: latestVersion, alreadyOpen: true, plan };
-  }
   const theme = ['structure', 'prose', 'custom'].includes(args.theme) ? args.theme : 'structure';
   const plan = {
     schemaVersion: 2,
@@ -693,8 +706,10 @@ export function createPaperDispatch({
       await registration;
       const { taskId } = record;
       const result = { ...run, ...(taskId ? { taskId } : {}), ...outcome };
-      record.state = outcome.state;
-      record.endedAt = Date.now();
+      if (record.state !== 'stopped') {
+        record.state = outcome.state;
+        record.endedAt = Date.now();
+      }
       record.result = result;
       activeRuns.delete(runId);
       if (taskId && !record.stopRequested) {
@@ -773,7 +788,7 @@ export function createPaperDispatch({
       const entry = activeRuns.get(rec.runId);
       rec.stopRequested = true;
       if (entry?.handle?.stop) {
-        await Promise.resolve(entry.handle.stop()).catch(() => {});
+        await Promise.resolve(entry.handle.stop());
       }
       if (rec.taskId && typeof sdk?.tasks?.cancel === 'function') {
         await sdk.tasks.cancel(rec.taskId, 'Stopped by paper_dispatch').catch(() => {});

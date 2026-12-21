@@ -1269,7 +1269,7 @@ def _prune_completed_journals(control, *, keep=MAX_RETAINED_COMPLETED_JOURNALS):
                         doc = json.loads(handle.read(MAX_JSON + 1).decode('utf-8'))
                 except Exception:
                     continue
-                if isinstance(doc, dict) and doc.get('state') == 'completed':
+                if isinstance(doc, dict) and doc.get('state') == 'ended':
                     completed.append((info.st_mtime_ns, entry.path))
     except OSError:
         return 0

@@ -455,8 +455,9 @@ export async function ensureProjectMainGoalTools(sdk, input) {
       || needsMainToolUpgrade(snapshot) || !snapshot?.sessionId || snapshot.identityConfirmed !== true) {
       throw failure(codeOf(error));
     }
-    // In-place resync when a healthy Main's active tools drifted after Host reload, avoiding a full session rebind.
+    // In-place resync when a healthy idle Main's active tools drifted after Host reload, avoiding a full session rebind.
     try {
+      check(await hasIdleMainContext(sdk, snapshot.sessionId, snapshot.sessionModel ?? snapshot.model), 'TOOL_SELECTION_UNCONFIRMED');
       const selected = await profiles.getRoleModel('main');
       confirmRole(selected);
       check(selected.agentId === snapshot.agentId, 'ROLE_SELECTION_CONFLICT');
@@ -473,6 +474,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
         selection = await recoverFreshToolSelection(setErr, { sessionId: snapshot.sessionId, toolNames: requested }, { setActiveTools, getToolSelection });
       }
       confirmSelection(selection, snapshot.sessionId);
+      check(selection.effective === 'current', 'TOOL_SELECTION_UNCONFIRMED');
       confirmTarget(selectedTarget(selection), requested);
       const readback = await getToolSelection({ sessionId: snapshot.sessionId });
       confirmReadback(readback, selection, snapshot.sessionId);

@@ -576,9 +576,16 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           return sdk.tasks.create({ scope: 'app', delivery: 'none', label: 'Math project Core operation', externalId: operationId,
             metadata: { controlId: operationId, projectId, operation } });
         }).then((receipt) => {
+          s.createResolved = true;
           const created = task(s, receipt); s.meta.taskId = created.taskId; s.meta.taskCreation = 'confirmed'; s.meta.taskStatus = created.status;
           s.meta.settlement = { state: 'not-started', confirmed: false, expected: null, failure: null }; touch(s); return created;
-        }).catch((cause) => { s.meta.taskCreation = s.createAttempted ? 'failed' : 'not-attempted'; s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_TASK_CREATE_FAILED'); touch(s); throw cause; }));
+        }).catch((cause) => {
+          const uncertain = s.createResolved || ['PROJECT_CORE_TASK_RECEIPT_INVALID', 'PROJECT_CORE_TIMEOUT', 'PROJECT_CORE_CANCELLED',
+            'PROJECT_CORE_DISPOSED', 'RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'BUS_REQUEST_ABORTED', 'ABORT_ERR', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE']
+            .includes(cause?.code);
+          s.meta.taskCreation = !s.createAttempted ? 'not-attempted' : (uncertain ? 'unconfirmed' : 'failed');
+          s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_TASK_CREATE_FAILED'); touch(s); throw cause;
+        }));
         s.creating = promise;
         promise.finally(() => { s.creating = null; late(s); }).catch(() => {}); return promise;
       });

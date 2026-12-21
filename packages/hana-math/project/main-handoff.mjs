@@ -177,9 +177,14 @@ export function createProjectMainHandoff({
           if (typeof orphanId === 'string' && orphanId && orphanId !== old.sessionId) {
             let ctxInfo = null;
             try { ctxInfo = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId: orphanId }))); }
-            catch { ctxInfo = null; }
-            check(!ctxInfo?.isStreaming && !ctxInfo?.isCompacting, 'PROJECT_MAIN_REBIND_UNCONFIRMED');
-            if (typeof sdk.sessions?.archive === 'function') {
+            catch (ctxErr) {
+              if (!['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(ctxErr?.code)) {
+                throw failure('PROJECT_MAIN_REBIND_UNCONFIRMED');
+              }
+            }
+            check(!ctxInfo || (!ctxInfo.isStreaming && !ctxInfo.isCompacting
+              && (ctxInfo.pendingMessageCount === 0 || ctxInfo.pendingMessageCount == null)), 'PROJECT_MAIN_REBIND_UNCONFIRMED');
+            if (ctxInfo && typeof sdk.sessions?.archive === 'function') {
               await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: orphanId }))).catch(() => {});
             }
           }

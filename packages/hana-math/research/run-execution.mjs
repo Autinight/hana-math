@@ -200,19 +200,26 @@ export function createResearchRunExecution({
     }
     watchTurn();
     async function send(text) {
-      assertRound(scope);
-      if (r.meta.stopRequested) return false;
-      if (!ended) return step(r, () => handle.steer(text));
-      const current = await objectives.context(assignment);
-      if (r.meta.stopRequested) return false;
-      r.leader = !!current.leaderDuty;
-      if (r.meta.phase !== 'working' && !reviewing.size && !candidatePending(r.meta)) await phase(r, 'working');
-      const tools = researchToolNames('worker', { objective: true, leader: r.leader });
-      if (r.meta.stopRequested) return false;
-      const sent = await step(r, () => handle.resume(text, tools));
-      check(sent?.accepted === true && sent.sessionId === entry.sessionId && sent.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
-      watchTurn();
-      return true;
+      let invoked = false;
+      try {
+        assertRound(scope);
+        if (r.meta.stopRequested) return false;
+        if (!ended) { invoked = true; return await step(r, () => handle.steer(text)); }
+        const current = await objectives.context(assignment);
+        if (r.meta.stopRequested) return false;
+        r.leader = !!current.leaderDuty;
+        if (r.meta.phase !== 'working' && !reviewing.size && !candidatePending(r.meta)) await phase(r, 'working');
+        const tools = researchToolNames('worker', { objective: true, leader: r.leader });
+        if (r.meta.stopRequested) return false;
+        invoked = true;
+        const sent = await step(r, () => handle.resume(text, tools));
+        check(sent?.accepted === true && sent.sessionId === entry.sessionId && sent.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
+        watchTurn();
+        return true;
+      } catch (error) {
+        if (!invoked && error && typeof error === 'object') { try { error.notSent = true; } catch { /* immutable */ } }
+        throw error;
+      }
     }
     try {
       while (true) {
@@ -278,7 +285,7 @@ export function createResearchRunExecution({
           let sentOk;
           try { sentOk = await send(input.text); }
           catch (error) {
-            if (error?.notSent === true || r.meta.stopRequested || ['not-sent', 'rejected'].includes(entry.sendState)) {
+            if (error?.notSent === true || ['not-sent', 'rejected'].includes(entry.sendState)) {
               await input.cancel?.().catch(() => {});
             }
             throw error;
@@ -1005,7 +1012,7 @@ export function createResearchRunExecution({
       }
     } finally {
       r.operations.delete(reading);
-      try { await disposeCore(r, core); }
+      try { await disposeCore(r, core, { recordOnRun: !alreadyTerminal }); }
       catch (error) {
         cleanupError = error;
         if (!alreadyTerminal) {
@@ -1036,10 +1043,11 @@ export function createResearchRunExecution({
     if (coverageAttempt.handled) return coverageAttempt.promise;
     const binding = await bindings.authorize(name, hostContext);
     const r = runs.get(binding.runId);
+    check(r, 'ROLE_DENIED');
     const scope = toolScope(r);
     // Live leader lease is enforced authoritatively in objective-records.mjs; do not reject mid-turn promotion on stale r.leader.
     const allowedTools = researchAppToolNames(binding.role, binding.objectiveId && binding.role === 'worker' ? { ...scope, leader: true } : scope);
-    check(r && allowedTools.includes(tool), 'ROLE_DENIED');
+    check(allowedTools.includes(tool), 'ROLE_DENIED');
     const privateWorker = binding.role === 'worker' && r.meta.privateAssignment;
     if (privateWorker && !binding.objectiveId && name === 'fact_submit' && r.roundSubmission && binding.assignmentVersion === r.meta.assignmentVersion) {
       const code = 'SUBMISSION_ALREADY_PENDING';

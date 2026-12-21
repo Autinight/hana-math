@@ -113,8 +113,8 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     // One receipt covers one notification. A concurrent deadline remains due
     // until its own review is sent, and never settles an event from history.
     const { wake, startupPrefix } = p;
-    const input = !wake && !startupPrefix ? p.pendingEvents.shift() : null;
-    if (input && input.generation !== generation) return;
+    const input = !wake && !startupPrefix ? p.pendingEvents[0] ?? null : null;
+    if (input && input.generation !== generation) { p.pendingEvents.shift(); return; }
     const row = input?.row;
     const review = !wake && !startupPrefix && !input && due(m);
     let idle;
@@ -126,6 +126,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     if (!await confirm(p, main, input, generation)) return;
     const resume = wake && await bounded(resumeText(p));
     if (!current()) return;
+    if (input && p.pendingEvents[0] === input) p.pendingEvents.shift();
     const { projectId } = m;
     const points = review ? reviewPoints(m) : { control: null, audit: null };
     const sending = { id: 'send-' + randomUUID(), generation, state: 'pending', invoked: false,
@@ -196,7 +197,10 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       // A late receipt updates the original event. Never send it again.
       await bounded(finish('unknown'));
       track(p, raw.then(finish).catch(error => { if (current()) return block(p, error); }));
-      if (wake || startupPrefix) throw error;
+      if (wake || startupPrefix) {
+        if (error && typeof error === 'object') { try { error.afterSendInvoked = true; } catch { /* immutable */ } }
+        throw error;
+      }
       return;
     }
     await bounded(finish(receipt));
@@ -205,6 +209,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   }
   const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
   function kick(p) {
+    if (p.retryTimer) { clearTimeout(p.retryTimer); p.retryTimer = null; }
     if (p.sendJob || !wanted(p)) return;
     const { generation } = p.meta;
     const job = Promise.resolve().then(() => submit(p, generation)).then(
@@ -212,9 +217,12 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       error => {
         if (!active(p, generation)) return;
         const errCode = error?.code;
-        if (TRANSIENT_DELIVERY_ERRORS.has(errCode)) {
+        if (!error?.afterSendInvoked && TRANSIENT_DELIVERY_ERRORS.has(errCode)) {
           p.consecutiveDeliveryErrors = (p.consecutiveDeliveryErrors || 0) + 1;
-          if (p.consecutiveDeliveryErrors < 3) return;
+          if (p.consecutiveDeliveryErrors < 3) {
+            p.retryDelayMs = 50 * p.consecutiveDeliveryErrors;
+            return;
+          }
         }
         return block(p, error);
       },
@@ -223,7 +231,16 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     job.finally(() => {
       if (p.sendJob === job) p.sendJob = null;
       refreshDashboardTerminal(p.meta.projectId);
-      if (wanted(p)) kick(p);
+      const delayMs = p.retryDelayMs || 0;
+      p.retryDelayMs = 0;
+      if (delayMs > 0) {
+        if (p.retryTimer) clearTimeout(p.retryTimer);
+        p.retryTimer = setTimeout(() => {
+          p.retryTimer = null;
+          if (active(p, generation) && wanted(p)) kick(p);
+        }, delayMs);
+        p.retryTimer.unref?.();
+      } else if (wanted(p)) kick(p);
     }).catch(() => {});
   }
   return { notify, signal, kick, outstanding, resumeText, researchChanged };

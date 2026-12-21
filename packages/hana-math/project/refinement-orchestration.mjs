@@ -559,8 +559,8 @@ export function createProjectRefinementOrchestration({
     const controller = new AbortController();
     const coverageTimeout = setTimeout(() => controller.abort(failure('REFINEMENT_COVERAGE_TIMEOUT')), 10 * 60 * 1000);
     coverageTimeout.unref?.();
-    const created = sdk.tasks.create({ scope: 'session', callToken, delivery: 'next-step',
-      label: 'Verify refinement Goal coverage', metadata: { role: 'goal-coverage', ...scope } });
+    const created = bounded(Promise.resolve().then(() => sdk.tasks.create({ scope: 'session', callToken, delivery: 'next-step',
+      label: 'Verify refinement Goal coverage', metadata: { role: 'goal-coverage', ...scope } })));
     const pending = Promise.resolve(created).then(task => {
       check(coverageTaskMatches(task, owner), 'OWNER_UNCONFIRMED');
       const coverageTaskId = task.taskId;

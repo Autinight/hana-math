@@ -353,19 +353,17 @@ export function markRuntimeCleanup(r, error, core) {
 }
 
 export function clearRuntimeCleanup(r) {
-  if (!r.meta.runtimeCleanupPending || r.runtimeCleanupInherited
-    || (r.runtimeCleanupUnowned && r.core && !r.coreDisposed)
+  if (!r.meta.runtimeCleanupPending || r.runtimeCleanupInherited || r.runtimeCleanupUnowned
     || r.runtimeCleanupOwners.size || r.runtimeDisposals.size || r.readCores.size
     || r.operations.size || r.pending.size) return false;
   // Only this generation's original handles can discharge this latch. Nothing
   // here changes mathematical uncertainty, mutation markers or other fences.
-  r.runtimeCleanupUnowned = false;
   r.meta.runtimeCleanupPending = false;
   r.meta.runtimeCleanupError = null;
   return true;
 }
 
-export async function disposeCore(r, core) {
+export async function disposeCore(r, core, { recordOnRun = true } = {}) {
   const job = Promise.resolve().then(() => core.dispose());
   r.runtimeDisposals.add(job);
   const releaseCore = () => {
@@ -378,12 +376,17 @@ export async function disposeCore(r, core) {
     r.runtimeDisposals.delete(job);
     clearRuntimeCleanup(r);
   }, () => {
+    if (!recordOnRun) releaseCore();
     r.runtimeDisposals.delete(job);
   });
   try {
     await bounded(job, CLEANUP_BOUNDED_MS);
     releaseCore();
-  } catch (error) { markRuntimeCleanup(r, error, core); throw error; }
+  } catch (error) {
+    if (recordOnRun) markRuntimeCleanup(r, error, core);
+    else releaseCore();
+    throw error;
+  }
 }
 
 export const deadline = (r) => Math.min(r.meta.deadlineAt ?? Infinity, r.roundScope?.deadlineAt ?? Infinity);
@@ -513,7 +516,7 @@ export function priorJournalSettled(m) {
   return priorJournalTerminal(m, confirmedSessionStop);
 }
 
-function naturallyCompletedSession(s) {
+export function naturallyCompletedSession(s) {
   if (s.abortOutcome !== 'not-requested' || s.state !== 'completed' || s.phase !== 'completed' || s.sendState !== 'accepted'
     || s.setupPending !== false || s.finalizing !== false || s.modelStopReason !== 'stop'
     || s.error !== null || s.failurePhase !== null || s.sdkError !== null) return false;

@@ -179,7 +179,12 @@ test('U3 #3: project-core-access releases active slot on rejected tasks.create s
 
   const ok = await access.call('fact_search', { query: 'x' });
   assert.deepEqual(ok.facts, []);
-  await access.dispose();
+
+  // Timeout on tasks.create must stay 'unconfirmed' / ownershipBlocked (not release slot!).
+  sdk.tasks.create = async () => { throw Object.assign(new Error('rpc timeout'), { code: 'RPC_TIMEOUT' }); };
+  await assert.rejects(access.call('fact_search', { query: 'y' }));
+  assert.equal(access.snapshot().ownershipBlocked, true, 'RPC_TIMEOUT on tasks.create must stay ownershipBlocked');
+  await assert.rejects(access.dispose(), { code: 'PROJECT_CORE_CLEANUP_FAILED' });
 });
 
 test('U3 #4: worker-control status() flushes save(p) to self-heal transient persistenceFailed', async () => {
@@ -290,6 +295,46 @@ test('U3 #5 & #7: main-delivery tolerates transient RPC errors before blocking a
   await p.sendJob;
   assert.equal(p.meta.send.state, 'accepted');
   assert.notEqual(p.idleKey, null, 'accepted send must latch p.idleKey');
+
+  // 4) MAIN_CONTROL_TIMEOUT AFTER send invoked on wake must block immediately and NEVER resend a duplicate wake!
+  let sendAttempts = 0;
+  const pWake = {
+    meta: {
+      projectId: 'project-u3-wake', goalId: 'g1', generation: 1, state: 'active',
+      main: { sessionId: 'main-s1', sessionPath: '/fixture/main.jsonl', identityConfirmed: true },
+      due: { control: null, audit: null }, send: null, handoffWake: { state: 'settled' },
+      workerStop: { state: 'not-requested' }, pendingResults: [],
+    },
+    setupPending: false, wake: 'handedOver', startupPrefix: 'Resume.', checkIdle: false, pendingEvents: [], sendJob: null,
+  };
+  let wakeBlocked = null;
+  const wakeDelivery = createMainDelivery({
+    sdk: { sessions: { async send() { sendAttempts++; return new Promise(() => {}); } } },
+    store: { async readJson() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }, async write() {} },
+    now: () => 1000,
+    active: (proj) => proj.meta.state === 'active',
+    save: async () => {},
+    bounded: (pr) => {
+      // Simulate timeout only on the never-resolving raw send promise, not finish().
+      return Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'MAIN_CONTROL_TIMEOUT' })), 15))]);
+    },
+    track: (_proj, job) => job,
+    block: (proj, err) => { proj.meta.state = 'blocked'; wakeBlocked = err; },
+    check: (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }); },
+    checkBinding: async () => pWake.meta.main,
+    verifyRecipient: async () => true,
+    collectDue: () => {},
+    arm: async () => {},
+    currentMode: () => 'default',
+    recoveryReadiness: async () => ({ ready: true }),
+    workerStopSettled: () => true,
+    refreshDashboardTerminal: () => {},
+  });
+  wakeDelivery.kick(pWake);
+  await pWake.sendJob;
+  assert.equal(sendAttempts, 1, 'timed-out wake send must NOT be re-sent');
+  assert.equal(pWake.meta.state, 'blocked');
+  assert.equal(wakeBlocked?.code, 'MAIN_CONTROL_TIMEOUT');
 });
 
 test('U3 #9a: createTerminalReadFence accepts same-millisecond write.endedAt === token.endedAt and rejects later writes', () => {

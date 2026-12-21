@@ -231,6 +231,10 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
   const rev = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure', instructions: 'Fix remaining issue.' });
   assert.equal(rev.version, 'v2');
   assert.equal(rev.alreadyOpen, false);
+  // Reopening the already-open polish version from an exhausted DRAFT returns alreadyOpen: true cleanly.
+  const reopened = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure' });
+  assert.equal(reopened.version, 'v2');
+  assert.equal(reopened.alreadyOpen, true);
 
   // Stop clears activeRuns immediately even if handle.done never resolves synchronously.
   const dispatch = createPaperDispatch({
@@ -374,18 +378,24 @@ os.symlink(real_data, direct_link)
 res_bad = r.dispatch(str(direct_link), {**req, 'requestId': str(uuid.uuid4())})
 assert res_bad['ok'] is False and res_bad['error']['code'] == 'unsafe_path', f'direct symlink must fail: {res_bad}'
 
-# 3) Completed UUID journals above keep=256 are pruned under capacity pressure, while started journals stay untouched!
+# 3) Real ended UUID journals produced by dispatch() above keep=256 are pruned under capacity pressure, while started journals stay untouched!
 control = Path(real_data) / 'context' / 'projects' / 'project-u4-py' / 'research' / 'control'
 started_file = control / f'{uuid.uuid4()}.json'
 started_file.write_text(json.dumps({'state': 'started'}))
-for i in range(270):
-    f = control / f'{uuid.uuid4()}.json'
-    f.write_text(json.dumps({'state': 'completed', 'envelope': {'ok': True}}))
+for i in range(265):
+    mres = r.dispatch(real_data, {
+        'schemaVersion': 1,
+        'requestId': str(uuid.uuid4()),
+        'operation': 'local_memory_append',
+        'context': {'projectId': 'project-u4-py', 'runId': 'run-1', 'role': 'worker', 'author': 'w1'},
+        'arguments': {'text': f'note {i}'},
+    })
+    assert mres['ok'] is True, f'local_memory_append {i} failed: {mres}'
 with patch.object(r, 'MAX_CONTROL_ENTRIES', 265):
-    r.check_control_capacity(control, 'fact_list')
+    r.check_control_capacity(control, 'local_memory_append')
 assert started_file.exists(), 'started journal must never be pruned'
 remaining_json = [p for p in control.iterdir() if p.suffix == '.json']
-assert len(remaining_json) <= 258, f'expected completed journals pruned, got {len(remaining_json)}'
+assert len(remaining_json) <= 258, f'expected real ended journals pruned, got {len(remaining_json)}'
 print('PY_OK')
 `;
   const { stdout } = await execFileAsync('/Users/austin/.local/bin/python3.12', ['-B', '-c', pyScript, path.join(linkBase, 'data'), dataReal], {
