@@ -256,10 +256,23 @@ test('S2 A2b: dashboard-view keeps live lease bound on Core lock busy (RESEARCH_
   assert.equal(act.status, 204);
 
   const overviewRoute = routes.get(`${LIVE_ROUTE}/api/overview`);
-  nextErr = Object.assign(new Error('project is busy'), { code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: 'busy', message: 'project is busy' } });
+  // Mirror real createProjectCoreAccess.reported() wrapping: outer RESEARCH_RUNTIME_REJECTED has no top-level coreError;
+  // the inner research-runtime cause carries coreError: { code: 'busy', message: 'project is busy' }.
+  const runtimeBusyCause = Object.assign(new Error('project is busy'), {
+    code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: 'busy', message: 'project is busy' },
+  });
+  nextErr = Object.assign(new Error('RESEARCH_RUNTIME_REJECTED', { cause: runtimeBusyCause }), {
+    code: 'RESEARCH_RUNTIME_REJECTED',
+  });
   const rBusy = await overviewRoute(makeCtx(`${LIVE_ROUTE}/api/overview`));
   assert.equal(rBusy.status, 503);
   assert.equal((await rBusy.json()).error.code, 'PROJECT_CORE_BUSY');
+
+  // Direct unwrapped busy error shape also stays 503 without invalidating lease.
+  nextErr = runtimeBusyCause;
+  const rBusyDirect = await overviewRoute(makeCtx(`${LIVE_ROUTE}/api/overview`));
+  assert.equal(rBusyDirect.status, 503);
+  assert.equal((await rBusyDirect.json()).error.code, 'PROJECT_CORE_BUSY');
 
   nextErr = Object.assign(new Error('queue timeout'), { code: 'PROJECT_CORE_QUEUE_TIMEOUT' });
   const rTimeout = await overviewRoute(makeCtx(`${LIVE_ROUTE}/api/overview`));
