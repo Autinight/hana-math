@@ -238,3 +238,75 @@ print('PY_RO_OK')
   });
   assert.match(stdout, /PY_RO_OK/);
 });
+
+import { createProjectStore } from '../packages/hana-math/project/store.mjs';
+import { createContextStore } from '../packages/hana-math/context-service.mjs';
+import { createIdempotencyStore } from '../packages/hana-math/idempotency-store.mjs';
+
+test('S3 B11: resolveProofProjectState propagates corrupt main-controls JSON instead of degrading to unmanaged or goal.json', async (t) => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s3-store-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = createContextStore(dataDir);
+  const pid = 'project-s3-corrupt';
+  await store.write(`research/projects/${pid}/project.json`, JSON.stringify({
+    schemaVersion: 2, collaboration: 'objective', projectId: pid, state: 'ready',
+    main: { privatePool: true, state: 'ready', sessionId: 's1', agentId: 'a1' },
+  }), true);
+  // Corrupt main-controls JSON + legacy goal.json present: must THROW, never fall back to goal.json or 'unmanaged'!
+  await store.write(`research/main-controls/${pid}.json`, '{corrupt json', true);
+  await store.write(`research/projects/${pid}/goal.json`, JSON.stringify({ state: 'paused' }), true);
+  const ps = createProjectStore({ store, dataDir, deferHistoricalWork: true, lineages: { async reconcile() {} } });
+  await assert.rejects(ps.resolveProofProjectState(pid));
+});
+
+test('S3 B13: Python Core refuses corrupt glossary.json (preventing wipe) and corrupt seeds.json', async (t) => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s3-py-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const pyScript = `
+import json, sys
+from pathlib import Path
+from hana_math_engine.core.factgraph import FactGraph
+from hana_math_engine import proof_artifact as pa
+
+root = Path(sys.argv[1])
+fg = FactGraph(root)
+fg.glossary_path.parent.mkdir(parents=True, exist_ok=True)
+fg.glossary_path.write_text('{corrupt glossary', encoding='utf-8')
+try:
+    fg.glossary()
+    raise AssertionError('corrupt glossary.json must raise')
+except (json.JSONDecodeError, ValueError):
+    pass
+# Ensure corrupt glossary.json was NOT overwritten!
+assert fg.glossary_path.read_text(encoding='utf-8') == '{corrupt glossary'
+
+seeds = root / 'fact_graph' / 'seeds.json'
+seeds.write_text('{corrupt seeds', encoding='utf-8')
+try:
+    pa._load_seed_hashes(root, lambda p: p.read_bytes())
+    raise AssertionError('corrupt seeds.json must raise')
+except (json.JSONDecodeError, ValueError):
+    pass
+print('PY_S3_OK')
+`;
+  const { stdout } = await execFileAsync('/Users/austin/.local/bin/python3.12', ['-B', '-c', pyScript, dataDir], {
+    env: { ...process.env, PYTHONPATH: path.resolve('engine/src') },
+  });
+  assert.match(stdout, /PY_S3_OK/);
+});
+
+test('S3 P1: idempotency-store persists adopted reconcile result and rethrows original error cleanly', async (t) => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s3-idem-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const idem = createIdempotencyStore({ dataDir });
+  await assert.rejects(idem.execute({
+    scope: 'test:s3',
+    key: 'k1',
+    payload: { x: 1 },
+    run: async () => { throw Object.assign(new Error('late network drop'), { code: 'NET_DROP' }); },
+    reconcile: async () => ({ adopted: true, id: 'res-1' }),
+  }), { code: 'NET_DROP' });
+  const saved = await idem.readIntent('test:s3', 'k1');
+  assert.equal(saved.status, 'completed');
+  assert.deepEqual(saved.result, { adopted: true, id: 'res-1' });
+});

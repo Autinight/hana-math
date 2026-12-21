@@ -166,29 +166,29 @@ export function createIdempotencyStore({ dataDir } = {}) {
         }
         // Keep `in_progress` if a side effect may have occurred! Only clear the intent if reconciler confirms absence.
         let confirmedAbsent = false;
+        let adopted = null;
         if (typeof reconcile === 'function') {
           try {
-            const adopted = await reconcile(intent);
-            if (adopted !== null && adopted !== undefined) {
-              // Side effect actually succeeded before failure (e.g. crash right after Worker launch before attach!)
-              // Keep intent settled or let caller recover cleanly on retry; persist completed only if reconciler fully healed it.
-              const settled = {
-                ...intent,
-                status: 'completed',
-                result: structuredClone(adopted),
-                recoveredAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-              };
-              await atomicWriteJson(filePath, settled);
-              throw err;
-            }
-            confirmedAbsent = true;
+            adopted = await reconcile(intent);
+            confirmedAbsent = adopted === null || adopted === undefined;
           } catch {
             confirmedAbsent = false;
           }
         }
+        if (adopted !== null && adopted !== undefined) {
+          // Side effect actually succeeded before failure; persist completed intent before surfacing original error.
+          const settled = {
+            ...intent,
+            status: 'completed',
+            result: structuredClone(adopted),
+            recoveredAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          await atomicWriteJson(filePath, settled).catch(() => {});
+          throw err;
+        }
         if (confirmedAbsent) {
-          await fs.unlink(filePath).catch(() => {});
+          await fs.unlink(filePath).catch((unlinkErr) => { if (unlinkErr?.code !== 'ENOENT') throw unlinkErr; }).catch(() => {});
         }
         throw err;
       }

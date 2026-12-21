@@ -649,15 +649,10 @@ export function createProofArtifactService({
     let goalId = null;
     let completionFactIds = [];
     let completionAt = null;
-    // Prefer authoritative MainControl goal record (research/main-controls/<pid>.json),
-    // falling back to research/projects/<pid>/goal.json for legacy/synthetic fixtures.
+    // Authoritative MainControl goal record (research/main-controls/<pid>.json); never swallow IO/corruption errors.
     let g = null;
     try { g = await ctxStore.readJson(`research/main-controls/${projectId}.json`); }
-    catch { g = null; }
-    if (!isPlainObject(g)) {
-      try { g = await ctxStore.readJson(`research/projects/${projectId}/goal.json`); }
-      catch { g = null; }
-    }
+    catch (err) { if (err?.code !== 'ENOENT') throw err; }
     if (isPlainObject(g)) {
       if (typeof g.state === 'string') goalState = g.state;
       if (typeof g.goalId === 'string') goalId = g.goalId;
@@ -671,10 +666,11 @@ export function createProofArtifactService({
     let problemText = null;
     try {
       problemText = (await ctxStore.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8');
-    } catch {
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
       try {
         problemText = (await ctxStore.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8');
-      } catch { problemText = null; }
+      } catch (mainErr) { if (mainErr?.code !== 'ENOENT') throw mainErr; problemText = null; }
     }
     return {
       exists: Boolean(meta),

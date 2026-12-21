@@ -345,7 +345,7 @@ export function createResearchSessions(sdk) {
     if (!ACTIVE.has(run.record.state) || generation !== run.turn || run.record.sendState !== 'accepted') return;
     if (data.type === 'message_end') { const value = assistant(data.message); if (value) run.lastAssistant = value; return; }
     if (data.type !== 'agent_end') return;
-    if (data.willRetry === true) { run.record.retryEvents += 1; if (!await notify(run)) throw failure('UPDATE_FAILED'); return; }
+    if (data.willRetry === true) { run.record.retryEvents += 1; await notify(run); return; }
     // A busy send can cross agent_end and be accepted as a fresh Host prompt.
     // In that case the new start owns the end awaited by this controller.
     if (generation.steering) await generation.steering;
@@ -363,7 +363,7 @@ export function createResearchSessions(sdk) {
     else if (issue && run.input.deadlineAt !== null) await finish(run, 'failed', failure(issue));
     else if (run.input.controlled) {
       phase(run, 'awaiting-feedback');
-      if (!await notify(run)) throw failure('UPDATE_FAILED');
+      await notify(run);
       if (ACTIVE.has(run.record.state) && generation === run.turn) {
         generation.ready = true;
         generation.ended.resolve({ ...snapshot(run), ...(issue && { turnFailure: issue }) });

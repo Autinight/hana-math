@@ -209,11 +209,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     if (!goalState || goalState === 'unmanaged' || liveGoal?.historicalDeferred === true || (goalState === 'completed' && completionFactIds.length === 0)) {
       let g = null;
       try { g = await store.readJson(`research/main-controls/${projectId}.json`); }
-      catch { g = null; }
-      if (!object(g)) {
-        try { g = await store.readJson(`${BASE}/${projectId}/goal.json`); }
-        catch { g = null; }
-      }
+      catch (error) { if (error?.code !== 'ENOENT') throw error; }
       if (object(g)) {
         if (typeof g.state === 'string') {
           goalState = liveGoal?.historicalDeferred === true && ['active', 'stopping'].includes(g.state) ? 'blocked' : g.state;
@@ -229,9 +225,10 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     }
     let problemText = null;
     try { problemText = (await store.read(`context/projects/${projectId}/shared/PROBLEM.md`)).toString('utf8'); }
-    catch {
+    catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
       try { problemText = (await store.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8'); }
-      catch { problemText = null; }
+      catch (mainErr) { if (mainErr?.code !== 'ENOENT') throw mainErr; problemText = null; }
     }
     return {
       exists: true,

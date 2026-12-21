@@ -1161,15 +1161,16 @@ export function createProjectWorkspaceDashboard({
     const now = Date.now();
     const cached = !force ? dashboardDiskAvailability.get(projectId) : null;
     if (cached && (now - cached.at) < DASHBOARD_AVAILABILITY_TTL_MS) return cached.ok;
-    let ok = true;
+    let ok = true, cacheable = true;
     try {
       const metaStat = lstatSync(store.absolute(`${BASE}/${projectId}/project.json`));
       const sharedStat = lstatSync(store.absolute(`context/projects/${projectId}/shared`));
       ok = metaStat.isFile() && sharedStat.isDirectory();
     } catch (error) {
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') ok = false;
+      else cacheable = false;
     }
-    dashboardDiskAvailability.set(projectId, { at: now, ok });
+    if (cacheable) dashboardDiskAvailability.set(projectId, { at: now, ok });
     return ok;
   }
   async function refreshDashboardHostSnapshot({ force = false } = {}) {
@@ -1182,13 +1183,16 @@ export function createProjectWorkspaceDashboard({
         Promise.all([...mainAgents].map(agentId => ownSessions(agentId))).catch(() => null),
         listAgents().catch(() => null),
       ]);
-      const sessions = sessionsResult
+      const sessionsOk = Boolean(sessionsResult);
+      const agentsOk = agentsResult?.ok !== false && !agentsResult?.error && Array.isArray(agentsResult?.agents);
+      const sessions = sessionsOk
         ? new Map(sessionsResult.flat().map(row => [row.sessionId, row.lifecycle]))
         : dashboardHostSnapshot?.sessions;
-      const agents = agentsResult?.ok !== false && !agentsResult?.error && Array.isArray(agentsResult?.agents)
+      const agents = agentsOk
         ? new Map(agentsResult.agents.filter(a => dashboardAgentAvailable(a, true)).map(a => [a.id, a.state]))
         : dashboardHostSnapshot?.agents;
-      dashboardHostSnapshot = { at: Date.now(), sessions, agents };
+      const at = sessionsOk && agentsOk ? Date.now() : (dashboardHostSnapshot?.at ?? 0);
+      dashboardHostSnapshot = { at, sessions, agents };
       return dashboardHostSnapshot;
     })();
     dashboardHostSnapshotInflight = job;

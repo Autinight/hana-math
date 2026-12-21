@@ -561,8 +561,8 @@ export function createResearchVerification({
       const saved = () => r.meta.submissions.includes(submission) && (!!objective || entry.submitted && submission.state === 'pending');
       try { await releaseAfterAuthority(retirePreparation, saved); }
       catch (error) {
-        // Leave the exchange intact on a lookup timeout. An explicit denial still fails the call, not the review.
-        if (!objective || error?.code && !['RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'AUTHORITY_TIMEOUT', 'APP_RUNTIME_IPC_TIMEOUT'].includes(error.code)) throw error;
+        // Leave the exchange intact on a lookup timeout. An explicit denial or codeless error still fails the call, not the review.
+        if (!objective || !error?.code || !['RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'AUTHORITY_TIMEOUT', 'APP_RUNTIME_IPC_TIMEOUT'].includes(error.code)) throw error;
         invocationLive();
       }
     }

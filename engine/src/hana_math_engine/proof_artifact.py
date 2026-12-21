@@ -170,14 +170,11 @@ def _load_project_glossary(shared_root: Path, read_file_bytes: Callable[[Path], 
     path = shared_root / _GLOSSARY_RELPATH
     if not path.exists():
         return {}
-    try:
-        raw = read_file_bytes(path).decode('utf-8')
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    return {}
+    raw = read_file_bytes(path).decode('utf-8')
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError('corrupt project glossary.json: expected object')
+    return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
 
 def _load_revocation_reasons(shared_root: Path, read_file_bytes: Callable[[Path], bytes]) -> Dict[str, str]:
@@ -185,19 +182,16 @@ def _load_revocation_reasons(shared_root: Path, read_file_bytes: Callable[[Path]
     if not path.exists():
         return {}
     reasons: Dict[str, str] = {}
-    try:
-        raw = read_file_bytes(path).decode('utf-8')
-        for line in raw.split('\n'):
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
-                reason = row.get('reason')
-                if isinstance(reason, str) and reason.strip():
-                    reasons[row['fact_id']] = reason
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return reasons
+    raw = read_file_bytes(path).decode('utf-8')
+    for line in raw.split('\n'):
+        line = line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
+            reason = row.get('reason')
+            if isinstance(reason, str) and reason.strip():
+                reasons[row['fact_id']] = reason
     return reasons
 
 
@@ -205,40 +199,42 @@ def _load_seed_hashes(shared_root: Path, read_file_bytes: Callable[[Path], bytes
     path = shared_root / _subproject.SEEDS_RELPATH
     if not path.exists():
         return {}
-    try:
-        store = json.loads(read_file_bytes(path).decode('utf-8'))
-        seeds = store.get('seeds') if isinstance(store, dict) else None
-        if not isinstance(seeds, dict):
-            return {}
-        out: Dict[str, str] = {}
-        for fid, rec in seeds.items():
-            if not (isinstance(fid, str) and isinstance(rec, dict)):
-                continue
-            digest = rec.get('mountedSha256') or rec.get('sha256')
-            if isinstance(digest, str):
-                out[fid] = digest
-        return out
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    store = json.loads(read_file_bytes(path).decode('utf-8'))
+    if not isinstance(store, dict):
+        raise ValueError('corrupt seeds.json: expected object')
+    seeds = store.get('seeds')
+    if seeds is None:
         return {}
+    if not isinstance(seeds, dict):
+        raise ValueError('corrupt seeds.json: seeds must be an object')
+    out: Dict[str, str] = {}
+    for fid, rec in seeds.items():
+        if not (isinstance(fid, str) and isinstance(rec, dict)):
+            continue
+        digest = rec.get('mountedSha256') or rec.get('sha256')
+        if isinstance(digest, str):
+            out[fid] = digest
+    return out
 
 
 def _load_invalidated_seeds(shared_root: Path, read_file_bytes: Callable[[Path], bytes]) -> Dict[str, str]:
     path = shared_root / _subproject.SEEDS_RELPATH
     if not path.exists():
         return {}
-    try:
-        store = json.loads(read_file_bytes(path).decode('utf-8'))
-        inv = store.get('invalidated') if isinstance(store, dict) else None
-        if not isinstance(inv, dict):
-            return {}
-        out: Dict[str, str] = {}
-        for fid, rec in inv.items():
-            if isinstance(fid, str) and isinstance(rec, dict):
-                reason = rec.get('reason')
-                out[fid] = reason.strip() if isinstance(reason, str) and reason.strip() else 'locally invalidated seed'
-        return out
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    store = json.loads(read_file_bytes(path).decode('utf-8'))
+    if not isinstance(store, dict):
+        raise ValueError('corrupt seeds.json: expected object')
+    inv = store.get('invalidated')
+    if inv is None:
         return {}
+    if not isinstance(inv, dict):
+        raise ValueError('corrupt seeds.json: invalidated must be an object')
+    out: Dict[str, str] = {}
+    for fid, rec in inv.items():
+        if isinstance(fid, str) and isinstance(rec, dict):
+            reason = rec.get('reason')
+            out[fid] = reason.strip() if isinstance(reason, str) and reason.strip() else 'locally invalidated seed'
+    return out
 
 
 def _dedupe_external_refs(facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

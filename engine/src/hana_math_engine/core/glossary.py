@@ -78,16 +78,21 @@ def _load_global_text() -> Optional[str]:
         return None
 
 
-@lru_cache(maxsize=1)
+_GLOBAL_CACHE: Optional[Dict[str, str]] = None
+
+
 def global_glossary() -> Dict[str, str]:
     """The repo-wide universal-notation glossary, shared by all projects."""
+    global _GLOBAL_CACHE
+    if _GLOBAL_CACHE is not None:
+        return _GLOBAL_CACHE
     text = _load_global_text()
     if not text:
         return {}
-    try:
-        return flatten(json.loads(text))
-    except json.JSONDecodeError:
-        return {}
+    parsed = flatten(json.loads(text))
+    if parsed:
+        _GLOBAL_CACHE = parsed
+    return parsed
 
 
 def global_terms() -> Set[str]:

@@ -247,10 +247,10 @@ class FactGraph:
     def glossary(self) -> Dict[str, str]:
         """The accumulated project glossary (symbol -> definition)."""
         if self.glossary_path.exists():
-            try:
-                return json.loads(self.glossary_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                return {}
+            data = json.loads(self.glossary_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("corrupt glossary.json: expected JSON object")
+            return data
         return {}
 
     def search(self, query: str, limit: int = 10) -> List[Dict[str, object]]:

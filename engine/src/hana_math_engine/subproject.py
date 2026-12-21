@@ -1389,8 +1389,8 @@ def _collect_local_dependents_map(
     for fid, raw in entries:
         try:
             fm = parse_frontmatter(raw.decode('utf-8'))
-        except (UnicodeDecodeError, ValueError):
-            continue
+        except (UnicodeDecodeError, ValueError) as err:
+            raise ValueError(f'corrupt fact file {fid}: {err}') from err
         for pred in (fm.get('predecessors') or ()):
             if isinstance(pred, str) and _FID_RE.fullmatch(pred):
                 dependents.setdefault(pred, []).append(fid)

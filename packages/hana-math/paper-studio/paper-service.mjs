@@ -1265,11 +1265,11 @@ export function createPaperService(sdk, {
                 currentValidity: artifact.currentValidity,
               });
             }
-          } catch {
+          } catch (err) {
             hitArtifacts.push({
               artifactId: src.artifactId,
-              revokedFactIds: [...revSet],
-              currentValidity: { status: 'invalid', reason: 'Pinned artifact check failed after revocation' },
+              checkError: err?.code || 'ARTIFACT_CHECK_FAILED',
+              currentValidity: { status: 'unknown', reason: 'Pinned artifact check failed after revocation' },
             });
           }
         } else {

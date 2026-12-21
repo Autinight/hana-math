@@ -686,8 +686,9 @@ export function createResearchRuntime({
     let meta = null;
     try {
       meta = await store.readJson(`research/projects/${projectId}/project.json`);
-    } catch {
-      return;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
     }
     if (object(meta) && isProjectSuperseded(meta)) {
       throw failure('PROJECT_SUPERSEDED_READONLY');

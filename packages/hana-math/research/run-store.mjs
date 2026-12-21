@@ -831,7 +831,10 @@ export function createResearchRunStore({
           }, entry, { unlisted: rows.length === 0 });
         }
         guard(); batch.confirmed.set(r, receipts);
-      } catch { guard(); } // Unproven resources stay fenced; never attempt cleanup.
+      } catch (err) {
+        (batch.errors ??= new Map()).set(r, errorInfo(err));
+        guard();
+      } // Unproven resources stay fenced; never attempt cleanup.
     }
   }
 
