@@ -1,27 +1,40 @@
-import { check, fields, assertNotSuperseded, isProjectSuperseded, projectWorkerPolicy } from './primitives.mjs';
+import { check, fields, assertNotSuperseded, isProjectSuperseded } from './primitives.mjs';
 import { readAvatarAttachment } from '../session-attachments.mjs';
-import { publicResearcher } from '../private-pool.mjs';
+import { objectiveEvent } from '../objective-tools.mjs';
+import { objectiveSessionInstructions } from '../profile-service.mjs';
 import { contextId } from '../context-service.mjs';
-import { line, message, referenceText, substitute } from '../messages.mjs';
-import templates from '../messages.generated.mjs';
+import { line, referenceText } from '../messages.mjs';
+import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
 
 export function teamText({ researchers, capacity, remaining }) {
-  const [head, row, points] = templates.M2[0].split('\n');
-  return [researchers.length ? head : line('empty'),
+  return ['Research team', !researchers.length && line('empty'),
     ...researchers.map(({ romanName, description, cost, status }) =>
-      substitute(row, { romanName, brief: description, cost, availability: status }, 'M2')),
-    substitute(points, { capacity, remaining }, 'M2')].join('\n');
+      `${romanName} · ${description} · Cost ${cost} · ${status}`),
+    `Available capacity: ${remaining} / ${capacity}`].filter(Boolean).join('\n');
 }
 
-export function reviewText(projectId, mode, info, { combined = false } = {}) {
-  const { generation, goalId, auditAt, controlAt } = info;
-  const dueLines = [controlAt != null && line('control', { controlAt }), auditAt != null && line('audit', { auditAt })]
-    .filter(Boolean).join('\n');
-  const text = message('M3', { projectId, goalId, generation, strategy: line(mode), dueLines });
-  return (combined ? text.slice(text.indexOf('Goal ')) : text).split('\n').slice(0, dueLines ? undefined : 2).join('\n');
+export function strategyText(mode) {
+  return objectiveEvent(mode === 'focused' ? 'focusedStrategy' : 'defaultStrategy');
 }
 
-export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator, reconcileLease }) {
+export function currentWork({ objectives }) {
+  return objectives.map(({ objectiveId, title, statement, leader, members, notes }) =>
+    `Objective ${objectiveId} · ${title}\n${statement}\nTeam: ${members.join(', ') || 'none'}\nLeader: ${leader || 'none'}`
+      + (notes ? `\nObjective Notes: ${notes}` : '')).join('\n\n') || 'none';
+}
+
+export function restoredContext(context, available = SESSION_PROMPT_BYTES) {
+  const team = context.team?.researchers && teamText(context.team);
+  const roster = !team ? '' : Buffer.byteLength(team) < available - 256 ? team : 'team.status';
+  const compose = (notes, work) => [`Main · restored context\nProject Notes: ${notes}\nCurrent objectives and assignments: ${work}`, roster].filter(Boolean).join('\n\n');
+  const notes = context.projectNotes || 'none';
+  const text = compose(notes, currentWork(context));
+  if (Buffer.byteLength(text) <= available) return text;
+  const compact = compose(notes, 'objective.list');
+  return Buffer.byteLength(compact) <= available ? compact : compose('project_notes.read', 'objective.list');
+}
+
+export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator, reconcileLease, objectiveContext, referenceReader }) {
   function privateProjectList() {
     return [...projects.values()].filter(p => p.meta.schemaVersion === 2 && !isProjectSuperseded(p.meta)
       && p.meta.state === 'ready').map(({ meta: m }) => ({ projectId: m.projectId, title: m.title }));
@@ -41,27 +54,18 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
     guard(); return guard;
   }
   async function readRoster(p, ui = false) {
-    const { projectId, parentProjectId } = p.meta;
+    const { projectId } = p.meta;
     const roster = await pool.roster(projectId, { operator: ui }).catch(error => {
       if (error.code !== 'POOL_ROSTER_REQUIRED') throw error;
       return { revision: 0, authorized: false, researchers: null };
     });
-    if (ui) {
-      if (parentProjectId) {
-        const parent = await pool.roster(parentProjectId);
-        roster.eligible = parent.researchers.map(r => r.romanName);
-        roster.capacity = parent.capacity;
-        roster.shared = true;
-      }
-      roster.researchers ??= [];
-    }
+    if (ui) roster.researchers ??= [];
     return roster;
   }
   function publicProject(p) {
     const m = p.meta;
     return { projectId: m.projectId, ...(m.title && { title: m.title }), state: m.state, startup: m.startup,
-      researchMode: m.researchMode ?? 'default', workerPolicy: projectWorkerPolicy(m), error: m.error,
-      ...(m.parentProjectId && { parentProjectId: m.parentProjectId, parentSubgoalId: m.parentSubgoalId }),
+      researchMode: m.researchMode ?? 'default', error: m.error,
       ...(m.referenceProjects && { referenceProjects: m.referenceProjects }),
       persistenceFailed: p.persistenceFailed, theoremEstablished: false };
   }
@@ -81,7 +85,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
       guard(); return roster;
     }
     check(action === 'authorize', 'POOL_INVALID_INPUT');
-    return pool.authorize(input, { actor: 'operator', guard, recheck: checkSource, parentProjectId: p.meta.parentProjectId });
+    return pool.authorize(input, { actor: 'operator', guard, recheck: checkSource });
   }
   async function withStaffingDirector(context, run) {
     check(typeof directorAccess?.withStaffingDirector === 'function', 'POOL_ACCESS_DENIED');
@@ -130,16 +134,17 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
         await recheck(); return roster;
       }
       check(['authorize', 'initial'].includes(action), 'POOL_INVALID_INPUT');
-      return pool.authorize(input, { ...authority, guard, recheck, parentProjectId: p.meta.parentProjectId });
+      return pool.authorize(input, { ...authority, guard, recheck });
     });
   }
   async function update({ projectId, reason, memberId }) {
     const p = projects.get(projectId), main = p?.meta.main;
     const controller = getGoals();
-    if (!main?.privatePool || !controller?.isActive(projectId) || p.meta.startup?.state !== 'accepted') return;
-    const epoch = controller.peekState(projectId)?.generation;
+    if (!main?.privatePool || !controller || p.meta.startup?.state !== 'accepted') return;
+    const goal = controller.peekState(projectId);
+    if (!goal.generation || goal.state === 'completed') return;
     const guard = () => p.meta.main === main && !p.rebindingMain && !isProjectSuperseded(p.meta)
-      && controller.isActive(projectId) && controller.peekState(projectId)?.generation === epoch;
+      && controller.peekState(projectId)?.generation === goal.generation;
     const render = async () => {
       if (!guard()) return null;
       const team = await pool.roster(projectId);
@@ -154,32 +159,27 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
       return line('changes') + '\n' + teamText(team);
     };
     const text = await render();
-    if (text && guard()) controller.rosterChanged(projectId, { text, confirm: async () => text === await render() });
+    if (text && guard()) await controller.rosterChanged(projectId, { text, confirm: async () => text === await render() });
   }
   async function kickoff(p, info) {
-    const { projectId, referenceProjects, researchMode = 'default', parentProjectId, parentSubgoalId, subprojectMeta } = p.meta;
-    const [{ problem }, { rows, capacity, remaining }] = await Promise.all([
+    const { projectId, researchMode = 'default' } = p.meta;
+    const [{ problem, operatorProfile }, context, referenceProjects] = await Promise.all([
       store.readJson(location(p, 'input.json')),
-      pool.transaction(({ index }) => pool.team(index, projectId)),
+      objectiveContext(projectId),
+      p.recoveringSetup
+        ? referenceReader.assertObjectiveReferences(p.meta.referenceProjects ?? []).then(() => p.meta.referenceProjects ?? [])
+        : referenceReader.getObjectiveMounted(projectId),
     ]);
-    const researchers = rows.map(publicResearcher);
-    const work = [];
-    for (const { active, member, romanName } of rows) {
-      if (active?.kind !== 'goal' || active.membership !== member.membership) continue;
-      const task = active.switching?.previous ?? active;
-      const state = active.stopping ? 'stopping' : active.state === 'unknown' ? 'unconfirmed' : 'busy';
-      work.push([romanName, 'Assignment ' + task.version, task.title, task.subgoalId, state].filter(Boolean).join(' · '));
-    }
-    const policy = projectWorkerPolicy(p.meta);
-    return [message('M1', { projectId, objective: problem }), teamText({ researchers, capacity, remaining }),
-      work.length ? line('outstanding', { currentWork: work.join('\n') }) : null,
-      parentProjectId && line('childObjective', { parentProjectId, subgoalId: parentSubgoalId }),
-      parentProjectId && (subprojectMeta.seedFactIds.length
-        ? line('childSeeds', { seedIds: subprojectMeta.seedFactIds.join(', ') }) : line('noSeeds')),
-      parentProjectId && line('child'),
-      policy && line('limits', { roundLimit: policy.maxRounds || 'unlimited', seconds: policy.roundTimeoutSeconds }),
-      referenceText(referenceProjects),
-      info && reviewText(projectId, researchMode, info, { combined: true })].filter(Boolean).join('\n\n');
+    check(context.team.researchers, 'POOL_ROSTER_REQUIRED');
+    const prefix = [objectiveSessionInstructions('main'), `Project ${projectId} · Goal\n${problem}`,
+      `Operator instructions\n${operatorProfile ?? line('noPreferences')}`,
+      teamText(context.team),
+      [strategyText(researchMode), 'math_material_read: PROBLEM.md, OPERATOR.md, skills', referenceText(referenceProjects)]
+        .filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
+    const available = SESSION_PROMPT_BYTES - Buffer.byteLength(prefix) - 512;
+    const work = info || p.meta.startup?.state === 'skipped' ? currentWork(context)
+      : restoredContext({ ...context, team: null }, available);
+    return prefix + '\n\n' + (Buffer.byteLength(work) <= available ? work : 'objective.list');
   }
   return { privateProjectList, privateProjectSettings, staffing, researcher, kickoff, publicProject, status, update };
 }

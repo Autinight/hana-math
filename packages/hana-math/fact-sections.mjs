@@ -16,10 +16,14 @@ export function factSections(markdown, expectedId) {
   const names = marks.map(match => match[1].toLowerCase());
   if (!['statement,proof', 'statement,proof,intuition'].includes(names.join()) ||
       body.slice(0, marks[0].index).trim()) invalid('statement / proof / intuition');
+  const exact = header?.[0].includes('\nproof_id: ');
   const fields = { intuition: '' };
   for (const [i, name] of names.entries()) {
-    fields[name] = body.slice(marks[i].index + marks[i][0].length, marks[i + 1]?.index).trim();
-    if (!fields[name] && name !== 'intuition') invalid(name);
+    // The next match already consumes the second LF between sections.
+    const framed = body.slice(marks[i].index + marks[i][0].length, marks[i + 1]?.index);
+    if (exact && (!framed.startsWith('\n') || !framed.endsWith('\n'))) invalid(name);
+    fields[name] = exact ? framed.slice(1, -1) : framed.trim();
+    if (!fields[name].trim() && name !== 'intuition') invalid(name);
   }
   return fields;
 }

@@ -322,12 +322,6 @@ async function setupRealContractEnv(t) {
       return { projects: paged.items, total: paged.total, hasMore: paged.hasMore, nextCursor: paged.nextCursor };
     },
     status: async (pid) => ({ projectId: pid || projectId, title: 'Synthetic Skill Project', state: 'ready', researchMode: projectSummary.researchMode ?? 'default', goal: { state: 'completed' } }),
-    configureWorkers: async ({ projectId: pid, workers, enabledWorkerIds }) => {
-      assert.equal(pid, projectId);
-      assert.equal(workers, 7);
-      assert.deepEqual(enabledWorkerIds, ['worker-1', 'worker-4', 'worker-7']);
-      return { projectId, workerCount: workers, enabledWorkerIds };
-    },
     setResearchMode: async ({ projectId: pid, researchMode }) => {
       assert.equal(pid, projectId);
       assert.ok(['default', 'focused'].includes(researchMode));
@@ -337,9 +331,6 @@ async function setupRealContractEnv(t) {
     doctor: async ({ projectId: pid }) => ({ projectId: pid, healthy: true, state: 'ready', issues: [] }),
     reconcileRuns: async ({ projectId: pid, mode }) => ({ projectId: pid, mode, projectUpdated: false, allSettled: true, runs: [] }),
     goal: async (action, args) => ({ projectId: args?.projectId || projectId, action, state: action === 'pause' ? 'paused' : 'completed' }),
-    mainGoal: async (action, args) => ({ projectId: args?.projectId || projectId, action, state: 'completed' }),
-    assign: async () => ({ ok: true }),
-    start: async () => ({ ok: true }),
     stop: async () => ({ ok: true }),
     result: async () => ({ projectId, facts: [], page: { cursor: null, nextCursor: null, limit: 20, total: 0, hasMore: false, asOf: now } }),
     invoke: async () => ({ ok: true }),

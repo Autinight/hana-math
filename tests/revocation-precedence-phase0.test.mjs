@@ -34,7 +34,7 @@ res = research.dispatch(data_dir, req)
 print(json.dumps(res, ensure_ascii=False))
 `;
 
-async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'saved-main', runId = null, verification = null }) {
+async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'saved-main', runId = null, workerId = null, verification = null }) {
   const req = {
     schemaVersion: 1,
     requestId: randomUUID(),
@@ -44,6 +44,7 @@ async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role
       runId: runId || `control-${randomUUID()}`,
       role,
       author,
+      ...(workerId && { workerId }),
     },
     arguments: args,
   };
@@ -62,13 +63,13 @@ async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role
   return parsed.result;
 }
 
-async function addFactViaRealCore(dataDir, projectId, { statement, proof, predecessors = [] }) {
+async function addFactViaRealCore(dataDir, projectId, { statement, proof, predecessors = [], objectiveId }) {
   const runId = `run-${randomUUID().slice(0, 8)}`;
   const args = {
     statement,
     proof: proof || `Complete synthetic proof of: ${statement}`,
     predecessors,
-    glossary_introduces: {},
+    ...(objectiveId ? { objective_id: objectiveId, title: statement } : { glossary_introduces: {} }),
     intuition: '',
     external_refs: [],
   };
@@ -78,6 +79,7 @@ async function addFactViaRealCore(dataDir, projectId, { statement, proof, predec
     args,
     role: 'worker',
     author: 'worker-1',
+    ...(objectiveId && { workerId: 'worker-1' }),
     runId,
   });
   const sub = await dispatchRealCore(dataDir, {
@@ -86,6 +88,7 @@ async function addFactViaRealCore(dataDir, projectId, { statement, proof, predec
     args,
     role: 'worker',
     author: 'worker-1',
+    ...(objectiveId && { workerId: 'worker-1' }),
     runId,
     verification: {
       candidateDigest: prep.candidateDigest,
@@ -665,7 +668,7 @@ test('Wave 5B (A1 pruning policies): restore allows pruned-only historical proof
   assert.equal(alertsRevoked.alerts[0].sourceFactStatus, 'revoked');
 });
 
-test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly missing does not, and version-based fork reports prunedDependencyFactIds', async (t) => {
+test('Rework A1: pruned extract returns prunedFactIds, truly missing does not, and version-based fork reports prunedDependencyFactIds', async (t) => {
   let dir = null;
   const f = await fixture(t, {
     multiWorker: true,
@@ -696,7 +699,7 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
     args: { fact_ids: [factA, factB], reason: 'fold before testing extract/fork feedback' },
   });
 
-  // 1. Fresh extract on pruned facts returns PROOF_FACT_PRUNED with prunedFactIds + fact_unprune recovery
+  // 1. Fresh extract on pruned facts returns PROOF_FACT_PRUNED with prunedFactIds
   let prunedErr = null;
   try {
     await f.service.proofArtifacts.extract({
@@ -712,16 +715,10 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
   assert.ok(prunedErr, 'extract on pruned fact must throw');
   assert.equal(prunedErr.code, 'PROOF_FACT_PRUNED');
   assert.deepEqual(prunedErr.prunedFactIds, [factA, factB]);
-  assert.equal(prunedErr.recoveryAction, 'fact_unprune');
   const classifiedPruned = classifyToolError(prunedErr.code, { cause: prunedErr });
-  assert.equal(classifiedPruned.recovery?.tool, 'fact_unprune');
-  assert.equal(classifiedPruned.recovery?.actor, 'project_main');
-  assert.deepEqual(classifiedPruned.recovery?.arguments?.fact_ids, [factA, factB]);
-  assert.equal(typeof classifiedPruned.recovery?.arguments?.reason, 'string');
-  assert.ok(classifiedPruned.recovery.arguments.reason.trim().length > 0);
   assert.deepEqual(classifiedPruned.details?.prunedFactIds, [factA, factB]);
 
-  // 2. Truly missing fact returns PROOF_FACT_MISSING with NO fact_unprune hint
+  // 2. Truly missing fact returns PROOF_FACT_MISSING with NO restore hint
   let missingErr = null;
   try {
     await f.service.proofArtifacts.extract({
@@ -739,8 +736,8 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
   assert.equal(missingErr.prunedFactIds, undefined);
   assert.equal(missingErr.recoveryAction, undefined);
   const classifiedMissing = classifyToolError(missingErr.code, { cause: missingErr });
-  assert.notEqual(classifiedMissing.recovery?.tool, 'fact_unprune');
-  assert.doesNotMatch(classifiedMissing.message || '', /fact_unprune/);
+  assert.notEqual(classifiedMissing.recovery?.tool, 'objective_fact_prune');
+  assert.doesNotMatch(classifiedMissing.message || '', /fact_unprune|objective_fact_prune/);
 
   // 3. Historical restore still works and reports prunedDependencyFactIds
   const restored = await f.service.proofArtifacts.restore({
@@ -763,9 +760,21 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
   const fgDir = path.join(f.dataDir, 'context', 'projects', p0.projectId, 'shared', 'fact_graph');
   await assert.rejects(() => fs.access(path.join(fgDir, 'facts', `${factA}.md`)), { code: 'ENOENT' });
   await assert.rejects(() => fs.access(path.join(fgDir, 'facts', `${factB}.md`)), { code: 'ENOENT' });
+});
 
-  // 5. Public-tool full recovery loop: manage_proof_artifact(extract) -> PROOF_FACT_PRUNED ->
-  //    Main executes fact_unprune verbatim with recovery.arguments -> manage_proof_artifact(extract) succeeds!
+test('Main can execute the Objective restore recovery verbatim and re-extract the original proof', async t => {
+  const f = await fixture(t, { createCore: makeRealCoreFactory(() => f.dataDir) });
+  const p0 = await f.create({ problem: 'Restore a proof with an archived premise.' });
+  const { objectiveId } = await f.service.invokeObjective('objective', {
+    action: 'create', title: 'Restore', statement: 'Verify the two-step bound.',
+  }, p0.context);
+  const stmtB = 'Theorem B depending on A.';
+  const factA = await addFactViaRealCore(f.dataDir, p0.projectId, { objectiveId, statement: 'Axiom A.' });
+  const factB = await addFactViaRealCore(f.dataDir, p0.projectId, { objectiveId, statement: stmtB, predecessors: [factA] });
+  const archived = await f.service.invokeObjective('objective_fact_prune', {
+    action: 'archive', factIds: [factA, factB], reason: 'Archive the complete branch.',
+  }, p0.context);
+  assert.deepEqual(archived.archivedFactIds, [factA, factB]);
   const tools = new Map();
   const toolSdk = {
     dataDir: f.dataDir,
@@ -818,19 +827,19 @@ test('Rework A1: pruned extract returns prunedFactIds + fact_unprune hint, truly
   const failedExtract = await tools.get('manage_proof_artifact').execute(extractArgs);
   assert.equal(failedExtract.isError, true);
   assert.equal(failedExtract.details.error.code, 'PROOF_FACT_PRUNED');
-  assert.equal(failedExtract.details.error.recovery?.tool, 'fact_unprune');
-  assert.equal(failedExtract.details.error.recovery?.actor, 'project_main');
-  assert.match(failedExtract.details.error.message, /project Main/i);
-  assert.deepEqual(failedExtract.details.error.recovery?.arguments?.fact_ids, [factA, factB]);
-  assert.ok(failedExtract.details.error.recovery?.arguments?.reason?.trim());
+  const { recovery, message } = failedExtract.details.error;
+  assert.equal(recovery.tool, 'objective_fact_prune');
+  assert.equal(recovery.actor, 'project_main');
+  assert.equal(recovery.action, 'restore');
+  assert.match(message, /project Main/i);
+  assert.deepEqual(recovery.arguments, { factIds: [factA, factB] });
 
-  // Main runs fact_unprune verbatim with recovery.arguments
-  const unpruneRes = await tools.get('fact_unprune').execute({
-    ...failedExtract.details.error.recovery.arguments,
-    context: p0.context,
-  });
-  assert.equal(unpruneRes.isError ?? false, false, JSON.stringify(unpruneRes.details));
-  assert.deepEqual(unpruneRes.details.unpruned, [factA, factB]);
+  const restore = context => tools.get(recovery.tool).execute({ action: recovery.action, ...recovery.arguments, context });
+  const denied = await restore(origin);
+  assert.equal(denied.details.error.code, 'PROJECT_MAIN_DENIED');
+  const restored = await restore(p0.context);
+  assert.equal(restored.isError ?? false, false, JSON.stringify(restored.details));
+  assert.deepEqual(restored.details.restoredFactIds, [factA, factB]);
 
   // Retry manage_proof_artifact(extract) now succeeds
   const recoveredExtract = await tools.get('manage_proof_artifact').execute(extractArgs);

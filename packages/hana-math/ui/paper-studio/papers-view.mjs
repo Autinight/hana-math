@@ -170,7 +170,7 @@ export function mountPapersView(root, { fetchApi, saveFile = null, selection = {
 
     // Source project & pinned Proof Artifact mappings (Phase 4A/4B/4C)
     const srcPanel = el('div', 'panel paper-section-panel');
-    srcPanel.appendChild(el('div', 'panel-h', '源研究项目与固定 Proof Artifact 绑定（严格只读）'));
+    srcPanel.appendChild(el('div', 'panel-h', '来源项目与固定证明（只读）'));
     const srcList = el('div', 'paper-sources-list');
     const bindingByKey = new Map(
       (Array.isArray(d.artifactBindings) ? d.artifactBindings : [])
@@ -183,15 +183,16 @@ export function mountPapersView(root, { fetchApi, saveFile = null, selection = {
       const bind = bindingByKey.get(s.artifactId ? `${s.projectId}:${s.artifactId}` : s.projectId) || null;
       if (s.artifactId) {
         chip.append(el('span', 'paper-badge', `📌 ${s.artifactDisplayVersion || s.artifactId} · hash ${(s.artifactContentHash || '').slice(0, 10)}`));
-        if (bind?.currentValidity?.status === 'invalid') {
-          chip.append(el('span', 'paper-badge is-draft', `⚠ 依赖含已撤销事实 (${(bind.currentValidity.revokedFactIds || []).length})`));
-        }
         if (bind?.upgradeAvailable && bind?.latestArtifact) {
           const delta = bind.diffSummary?.factCountDelta ?? 0;
           const deltaStr = delta > 0 ? `+${delta}` : String(delta);
           chip.append(el('span', 'paper-badge is-progress',
             `⬆ 可选升级 ${bind.latestArtifact.displayVersion} (Δ ${deltaStr} facts, 现版本保持锁定)`));
         }
+      }
+      if (bind?.currentValidity?.status === 'invalid') {
+        const count = Object.keys(bind.currentValidity.revokedProofs || {}).length;
+        chip.append(el('span', 'paper-badge is-draft', count ? `⚠ ${count} 份所用证明已撤销` : '⚠ 来源校验未通过'));
       }
       const ids = Array.isArray(s.headlineFactIds) ? s.headlineFactIds : [];
       chip.append(el('span', 'muted', `★ 主定理 (${ids.length}): ${ids.map(id => id.slice(0, 8)).join(', ') || '—'}`));
@@ -201,7 +202,7 @@ export function mountPapersView(root, { fetchApi, saveFile = null, selection = {
     if (Array.isArray(d.revocationAlerts) && d.revocationAlerts.length > 0) {
       const latestAlert = d.revocationAlerts.at(-1);
       srcPanel.appendChild(el('div', 'pa-alert pa-alert-error',
-        `⚠ 跨版本撤销广播：源项目 ${latestAlert.projectId} 撤销了 ${(latestAlert.revokedFactIds || []).length} 条事实，历史论文快照保持完整但请复核数学有效性。`));
+        `⚠ 跨版本撤销广播：来源项目 ${latestAlert.projectId} 有撤销记录。历史稿件未改动，请复核所用命题和证明。`));
     }
     if (Array.isArray(d.refinementProposals) && d.refinementProposals.length > 0) {
       const pending = d.refinementProposals.filter(p => p.status === 'pending_authorization').length;

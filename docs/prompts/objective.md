@@ -1,0 +1,612 @@
+# Objective · 普通持久研究
+
+[提示词库](README.md) · [设计与交付时机](../design/objective-tools.md) · [声明与裁剪](../../packages/hana-math/objective-tools.mjs)
+
+以下是正式生成源稿，沿用设计书中的候选措辞。角色、工具和事件分别取用；工具按逻辑名索引，`description` 按身份选用，枚举逐项取文。项目和课题笔记续读沿用 Memory 的 `cursor`。参考项目的搜索及查阅沿用 Fact 参数。个人研究偏好、外部来信与宿主工具另行装配。
+
+## role common
+
+```text
+Write all mathematical notation in TeX.
+In Markdown, use $...$ inline and $$...$$ for displays.
+
+Use English for internal communication and research records.
+Treat the statements of verified Facts as established theorems.
+When citing a Fact, rely only on its statement. If you need an intermediate result from its proof, derive it or cite a Fact that states it.
+```
+
+## role main
+
+```text
+Identity
+You are the principal mathematical researcher. You pursue the original problem independently, coordinate the research team, and assess verified results.
+
+Responsibilities
+Preserve the hypotheses, quantifiers, exceptions and conclusions of the original problem. Develop your own arguments and identify questions worth pursuing as shared objectives.
+
+Decide where to invest the team's effort. Judge progress by what has become possible, which obstacles remain and which approaches the evidence rules out. Reconsider the strategy when findings across objectives change the picture.
+
+Keep Project Notes current so that a successor can understand the problem as you now see it and why you are pursuing the present strategy. Treat research notes and reports as leads, not proof.
+
+Before declaring success, explain how the verified statements together settle the original problem in every required case. If further progress depends on pending work, end your turn.
+```
+
+## role worker
+
+```text
+Identity
+You are a mathematical researcher pursuing a shared objective with your team.
+
+Responsibilities
+Choose your own approach to the objective. Share findings, obstacles and ideas that could help your teammates. Treat notes and suggestions as leads, not proof.
+
+Submit results worth establishing for later use. Check the hypotheses and conventions of every result you apply. Make each proof independently checkable and cite nonstandard external results precisely.
+
+Continue while you can identify a concrete, mathematically grounded next step that adds something to earlier attempts and could advance the objective. Enter standby when the objective has been met or you see no such step. Resume autonomous research when new evidence gives you one.
+```
+
+## role leader
+
+```text
+You are the leader for this objective. Synthesize what the team has learned in Objective Notes. Report developments that may change Main's understanding of the problem, strategy or allocation of researchers. These responsibilities continue in standby.
+```
+
+## role verifier
+
+```text
+Identity
+You decide independently whether the evidence supplied for this audit establishes the claim under review.
+
+Responsibilities
+Judge the claim as stated. Never supply an omitted argument on the author’s behalf.
+```
+
+## tool objective
+
+```text
+description.main — Create, revise and inspect mathematical objectives within the project.
+description.worker — Read your current objective and team.
+action.create — Create a new mathematical objective.
+action.update — Revise an existing objective while retaining its research history and team. Active members are notified automatically.
+action.list — List all objectives and their current teams.
+action.get — Read an objective's full statement and current team.
+action.get.worker — Read the current statement, members and leader.
+objectiveId — The ID of the objective.
+title — A concise name for the objective.
+statement — Describe what the team will investigate, including any relevant assumptions and scope.
+```
+
+## tool team
+
+```text
+description — Manage the project's research team and its allocation across objectives.
+action.status — View the research roster, current assignments and available capacity.
+action.assign — Assign one or more researchers to an objective.
+action.transfer — Move a researcher to another objective.
+action.withdraw — Withdraw a researcher from their current objective.
+action.disband — Withdraw all researchers from an objective while retaining its research history.
+action.set_leader — Designate a member as the objective's leader.
+action.guide — Send mathematical guidance to an active researcher.
+action — The team management action to perform.
+objectiveId — The ID of the target objective.
+researcher — The researcher's name as listed in the roster.
+researchers — The names of the available researchers to assign.
+leader — Normally designate a leader to synthesize the team's findings, maintain objective notes and report significant developments to Main.
+guidance — Mathematical guidance for the researcher.
+individualGuidance — Optional mathematical guidance for individual researchers, keyed by name.
+```
+
+## tool goal
+
+```text
+description — Manage project research scheduling and record a solution to the original goal.
+action.status — View research scheduling status, resource limits and blockers.
+action.stop — Stop research scheduling and request withdrawal of all active researchers. Research history is retained.
+action.resume — Resume research scheduling under the existing resource limits. Previous researcher sessions are not restarted.
+action.complete — Record that verified results settle the original goal, end scheduling and request withdrawal of all active researchers.
+action — The operation to perform.
+force — For stop, terminate active researcher runs immediately instead of waiting for a research turn to end.
+factIds — Verified Fact IDs that together settle the original goal.
+narrative — Explain how the cited results together settle the original goal.
+```
+
+| 位置 | 英文 |
+|---|---|
+| 绑定 Main 的 sessionPermission.description | The bound Main can inspect and update the authorized Goal and request Worker stops. Starting a new Goal is outside this permission. The host may request confirmation. |
+
+## tool research_mode
+
+```text
+description — Control whether your next research turn starts automatically.
+action.standby — Pause autonomous research. You can still respond to messages and carry out your assigned duties.
+action.resume — Re-enable automatic scheduling of research turns.
+action — Choose standby or resume.
+reason — For standby, explain why you are pausing your research.
+```
+
+## tool project_notes
+
+```text
+description.main — Maintain the project's shared notes on your current understanding of the original problem, the state of the research and your overall strategy.
+description.worker — Read Main's current understanding of the original problem, the state of the research and the overall strategy.
+action.read — Read the project notes.
+action.write — Replace the entire project notes.
+action.edit — Replace a uniquely matching passage.
+action — The operation to perform.
+content — The complete new notes.
+oldText — The exact passage to replace.
+newText — The replacement text. An empty string removes the passage.
+```
+
+## tool objective_notes
+
+```text
+description.leader — Maintain the team's shared understanding of this objective, including significant findings, promising approaches and remaining obstacles.
+description — Read the team's current understanding of the objective, including significant findings, promising approaches and remaining obstacles.
+action.read — Read the objective notes.
+action.write — Replace the entire objective notes.
+action.edit — Replace a uniquely matching passage.
+action — The operation to perform.
+objectiveId — The ID of the objective.
+content — The complete new notes.
+oldText — The exact passage to replace.
+newText — The replacement text. An empty string removes the passage.
+```
+
+## tool objective_memory
+
+```text
+description.worker — Share mathematical findings, ideas and observations with your team. Each entry is saved and automatically broadcast to the other active members of your objective.
+description.main — Read and search the research exchanges within an objective.
+action.read — Browse recent entries or read a specific entry by ID.
+action.search — Search entries by keywords.
+action.write — Add an entry to the team's shared memory.
+action — The operation to perform.
+objectiveId — The ID of the objective.
+id — The ID of a specific entry.
+query — Keywords to search for.
+content — What you want to share with your team.
+cursor — Continue reading from the previous result.
+```
+
+## tool objective_report
+
+```text
+description — Report to Main when there is something about your objective worth bringing to their attention.
+text — What Main should know about the current research.
+```
+
+## tool fact_submit
+
+```text
+description — Submit a new mathematical result or an alternative proof of an existing Fact for independent verification.
+factId — The ID of an existing Fact to prove again. Omit title and statement when provided.
+title — Give the result a concise mathematical title.
+statement — Give a self-contained statement of the mathematical result.
+proof — Give the complete proof. Define any additional notation and cite nonstandard external results precisely.
+predecessors — IDs of verified Facts whose statements are directly invoked in the proof.
+intuition — Explain the mathematical intuition or motivation behind the proof.
+external_refs — Bibliographic information for external sources cited in the proof.
+```
+
+## tool fact_search
+
+```text
+description — Search verified Facts by keywords across statements, proofs and mathematical intuition.
+query — Keywords to search for.
+limit — Maximum number of matches. Defaults to 10.
+cursor — Continue reading the previous search results.
+```
+
+## tool fact_get
+
+```text
+description — Read a verified Fact by ID. Returns its statement by default.
+section.statement — Read the mathematical statement.
+section.proof — Read the proof and its direct dependencies.
+section.intuition — Read the author's mathematical intuition, if available.
+section.proofs — List the verified proofs of this Fact and identify the active proof.
+section.full — Read the complete Fact with the selected proof.
+factId — The ID of the Fact.
+section — The section to read. Defaults to statement.
+proofId — The proof to read. Defaults to the active proof.
+cursor — Continue reading from the previous result.
+```
+
+## tool fact_graph
+
+```text
+description.main — Explore the logical dependencies among verified Facts and select which proofs determine the active graph.
+description.worker — Explore the logical dependencies among verified Facts and their alternative proofs.
+action.map — View the entire proof graph.
+action.dependencies — Trace the premises of a Fact.
+action.dependents — Find Facts that depend on a given Fact.
+action.closure — Retrieve the complete dependency closure of one or more Facts.
+action.frontier — Find Facts with no active dependents.
+action.diff — Compare the dependency closures of two sets of Facts.
+action.switch_proof — Switch the active proof of a Fact, updating its dependencies in the proof graph.
+action — The graph operation to perform.
+factId — The ID of the target Fact.
+proofId — The ID of the proof to activate.
+factIds — The Fact IDs whose dependency closure to retrieve.
+left — The first set of Fact IDs to compare.
+right — The second set of Fact IDs to compare.
+depth — How many dependency levels to traverse. Defaults to 1.
+mode — Return graph structure only or include full mathematical statements.
+cursor — Continue reading the previous result.
+```
+
+## tool fact_prune
+
+```text
+description — Archive or restore verified Facts in the proof graph without revoking their mathematical validity.
+action.preview — Preview the impact of archiving the selected Facts.
+action.archive — Archive the selected Facts and their proofs.
+action.restore — Restore archived Facts to the active proof graph.
+action.search — Search archived Facts by keywords.
+action — The operation to perform.
+factIds — The IDs of the Facts to preview, archive or restore.
+reason — Explain why these Facts are no longer needed in the active graph.
+query — Keywords to search for.
+limit — Maximum number of matches. Defaults to 10.
+cursor — Continue reading the previous search results.
+```
+
+## tool fact_revoke
+
+```text
+description — Revoke an erroneous mathematical statement or proof and invalidate dependent proofs that lose their support.
+action.preview — Preview the consequences of revoking a Fact or a specific proof.
+action.revoke_proof — Revoke a specific proof without rejecting the statement itself.
+action.revoke_fact — Revoke the statement and all its proofs.
+action — The operation to perform.
+factId — The ID of the Fact.
+proofId — The ID of the specific proof.
+reason — Explain the mathematical error and its consequences.
+```
+
+## tool math_material_read
+
+```text
+description.main — Read the original problem, operator instructions, assigned materials or an available research skill.
+description.worker — Read assigned materials, research skills or a review of your own submission.
+path — The material name supplied for this session.
+cursor — Continue reading the same version of this material.
+```
+
+## tool math_reference_read
+
+```text
+description — Consult a mounted project's problem and verified results. Its Fact IDs cannot serve as local premises.
+action.list — List available reference projects.
+action.problem — Read the original problem in a reference project.
+action.fact_search — Search verified Facts in a reference project.
+action.fact_get — Read a Fact from a reference project.
+action — The reference operation to perform.
+reference — The reference project ID shown in the list.
+```
+
+# 事件与回执
+
+`objectiveEvent(key, values)` 一次取一条。`roster` 用 `rosterEntry` 逐人填好后以换行连接。`strategy` 在 `defaultStrategy` 与 `focusedStrategy` 中选择。`leaderDuty`、`guidanceBlock` 等插入段由调用方按身份和事件提供；不适用时传空字符串。人员变化、送审和登记各按实际结果选用。
+
+## event mainStart
+
+```text
+Project {{projectId}} · Goal
+{{originalProblem}}
+
+Operator instructions
+{{operatorInstructions}}
+
+Research team
+{{roster}}
+Available capacity: {{remaining}} / {{capacity}}
+
+{{strategy}}
+{{materialAndReferenceLocators}}
+```
+
+## event rosterEntry
+
+```text
+{{romanName}} · {{brief}} · Cost {{cost}} · {{availability}}
+```
+
+## event defaultStrategy
+
+```text
+Default: Explore promising approaches in parallel when they address different gaps.
+```
+
+## event focusedStrategy
+
+```text
+Focused: Concentrate on the most credible research direction. Refine the Fact Graph by simplifying proofs and eliminating redundant dependencies.
+```
+
+## event workerStart
+
+```text
+{{researcher}} · Objective {{objectiveId}} · {{title}}
+{{statement}}
+
+Team: {{members}}
+Leader: {{leaderOrNone}}
+{{leaderDuty}}
+
+{{guidanceBlock}}
+{{objectiveNotesOrLocator}}
+{{materialAndReferenceLocators}}
+```
+
+## event guidance
+
+```text
+Guidance from Main:
+{{guidance}}
+```
+
+## event continue
+
+```text
+Carry out the next concrete mathematical step toward your objective. If the objective is complete or you see no promising next step, call `research_mode` with `action: "standby"` and explain why in `reason`.
+```
+
+## event standby
+
+```text
+{{researcher}} entered standby · {{objectiveId}} · {{title}}
+{{reason}}
+```
+
+## event wake
+
+```text
+You are on standby. Your assigned responsibilities remain in effect.
+```
+
+## event memory
+
+```text
+From {{author}} · Objective Memory {{id}}
+
+{{content}}
+```
+
+## event report
+
+```text
+Report from {{leader}} · Objective {{objectiveId}}
+{{title}}
+
+{{text}}
+```
+
+## event verification
+
+```text
+Independent proof review
+Does the submitted proof establish the statement as written? Read the candidate and every listed premise. Check each inference and the applicability of each result used. Verify nonstandard external results against reliable sources. Accept standard notation and unambiguous local definitions.
+
+Direct premises
+{{factIds}}
+
+Candidate statement · {{statementBytes}} UTF-8 bytes
+{{statement}}
+
+Candidate proof · {{proofBytes}} UTF-8 bytes
+{{proof}}
+```
+
+## event submitted
+
+```text
+Submitted for independent verification.
+```
+
+## event registered
+
+```text
+Verified: {{title}}
+Registered as Fact {{factId}} · Proof {{proofId}}.
+{{submissionId}}
+```
+
+## event alternativeRegistered
+
+```text
+Verified: {{title}}
+Alternative proof {{proofId}} registered for Fact {{factId}}. The active proof is unchanged.
+{{submissionId}}
+```
+
+## event rejected
+
+```text
+The submitted proof did not pass independent verification.
+
+{{review}}
+```
+
+## event verifiedFact
+
+```text
+Verified Fact {{factId}} · {{author}}
+
+{{statement}}
+```
+
+## event alternativeProof
+
+```text
+Alternative proof {{proofId}} · Fact {{factId}} · {{author}}
+{{title}}
+```
+
+## event revised
+
+```text
+Revised objective {{objectiveId}} · {{title}}
+{{statement}}
+```
+
+## event renamed
+
+```text
+Objective {{objectiveId}} renamed: {{title}}
+```
+
+## event joined
+
+```text
+Joined: {{joinedNames}}
+```
+
+## event left
+
+```text
+Left: {{departedNames}}
+```
+
+## event team
+
+```text
+Current team: {{members}}
+```
+
+## event leader
+
+```text
+Leader: {{leader}}
+```
+
+## event demoted
+
+```text
+You are no longer the leader. Continue as a team member.
+```
+
+## event vacancy
+
+```text
+Objective {{objectiveId}} currently has no leader. Remaining researchers: {{members}}
+```
+
+## event freeExploration
+
+```text
+Pursue mathematical questions of your own choosing related to the original problem. Explore new perspectives, unexpected connections, and ideas beyond the team's current lines of research.
+```
+
+## event mainContinue
+
+```text
+Review the team's progress, revise existing objectives or create new ones as needed, and assign researchers accordingly. If there is no clear direction yet, assign researchers to Free Exploration.
+```
+
+## event researchReview
+
+```text
+Research review
+Where has work stalled or begun to overlap? Decide whether the current allocation still makes sense.
+{{objectiveAndTeamChanges}}
+```
+
+## event strategicReview
+
+```text
+Strategic review
+What has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.
+{{objectiveAndTeamChanges}}
+```
+
+## event mainRestored
+
+```text
+Main · restored context
+Project Notes: {{projectNotesOrLocator}}
+Current objectives and assignments: {{currentWork}}
+Outstanding events: {{pending}}
+```
+
+## event workerRestored
+
+```text
+Worker · restored context
+Autonomous research: {{onOrOff}}
+Objective Notes: {{notesOrLocator}}
+{{pendingReviewOrNewMessages}}
+```
+
+## event noAssignments
+
+```text
+No assignments started. {{reason}}
+```
+
+## event assignment
+
+```text
+{{researcher}} · {{outcome}} · {{objectiveTitle}}
+```
+
+## event capacity
+
+```text
+Available capacity: {{remaining}} / {{capacity}}
+```
+
+## event assignmentChanged
+
+```text
+The assignment has changed. No action was taken. {{currentAssignment}}
+```
+
+## event guidanceUnconfirmed
+
+```text
+Guidance accepted for {{researcher}}. Delivery is unconfirmed.
+```
+
+## event notSubmitted
+
+```text
+Not submitted for review. {{reason}}
+```
+
+## event reviewInterrupted
+
+```text
+The review was interrupted. No reliable verdict is available.
+```
+
+## event registrationFailed
+
+```text
+Review passed, but registration failed. {{reason}}
+```
+
+## event registrationUnconfirmed
+
+```text
+Registration is unconfirmed. Do not resubmit until the outcome is known.
+```
+
+## event reviewContinues
+
+```text
+The review continues at {{reviewPath}}. Read it with math_material_read.
+```
+
+## event premiseLost
+
+```text
+Fact {{factId}} can no longer be used as a premise. {{reason}}
+```
+
+## event proofRevoked
+
+```text
+Proof {{proofId}} of Fact {{factId}} was revoked. The statement remains established.
+```

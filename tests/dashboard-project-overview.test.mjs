@@ -105,7 +105,7 @@ async function setup(t) {
   return {f,a,b,other,tool,request,commands,packets,disposals,expected};
 }
 
-test('registered overview observes one authenticated operation per project and emits Danus aggregates only', async t => {
+test('registered overview observes one authenticated operation per project and emits aggregates and public Objective data', async t => {
   const g=await setup(t);
   const schema=g.tool.parameters;
   assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);
@@ -126,9 +126,10 @@ test('registered overview observes one authenticated operation per project and e
     for(const ref of checks)assert.deepEqual(ref,{scope:'all',sessionPath:context.sessionPath});
     assert.equal(g.commands.length,i+1);assert.equal(g.disposals.length,i+1);
     const call=g.commands.at(-1);assert.equal(call.wire.context.projectId,p.projectId);
-    const {updated_at,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
+    const {updated_at,collaboration,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
     assert.ok(updated_at>=lower && updated_at<=Date.now()/1000);
-    assert.deepEqual(reply.details,g.packets.at(-1).result.data);
+    assert.deepEqual(collaboration,{ projectNotes:'', objectives:[] });
+    assert.deepEqual(reply.details,{...g.packets.at(-1).result.data,collaboration});
     assert.deepEqual(JSON.parse(reply.content[0].text),reply.details);
     assert.doesNotMatch(JSON.stringify(reply),/SECRET-|PRIVATE-MEMORY-ONLY|"claim"|"evidence"|"proof"|session-file/);
     const row=JSON.parse(await fs.readFile(path.join(g.f.dataDir,'research/projects',p.projectId,'core',call.wire.context.runId+'.json')));

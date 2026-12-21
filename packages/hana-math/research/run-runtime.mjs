@@ -13,10 +13,7 @@ import {
   WORKER_READ_CALL_MS,
   WORKER_READ_ONLY_OPS,
   ACTIVE,
-  SHARED_MUTATIONS,
   MUTATIONS,
-  FID,
-  SUBGOAL_ID,
   copy,
   object,
   failure,
@@ -26,7 +23,6 @@ import {
   rootTaskReceipt,
   encoded,
   canonical,
-  matchesId,
   errorInfo,
   runtimeUnconfirmed,
   taskFailure,
@@ -48,6 +44,9 @@ import {
   terminalWorkerMeta,
   workerTerminalEvidence,
 } from './primitives.mjs';
+
+// This timer covers an outstanding model response, never standby or the assignment lifetime.
+const MODEL_RESPONSE_MS = 4 * 60 * 60 * 1000;
 
 export function createResearchRuntime({
   sdk,
@@ -198,16 +197,22 @@ export function createResearchRuntime({
           await delivery(r);
           // The final write owns this receipt, not the earlier terminal intent.
           // The coordinator remains busy until both terminate and pipeline unwind.
-          const original = r.meta.submissions;
-          if (!r.recovered && settledHere && coreSettledHere && r.coreDisposed && !workerResourcesPending(r)) {
-            const terminal = terminalWorkerMeta(r);
-            if (workerTerminalEvidence(terminal)) {
-              r.meta.submissions = terminal.submissions;
-              r.meta.workerSettledAt = Date.now();
-            }
-          }
-          try { await persist(r); }
-          catch (error) { r.meta.submissions = original; delete r.meta.workerSettledAt; throw error; }
+          const terminal = !r.recovered && settledHere && coreSettledHere && r.coreDisposed && !workerResourcesPending(r)
+            ? terminalWorkerMeta(r) : null;
+          if (terminal && workerTerminalEvidence(terminal)) {
+            const settledAt = Date.now();
+            await persist(r, { commit: meta => {
+              // Only a proven pre-registration interruption releases its submitting session.
+              if (terminal !== r.meta) {
+                for (const [index, sub] of terminal.submissions.entries()) {
+                  if (meta.submissions[index].state === sub.state) continue;
+                  meta.submissions[index].state = sub.state;
+                  meta.sessions.find(s => s.sessionId === sub.workerSessionId).submitted = false;
+                }
+              }
+              meta.workerSettledAt = settledAt;
+            } });
+          } else await persist(r);
           if (settledHere === 'completed' && r.monitorStartedAt !== undefined) r.monitorEndedAt = r.meta.endedAt;
           const rootStopSettled = r.meta.taskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(settledHere) : settledHere === 'failed';
           const coreStopSettled = r.meta.coreTaskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(coreSettledHere) : coreSettledHere === 'failed';
@@ -236,15 +241,13 @@ export function createResearchRuntime({
   async function coreCall(r, binding, operation, args = {}, verification, { guard = () => {}, offerRetirement } = {}) {
     ensure(r); guard();
     let writes, marker, value, caught, bridge, attempt, settledMutation = false;
-    // gm_add publishes the canonical entry before journaling success. All
-    // other covered calls need the caller's independent delivery/settlement.
     const context = coreBinding(binding);
     const enroll = r.meta.mode === 'project-worker' && context.role === 'worker' && !r.recoveryReadOnly
       && context.runId === r.meta.runId && context.projectId === r.meta.projectId && context.workerId === r.meta.workerId
       && (r.meta.privateAssignment ? context.author === r.meta.privateAssignment.romanName
         : context.author === r.meta.workerId || context.author === r.meta.selections?.worker?.agentId)
-      && (operation === 'gm_add' || offerRetirement);
-    if (r.meta.mode === 'project-worker' && SHARED_MUTATIONS.has(operation)) {
+      && offerRetirement;
+    if (r.meta.mode === 'project-worker' && MUTATIONS.has(operation)) {
       // Fence before the first await, including the durable intent write.
       const projectId = r.meta.projectId;
       writes = projectDashboardWrites.get(projectId);
@@ -328,7 +331,9 @@ export function createResearchRuntime({
         && e.coreError?.mutationState !== 'indeterminate';
       if ((!readOnlyClean && e.indeterminate) || e.cleanup?.confirmed === false || r.meta.runtimeCleanupPending) {
         r.meta.indeterminate = true; r.meta.error ||= errorInfo(e);
-        void terminate(r, 'failed', e);
+        // Candidate settlement runs inside the controller. Let it send the
+        // uncertainty receipt before its failure closes the Worker session.
+        if (!r.meta.privateAssignment?.objectiveId || !r.candidateOwner) void terminate(r, 'failed', e);
       } else if (r.meta.resourceBlocked) {
         await persist(r).catch(() => {});
         // Never await termination from inside an authorized operation: its
@@ -350,9 +355,7 @@ export function createResearchRuntime({
       const retire = takeSettledCoreExchange(bridge, attempt, operation, value);
       if (retire) {
         const release = (checkDelivery, authorize) => retire(() => { ensure(r); return r.core === bridge && checkDelivery(); }, authorize);
-        if (operation === 'gm_add') {
-          if (object(value) && matchesId(FID, value.id) && value.kind === args.kind) await release(() => true);
-        } else if (operation !== 'fact_submit' || value?.accepted === true) offerRetirement?.(release);
+        if (operation !== 'fact_submit' || value?.accepted === true) offerRetirement(release);
       }
     }
     return value;
@@ -401,6 +404,13 @@ export function createResearchRuntime({
     }
   }
 
+  // A continuous Worker keeps its binding. Each independent reviewer is bound
+  // to its own submission, not to whichever session happened to open last.
+  function currentEntry(r, { role, submissionId }) {
+    if (role !== 'verifier' || !r.meta.privateAssignment?.objectiveId) return r.current;
+    return r.meta.sessions.findLast(s => s.role === role && s.submissionId === submissionId && s.active);
+  }
+
   async function openRound(r, role, workspaceObj, prompt, submissionId, controlled = false, sessionTitle = null, onTurnStarted = undefined) {
     ensure(r);
     const selection = r.meta.selections[role];
@@ -414,7 +424,10 @@ export function createResearchRuntime({
       ...(privateWorker && { assignmentVersion: r.meta.assignmentVersion }),
     };
     entryScopes.set(entry, candidateOwner(r, null));
-    r.meta.sessions.push(entry); r.current = entry; await persist(r); ensure(r);
+    const parallelReview = role === 'verifier' && r.meta.privateAssignment?.objectiveId;
+    r.meta.sessions.push(entry);
+    if (!parallelReview) r.current = entry;
+    await persist(r); ensure(r);
     if (role === 'worker' && r.assertAdmission) {
       try { assertWorkerAdmission(r.assertAdmission); }
       catch (error) {
@@ -434,25 +447,49 @@ export function createResearchRuntime({
       : role === 'verifier'
       ? formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, submissionId })
       : formatWorkerSessionTitle({
-        projectId: r.meta.projectId, workerId: r.meta.workerId, workerLabel: r.meta.workerLabel, subgoalId: r.meta.subgoalId,
+        projectId: r.meta.projectId, workerId: r.meta.workerId,
         displayTitle: r.meta.displayTitle, task: r.meta.taskPreview, role, phase: r.meta.phase,
       }));
+    // Publish one outcome for the assignment, not for resumed turns. A send
+    // receipt alone does not establish that the Host started a model turn.
+    let launchReported = false;
+    function reportLaunch(started) {
+      if (!privateWorker?.objectiveId || r.meta.replacesRunId || launchReported) return;
+      launchReported = true;
+      const cause = !started && runStore.objectiveSessionFailure(r.meta, entry);
+      runStore.notifyWorkerEvent({
+        kind: 'objective_launch', projectId: r.meta.projectId, objectiveId: privateWorker.objectiveId,
+        runId: r.meta.runId, workerId: r.meta.workerId, assignmentVersion: entry.assignmentVersion,
+        researcher: privateWorker.romanName, goalId: privateWorker.goalId, generation: privateWorker.generation, at: Date.now(),
+        ...(entry.sessionListEvidence && { sessionListEvidence: entry.sessionListEvidence }),
+        state: started ? 'started' : ['not-sent', 'rejected'].includes(entry.sendState) ? 'not-started' : 'unconfirmed',
+        sendState: started ? 'accepted' : entry.sendState,
+        ...(cause && { code: cause.code, failurePhase: cause.failurePhase }),
+        ...(cause?.code === 'SESSION_INFO_INVALID' && entry.sessionInfoReason && { sessionInfoReason: entry.sessionInfoReason }),
+      });
+    }
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({
       role, selection: copy(selection), cwd: workspaceObj.cwd,
       toolNames: researchToolNames(role, toolScope(r, r.meta.phase === 'planning')),
       prompt,
-      ...(privateWorker && { onTurnStarted, beforeSend: async tools => {
+      ...(privateWorker && { onTurnStarted: turn => {
+        if (turn === 1) reportLaunch(true);
+        return onTurnStarted?.(turn);
+      }, beforeSend: (tools, delivery) => {
         const guard = () => {
           ensure(r);
           check(entry.active && r.current === entry && r.meta.assignmentVersion === entry.assignmentVersion
             && !r.meta.stopRequested, 'POOL_ASSIGNMENT_STALE');
         };
         guard();
-        await verifyWorkerSend(sdk, store, r.meta, entry, tools, guard);
+        return verifyWorkerSend(sdk, store, r.meta, entry, tools, guard, delivery);
       } }),
-      deadlineAt: deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}),
-      ...(controlled ? { turnMode: 'controlled', allowEmptyTurn: () => Boolean(r.roundSubmission) } : {}),
+      deadlineAt: r.meta.privateAssignment?.objectiveId ? (privateWorker ? null : Date.now() + MODEL_RESPONSE_MS) : deadline(r), kind: entry.kind, ...(resolvedTitle ? { title: resolvedTitle } : {}),
+      ...(controlled ? { turnMode: 'controlled', allowEmptyTurn: () => Boolean(entry.submitted || r.meta.standbyReason
+        || entry.modelTurn && r.progressTurn === entry.modelTurn) }
+        : role === 'verifier' && r.meta.privateAssignment?.objectiveId
+          ? { allowEmptyTurn: () => r.meta.submissions.some(s => s.submissionId === submissionId && s.reportWritten) } : {}),
       onBound: async (actual) => {
         check(actual.role === role && actual.agentId === selection.agentId && actual.cwd === workspaceObj.cwd && typeof actual.sessionId === 'string' && typeof actual.sessionPath === 'string', 'SESSION_BINDING_MISMATCH');
         check(canonical(actual.model) === canonical(selection.model), 'SESSION_MODEL_MISMATCH');
@@ -461,11 +498,12 @@ export function createResearchRuntime({
         }
         if (Object.hasOwn(actual, 'reportedThinkingLevel')) entry.reportedThinkingLevel = actual.reportedThinkingLevel;
         entry.sessionId = actual.sessionId; entry.sessionPath = actual.sessionPath;
-        if (!ACTIVE.has(r.meta.state) || r.meta.finalizing || r.current !== entry) { entry.active = false; await persist(r); throw failure('RUN_INACTIVE'); }
+        if (!ACTIVE.has(r.meta.state) || r.meta.finalizing || currentEntry(r, entry) !== entry) { entry.active = false; await persist(r); throw failure('RUN_INACTIVE'); }
         const isProjectWorker = r.meta.mode === 'project-worker' && role === 'worker';
         const binding = bindings.register({
           runId: r.meta.runId, projectId: r.meta.projectId, role,
-          ...(isProjectWorker ? { workerId: r.meta.workerId, ...(typeof r.meta.subgoalId === 'string' && SUBGOAL_ID.test(r.meta.subgoalId) ? { subgoalId: r.meta.subgoalId } : {}) } : {}),
+          ...(r.meta.privateAssignment?.objectiveId && { objectiveId: r.meta.privateAssignment.objectiveId }),
+          ...(isProjectWorker && { workerId: r.meta.workerId }),
           ...(r.meta.refinementScope && role === 'worker' ? { refinement: true } : {}),
           agentId: selection.agentId,
           author: isProjectWorker ? r.meta.workerId : selection.agentId,
@@ -480,16 +518,21 @@ export function createResearchRuntime({
         Object.assign(entry, sessionSummary(snapshot));
         if (!['preparing', 'running'].includes(snapshot.state)) { entry.active = false; if (entry.sessionId) bindings.close(entry.sessionId); }
         await persist(r);
+        if (snapshot.modelTurn === 1) {
+          if (snapshot.turnEnded && snapshot.sendState === 'accepted') reportLaunch(true);
+          else if (snapshot.state === 'failed') reportLaunch(false);
+        }
       },
     });
     check(handle?.done && typeof handle.stop === 'function' && typeof handle.snapshot === 'function', 'SESSION_HANDLE_INVALID');
-    r.handles.push({ handle, entry, predecessors: workspaceObj.predecessors });
+    const operations = r.meta.privateAssignment?.objectiveId ? new Set() : r.operations;
+    r.handles.push({ handle, entry, operations, predecessors: workspaceObj.predecessors, readStatement: workspaceObj.readStatement });
     if (controlled) {
       check(['nextTurn', 'resume', 'complete'].every((key) => typeof handle[key] === 'function'), 'SESSION_HANDLE_INVALID');
       // nextTurn carries failures to the controller; done settles only on close.
       Promise.resolve(handle.done).catch(() => {});
     }
-    return { handle, entry };
+    return { handle, entry, operations };
   }
 
   async function closeRound(r, entry) {
@@ -499,7 +542,7 @@ export function createResearchRuntime({
 
   async function awaitModel(r, promise) {
     const scope = r.roundScope;
-    try { return await bounded(promise, Math.max(1, deadline(r) - Date.now())); }
+    try { return await bounded(promise, r.meta.privateAssignment?.objectiveId ? MODEL_RESPONSE_MS : Math.max(1, deadline(r) - Date.now())); }
     catch (error) {
       // The model wait and round timer can expire in the same event-loop turn.
       // Only this long model wait is translated; ten-second control failures are not.
@@ -512,26 +555,40 @@ export function createResearchRuntime({
   }
 
   async function round(r, role, workspaceObj, prompt, submissionId, sessionTitle = null) {
-    const { handle, entry } = await openRound(r, role, workspaceObj, prompt, submissionId, false, sessionTitle);
+    const { handle, entry, operations } = await openRound(r, role, workspaceObj, prompt, submissionId, false, sessionTitle);
     let result;
     try {
       result = await awaitModel(r, handle.done);
       Object.assign(entry, sessionSummary(result));
-      await bounded(Promise.all([...r.operations]));
+      await bounded(Promise.all(operations));
       ensure(r);
+      // A closed Verifier can never register a result, even if a report arrived
+      // before its model error. Leave uncertain setup and cleanup on the error path.
+      if (role === 'verifier' && r.meta.privateAssignment?.objectiveId && result.state === 'failed'
+        && result.sessionId === entry.sessionId && result.bound && result.roundEnded && result.sendState === 'accepted'
+        && ['MODEL_TURN_FAILED', 'FINAL_ASSISTANT_MISSING'].includes(result.error)
+        && !result.cleanupPending && !result.setupPending && !result.sendPending && !result.finalizing && !result.updateFailed) {
+        return { interrupted: result.error };
+      }
       confirmedModelFailure(r, result, entry, handle);
       check(result.state === 'completed' && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.updateFailed && result.roundEnded !== false, 'SESSION_NOT_COMPLETED');
       // A syntactically complete report can still be a truncated/interrupted turn.
       if (role === 'verifier') {
-        check(result.modelStopReason === 'stop', 'VERIFIER_NOT_NORMALLY_COMPLETED');
-        // Receipts can rename App tools and reorder them. Only the assigned
-        // reader takes a path and returns a file in this session.
+        if (result.modelStopReason !== 'stop') {
+          if (r.meta.privateAssignment?.objectiveId) return { interrupted: 'VERIFIER_NOT_NORMALLY_COMPLETED' };
+          throw failure('VERIFIER_NOT_NORMALLY_COMPLETED');
+        }
+        // Host receipts may reorder and rename App tools. Only consider opaque
+        // names when the explicit reader is absent; evidence also checks both envelopes.
         const tools = result.toolSelection;
-        if (tools?.resolved && !tools.resolved.includes(MATERIAL_READ)) {
+        if (tools?.requested?.includes('fact_get')) {
+          entry.reviewFactTools = tools.resolved.includes('fact_get') ? ['fact_get']
+            : tools.resolved.filter(name => !tools.requested.includes(name));
+        } else if (tools?.resolved && !tools.resolved.includes(MATERIAL_READ)) {
           entry.reviewToolAliases = tools.resolved.filter(name => !tools.requested.includes(name));
         }
       }
-      text(result.finalText, 512 * 1024);
+      text(result.finalText, 512 * 1024, !(role === 'verifier' && r.meta.privateAssignment?.objectiveId));
       return { ...result, sessionId: entry.sessionId };
     } finally { await closeRound(r, entry); }
   }
@@ -550,7 +607,8 @@ export function createResearchRuntime({
   }
 
   function toolScope(r, assign = true) {
-    return { assign, timed: r.meta.mode !== 'project-worker', refinement: !!r.meta.refinementScope };
+    return { assign, timed: r.meta.mode !== 'project-worker', refinement: !!r.meta.refinementScope,
+      objective: !!r.meta.privateAssignment?.objectiveId, leader: !!r.leader };
   }
 
   async function roleToolStatus(r, role) {
@@ -559,7 +617,7 @@ export function createResearchRuntime({
     check(typeof profiles.getRoleToolStatus === 'function', 'ROLE_TOOL_STATUS_UNAVAILABLE');
     const scope = toolScope(r);
     const selected = researchAppToolNames(role, scope);
-    const additionalAppTools = selected.filter(name => Object.hasOwn(researchOperations, name));
+    const additionalAppTools = scope.objective ? selected : selected.filter(name => Object.hasOwn(researchOperations, name));
     const status = role === 'worker' && r.meta.privateAssignment
       ? await researcherStatus(sdk, r.meta.selections.worker, scope)
       : await profiles.getRoleToolStatus(role, { additionalAppTools });
@@ -574,18 +632,27 @@ export function createResearchRuntime({
       && !status.disabledTools.includes(researchToolName(name, toolScope(r)));
   }
 
-  function assertInvocation(r, binding, entry = r?.current) {
+  function assertInvocation(r, binding, entry) {
     check(r && runs.get(binding.runId) === r, 'RUN_NOT_FOUND'); ensure(r);
-    check(r.current === entry, 'CALLER_UNBOUND');
+    const current = currentEntry(r, binding);
+    if (entry === undefined) entry = current;
+    check(current === entry && entry?.active, 'CALLER_UNBOUND');
     const expectedAuthor = r.meta.mode === 'project-worker' && binding.role === 'worker' ? r.meta.workerId : binding.agentId;
-    check(binding.projectId === r.meta.projectId && binding.agentId === r.meta.selections?.[binding.role]?.agentId && (binding.author === expectedAuthor || binding.author === binding.agentId) && r.current?.active && r.current.sessionId === binding.sessionId && r.current.role === binding.role && r.current.cwd === binding.cwd, 'CALLER_UNBOUND');
+    check(binding.projectId === r.meta.projectId && binding.agentId === r.meta.selections?.[binding.role]?.agentId && (binding.author === expectedAuthor || binding.author === binding.agentId) && entry.sessionId === binding.sessionId && entry.role === binding.role && entry.cwd === binding.cwd, 'CALLER_UNBOUND');
     if (r.meta.privateAssignment && binding.role === 'worker') check(entry.assignmentVersion === r.meta.assignmentVersion
       && binding.assignmentVersion === entry.assignmentVersion && binding.romanName === r.meta.privateAssignment.romanName, 'POOL_ASSIGNMENT_STALE');
     if (r.meta.mode === 'project-worker') check(binding.role === 'worker'
       ? binding.workerId === r.meta.workerId && binding.cwd === store.absolute(`context/projects/${r.meta.projectId}/workers/${r.meta.workerId}`)
       : binding.role === 'verifier' && !Object.hasOwn(binding, 'workerId'), 'CALLER_UNBOUND');
-    const expected = binding.role === 'worker' ? 'working' : binding.role === 'verifier' ? 'verifying' : null;
-    check(expected ? r.meta.phase === expected : ['planning', 'summarizing'].includes(r.meta.phase), 'PHASE_DENIED');
+    if (r.meta.privateAssignment?.objectiveId) {
+      if (binding.role === 'verifier') {
+        check(r.meta.submissions.some(s => s.submissionId === binding.submissionId && s.state === 'verifying'
+          && s.assignmentVersion === r.meta.assignmentVersion), 'SUBMISSION_NOT_ACTIVE');
+      } else check(['working', 'verifying', 'submitting'].includes(r.meta.phase), 'PHASE_DENIED');
+    } else {
+      const expected = binding.role === 'worker' ? 'working' : binding.role === 'verifier' ? 'verifying' : null;
+      check(expected ? r.meta.phase === expected : ['planning', 'summarizing'].includes(r.meta.phase), 'PHASE_DENIED');
+    }
     if (entryScopes.has(entry)) assertRound(entryScopes.get(entry));
     return entry;
   }
@@ -622,6 +689,7 @@ export function createResearchRuntime({
     awaitModel,
     round,
     workspace,
+    toolScope,
     roleToolStatus,
     workerToolStillEnabled,
     assertInvocation,

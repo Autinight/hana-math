@@ -1,5 +1,6 @@
+import { directorAccess } from './helpers/objective-project-fixture.mjs';
 // Tests for read-only reference project mounting (create.referenceProjects, mid-project
-// attach_reference / detach_reference) and math_reference_read for Main and Workers
+// attach_reference / detach_reference), Objective reads and the timed research reader
 // (strictly isolated from Verifier and unmounted projects).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ import {
   validateReferenceReadInput,
   createProjectReferenceReader,
 } from '../packages/hana-math/project-references.mjs';
-import { RESEARCH_ROLE_TOOLS } from '../packages/hana-math/research-bindings.mjs';
+import { researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 
 const F1 = '1111111111111111';
@@ -74,7 +75,7 @@ test('project-references validation, merging and detaching', () => {
     { code: 'RESEARCH_TOOL_INVALID_INPUT' });
 });
 
-test('math_reference_read enforces mounted whitelist, read-only authority tags, and single/multi-project selection', async () => {
+test('timed research math_reference_read enforces mounted whitelist, read-only authority tags, and single/multi-project selection', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-proj-ref-reader-'));
   try {
     // Seed two existing reference projects + one unmounted secret project
@@ -184,17 +185,17 @@ test('math_reference_read enforces mounted whitelist, read-only authority tags, 
       { code: 'PROJECT_REFERENCE_NONE' },
     );
 
-    // 6. Verifier never has math_reference_read in RESEARCH_ROLE_TOOLS
-    assert.ok(RESEARCH_ROLE_TOOLS.main.includes(REFERENCE_READ_TOOL));
-    assert.ok(RESEARCH_ROLE_TOOLS.worker.includes(REFERENCE_READ_TOOL));
-    assert.equal(RESEARCH_ROLE_TOOLS.verifier.includes(REFERENCE_READ_TOOL), false);
+    // 6. The timed Verifier has no permission to browse reference projects.
+    assert.ok(researchAppToolNames('main', { timed: true }).includes(REFERENCE_READ_TOOL));
+    assert.ok(researchAppToolNames('worker', { timed: true }).includes(REFERENCE_READ_TOOL));
+    assert.equal(researchAppToolNames('verifier', { timed: true }).includes(REFERENCE_READ_TOOL), false);
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
 
-test('project-service supports create.referenceProjects, mid-project attach_reference & detach_reference from any external assistant, and Main math_reference_read', async t => {
-  const f = await fixture(t, { workerPolicy: { maxRounds: 4 } });
+test('project-service supports create.referenceProjects, mid-project attach_reference & detach_reference from any external assistant, and Main objective_reference_read', async t => {
+  const f = await fixture(t, { directorAccess });
 
   // Create reference project A first
   const refA = await f.create({ problem: '3D geometric bound reference project', startGoal: false });
@@ -214,7 +215,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   const target = await f.create({
     problem: '4D extension using 3D construction as reference',
     referenceProjects: [{ projectId: refA.projectId, label: '3D Proof', note: 'Inspect vector field construction' }],
-    startGoal: true,
+    researchers: [], capacity: 1, startGoal: true,
   });
 
   // status surfaces mounted referenceProjects
@@ -224,18 +225,15 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   assert.equal(stBefore.referenceProjects[0].label, '3D Proof');
 
   // Main kickoff prompt included the mounted reference summary
-  assert.ok(f.calls.sends.some(msg => msg.sessionId === stBefore.main.sessionId && msg.text.includes(`Read-only reference ${refA.projectId} · 3D Proof · Inspect vector field construction`)));
+  assert.ok(f.calls.sends.some(msg => msg.sessionId === target.main.sessionId && msg.text.includes(`Read-only reference ${refA.projectId} · 3D Proof · Inspect vector field construction`)));
 
-  // Bound Main can call math_reference_read(list) and math_reference_read(docs)
-  const mainCtx = { sessionPath: stBefore.main.sessionPath, callToken: 'main-ref-tok' };
-  const mainList = await f.service.invoke(REFERENCE_READ_TOOL, { action: 'list' }, mainCtx);
-  assert.equal(mainList.ok, true);
-  assert.equal(mainList.count, 1);
-  assert.equal(mainList.referenceProjects[0].projectId, refA.projectId);
-
-  const mainDocs = await f.service.invoke(REFERENCE_READ_TOOL, { action: 'docs' }, mainCtx);
+  const read = args => f.service.invokeObjective('objective_reference_read', args, target.context);
+  assert.deepEqual((await read({ action: 'list' })).references, [
+    { reference: refA.projectId, label: '3D Proof', note: 'Inspect vector field construction' },
+  ]);
+  const mainDocs = await read({ action: 'problem', reference: refA.projectId });
   assert.equal(mainDocs.referenceProjectId, refA.projectId);
-  assert.match(mainDocs.problemMd, /3D geometric bound reference project/);
+  assert.equal(mainDocs.problem, '3D geometric bound reference project');
 
   // Mid-project attach_reference from another external assistant mounts refB and updates refA's note
   const attached = await f.service.attachReference({
@@ -259,9 +257,9 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   );
 
   // Main immediately sees refB without restarting
-  const mainDocsB = await f.service.invoke(REFERENCE_READ_TOOL, { action: 'docs', projectId: 'L²/L¹' }, mainCtx);
+  const mainDocsB = await read({ action: 'problem', reference: refB.projectId });
   assert.equal(mainDocsB.referenceProjectId, refB.projectId);
-  assert.match(mainDocsB.problemMd, /2D conformal comparison reference project/);
+  assert.match(mainDocsB.problem, /2D conformal comparison reference project/);
 
   // Mid-project detach_reference removes refB and immediately revokes Main access to refB
   const detached = await f.service.detachReference({
@@ -272,7 +270,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   assert.deepEqual(detached.referenceProjects.map(r => r.projectId), [refA.projectId]);
 
   await assert.rejects(
-    () => f.service.invoke(REFERENCE_READ_TOOL, { action: 'docs', projectId: refB.projectId }, mainCtx),
+    () => read({ action: 'problem', reference: refB.projectId }),
     { code: 'PROJECT_REFERENCE_NOT_MOUNTED' },
   );
 
@@ -308,7 +306,7 @@ test('project-service supports create.referenceProjects, mid-project attach_refe
   assert.deepEqual(disposed.errors, []);
 });
 
-test('math_reference_read normalizes aliases, resumes by full ID and reports how to resolve ambiguous mounts', async t => {
+test('timed research math_reference_read normalizes aliases, resumes by full ID and reports how to resolve ambiguous mounts', async t => {
   // 1. Null optional stripping + snake_case aliases + gm_search limit / fact_get id
   const normGmSearch = validateReferenceReadInput({
     action: 'gm_search',

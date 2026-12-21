@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const F1 = '1111111111111111';
 const F2 = '2222222222222222';
@@ -24,6 +26,32 @@ function makeFact(id, statement, predecessors = [], { glossary = {}, externalRef
     markdown: `---\nfact_id: ${id}\npredecessors: [${predecessors.join(', ')}]\n${glLines.join('\n')}\n${refLine}\n---\n\n## Statement\n${statement}\n\n## Proof\nComplete proof of ${id}.\n`,
   };
 }
+
+test('a successor reads the full mounted seed closure without access to the original project', async t => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-seeds-')));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const sourceProjectId = 'project-origin', projectId = 'project-successor';
+  const core = proofCoreCaller(dataDir, 'control-paper-seeds');
+  const { base, root } = seedFacts(path.join(dataDir, 'context/projects', sourceProjectId, 'shared'), sourceProjectId, [
+    { key: 'base', statement: 'First lemma.' },
+    { key: 'root', statement: 'Second theorem.', preds: ['base'] },
+  ]);
+  const facts = [];
+  for (const factId of [base, root]) {
+    const { markdown } = await core(sourceProjectId, 'fact_get', { fact_id: factId });
+    facts.push({ factId, markdown, sourceContentSha256: createHash('sha256').update(markdown).digest('hex') });
+  }
+  await core(projectId, 'seed_mount_closure', {
+    sourceProjectId, sourceArtifactId: 'pa-original', sourceContentHash: 'a'.repeat(64), rootFactIds: [root], facts,
+  });
+  const readQuery = createProjectReadQuery({ dataDir, readCore: core, allowedProjectIds: [projectId] });
+  const reader = createPaperSourceReader({ readQuery });
+  const { sources } = await reader.computeClosure([{ projectId, headlineFactIds: [root] }]);
+  const saved = await reader.computeClosure(sources);
+  assert.deepEqual(saved.nodes.map(n => n.markdown), facts.map(f => f.markdown));
+  assert.deepEqual(saved.nodes[1].predecessors, [`${projectId}:${base}`]);
+  await assert.rejects(readQuery.factGet({ projectId: sourceProjectId, factId: base }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
+});
 
 test('citation evidence covers nocite, spaced citations and literal bibliography sources', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-citation-evidence-'));
@@ -180,7 +208,6 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
       if (!f) throw Object.assign(new Error('not found'), { code: 'FACT_NOT_FOUND' });
       return f;
     }
-    if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
     if (op === 'gm_recent') return { entries: [] };
     throw new Error(`unexpected op ${op}`);
   };

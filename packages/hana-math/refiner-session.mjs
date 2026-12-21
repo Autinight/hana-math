@@ -15,16 +15,12 @@ export const REFINER_READ_TOOLS = Object.freeze([
   'math_material_read',
   'fact_get',
   'fact_search',
-  'fact_graph_map',
-  'graph_neighbors',
-  'gm_search',
-  'gm_recent',
-  'gm_get',
+  'fact_graph',
   'search_arxiv_theorems',
 ]);
 
 export const REFINER_APP_TOOLS = Object.freeze([
-  'math_refiner',
+  'math_team_refinement',
   'submit_refinement_review',
   ...REFINER_READ_TOOLS,
 ]);
@@ -34,8 +30,7 @@ const LEGACY_REFINER_BUILTINS = Object.freeze(['current_status', 'wait_for_tasks
 const MINIMAL_REFINER_BUILTINS = Object.freeze(['current_status']);
 
 const FORBIDDEN_EXPANSION_TOOLS = new Set([
-  'math_subgoal', 'math_subgoal_read', 'gm_add', 'fact_submit', 'fact_revoke',
-  'math_assign', 'math_explore', 'math_goal_main', 'math_project_main',
+  'fact_submit', 'fact_revoke', 'fact_prune', 'team', 'goal',
   'decide_refinement_review', 'manage_proof_artifact', 'start_refinement',
 ]);
 
@@ -62,16 +57,16 @@ function parseUnavailableToolsError(error) {
   return null;
 }
 
-export async function ensureRefinerFullToolMode(profiles, agentId = null, appTools = REFINER_APP_TOOLS) {
+export async function ensureRefinerFullToolMode(profiles, agentId = null) {
   if (!profiles || typeof profiles.getRoleToolStatus !== 'function') {
     return { checked: false, mode: null, switched: false };
   }
-  const status = await profiles.getRoleToolStatus(REFINER_ROLE, { additionalAppTools: appTools });
+  const status = await profiles.getRoleToolStatus(REFINER_ROLE, { additionalAppTools: REFINER_APP_TOOLS });
   check(status && typeof status === 'object', 'REFINER_TOOL_STATUS_UNAVAILABLE',
     'Unable to inspect tool mode for refiner');
   check(status.appEnabled !== false, 'REFINER_APP_DISABLED',
     'Hana Math tools are disabled for role refiner; enable Hana Math in agent settings.');
-  const disabled = (status.disabledTools ?? []).filter(name => appTools.includes(name));
+  const disabled = (status.disabledTools ?? []).filter(name => REFINER_APP_TOOLS.includes(name));
   if (disabled.length) {
     throw fail('REFINER_TOOLS_DISABLED',
       `Required tools disabled for refiner: ${disabled.join(', ')}`);
@@ -91,11 +86,11 @@ export async function ensureRefinerFullToolMode(profiles, agentId = null, appToo
   return { checked: true, mode: 'full', switched: true };
 }
 
-async function applyRefinerToolSelection(sdk, sessionId, appTools) {
+async function applyRefinerToolSelection(sdk, sessionId) {
   const candidates = [
-    [...MODERN_REFINER_BUILTINS, ...appTools],
-    [...LEGACY_REFINER_BUILTINS, ...appTools],
-    [...MINIMAL_REFINER_BUILTINS, ...appTools],
+    [...MODERN_REFINER_BUILTINS, ...REFINER_APP_TOOLS],
+    [...LEGACY_REFINER_BUILTINS, ...REFINER_APP_TOOLS],
+    [...MINIMAL_REFINER_BUILTINS, ...REFINER_APP_TOOLS],
   ];
 
   const setActiveTools = (input) => sdk.sessions.setActiveTools(input);
@@ -168,7 +163,6 @@ export async function createRefinerSession(sdk, {
   projectId,
   branchId,
   taskId = null,
-  privatePool = false,
   branchName = '',
   objective = '',
   baseArtifactId = null,
@@ -193,8 +187,7 @@ export async function createRefinerSession(sdk, {
     && cleanText(roleSelection.model.id, 256), 'REFINER_MODEL_REQUIRED',
     'refiner role must have a saved model in Math Settings (or main role must be configured)');
 
-  const appTools = REFINER_APP_TOOLS.map(name => privatePool && name === 'math_refiner' ? 'math_team_refinement' : name);
-  await ensureRefinerFullToolMode(profiles, roleSelection.agentId, appTools);
+  await ensureRefinerFullToolMode(profiles, roleSelection.agentId);
   await profiles?.syncRolePrompts?.({ roles: [REFINER_ROLE] }).catch(() => null);
 
   const kind = `math-refiner:${projectId}:${branchId}:lead`;
@@ -239,7 +232,7 @@ export async function createRefinerSession(sdk, {
   }
   check(cleanText(confirmedPath, 4096), 'REFINER_CREATE_FAILED', 'Host did not confirm sessionPath');
 
-  const toolSelection = await applyRefinerToolSelection(sdk, sessionId, appTools);
+  const toolSelection = await applyRefinerToolSelection(sdk, sessionId);
 
   return {
     projectId,

@@ -122,7 +122,79 @@ def _seed_isomorphic_graph(shared_root: Path, project_id: str) -> dict:
     }
 
 
+def seed_proof_versions(shared: Path, project_id: str) -> dict:
+    """Synthetic Objective graph shared by Core and App pinning tests."""
+    from hana_math_engine.objective_graph import ObjectiveGraph
+
+    files = {}
+    versions = {}
+    for key, claim, proof, deps in [('first', 'Lemma', 'First proof.', []),
+                                    ('second', 'Lemma', 'Second proof.', []),
+                                    ('root', 'Theorem', 'By the lemma.', ['first']),
+                                    ('alternative', 'Theorem', 'Independent proof.', [])]:
+        graph = ObjectiveGraph(files, project_id)
+        candidate, _ = graph.candidate({
+            'statement': claim, 'title': f'题目: {claim}', 'proof': proof, 'objective_id': 'obj-1',
+            'intuition': 'Synthetic intuition.', 'external_refs': [{'key': key, 'title': proof}],
+            'predecessors': [versions[k]['fact_id'] for k in deps],
+        }, {'workerId': 'worker-1', 'author': 'Ada'})
+        versions[key] = graph.register(candidate, {'requestId': str(uuid.uuid4()),
+                                                   'verification': {'report': {'verdict': 'correct'}}})
+        files = graph.files
+    for relative, data in files.items():
+        path = shared / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return versions
+
+
 class TestProofArtifactCore(unittest.TestCase):
+    def test_pins_each_proof_across_switch_and_distinguishes_revocation_from_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp)
+            graph = shared / 'fact_graph'
+            versions = seed_proof_versions(shared, 'project-pin')
+            lemma = versions['first']['fact_id']
+            root = versions['root']['fact_id']
+            first = versions['first']['proof_id']
+            second = versions['second']['proof_id']
+            archived = graph / 'proofs' / lemma / f'{first}.md'
+            original = archived.read_bytes()
+            selected = graph / 'facts' / f'{lemma}.md'
+
+            def extract():
+                return extract_closure(shared, project_id='project-pin', root_fact_ids=[root],
+                                       artifact_kind='goal_proof', target_statement=None)
+
+            def validity(snapshot):
+                manifest = snapshot['proofManifest']
+                return check_validity(shared, closure_fact_ids=manifest['closureFactIds'],
+                                      fact_digests=manifest['factDigests'])
+
+            before = extract()
+            self.assertEqual(before['proofManifest']['proofIds'], {lemma: first, root: versions['root']['proof_id']})
+            self.assertEqual(before['facts'][0]['rawMarkdown'].encode(), original)
+            self.assertEqual(before['facts'][0]['title'], '题目: Lemma')
+            selected.write_bytes(original.replace(b'First proof.', b'Forgery.'))
+            self.assertEqual(validity(before)['tamperedFactIds'], [lemma])
+            with self.assertRaises(ProofArtifactError) as err:
+                extract()
+            self.assertEqual(err.exception.code, 'fact_tampered')
+            selected.write_bytes((graph / 'proofs' / lemma / f'{second}.md').read_bytes())
+            after = extract()
+            self.assertNotEqual(before['contentHash'], after['contentHash'])
+            self.assertEqual(validity(before)['status'], 'valid')
+            archived.write_bytes(original + b'!')
+            self.assertEqual(validity(before)['tamperedFactIds'], [lemma])
+            archived.write_bytes(original)
+            marker = graph / '_revoked_proofs' / lemma / f'{first}.json'
+            marker.parent.mkdir(parents=True)
+            marker.write_text('{}')
+            self.assertEqual(validity(before)['status'], 'invalid')
+            self.assertEqual(validity(before)['revokedProofs'], {lemma: first})
+            self.assertEqual(validity(after)['status'], 'valid')
+            self.assertEqual(before['facts'][0]['proof'], 'First proof.')
+
     def test_single_root_multi_root_and_faithful_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp).resolve()

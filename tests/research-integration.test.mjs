@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID, createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { branchLease } from './helpers/branch-lease.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
@@ -48,6 +49,8 @@ async function integration(t, scenario) {
   const lookup = scenario.startsWith('fact-get-'), gracefulLookupStop = scenario === 'fact-get-graceful-stop';
   const lookupStop = scenario === 'fact-get-stop' || gracefulLookupStop;
   const projectWorker = scenario === 'project-worker' || scenario.startsWith('controlled-') || lookup && scenario !== 'fact-get-legacy';
+  const submitTool = projectWorker ? 'branch_fact_submit' : 'fact_submit';
+  const verificationTrace = projectWorker ? 'refinement_audit/branch-long/global_memory/verification.jsonl' : 'global_memory/verification.jsonl';
   const ownsLookupExchange = lookup && projectWorker && process.platform === 'darwin' && process.arch === 'arm64';
   const repair = scenario === 'repair' || scenario === 'controlled-repair';
   const confirmedFailures = scenario === 'controlled-configured-model-failures';
@@ -57,17 +60,24 @@ async function integration(t, scenario) {
   const toolCorrectContradictoryFinal = scenario === 'tool-correct-contradictory-final';
   const toolWrongContradictoryFinal = scenario === 'controlled-tool-wrong-contradictory-final';
   const lateStop = scenario === 'controlled-late-send-stop';
-  const reopenAfterFailure = scenario === 'controlled-resume-failure-reopen';
+  const reopenAfterFailure = scenario === 'timed-send-failure-reopen';
   const sendFailure = scenario === 'controlled-resume-failure' || reopenAfterFailure;
   const unknownWrite = scenario === 'controlled-unknown-write' || scenario === 'controlled-configured-unknown-write';
   const resumeEntered = deferred(), releaseSend = deferred(), abortObserved = deferred();
   const longLookup = scenario === 'fact-get-long';
   let longPages = 0;
-  let chainCandidate;
+  const parentId = 'ab'.repeat(8);
+  const candidate = chain ? { ...CORRECTED_CANDIDATE, predecessors: [parentId] } : CANDIDATE;
+  const rejectFirst = repair || toolWrongContradictoryFinal || lateStop || scenario === 'controlled-resume-failure';
+  const projectId = 'project-native-fixture', assignment = 'Scoped review of long facts';
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'research-integration-')));
   const dataDir = path.join(base, 'data'), packageRoot = path.join(base, 'package');
   await fs.mkdir(dataDir); await fs.mkdir(packageRoot);
-  let service, registration, coreComposition, lookupGate, workerToolSwitch, firstWorkerContext;
+  let service, registration, coreComposition, lookupGate, firstWorkerContext;
+  let workerAgentId = 'saved-worker', workerId, workerConfig = {};
+  function setFactGet(enabled) {
+    workerConfig.extensions = { app: { 'hana-math': { tools: { fact_get: enabled } } } };
+  }
   let exposureStatus = 'always', stoppedLookup, lookupSelectionHook;
   const lookupStopGate = { entered: deferred(), release: deferred() };
   const scriptJobs = [], scriptErrors = [];
@@ -160,8 +170,7 @@ async function integration(t, scenario) {
     if (lookupStop) {
       lookupGate = lookupStopGate;
       if (gracefulLookupStop) {
-        stoppedLookup = good(await read(args));
-        assert.deepEqual(stoppedLookup, expected);
+        stoppedLookup = await fail(read(args), 'POOL_STOP_REQUESTED');
       } else {
         stoppedLookup = await fail(read(args));
         assert.ok(['RESEARCH_RUNTIME_CANCELLED', 'RUN_INACTIVE'].includes(stoppedLookup.code), JSON.stringify(stoppedLookup));
@@ -223,9 +232,9 @@ async function integration(t, scenario) {
       assert.ok(longPages >= 3);
       assert.equal(joined, markdown);
       const next = { fact_id: large, cursor: continuation };
-      workerToolSwitch = false;
+      setFactGet(false);
       await fail(read(next), 'ROLE_DENIED');
-      workerToolSwitch = undefined;
+      setFactGet(undefined);
       await fail(read({ ...next, fact_id: id }), 'FACT_GET_CURSOR_INVALID');
       await fs.writeFile(path.join(facts, `${foreign}.md`), md(foreign, [], 'outside', 'outside scope'));
       await fail(read({ ...next, fact_id: foreign }), 'RESEARCH_RUNTIME_REJECTED');
@@ -242,11 +251,11 @@ async function integration(t, scenario) {
     for (const spoof of [{}, { fact_id: id.toUpperCase() }, { fact_id: `${id}\n` }, { ...args, projectId: other }, { ...args, runId: 'some-run' }, { ...args, role: 'main' }, { ...args, path: `/fake/${id}.md` }]) {
       await fail(read(spoof), 'RESEARCH_TOOL_INVALID_INPUT');
     }
-    workerToolSwitch = false;
+    setFactGet(false);
     await fail(read(args), 'ROLE_DENIED');
-    workerToolSwitch = true; exposureStatus = 'denied';
+    setFactGet(true); exposureStatus = 'denied';
     await fail(read(args), 'ROLE_DENIED');
-    workerToolSwitch = undefined; exposureStatus = 'always';
+    setFactGet(undefined); exposureStatus = 'always';
     const selected = session.toolNames;
     session.toolNames = selected.filter(name => name !== factCallName);
     await fail(read(args), 'ROLE_DENIED');
@@ -277,7 +286,7 @@ async function integration(t, scenario) {
     await fs.rename(path.join(facts, `${revoked}.md`), path.join(graph, '_revoked', `${revoked}.md`));
     await fail(read({ fact_id: revoked }), 'FACT_REVOKED'); // Formal revocation shadows moved fact.
     for (const [deny, restore, code] of [
-      [() => { workerToolSwitch = false; }, () => { workerToolSwitch = undefined; }, 'ROLE_DENIED'],
+      [() => { setFactGet(false); }, () => { setFactGet(undefined); }, 'ROLE_DENIED'],
       [() => { exposureStatus = 'denied'; }, () => { exposureStatus = 'always'; }, 'ROLE_DENIED'],
       [() => { session.toolNames = selected.filter(name => name !== factCallName); }, () => { session.toolNames = selected; }, 'ROLE_DENIED'],
       [() => { session.lifecycle = 'archived'; }, () => { session.lifecycle = 'active'; }, 'CALLER_UNBOUND'],
@@ -317,7 +326,7 @@ async function integration(t, scenario) {
     const ctx = hostContext(session);
     const material = path => tool('math_material_read', { path, cursor: null }, ctx);
     assert.equal(session.toolNames.includes('read'), false);
-    if (checkSkills && session.agentId === 'saved-worker') {
+    if (checkSkills && session.agentId === workerAgentId) {
       assert.doesNotMatch(prompt, /<location>|<available_skills>|extension_manager/);
       const { skills } = good(await material('skills'));
       const skill = 'skills/direct-proving/SKILL.md';
@@ -327,7 +336,7 @@ async function integration(t, scenario) {
         assert.equal((await material(file)).details.error.code, 'ROLE_DENIED');
       }
     }
-    if ((confirmedFailures || confirmedModelErrors) && session.agentId === 'saved-worker') {
+    if ((confirmedFailures || confirmedModelErrors) && session.agentId === workerAgentId) {
       finalText = confirmedFailures ? '' : 'opaque worker error'; // Host event supplies the termination class.
     } else if (session.agentId === 'saved-main') {
       if (session.toolNames.includes('math_timed_assign')) {
@@ -348,10 +357,12 @@ async function integration(t, scenario) {
         const found = good(await tool('fact_search', { query: 'opaque' }, ctx));
         assert.equal(found.results.length, 1); finalText = JSON.stringify({ fixtureSummaryOnly: true });
       }
-    } else if (session.agentId === 'saved-worker') {
+    } else if (session.agentId === workerAgentId) {
       workerRounds++;
-      assert.equal(await fs.readFile(path.join(session.cwd, 'TASK.md'), 'utf8'), 'opaque software fixture task; no mathematics or model inference\n');
+      const task = projectWorker ? assignment : 'opaque software fixture task; no mathematics or model inference';
+      assert.equal(await fs.readFile(path.join(session.cwd, 'TASK.md'), 'utf8'), task + '\n');
       assert.ok(!prompt.includes('opaque software fixture task; no mathematics or model inference'));
+      if (projectWorker && !pendingReceipt) assert.ok(prompt.includes(assignment));
       const workspaceReceipt = JSON.parse(await fs.readFile(path.join(session.cwd, projectWorker ? 'project-workspace.json' : 'research-workspace.json'), 'utf8'));
       assert.equal(workspaceReceipt.state, 'ready');
       assert.equal(workspaceReceipt.files.find(file => file.path === 'TASK.md').sha256, sha(await fs.readFile(path.join(session.cwd, 'TASK.md'))));
@@ -363,19 +374,25 @@ async function integration(t, scenario) {
       }
       if (lookup) {
         await workerLookupTurn(session, ctx); finalText = 'Completed lookup fixture observations';
-      } else if (workerRounds === 1) {
-        const note = good(await tool(projectWorker ? 'math_local_memory' : 'math_timed_memory', { action: 'append', text: 'opaque private SOFTWARE fixture note' }, ctx));
+      } else if (chain && configured && workerRounds < 4) {
+        finalText = 'No new candidate this round.';
+      } else if (!pendingReceipt) {
+        const note = good(await tool(projectWorker ? 'math_branch_memory' : 'math_timed_memory', { action: 'append', text: 'opaque private SOFTWARE fixture note' }, ctx));
         assert.equal(note.entries.length, 1);
         retainedNoteBytes = await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl'));
-        pendingReceipt = good(await tool('fact_submit', CANDIDATE, ctx));
+        pendingReceipt = good(await tool(submitTool, candidate, ctx));
+        if (chain) {
+          const duplicate = await tool(submitTool, candidate, ctx);
+          assert.equal(duplicate.isError, true); assert.equal(duplicate.details.error.code, 'SUBMISSION_ALREADY_PENDING');
+        }
         assert.equal(pendingReceipt.pending, true); assert.equal(pendingReceipt.accepted, false);
         assert.equal(Object.hasOwn(pendingReceipt, 'fact_id'), false);
         assert.equal(calls.python.filter((call) => call.request.operation === 'fact_submit').length, 0);
         // Inspect the backend fixture receipt, not a worker model path hint.
-        assert.deepEqual(await fs.readdir(path.join(workspaceReceipt.shared.factGraph, 'facts')), []);
+        assert.deepEqual(await fs.readdir(path.join(workspaceReceipt.shared.factGraph, 'facts')), chain ? [parentId + '.md'] : []);
         finalText = JSON.stringify(pendingReceipt);
       } else {
-        const note = good(await tool(projectWorker ? 'math_local_memory' : 'math_timed_memory', { action: 'read' }, ctx));
+        const note = good(await tool(projectWorker ? 'math_branch_memory' : 'math_timed_memory', { action: 'read' }, ctx));
         assert.equal(note.entries[0].text, 'opaque private SOFTWARE fixture note');
         if (repair || toolWrongContradictoryFinal) {
           assert.equal(note.entries.length, 2);
@@ -386,18 +403,8 @@ async function integration(t, scenario) {
           assert.equal(note.entries.length, 1);
           assert.deepEqual(await fs.readFile(path.join(session.cwd, 'local_memory/notes.jsonl')), retainedNoteBytes);
         }
-        if (chain && workerRounds === 2) {
-          const first = calls.python.filter(call => call.request.operation === 'fact_submit');
-          assert.equal(first.length, 1); assert.equal(first[0].envelope.result.accepted, true);
-          const parent = first[0].envelope.result.fact_id;
-          assert.ok(prompt.includes(parent)); assert.match(prompt, /Independent review passed\. Fact [0-9a-f]{16} is registered\./);
-          chainCandidate = { ...CORRECTED_CANDIDATE, predecessors: [parent] };
-          const pending = good(await tool('fact_submit', chainCandidate, ctx)); assert.equal(pending.pending, true);
-          const duplicate = await tool('fact_submit', chainCandidate, ctx);
-          assert.equal(duplicate.isError, true); assert.equal(duplicate.details.error.code, 'SUBMISSION_ALREADY_PENDING');
-          finalText = JSON.stringify(pending);
-        } else if (repair && workerRounds === 2) {
-          const workers = [...hostSessions.values()].filter((item) => item.agentId === 'saved-worker');
+        if (repair && workerRounds === 2) {
+          const workers = [...hostSessions.values()].filter((item) => item.agentId === workerAgentId);
           assert.equal(workers.length, projectWorker ? 1 : 2);
           if (projectWorker) assert.equal(workers[0].sessionId, session.sessionId);
           else assert.notEqual(workers[0].sessionId, session.sessionId);
@@ -419,12 +426,12 @@ async function integration(t, scenario) {
           assert.equal(submits[0].envelope.result.repair_hints, WRONG_REPORT.repair_hints);
           const paths = workspaceReceipt;
           assert.deepEqual(await fs.readdir(path.join(paths.shared.factGraph, 'facts')), [], 'wrong report must not create a fact');
-          const trace = (await fs.readFile(path.join(paths.shared.globalMemory, 'verification.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+          const trace = (await fs.readFile(path.join(path.dirname(paths.shared.globalMemory), verificationTrace), 'utf8')).trim().split('\n').map(JSON.parse);
           assert.equal(trace.length, 1); assert.equal(trace[0].verdict, 'wrong'); assert.equal(trace[0].fact_id, null);
           assert.equal(trace[0].evidence, WRONG_REPORT.repair_hints);
           assert.deepEqual(trace[0].verification_report, WRONG_REPORT.verification_report);
           rejectionObserved = true;
-          const repaired = good(await tool('fact_submit', CORRECTED_CANDIDATE, ctx));
+          const repaired = good(await tool(submitTool, CORRECTED_CANDIDATE, ctx));
           assert.equal(repaired.pending, true); assert.equal(repaired.accepted, false);
           assert.equal(calls.python.filter((call) => call.request.operation === 'fact_submit').length, 1);
           assert.deepEqual(await fs.readdir(path.join(paths.shared.factGraph, 'facts')), []);
@@ -455,12 +462,12 @@ async function integration(t, scenario) {
         await assert.rejects(fs.lstat(path.join(session.cwd, excluded)), { code: 'ENOENT' });
       for (const sentinel of Object.values(RESEARCH_INPUT)) assert.ok(!index.includes(sentinel));
       for (const file of ['PROBLEM.md', 'OPERATOR.md', 'TASK.md']) assert.ok(!index.includes(path.join(session.cwd, file)));
-      const candidate = chain && verifierRounds === 2 ? chainCandidate : repair && verifierRounds === 2 ? CORRECTED_CANDIDATE : CANDIDATE;
-      const report = (repair && verifierRounds === 1) || toolWrongContradictoryFinal ? WRONG_REPORT : FIXTURE_REPORT;
-      assert.equal(good(await material('STATEMENT.md')).content, candidate.statement);
-      assert.equal(good(await material('PROOF.md')).content, candidate.proof);
+      const submitted = repair && verifierRounds === 2 ? CORRECTED_CANDIDATE : candidate;
+      const report = rejectFirst && verifierRounds === 1 ? WRONG_REPORT : FIXTURE_REPORT;
+      assert.equal(good(await material('STATEMENT.md')).content, submitted.statement);
+      assert.equal(good(await material('PROOF.md')).content, submitted.proof);
       assert.equal((await material('PROBLEM.md')).details.error.code, 'ROLE_DENIED');
-      for (const id of candidate.predecessors ?? []) {
+      for (const id of submitted.predecessors ?? []) {
         const path = `facts/${id}.md`;
         assert.equal(good(await material(path)).content, await fs.readFile(verifierPaths.shared.factGraph + '/' + path, 'utf8'));
       }
@@ -480,7 +487,7 @@ async function integration(t, scenario) {
           : 'Report submitted.';
     }
     session.streaming = false;
-    const stopReason = confirmedModelErrors && session.agentId === 'saved-worker' ? 'error' : 'stop';
+    const stopReason = confirmedModelErrors && session.agentId === workerAgentId ? 'error' : 'stop';
     await emit(session, { type: 'message_end', message: { role: 'assistant', content: finalText, stopReason } });
     await emit(session, { type: 'agent_end', messages: [{ role: 'assistant', content: finalText, stopReason }] });
     await emit(session, { type: 'turn_end', aborted: false });
@@ -500,15 +507,14 @@ async function integration(t, scenario) {
         calls.profile.push(agentId);
         const roleIndex = agents.findIndex((agent) => agent.id === agentId); assert.ok(roleIndex >= 0);
         return { config: { tool_call_mode: 'full', agent: { name: agentId }, models: { chat: clone(models[roleIndex]) },
-          ...(lookup && agentId === 'saved-worker' && workerToolSwitch !== undefined
-            ? { extensions: { app: { 'hana-math': { tools: { fact_get: workerToolSwitch } } } } } : {}) } };
+          ...(agentId === workerAgentId ? workerConfig : {}) } };
       },
       async createFromRole() { calls.writes.push('clone'); assert.fail('must not clone saved roles'); },
       async updateConfig() { calls.writes.push('config'); assert.fail('must not update saved role configuration'); },
     },
     capabilities: { async get({ sessionId }) {
       const worker = hostSessions.get(sessionId);
-      assert.equal(worker?.agentId, 'saved-worker');
+      assert.equal(worker?.agentId, workerAgentId);
       return { capabilities: [{ capability: 'app/tools.expose-to-model', status: exposureStatus, enforcement: 'hard' }] };
     } },
     storage: { global: {
@@ -518,7 +524,9 @@ async function integration(t, scenario) {
     sessions: {
       async create(input) {
         assert.equal(scope.getStore()?.kind, 'app'); assert.equal(input.memoryEnabled, false); assert.equal(input.namespace, 'app');
-        const role = roles.find((role) => input.agentId === `saved-${role}`); assert.ok(role);
+        const role = agents.find(agent => agent.id === input.agentId)?.plugin.roleId;
+        assert.ok(role);
+        if (role === 'worker') assert.equal(input.agentId, workerAgentId);
         assert.deepEqual(input.model, models[roles.indexOf(role)]);
         const sessionId = `fixture-session-${hostSessions.size + 1}`, sessionPath = `/fixture-only/${sessionId}.jsonl`;
         const session = { sessionId, path: sessionPath, namespace: 'app', ownerPluginId: 'hana-math', visibility: 'plugin_private',
@@ -532,7 +540,7 @@ async function integration(t, scenario) {
         assert.ok(hostSessions.has(sessionId)); const available = new Set(['read', 'web_search', 'web_fetch', ...tools.keys()]);
         assert.equal(new Set(toolNames).size, toolNames.length); assert.ok(toolNames.every(name => available.has(name)));
         const session = hostSessions.get(sessionId);
-        const resolved = lookup && session.agentId === 'saved-worker' ? toolNames.map(name => tools.has(name) ? opaqueTool(name) : name) : [...toolNames];
+        const resolved = lookup && session.agentId === workerAgentId ? toolNames.map(name => tools.has(name) ? opaqueTool(name) : name) : [...toolNames];
         session.toolNames = resolved;
         return { sessionId, toolNames: [...resolved], effective: 'current', pendingToolNames: null };
       },
@@ -557,8 +565,8 @@ async function integration(t, scenario) {
         return { ok: true, aborted: true, sessionId, sessionRef: { sessionId, sessionPath: session.path } }; },
       async send({ sessionId, text }) {
         const session = hostSessions.get(sessionId); session.streaming = true; calls.send.push({ sessionId, text });
-        const resuming = session.agentId === 'saved-worker' && calls.send.filter(call => call.sessionId === sessionId).length > 1;
-        if (resuming && sendFailure) throw Object.assign(new Error('opaque resume transport failure'), { code: 'APP_HOST_ERROR' });
+        const resuming = session.agentId === workerAgentId && calls.send.filter(call => call.sessionId === sessionId).length > 1;
+        if (resuming && sendFailure || reopenAfterFailure && session.agentId === workerAgentId && workerRounds === 1) throw Object.assign(new Error('opaque resume transport failure'), { code: 'APP_HOST_ERROR' });
         if (resuming && lateStop) {
           resumeEntered.resolve(); await releaseSend.promise; session.streaming = true;
           return { accepted: true, sessionId, sessionPath: session.path, sessionRef: { sessionId, sessionPath: session.path } };
@@ -610,7 +618,8 @@ async function integration(t, scenario) {
         const request = JSON.parse(await fs.readFile(input.args[4], 'utf8'));
         assert.deepEqual(Object.keys(request.context).sort(), ['author', 'projectId', 'role', 'runId',
           ...(projectWorker && request.context.role === 'worker' ? ['workerId'] : [])]);
-        assert.equal(request.context.workerId, projectWorker && request.context.role === 'worker' ? 'worker-native' : undefined);
+        assert.equal(request.context.workerId, projectWorker && request.context.role === 'worker' ? workerId : undefined);
+        if (projectWorker && request.context.role === 'worker') assert.equal(request.context.author, 'Iris');
         assert.match(request.requestId, /^[a-f0-9-]{36}$/);
         assert.equal(input.cwd, path.join(dataDir, 'research/core-calls', request.requestId));
         assert.equal(input.args[4], path.join(input.cwd, 'request.json')); assert.equal(input.args[5], path.join(input.cwd, 'result.json'));
@@ -660,14 +669,21 @@ async function integration(t, scenario) {
   assert.equal(external.isError, true); assert.equal(external.details.error.code, 'CALLER_UNBOUND');
   let queued;
   if (projectWorker) {
-    const projectId = 'project-native-fixture', workerId = 'worker-native';
     await contexts.prepare({ projectId, ...RESEARCH_INPUT });
-    await contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
-    await contexts.assignWorkerTask({ projectId, workerId, task: 'opaque software fixture task; no mathematics or model inference' });
-    queued = await scope.run({ kind: 'model-tool', context: origin }, () => service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60,
-      ...(lookup ? { workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }
-        : configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) } } : {}) }, origin,
-      longLookup ? { refinementTask: 'Scoped review of long facts', refinementScope: { branchId: 'branch-long', taskId: 'rt-0123456789ab', allowedFactIds: ['a1', 'b2', 'c3', 'd4'].map(s => s.repeat(8)) } } : {}));
+    const allowedFactIds = (longLookup ? ['a1', 'b2', 'c3', 'd4'] : lookup ? ['a1', 'b2', 'c3', 'd4', 'e5', 'f6', '17'] : []).map(s => s.repeat(8));
+    if (chain) {
+      allowedFactIds.push(parentId);
+      await fs.writeFile(path.join(dataDir, 'context/projects', projectId, 'shared/fact_graph/facts', parentId + '.md'),
+        '---\nfact_id: ' + parentId + '\npredecessors: []\n---\n\n## statement\nFixture parent.\n\n## proof\nFixture proof.\n');
+    }
+    const lease = await branchLease({ sdk, agents, model: models[roles.indexOf('worker')], contexts, service,
+      projectId, actor: 'fixture-origin', assignment, refinementScope: { branchId: 'branch-long', taskId: 'rt-0123456789ab', allowedFactIds } });
+    workerId = lease.workerId;
+    workerAgentId = lease.options.privateAssignment.selection.agentId;
+    workerConfig = lease.config;
+    const workerPolicy = { maxRounds: configured ? 4 : toolWrongContradictoryFinal ? 1 : 2, roundDelaySeconds: 0,
+      ...((confirmedFailures || confirmedModelErrors) ? { maxConsecutiveFailures: 2 } : {}) };
+    queued = await scope.run({ kind: 'model-tool', context: origin }, () => service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60, workerPolicy }, origin, lease.options));
   } else queued = good(await tool('math_research', { action: 'run', ...RESEARCH_INPUT, timeoutSeconds: 60 }));
   assert.equal(queued.state, 'queued'); assert.equal(calls.create.length, 0);
   const schedule = [...schedules.values()][0];
@@ -675,12 +691,12 @@ async function integration(t, scenario) {
   assert.equal(launch.status, 'started');
   if (lateStop) {
     await deadline(resumeEntered.promise);
-    const stopping = service.stopProjectWorker('project-native-fixture', queued.runId);
+    const stopping = service.stopProjectWorker(projectId, queued.runId, { force: true });
     await deadline(abortObserved.promise); releaseSend.resolve(); await deadline(stopping);
   }
   if (lookupStop) {
     await deadline(lookupStopGate.entered.promise);
-    const stopping = service.stopProjectWorker('project-native-fixture', queued.runId, { force: !gracefulLookupStop });
+    const stopping = service.stopProjectWorker(projectId, queued.runId, { force: !gracefulLookupStop });
     if (gracefulLookupStop) assert.equal((await deadline(stopping)).stopRequested, true);
     else await deadline(abortObserved.promise);
     lookupStopGate.release.resolve(); await deadline(stopping);
@@ -689,11 +705,25 @@ async function integration(t, scenario) {
   await Promise.all(scriptJobs);
   assert.deepEqual(scriptErrors.map((error) => error.stack), [], 'scripted host tool calls must all succeed');
   const statusReply = await tool('math_research', { action: 'status', runId: queued.runId });
+  const status = projectWorker ? await service.projectWorkerStatus(projectId, queued.runId) : good(statusReply);
+  if (projectWorker) {
+    const before = calls.python.length;
+    const result = { action: 'result', runId: queued.runId };
+    for (const reply of [statusReply, await tool('math_research', result),
+      await tool('math_research', { ...result, factId: status.verifiedFactIds[0] ?? parentId })]) {
+      assert.equal(reply.isError, true);
+      assert.deepEqual(Object.keys(reply.details), ['error']);
+      assert.equal(reply.details.error.code, 'OWNER_DENIED');
+    }
+    assert.equal(calls.python.length, before); assert.equal(calls.stage.length, 0);
+    assert.equal(status.workerId, workerId); assert.equal(status.researcher, 'Iris');
+    if (completion.status === 'completed') assert.deepEqual(completion.result,
+      { state: 'finished', assignmentVersion: 1, handoffRecorded: false, settlement: 'pending' });
+  }
   if (lookup) {
-    const status = good(statusReply);
     assert.deepEqual(calls.tasks.map(task => task.scope), ['session', 'app']);
     assert.equal(calls.stage.length, 0); assert.deepEqual(calls.writes, []);
-    const deliveredReads = lookupStop ? Number(gracefulLookupStop) : longLookup ? longPages + 4 : projectWorker ? 4 : 5;
+    const deliveredReads = lookupStop ? 0 : longLookup ? longPages + 4 : projectWorker ? 4 : 5;
     assert.equal(calls.tools.filter(call => call.name === 'fact_get' && !call.response.isError).length, deliveredReads, JSON.stringify(status.error));
     assert.equal(calls.python.filter(call => call.request.operation === 'fact_get').every(call => call.request.context.runId === queued.runId && call.taskId === 'fixture-core-task'), true);
     assert.equal(status.state, lookupStop ? 'stopped' : 'finished', JSON.stringify(status.error));
@@ -701,13 +731,11 @@ async function integration(t, scenario) {
     if (lookupStop) {
       assert.ok(stoppedLookup); assert.equal(calls.python.length, 1);
       assert.equal(workerRounds, 1);
-      if (gracefulLookupStop && ownsLookupExchange) await assert.rejects(fs.lstat(calls.python[0].cwd), { code: 'ENOENT' });
-      else await fs.access(path.join(calls.python[0].cwd, 'result.json'));
+      await fs.access(path.join(calls.python[0].cwd, 'result.json'));
     }
     return;
   }
   if (confirmedFailures || confirmedModelErrors) {
-    const status = good(statusReply);
     assert.equal(completion.status, 'failed'); assert.equal(status.state, 'failed');
     assert.equal(status.error.code, 'CONSECUTIVE_ROUND_FAILURES'); assert.equal(status.round, 2);
     assert.equal(status.consecutiveFailures, 2); assert.equal(status.cleanupPending, false);
@@ -721,22 +749,32 @@ async function integration(t, scenario) {
     return;
   }
   if (lateStop || sendFailure || unknownWrite) {
-    assert.equal(completion.status, 'failed'); const status = good(statusReply);
+    assert.equal(completion.status, 'failed');
     assert.equal(status.state, lateStop ? 'stopped' : 'failed');
     assert.equal(calls.python.filter(call => call.request.operation === 'prepare_submission').length, 1);
     assert.equal(calls.python.filter(call => call.request.operation === 'fact_submit').length, unknownWrite ? 0 : 1);
-    assert.equal(status.verifiedFactIds.length, unknownWrite ? 0 : 1);
-    assert.equal([...hostSessions.values()].filter(session => session.agentId === 'saved-worker').length, 1);
+    assert.equal(status.verifiedFactIds.length, reopenAfterFailure ? 1 : 0);
+    const workers = [...hostSessions.values()].filter(session => session.agentId === workerAgentId);
+    assert.equal(workers.length, reopenAfterFailure ? 2 : 1);
     assert.equal(reported.length, 1);
     if (unknownWrite) {
       assert.equal(calls.failedWrites, 1); assert.equal(status.indeterminate, true); assert.equal(status.runtimeCleanupPending, true);
       const meta = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', queued.runId, 'run.json'), 'utf8'));
       assert.equal(meta.pendingMutations.length, 1);
     } else {
-      const worker = [...hostSessions.values()].find(session => session.agentId === 'saved-worker');
-      assert.equal(calls.send.filter(call => call.sessionId === worker.sessionId).length, 2);
+      const [worker] = workers;
+      if (reopenAfterFailure) {
+        for (const next of workers) assert.equal(calls.send.filter(call => call.sessionId === next.sessionId).length, 1);
+      } else assert.equal(calls.send.filter(call => call.sessionId === worker.sessionId).length, 2);
       if (lateStop) assert.ok(calls.aborts.filter(id => id === worker.sessionId).length >= 2, 'late accepted send must be aborted again');
-      assert.equal(calls.python.find(call => call.request.operation === 'fact_submit').envelope.result.accepted, true);
+      const submission = calls.python.find(call => call.request.operation === 'fact_submit');
+      assert.equal(submission.envelope.result.accepted, reopenAfterFailure);
+      if (projectWorker) {
+        assert.deepEqual(submission.request.verification.report, WRONG_REPORT);
+        assert.equal(submission.envelope.result.verdict, 'wrong');
+        assert.deepEqual(status.submissions.map(row => row.state), ['rejected']);
+        assert.deepEqual(await fs.readdir(path.join(dataDir, 'context/projects', projectId, 'shared/fact_graph/facts')), []);
+      }
     }
     if (reopenAfterFailure) {
       const [parent] = status.verifiedFactIds;
@@ -787,7 +825,6 @@ async function integration(t, scenario) {
   }
   if (toolWrongContradictoryFinal) {
     assert.equal(completion.status, 'completed', JSON.stringify(completion));
-    const status = good(statusReply);
     assert.equal(status.state, 'finished', JSON.stringify(status));
     assert.equal(status.indeterminate, false); assert.deepEqual(status.verifiedFactIds, []);
     assert.equal(reported.length, 1);
@@ -800,21 +837,19 @@ async function integration(t, scenario) {
     assert.equal(submissions[0].envelope.result.verdict, 'wrong');
     const shared = path.join(dataDir, 'context/projects', status.projectId, 'shared');
     assert.deepEqual(await fs.readdir(path.join(shared, 'fact_graph/facts')), []);
-    const trace = (await fs.readFile(path.join(shared, 'global_memory/verification.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    const trace = (await fs.readFile(path.join(shared, verificationTrace), 'utf8')).trim().split('\n').map(JSON.parse);
     assert.equal(trace.length, 1); assert.equal(trace[0].verdict, 'wrong'); assert.equal(trace[0].fact_id, null);
-    const listed = good(await tool('math_research', { action: 'result', runId: queued.runId }));
-    assert.deepEqual(listed.facts, []); assert.equal(calls.stage.length, 0);
+    assert.deepEqual(status.submissions.map(row => row.state), ['rejected']);
     assert.equal(subscriptions.size, 0); assert.deepEqual(calls.writes, []);
     return;
   }
   assert.equal(completion.status, 'completed', JSON.stringify(completion));
-  const status = good(statusReply);
   assert.equal(status.state, 'finished', JSON.stringify(status)); assert.equal(status.theoremEstablished, false);
-  assert.equal(status.verifiedFactIds.length, chain ? 2 : 1); assert.ok(pendingReceipt);
+  assert.equal(status.verifiedFactIds.length, 1); assert.ok(pendingReceipt);
   const fid = status.verifiedFactIds.at(-1);
   const preparations = calls.python.filter((call) => call.request.operation === 'prepare_submission');
   const submissions = calls.python.filter((call) => call.request.operation === 'fact_submit');
-  assert.equal(preparations.length, repair || chain ? 2 : 1);
+  assert.equal(preparations.length, repair ? 2 : 1);
   assert.equal(submissions.length, preparations.length);
   for (const [index, submission] of submissions.entries()) {
     assert.equal(submission.request.verification.candidateDigest, preparations[index].envelope.result.candidateDigest);
@@ -828,19 +863,25 @@ async function integration(t, scenario) {
   assert.deepEqual(submitted.request.verification.predecessorDigests, prepared.envelope.result.predecessorDigests);
   assert.deepEqual(submitted.request.verification.report, FIXTURE_REPORT);
   assert.equal(submitted.envelope.result.fact_id, fid);
-  const listed = good(await tool('math_research', { action: 'result', runId: queued.runId }));
-  const expectedFacts = chain ? [{ fact_id: status.verifiedFactIds[0], predecessors: [] }, { fact_id: fid, predecessors: [status.verifiedFactIds[0]] }] : [{ fact_id: fid, predecessors: [] }];
-  assert.deepEqual(listed.facts.map(({ fact_id, predecessors }) => ({ fact_id, predecessors })).sort((a, b) => a.fact_id.localeCompare(b.fact_id)), expectedFacts.sort((a, b) => a.fact_id.localeCompare(b.fact_id)));
-  assert.equal(listed.page.allFactsIncluded, true); assert.equal(listed.page.returned, listed.facts.length);
-  for (const row of listed.facts) { assert.equal(Object.hasOwn(row, 'markdown'), false); assert.ok(Buffer.byteLength(row.statementPreview) <= 512); }
-  const delivered = good(await tool('math_research', { action: 'result', runId: queued.runId, factId: fid }));
-  assert.equal(delivered.fullTextInFile, true); assert.equal(delivered.fact_id, fid);
-  assert.equal(delivered.fact.markdown, undefined, 'large Markdown must remain complete in attachment, not inline truncation');
-  assert.equal(calls.stage.length, 1); const staged = calls.stage[0];
-  assert.equal(delivered.fileId, staged.fileId); assert.equal(delivered.sha256, staged.sha256); assert.equal(delivered.bytes, staged.bytes);
-  const canonical = await fs.readFile(path.join(dataDir, 'context/projects', status.projectId, 'shared/fact_graph/facts', `${fid}.md`));
-  assert.deepEqual(await fs.readFile(staged.destination), canonical);
-  assert.equal(sha(canonical), delivered.sha256); assert.ok(canonical.toString().includes(CANDIDATE.intuition));
+  const canonical = await fs.readFile(path.join(dataDir, 'context/projects', status.projectId, 'shared/fact_graph/facts', fid + '.md'));
+  assert.ok(canonical.toString().includes(CANDIDATE.intuition));
+  if (projectWorker) {
+    const readback = calls.python.find(call => call.request.operation === 'fact_get' && call.request.arguments.fact_id === fid);
+    assert.equal(readback.envelope.result.markdown, canonical.toString());
+    assert.deepEqual(readback.envelope.result.predecessors, chain ? [parentId] : []);
+  } else {
+    const listed = good(await tool('math_research', { action: 'result', runId: queued.runId }));
+    assert.deepEqual(listed.facts.map(({ fact_id, predecessors }) => ({ fact_id, predecessors })), [{ fact_id: fid, predecessors: [] }]);
+    assert.equal(listed.page.allFactsIncluded, true); assert.equal(listed.page.returned, listed.facts.length);
+    for (const row of listed.facts) { assert.equal(Object.hasOwn(row, 'markdown'), false); assert.ok(Buffer.byteLength(row.statementPreview) <= 512); }
+    const delivered = good(await tool('math_research', { action: 'result', runId: queued.runId, factId: fid }));
+    assert.equal(delivered.fullTextInFile, true); assert.equal(delivered.fact_id, fid);
+    assert.equal(delivered.fact.markdown, undefined, 'large Markdown must remain complete in attachment, not inline truncation');
+    assert.equal(calls.stage.length, 1); const staged = calls.stage[0];
+    assert.equal(delivered.fileId, staged.fileId); assert.equal(delivered.sha256, staged.sha256); assert.equal(delivered.bytes, staged.bytes);
+    assert.deepEqual(await fs.readFile(staged.destination), canonical);
+    assert.equal(sha(canonical), delivered.sha256);
+  }
   if (repair) {
     assert.equal(rejectionObserved, true);
     assert.notEqual(preparations[0].envelope.result.candidateDigest, prepared.envelope.result.candidateDigest);
@@ -848,15 +889,15 @@ async function integration(t, scenario) {
     assert.equal(submitted.request.arguments.proof, CORRECTED_CANDIDATE.proof);
     assert.ok(canonical.toString().includes(CORRECTED_CANDIDATE.proof));
     const trace = (await fs.readFile(path.join(dataDir, 'context/projects', status.projectId,
-      'shared/global_memory/verification.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+      'shared', verificationTrace), 'utf8')).trim().split('\n').map(JSON.parse);
     assert.deepEqual(trace.map((entry) => entry.verdict), ['wrong', 'correct']);
     assert.equal(trace[0].fact_id, null); assert.equal(trace[1].fact_id, fid);
     assert.equal(reported.length, 2);
   }
-  const workers = [...hostSessions.values()].filter((session) => session.agentId === 'saved-worker');
-  assert.equal(workers.length, configured ? 4 : 3);
+  const workers = [...hostSessions.values()].filter((session) => session.agentId === workerAgentId);
+  assert.equal(workers.length, projectWorker ? configured ? 4 : 1 : 3);
   if (configured) {
-    assert.equal(status.round, 4); assert.equal(status.executionPolicy.totalTimeoutSeconds, 60);
+    assert.equal(status.executionPolicy.workerPolicy.maxRounds, 4); assert.equal(status.executionPolicy.totalTimeoutSeconds, 60);
     assert.equal(status.executionPolicy.workerPolicy.roundTimeoutSeconds, 14400);
     assert.equal(status.executionBridge, 'configured-mathematical-rounds-same-session-feedback');
   }
@@ -864,31 +905,33 @@ async function integration(t, scenario) {
   assert.equal(new Set(workers.map((worker) => worker.cwd)).size, 1);
   assert.equal((await fs.readFile(path.join(workers[0].cwd, 'local_memory/notes.jsonl'), 'utf8')).trim().split('\n').length, repair ? 2 : 1);
   assert.equal((await fs.readFile(path.join(workers[0].cwd, 'local_memory/events.jsonl'), 'utf8')).trim().split('\n').length, repair ? 2 : 1);
-  assert.deepEqual(calls.profile, projectWorker ? ['saved-worker', 'saved-verifier', 'saved-worker', 'saved-verifier']
+  assert.deepEqual(calls.profile, projectWorker ? ['saved-verifier', 'saved-verifier']
     : ['saved-main', 'saved-worker', 'saved-verifier', 'saved-main', 'saved-worker', 'saved-verifier']); assert.deepEqual(calls.writes, []);
   if (projectWorker) {
     assert.equal(status.mode, 'project-worker'); assert.equal(status.summaryFile, null);
     assert.deepEqual(Object.keys(status.selections).sort(), ['verifier', 'worker']);
     assert.ok([...hostSessions.values()].every(session => session.agentId !== 'saved-main'));
-    for (const call of calls.python) assert.equal(call.request.context.workerId, call.request.context.role === 'worker' ? 'worker-native' : undefined);
-    assert.equal(workers[0].cwd, path.join(dataDir, 'context/projects/project-native-fixture/workers/worker-native'));
-  }
-  if (scenario.startsWith('controlled-')) {
-    assert.deepEqual(preparations.map(call => call.mathematicalRound), [1, 1]);
-    assert.deepEqual(submissions.map(call => call.mathematicalRound), [1, 1]);
-    const meta = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', queued.runId, 'run.json'), 'utf8'));
-    assert.equal(new Set(meta.submissions.map(sub => sub.workerSessionId)).size, 1);
-    assert.notEqual(meta.submissions[0].submissionId, meta.submissions[1].submissionId);
-    assert.notEqual(submissions[0].request.verification.verifierSessionId, submissions[1].request.verification.verifierSessionId);
-    assert.equal(calls.send.filter(call => call.sessionId === workers[0].sessionId).length, 3);
+    assert.equal(status.selections.worker.source, 'private-pool');
+    assert.equal(status.selections.worker.agentId, workerAgentId);
+    assert.equal(workers[0].cwd, path.join(dataDir, 'context/projects', projectId, 'workers', workerId));
+    assert.equal(status.round, configured ? 4 : 1);
+    assert.equal(calls.send.filter(call => call.sessionId === workers.at(-1).sessionId).length, repair ? 2 : 1);
+    assert.deepEqual(status.submissions.map(row => row.state), repair ? ['rejected', 'accepted'] : ['accepted']);
+    assert.deepEqual(preparations.map(call => call.mathematicalRound), repair ? [1, 1] : [status.round]);
+    assert.deepEqual(submissions.map(call => call.mathematicalRound), repair ? [1, 1] : [status.round]);
+    if (repair) {
+      const meta = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', queued.runId, 'run.json'), 'utf8'));
+      assert.equal(new Set(meta.submissions.map(sub => sub.workerSessionId)).size, 1);
+      assert.notEqual(meta.submissions[0].submissionId, meta.submissions[1].submissionId);
+      assert.notEqual(submissions[0].request.verification.verifierSessionId, submissions[1].request.verification.verifierSessionId);
+    }
     if (chain) {
-      const parent = status.verifiedFactIds[0];
-      const bytes = await fs.readFile(path.join(dataDir, 'context/projects', status.projectId, 'shared/fact_graph/facts', `${parent}.md`));
-      assert.deepEqual(prepared.envelope.result.predecessorDigests, { [parent]: sha(bytes) });
-      assert.deepEqual(submitted.request.arguments.predecessors, [parent]);
+      const bytes = await fs.readFile(path.join(dataDir, 'context/projects', projectId, 'shared/fact_graph/facts', parentId + '.md'));
+      assert.deepEqual(prepared.envelope.result.predecessorDigests, { [parentId]: sha(bytes) });
+      assert.deepEqual(submitted.request.arguments.predecessors, [parentId]);
     }
   }
-  assert.equal(calls.create.length, (projectWorker ? repair || chain ? 5 : 4 : repair ? 7 : 6) + (configured ? 1 : 0)); assert.equal(subscriptions.size, 0);
+  assert.equal(calls.create.length, workers.length + submissions.length + (projectWorker ? 0 : 2)); assert.equal(subscriptions.size, 0);
   if (scenario === 'positive') {
     // Extend only this isolated software graph; no additional model/candidate work.
     const graph = path.join(dataDir, 'context/projects', status.projectId, 'shared/fact_graph/facts');
@@ -919,20 +962,20 @@ for (const [scenario, label] of [
   ['fact-get-project', 'registered worker fact_get -> real Core and active project task; exact body, failures retain IPC'],
   ['fact-get-legacy', 'registered worker fact_get keeps permission and validation gates without retirement evidence'],
   ['fact-get-stop', 'force stop during real Core fact_get returns no proof and retains the exchange'],
-  ['fact-get-graceful-stop', 'after-round stop during real Core fact_get completes the current read and stops before the next round'],
+  ['fact-get-graceful-stop', 'graceful branch stop during real Core fact_get withholds delivery, retains IPC and stops before the next round'],
   ['positive', 'registered tools -> real service/session/context/Python -> canonical fact and complete staged Markdown'],
   ['project-worker', 'project worker bridge -> real context/session/Core with logical memory and no private main'],
   ['repair', 'wrong fixture report writes only a trace; new worker repairs opaque proof with retained notes and exact hints'],
   ['controlled-repair', 'real controlled helper and Core reject then accept revised opaque payload in one worker SID/mathematical round'],
-  ['controlled-chain', 'real controlled helper and Core accept opaque L then C with canonical predecessor digest in the same round'],
+  ['controlled-chain', 'real controlled helper and Core accept one scoped child with the canonical predecessor digest'],
   ['controlled-configured-model-failures', 'configured real helper counts only confirmed empty normal model endings and stops at the failure threshold'],
   ['controlled-configured-model-errors', 'configured real helper counts confirmed MODEL_TURN_FAILED errors and stops at the failure threshold'],
-  ['controlled-configured-chain', 'configured four-round real helper/Core preserves accepted opaque L/C and same-round cold verification'],
+  ['controlled-configured-chain', 'configured four-round real helper/Core verifies a scoped child on the fourth round'],
   ['controlled-configured-unknown-write', 'configured real helper/Core unknown write forbids another mathematical round'],
   ['controlled-tool-wrong-contradictory-final', 'controlled wrong tool report rejects fact even when verifier final text says correct'],
-  ['controlled-resume-failure', 'real helper resume failure retains accepted fact without replay'],
-  ['controlled-resume-failure-reopen', 'accepted opaque predecessor survives resume failure and fresh service result reads without replay'],
-  ['controlled-late-send-stop', 'real helper stop during resume aborts late accepted send without a new candidate'],
+  ['controlled-resume-failure', 'real helper resume failure retains rejection without replay'],
+  ['timed-send-failure-reopen', 'accepted opaque predecessor survives next-turn send failure and fresh service result reads without replay'],
+  ['controlled-late-send-stop', 'force stop during rejection feedback aborts late accepted send without a new candidate'],
   ['controlled-unknown-write', 'unknown real runtime write start retains mutation and runtime uncertainty without resume'],
   ['tool-correct-contradictory-final', 'correct tool report wins and writes fact even when verifier final text says wrong'],
 ]) test(label, { timeout: 45000 }, (t) => integration(t, scenario));

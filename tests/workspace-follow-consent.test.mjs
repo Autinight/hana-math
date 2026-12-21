@@ -113,9 +113,9 @@ test('main, worker, page, app principal and arguments carrying extra authority c
 });
 
 test('creator path alone is insufficient when the Host setup receipt, creator isolation or main identity fails', async t => {
-  const f = await fixture(t), { projectId, queued, status } = await f.create();
+  const f = await fixture(t), { projectId, queued, main: binding } = await f.create();
   const before = await fs.readFile(storedPath(f, projectId));
-  const setup = f.tasks.get(queued.taskId), main = f.host.get(status.main.sessionPath), role = f.agents[0];
+  const setup = f.tasks.get(queued.taskId), main = f.host.get(binding.sessionPath), role = f.agents[0];
   const creator = f.host.get(origin.sessionPath), failures = [
     [setup, 'parentSessionId', 'other-creator', 'PROJECT_TASK_UNCONFIRMED'],
     [setup, 'status', 'failed', 'PROJECT_OWNER_DENIED'],
@@ -133,10 +133,10 @@ test('creator path alone is insufficient when the Host setup receipt, creator is
 });
 
 test('original creator can revoke with an archived main and unavailable roster, but cannot follow', async t => {
-  const f = await fixture(t), { projectId, queued, status, context } = await f.create(), args = { projectId };
+  const f = await fixture(t), { projectId, queued, main: binding, context } = await f.create(), args = { projectId };
   await settled(f, projectId);
   await f.service.dashboardFollow(args, origin);
-  f.host.get(status.main.sessionPath).lifecycle = 'archived';
+  f.host.get(binding.sessionPath).lifecycle = 'archived';
   let rosterReads = 0;
   f.sdk.agents.list = async () => { rosterReads++; throw new Error('fixture roster unavailable'); };
   const original = await fs.readFile(storedPath(f, projectId));
@@ -152,7 +152,7 @@ test('original creator can revoke with an archived main and unavailable roster, 
   assert.equal(JSON.parse(tombstone).workspaceFollow.enabled, false);
   await f.service.dispose(); await f.open();
   await assert.rejects(f.service.dashboardFollow(args, origin), { code: 'PROJECT_MAIN_DENIED' });
-  f.host.get(status.main.sessionPath).lifecycle = 'active';
+  f.host.get(binding.sessionPath).lifecycle = 'active';
   await assert.rejects(f.service.dashboardFollow(args, origin), /fixture roster unavailable/);
   assert.equal(rosterReads, 1);
   assert.deepEqual(await f.service.dashboardUnfollow(args, origin), { projectId, enabled: false });

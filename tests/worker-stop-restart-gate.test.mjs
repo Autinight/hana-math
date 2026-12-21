@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RUN_RESOURCE_FLAGS } from '../packages/hana-math/worker-stop-reconciliation.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 
 const MAIN_CONTROL = 'math-project-main-control';
 const turn = () => new Promise(setImmediate);
@@ -15,18 +16,26 @@ const savedGoal = async (f, p) => JSON.parse(await fs.readFile(goalFile(f, p)));
 async function sent(f, p) {
   for (let i = 0; i < 2000; i++) {
     const goal = await status(f, p);
-    if (goal.state === 'active' && !goal.sendInFlight && goal.send?.state === 'accepted') return goal;
+    if (goal.state === 'active' && !goal.sendInFlight && goal.lastSend?.state === 'accepted') return goal;
     await turn();
   }
   assert.fail('Software Goal fixture did not finish its send');
 }
 async function restartFixture(t, behavior = {}, authorized = true) {
-  const f = await fixture(t, { roundBoundaryStop: true, recoveryIdle: true, ...behavior }), p = await f.create({ problem: 'opaque restart gate', startGoal: false });
-  await f.service.assign({ task: 'opaque restart gate fixture' }, p.context);
+  const f = await fixture(t, { recoveryIdle: true, ...behavior }), p = await f.create({ problem: 'opaque restart gate', startGoal: false });
+  const pool = createPrivatePool(f.sdk);
+  await pool.saveProfile({ expectedRevision: 0, changes: { romanName: 'Iris', displayName: 'Iris', cost: 1,
+    model: { provider: 'fixture-provider', id: 'fixture-model' } } }, { actor: 'operator', guard() {} });
+  await f.service.privateProjectSettings('authorize', { projectId: p.projectId, researchers: ['Iris'], capacity: 1, expectedRevision: 0 }, () => {});
   await f.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 3,
     ...(authorized ? { restartAuthorization: { resume: 'preserve-budget' } } : {}) }, origin); await sent(f, p);
-  const run = await f.service.start({ projectId: p.projectId }, p.context);
-  const stopped = await f.service.mainGoal('stop', { projectId: p.projectId }, p.context);
+  const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Restart', statement: 'Check A.' }, p.context);
+  const [run] = (await f.service.invokeObjective('team', { action: 'assign', researchers: ['Iris'], objectiveId }, p.context)).researchers;
+  assert.equal(run.state, 'started');
+  f.jobs.get(run.runId).cleanupPending = true;
+  const receipt = await f.service.invokeObjective('goal', { action: 'stop' }, p.context);
+  const stopped = await savedGoal(f, p);
+  assert.deepEqual(receipt.workerStop, stopped.workerStop);
   assert.equal(stopped.workerStop.cleanupPending, true); Object.assign(f.jobs.get(run.runId), clean());
   await f.service.goal('resume', { projectId: p.projectId }, origin); const active = await sent(f, p);
   assert.equal(active.workerStopReconciliation.state, 'settled');
@@ -34,7 +43,7 @@ async function restartFixture(t, behavior = {}, authorized = true) {
 }
 async function publicRejected(f, p) {
   await assert.rejects(status(f, p), { code: 'PROJECT_DISPOSED' });
-  await assert.rejects(f.service.mainGoal('status', { projectId: p.projectId }, p.context), { code: 'PROJECT_DISPOSED' });
+  await assert.rejects(f.service.invokeObjective('goal', { action: 'status' }, p.context), { code: 'PROJECT_DISPOSED' });
   await assert.rejects(f.service.doctor({ projectId: p.projectId }, p.context), { code: 'PROJECT_DISPOSED' });
 }
 
@@ -60,7 +69,8 @@ test('workerStop restart real Project dispose uses both private disposed guards 
   const counts = { sends: f.calls.sends.length, starts: f.calls.starts.length, stops: f.calls.stops.length, sessions: f.calls.sessions.length };
   await f.open(); const activation = f.service.activateRestarts(); await Promise.all([activation, f.service.activateRestarts()]);
   const current = await status(f, p); assert.equal(current.state, 'active');
-  assert.deepEqual(current.workerStop, stopped.workerStop); assert.deepEqual(current.workerStopScope, stopped.workerStopScope);
+  assert.deepEqual(current.workerStop, stopped.workerStop);
+  assert.deepEqual((await savedGoal(f, p)).workerStopScope, stopped.workerStopScope);
   assert.deepEqual(current.continuationBudget, active.continuationBudget);
   assert.equal(f.calls.sends.length, counts.sends + 1); assert.equal(f.calls.starts.length, counts.starts);
   assert.equal(f.calls.stops.length, counts.stops); assert.equal(f.calls.sessions.length, counts.sessions);
@@ -116,7 +126,7 @@ for (const gate of ['missing-scope', 'null-scope', 'incomplete-scope', 'generati
     await f.service.goal('resume', { projectId: p.projectId }, origin); await sent(f, p);
   } else {
     const original = f.research.projectWorkerDiagnostic;
-    f.research.projectWorkerDiagnostic = (...args) => ({ ...original(...args), ...(gate === 'missing-run' ? { state: 'missing' } : { workerId: 'worker-2' }) });
+    f.research.projectWorkerDiagnostic = (...args) => ({ ...original(...args), ...(gate === 'missing-run' ? { state: 'missing' } : { workerId: 'person-' + 'b'.repeat(32) }) });
   }
   await f.service.dispose(); const saved = await savedGoal(f, p);
   assert.equal(Object.hasOwn(saved, 'restartIntent'), false); assert.equal(saved.workerStop.cleanupPending, true);

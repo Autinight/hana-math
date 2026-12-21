@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { normalizeToolInput, normalizeWorkerIdValue, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
+import { normalizeToolInput, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 
@@ -16,11 +16,6 @@ test('tool-normalizer maps snake_case <-> camelCase aliases across research and 
     ['fact_get', { factId: FID }, { fact_id: FID }],
     ['fact_get', { id: FID }, { fact_id: FID }],
     ['fact_revoke', { factId: FID, reason: 'bad' }, { fact_id: FID, reason: 'bad' }],
-    ['fact_closure', { factId: FID }, { fact_ids: [FID] }],
-    ['fact_diff', { leftIds: FID, rightIds: PRED }, { left: [FID], right: [PRED] }],
-    ['fact_prune_preview', { factIds: FID }, { fact_ids: [FID] }],
-    ['fact_frontier', { limit: '20' }, { limit: 20 }],
-    ['fact_pruned_search', { q: 'curvature', limit: '5' }, { query: 'curvature', limit: 5 }],
     ['search_arxiv_theorems', { query: 'Q', numResults: '15' }, { query: 'Q', num_results: 15 }],
     ['search_arxiv_theorems', { query: 'riemann', numResults: '500' }, { query: 'riemann', num_results: 100 }],
     ['fact_graph_map', { includeSolvedSubgoals: true }, { include_solved_subgoals: true }],
@@ -39,34 +34,22 @@ test('tool-normalizer maps snake_case <-> camelCase aliases across research and 
     ['gm_get', { entry_id: FID }, { id: FID }],
     ['gm_get', { entryId: FID }, { id: FID }],
     ['math_subgoal_read', { action: 'get', subgoal_id: 'sg-01', status: null }, { action: 'get', subgoalId: 'sg-01' }],
-    ['math_subgoal', { action: 'solve', subgoal_id: 'sg-01', fact_ids: [FID] }, { action: 'solve', subgoalId: 'sg-01', factIds: [FID] }],
-    ['math_subgoal', { action: 'create', title: 'T', depends_on_fact_ids: [FID], depends_on_subgoal_ids: ['sg-00'] },
+    ['math_timed_subgoal', { action: 'solve', subgoal_id: 'sg-01', fact_ids: [FID] }, { action: 'solve', subgoalId: 'sg-01', factIds: [FID] }],
+    ['math_timed_subgoal', { action: 'create', title: 'T', depends_on_fact_ids: [FID], depends_on_subgoal_ids: ['sg-00'] },
       { action: 'create', title: 'T', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-00'] }],
-    ['math_subgoal', { action: 'create', title: 'T', description: 'D', depends_on_fact_ids: FID, depends_on_subgoal_ids: 'sg-01' },
+    ['math_timed_subgoal', { action: 'create', title: 'T', description: 'D', depends_on_fact_ids: FID, depends_on_subgoal_ids: 'sg-01' },
       { action: 'create', title: 'T', description: 'D', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-01'] }],
-    ['math_assign', { task: 'T', worker_id: 'W2', subgoal_id: 'sg-01', thinking_level: 'high', display_title: 'Title' },
-      { task: 'T', workerId: 'worker-2', subgoalId: 'sg-01', thinkingLevel: 'high', displayTitle: 'Title' }],
-    ['math_assign', { worker_id: 'W2', task: 'prove', subgoal_id: 'sg-01', display_title: 'L2', thinking_level: 'auto' },
-      { workerId: 'worker-2', task: 'prove', subgoalId: 'sg-01', displayTitle: 'L2' }],
-    ['math_assign', { workerId: 'worker_7', task: 'prove', thinkingLevel: 'default' }, { workerId: 'worker-7', task: 'prove' }],
-    ['math_project_main', { action: 'start', project_id: 'project-1', worker_id: 'W1', thinking_level: '' },
-      { action: 'start', projectId: 'project-1', workerId: 'worker-1' }],
-    ['math_project', { action: 'set_max_rounds', project_id: 'project-1', max_rounds: '12' },
-      { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 12 }],
+    ['math_project', { action: 'recheck', project_id: 'project-1', researcher: 'Iris', run_id: 'run-1' },
+      { action: 'recheck', projectId: 'project-1', researcher: 'Iris', runId: 'run-1' }],
     ['math_project', { action: 'result', project_id: 'project-1', fact_id: FID, limit: '32' },
       { action: 'result', projectId: 'project-1', factId: FID, limit: 32 }],
-    ['math_goal_main', { action: 'acknowledge', project_id: 'project-1', goal_id: 'goal-1', generation: '3', control_at: '100', audit_at: '200' },
-      { action: 'acknowledge', projectId: 'project-1', goalId: 'goal-1', generation: 3, controlAt: 100, auditAt: 200 }],
-    ['math_goal_main', { action: 'complete', project_id: 'project-1', goal_id: 'goal-1', generation: '2', fact_ids: [FID] },
-      { action: 'complete', projectId: 'project-1', goalId: 'goal-1', generation: 2, factIds: [FID] }],
-    ['math_explore', { action: 'spawn', task: 'check', subgoal_id: 'sg-2', timeout_seconds: '300', thinking_level: 'auto' },
-      { action: 'spawn', task: 'check', subgoalId: 'sg-2', timeoutSeconds: 300 }],
-    ['math_explore', { action: 'reply', explore_id: 'exp-1', task: 'more' }, { action: 'reply', exploreId: 'exp-1', task: 'more' }],
+    ['math_goal', { action: 'resume', project_id: 'project-1', max_automatic_continues: '3' },
+      { action: 'resume', projectId: 'project-1', maxAutomaticContinues: 3 }],
     ['math_reference_read', { action: 'fact_get', project_id: 'project-ref', fact_id: FID },
       { action: 'fact_get', projectId: 'project-ref', factId: FID }],
     ['math_reference_read', { action: 'gm_search', query: 'q', limit_per_kind: '100', include_verified: true },
       { action: 'gm_search', query: 'q', limitPerKind: 25, includeVerified: true }],
-    ['math_local_memory', { action: 'read', limit: '500', offset: '0' }, { action: 'read', limit: 500, offset: 0 }],
+    ['math_timed_memory', { action: 'read', limit: '500', offset: '0' }, { action: 'read', limit: 500, offset: 0 }],
 
     // Submission, independent review and paper tools
     ['fact_submit', { statement: 'S', proof: 'P', sourceId: FID, externalRefs: [{ key: 'K1' }], glossaryIntroduces: { X: 'set' } },
@@ -77,8 +60,8 @@ test('tool-normalizer maps snake_case <-> camelCase aliases across research and 
       { verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] }, repair_hints: '' }],
     ['paper_file', { action: 'read', path: 'OUTLINE.md', start_line: '1', end_line: '20', line_numbers: true },
       { action: 'read', path: 'OUTLINE.md', startLine: 1, endLine: 20, lineNumbers: true }],
-    ['paper_source_graph', { action: 'get', project_id: 'project-1', fact_id: FID, expand_encapsulated: true },
-      { action: 'get', projectId: 'project-1', factId: FID, expandEncapsulated: true }],
+    ['paper_source_graph', { action: 'get', project_id: 'project-1', fact_id: FID },
+      { action: 'get', projectId: 'project-1', factId: FID }],
     ['paper_dispatch', { action: 'dispatch', paper_id: 'paper-1', fact_ids: [FID, FID] },
       { action: 'dispatch', paper_id: 'paper-1', factIds: [FID] }],
     ['paper_source_graph', { paper_id: 'paper-1' }, { paper_id: 'paper-1' }],
@@ -98,22 +81,9 @@ test('tool-normalizer maps snake_case <-> camelCase aliases across research and 
 });
 
 test('tool-normalizer fixes harmless LLM quirks without weakening security/bounds checks', () => {
-  // Compact worker aliases only in valid 1..7 range
-  assert.equal(normalizeWorkerIdValue('W1'), 'worker-1');
-  assert.equal(normalizeWorkerIdValue('w7'), 'worker-7');
-  assert.equal(normalizeWorkerIdValue('worker_3'), 'worker-3');
-  assert.equal(normalizeWorkerIdValue('worker-0'), 'worker-0');
-  assert.equal(normalizeWorkerIdValue('worker-8'), 'worker-8');
-
-  for (const workerId of ['W0', 'worker_8']) {
-    assert.equal(normalizeToolInput('math_assign', { workerId, task: 't' }).workerId, workerId);
-  }
-
-  // thinkingLevel "auto" / "default" / "" / null -> omitted
-  for (const val of ['auto', 'default', '', '  ', null]) {
-    const res = normalizeToolInput('math_assign', { task: 'T', thinkingLevel: val });
-    assert.equal(Object.hasOwn(res, 'thinkingLevel'), false);
-  }
+  // Never translate a researcher's name into a numbered slot.
+  const stop = { action: 'stop_worker', researcher: 'Iris' };
+  assert.deepEqual(normalizeToolInput('math_proof_refinement', stop), stop);
 
   // Null intuition is omitted, an empty string survives, and predecessors are deduplicated.
   assert.deepEqual(normalizeToolInput('fact_submit', {
@@ -150,20 +120,16 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   assert.equal(spoofed.callToken, 'tok');
   assert.equal(spoofed.author, 'spoof');
 
-  // Legacy math_assign never gains native workerId/thinkingLevel via aliasing
-  const legacyAssign = normalizeToolInput('math_assign', { task: 'T', worker_id: 'W1' }, { allowNativeProjectFields: false });
-  assert.equal(legacyAssign.worker_id, 'W1');
-  assert.equal(Object.hasOwn(legacyAssign, 'workerId'), false);
+  const assignment = { task: 'T', worker_id: 'W1', thinking_level: 'auto' };
+  assert.deepEqual(normalizeToolInput('math_timed_assign', assignment), assignment);
 
   // Self-healing example helper returns clean per-action and fallback examples
   assert.deepEqual(exampleForTool('fact_get'), { fact_id: FID });
   assert.ok(exampleForTool('math_verification_report')?.verdict === 'correct');
   assert.equal(exampleForTool('math_project', 'create')?.action, 'create');
   assert.ok(typeof exampleForTool('math_project', 'create')?.operatorProfile === 'string');
-  assert.equal(exampleForTool('math_project_main', 'worker_models')?.action, 'worker_models');
-  assert.equal(exampleForTool('math_project_main', 'worker_models')?.projectId, 'project-...');
   assert.equal(exampleForTool('math_project', 'unknown_action')?.action, 'status');
-  assert.equal(exampleForTool('math_subgoal', 'solve')?.action, 'solve');
+  assert.equal(exampleForTool('math_timed_subgoal', 'solve')?.action, 'solve');
 });
 
 test('paper readers reject patch aliases under the original field name while writers can patch', async () => {
@@ -198,25 +164,22 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
     recordSubmissionInputRejection: async () => false,
   };
   const projects = {
-    create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop,
+    create: noop, list: noop, status: noop, stop: noop, result: noop, invoke: noop,
     handles: async () => false,
     goal: noop,
-    boundProjectId: (ctx) => (ctx?.sessionPath === '/bound-main.jsonl' ? 'project-bound1' : null),
-    workerModels: async (input, ctx) => { calls.push({ fn: 'workerModels', input, ctx }); return { models: [] }; },
     verificationReads: async (input, ctx) => { calls.push({ fn: 'verificationReads', input, ctx }); return { coverage: 'unavailable' }; },
-    mainGoal: async (action, input, ctx) => { calls.push({ fn: 'mainGoal', action, input, ctx }); return { state: 'running' }; },
+    invokeObjective: async (fn, input, ctx) => { calls.push({ fn, input, ctx }); return { state: 'running' }; },
   };
   const reg = await registerMathResearch(sdk, researchService, projects);
   t.after(() => reg.dispose());
   const mathProject = registered.get('math_project');
-  const mathProjectMain = registered.get('math_project_main');
-  const mathGoalMain = registered.get('math_goal_main');
-  const mathSubgoal = registered.get('math_subgoal');
+  const goal = registered.get('goal');
+  const mathSubgoal = registered.get('math_timed_subgoal');
   const parseErr = (res) => JSON.parse(res.content[0].text).error;
   const creatorCtx = { sessionPath: '/creator.jsonl', callToken: 'tok-creator' };
   const boundMainCtx = { sessionPath: '/bound-main.jsonl', callToken: 'tok-main' };
 
-  for (const [name, key] of [['math_refiner', 'plan_id'], ['math_team_refinement', 'worker_id'], ['math_proof_refinement', 'candidate_root_fact_ids']]) {
+  for (const [name, key] of [['math_team_refinement', 'plan_id'], ['math_team_refinement', 'worker_id'], ['math_proof_refinement', 'candidate_root_fact_ids']]) {
     const result = await registered.get(name).execute({ action: 'branch_list', project_id: 'project-1', [key]: 'x', context: creatorCtx });
     assert.equal(result.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
     assert.match(result.details.error.message, new RegExp(`\\[${key}\\]`));
@@ -238,39 +201,22 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   assert.match(wrongActionErr.message, /field\(s\) \[researcher\] are not used by action="create"/);
   assert.equal(wrongActionErr.example?.action, 'create');
 
-  // 3. Unbound worker_models missing projectId names missing field + returns worker_models example
-  const missingErr = parseErr(await mathProjectMain.execute({
-    action: 'worker_models', context: creatorCtx,
-  }));
+  const missingErr = parseErr(await mathProject.execute({ action: 'status', context: creatorCtx }));
   assert.equal(missingErr.code, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.match(missingErr.message, /missing required field\(s\) \[projectId\]/);
-  assert.equal(missingErr.example?.action, 'worker_models');
+  assert.equal(missingErr.example?.action, 'status');
 
-  // 4. Bound Main session auto-fills its own Host-authenticated projectId when omitted
-  const boundRes = await mathProjectMain.execute({
-    action: 'worker_models', offset: 0, limit: 10, context: boundMainCtx,
-  });
-  assert.equal(boundRes.isError, false);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].fn, 'workerModels');
-  assert.equal(calls[0].input.projectId, 'project-bound1');
-
-  const goalRes = await mathGoalMain.execute({
-    action: 'status', context: boundMainCtx,
-  });
+  const goalRes = await goal.execute({ action: 'status', context: boundMainCtx });
   assert.equal(goalRes.isError, false);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].fn, 'mainGoal');
-  assert.equal(calls[1].action, 'status');
-  assert.equal(calls[1].input.projectId, 'project-bound1');
+  assert.deepEqual(calls, [{ fn: 'goal', input: { action: 'status' }, ctx: boundMainCtx }]);
 
   const vrBoundRes = await mathProject.execute({
     action: 'verification_reads', projectId: 'project-bound1', runId: 'run-1', submissionId: 'sub-1', context: creatorCtx,
   });
   assert.equal(vrBoundRes.isError, false);
-  assert.equal(calls.length, 3);
-  assert.equal(calls[2].fn, 'verificationReads');
-  assert.equal(calls[2].input.projectId, 'project-bound1');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].fn, 'verificationReads');
+  assert.equal(calls[1].input.projectId, 'project-bound1');
 
   const vrMissingErr = parseErr(await mathProject.execute({
     action: 'verification_reads', context: creatorCtx,
@@ -278,16 +224,13 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   assert.match(vrMissingErr.message, /missing required field\(s\) \[projectId, runId, submissionId\]/);
   assert.equal(vrMissingErr.example?.action, 'verification_reads');
 
-  // 6. math_subgoal and math_goal_main report pinpoint missing fields (not suppressed by generic hints)
   const sgErr = parseErr(await mathSubgoal.execute({
     action: 'solve', subgoalId: 'sg-01', context: boundMainCtx,
   }));
   assert.match(sgErr.message, /missing required field\(s\) \[factIds\]/);
   assert.equal(sgErr.example?.action, 'solve');
 
-  const goalAckErr = parseErr(await mathGoalMain.execute({
-    action: 'acknowledge', context: boundMainCtx,
-  }));
-  assert.match(goalAckErr.message, /missing required field\(s\) \[goalId, generation\]/);
-  assert.equal(goalAckErr.example?.action, 'acknowledge');
+  const startErr = parseErr(await registered.get('math_goal').execute({ action: 'start', projectId: 'project-1', context: creatorCtx }));
+  assert.ok(startErr.message.includes('missing required field(s) [authorized]'));
+  assert.equal(startErr.example?.action, 'start');
 });

@@ -1,6 +1,3 @@
-// Phase 2D tests: Node App tool surface (math_subgoal, fact_graph_map, graph_neighbors),
-// permissions & Verifier isolation, legacy Main session recovery compatibility (pre-Phase-1 & Phase-1 -> Phase-2),
-// and full end-to-end Node -> real Python Core lifecycle (create, cycle reject, worker graph nav, solve, fold, bridge, revoke reopen).
 // Synthetic software fixtures only; never uses an installed Host or real research data.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -10,12 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
-import { normalizeProjectCoreArguments } from '../packages/hana-math/project-core-access.mjs';
-import { ensureProjectMainGoalTools, readProjectMainRecoveryReadiness } from '../packages/hana-math/project-main-session.mjs';
-import { createProjectService } from '../packages/hana-math/project-service.mjs';
-import { RESEARCH_ROLE_TOOLS, researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -46,7 +38,7 @@ function good(value) {
   return value.details;
 }
 
-test('Phase 2D tool surface: schemas, readOnly permissions, strict validation and actionable error mapping', async (t) => {
+test('Timed tool surface: schemas, readOnly permissions, strict validation and actionable error mapping', async (t) => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-2d-tools-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const calls = [];
@@ -55,36 +47,26 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
     ['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection']
       .map(name => [name, async () => ({})]),
   );
-  researchStub.invoke = async (name, args, ctx) => {
-    calls.push({ via: 'research', name, args: clone(args), ctx });
+  researchStub.invoke = async (name, args) => {
+    calls.push(clone(args));
     if (invokeError) throw invokeError;
-    return { ok: true, via: 'research', name };
-  };
-  const projectStub = Object.fromEntries(
-    ['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'goal', 'mainGoal']
-      .map(name => [name, async () => ({})]),
-  );
-  projectStub.handles = async () => true;
-  projectStub.invoke = async (name, args, ctx) => {
-    calls.push({ via: 'project', name, args: clone(args), ctx });
-    if (invokeError) throw invokeError;
-    return { ok: true, via: 'project', name };
+    return { ok: true, name };
   };
 
   const tools = new Map();
   const reg = await registerMathResearch(
     { dataDir, tools: { register: async def => { tools.set(def.name, def); return () => tools.delete(def.name); } } },
     researchStub,
-    projectStub,
   );
   t.after(() => reg.dispose());
-
-  // 1. Read-only permissions on fact_graph_map & graph_neighbors; no readOnly permission on math_subgoal
   assert.deepEqual(tools.get('fact_graph_map').sessionPermission, { readOnly: true });
   assert.deepEqual(tools.get('graph_neighbors').sessionPermission, { readOnly: true });
-  assert.equal(Object.hasOwn(tools.get('math_subgoal'), 'sessionPermission'), false);
+  assert.equal(Object.hasOwn(tools.get('math_timed_subgoal'), 'sessionPermission'), false);
+  assert.deepEqual(tools.get('math_subgoal_read').sessionPermission, { readOnly: true });
+  assert.deepEqual(Object.keys(tools.get('math_timed_assign').parameters.properties), ['task']);
+  assert.deepEqual(tools.get('math_timed_subgoal').parameters.properties.action.enum,
+    ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get']);
 
-  // 2. gm_search / gm_recent accept boolean include_folded and reject non-boolean
   assert.equal((await tools.get('gm_search').execute({ query: 'q', include_folded: true, context: origin })).isError, false);
   assert.equal((await tools.get('gm_recent').execute({ include_folded: false, context: origin })).isError, false);
   for (const [toolName, bad] of [
@@ -96,7 +78,6 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
     assert.equal(res.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
 
-  // 3. Valid math_subgoal actions forward cleanly through project.invoke
   const validSubgoalInputs = [
     { action: 'create', title: 'Prove bound', subgoalId: 'sg-bound', description: 'details', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-prev'] },
     { action: 'update', subgoalId: 'sg-bound', title: 'Updated bound' },
@@ -105,30 +86,28 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
     { action: 'reopen', subgoalId: 'sg-bound', reason: 'Retry' },
     { action: 'list' },
     { action: 'list', status: 'active' },
-    { action: 'list', status: 'delegated' },
     { action: 'get', subgoalId: 'sg-bound' },
   ];
   for (const input of validSubgoalInputs) {
-    const res = await tools.get('math_subgoal').execute({ ...input, context: origin });
+    const res = await tools.get('math_timed_subgoal').execute({ ...input, context: origin });
     assert.equal(res.isError, false, JSON.stringify(input));
-    assert.equal(calls.at(-1).via, 'project');
-    assert.equal(calls.at(-1).name, 'math_subgoal');
-    assert.deepEqual(calls.at(-1).args, input);
+    assert.deepEqual(calls.at(-1), input);
   }
-
-  // 4. Strictly flat & invalid math_subgoal / fact_graph_map / graph_neighbors inputs are rejected before service dispatch
   const callsBeforeReject = calls.length;
   const badInputs = [
-    ['math_subgoal', { action: 'create', title: 'Nested', parentSubgoalId: 'sg-parent' }],
-    ['math_subgoal', { action: 'create', title: '   ' }],
-    ['math_subgoal', { action: 'create', title: 'Bad id', subgoalId: 'not-sg' }],
-    ['math_subgoal', { action: 'update', subgoalId: 'sg-1' }],
-    ['math_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [] }],
-    ['math_subgoal', { action: 'abandon', subgoalId: 'sg-1', reason: '   ' }],
-    ['math_subgoal', { action: 'reopen', subgoalId: 'sg-1' }],
-    ['math_subgoal', { action: 'list', status: 'bogus' }],
-    ['math_subgoal', { action: 'list', subgoalId: 'sg-1' }],
-    ['math_subgoal', { action: 'get' }],
+    ['math_timed_assign', { task: 'Local task', subgoalId: 'sg-bound' }],
+    ['math_timed_subgoal', { action: 'delegate', subgoalId: 'sg-bound' }],
+    ['math_timed_subgoal', { action: 'list', status: 'delegated' }],
+    ['math_timed_subgoal', { action: 'create', title: 'Nested', parentSubgoalId: 'sg-parent' }],
+    ['math_timed_subgoal', { action: 'create', title: '   ' }],
+    ['math_timed_subgoal', { action: 'create', title: 'Bad id', subgoalId: 'not-sg' }],
+    ['math_timed_subgoal', { action: 'update', subgoalId: 'sg-1' }],
+    ['math_timed_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [] }],
+    ['math_timed_subgoal', { action: 'abandon', subgoalId: 'sg-1', reason: '   ' }],
+    ['math_timed_subgoal', { action: 'reopen', subgoalId: 'sg-1' }],
+    ['math_timed_subgoal', { action: 'list', status: 'bogus' }],
+    ['math_timed_subgoal', { action: 'list', subgoalId: 'sg-1' }],
+    ['math_timed_subgoal', { action: 'get' }],
     ['fact_graph_map', { include_solved_subgoals: 'yes' }],
     ['fact_graph_map', { extra: true }],
     ['graph_neighbors', { anchorId: 'not-valid' }],
@@ -143,14 +122,13 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
   }
   assert.equal(calls.length, callsBeforeReject, 'invalid inputs must never reach service dispatch');
 
-  // 5. Core error codes map to clean user-facing messages
   const expectedMessages = [
-    ['math_subgoal', { action: 'get', subgoalId: 'sg-missing' }, 'SUBGOAL_NOT_FOUND', /No subgoal/i],
-    ['math_subgoal', { action: 'create', subgoalId: 'sg-dup', title: 'Dup' }, 'SUBGOAL_CONFLICT', /already exists/i],
-    ['math_subgoal', { action: 'update', subgoalId: 'sg-1', dependsOnSubgoalIds: ['sg-2'] }, 'SUBGOAL_CYCLE_DETECTED', /cycle/i],
-    ['math_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [FID] }, 'SUBGOAL_INVALID_STATE', /not permitted.*status/i],
-    ['math_subgoal', { action: 'create', title: 'Huge' }, 'SUBGOAL_TEXT_LIMIT', /32 KiB.*limit/i],
-    ['math_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [FID] }, 'FACT_REVOKED', /revoked/i],
+    ['math_timed_subgoal', { action: 'get', subgoalId: 'sg-missing' }, 'SUBGOAL_NOT_FOUND', /No subgoal/i],
+    ['math_timed_subgoal', { action: 'create', subgoalId: 'sg-dup', title: 'Dup' }, 'SUBGOAL_CONFLICT', /already exists/i],
+    ['math_timed_subgoal', { action: 'update', subgoalId: 'sg-1', dependsOnSubgoalIds: ['sg-2'] }, 'SUBGOAL_CYCLE_DETECTED', /cycle/i],
+    ['math_timed_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [FID] }, 'SUBGOAL_INVALID_STATE', /not permitted.*status/i],
+    ['math_timed_subgoal', { action: 'create', title: 'Huge' }, 'SUBGOAL_TEXT_LIMIT', /32 KiB.*limit/i],
+    ['math_timed_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [FID] }, 'FACT_REVOKED', /revoked/i],
     ['graph_neighbors', { anchorId: 'sg-missing' }, 'GRAPH_ANCHOR_NOT_FOUND', /No active fact or subgoal/i],
   ];
   for (const [toolName, input, code, rx] of expectedMessages) {
@@ -161,119 +139,21 @@ test('Phase 2D tool surface: schemas, readOnly permissions, strict validation an
     assert.match(res.details.error.message, rx);
     assert.doesNotMatch(res.details.error.message, /opaque internal text/);
   }
-  invokeError = null;
 });
 
-test('Phase 2D role table and project-core-access allow Main/Worker graph nav, Main-only subgoal mutations, and strictly isolate Verifier', () => {
-  assert.ok(RESEARCH_ROLE_TOOLS.main.includes('fact_graph_map'));
-  assert.ok(RESEARCH_ROLE_TOOLS.main.includes('graph_neighbors'));
-  assert.ok(RESEARCH_ROLE_TOOLS.main.includes('math_subgoal'));
-
-  assert.ok(RESEARCH_ROLE_TOOLS.worker.includes('fact_graph_map'));
-  assert.ok(RESEARCH_ROLE_TOOLS.worker.includes('graph_neighbors'));
-  assert.equal(RESEARCH_ROLE_TOOLS.worker.includes('math_subgoal'), false);
-
-  assert.deepEqual(researchAppToolNames('verifier'), ['search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
-
-  assert.deepEqual(normalizeProjectCoreArguments('subgoal_create', { title: 'Step 1', dependsOnFactIds: [FID] }), { title: 'Step 1', dependsOnFactIds: [FID] });
-  assert.deepEqual(normalizeProjectCoreArguments('subgoal_update', { subgoalId: 'sg-1', title: 'Step 1b' }), { subgoalId: 'sg-1', title: 'Step 1b' });
-  assert.deepEqual(normalizeProjectCoreArguments('subgoal_solve', { subgoalId: 'sg-1', factIds: [FID] }), { subgoalId: 'sg-1', factIds: [FID] });
-  assert.deepEqual(normalizeProjectCoreArguments('subgoal_abandon', { subgoalId: 'sg-1', reason: 'Dead end' }), { subgoalId: 'sg-1', reason: 'Dead end' });
-  assert.deepEqual(normalizeProjectCoreArguments('subgoal_reopen', { subgoalId: 'sg-1', reason: 'Reopen' }), { subgoalId: 'sg-1', reason: 'Reopen' });
-  assert.deepEqual(normalizeProjectCoreArguments('fact_graph_map', { include_solved_subgoals: true }), { include_solved_subgoals: true });
-  assert.deepEqual(normalizeProjectCoreArguments('graph_neighbors', { anchorId: 'sg-1', depth: 2, include_folded: true, include_verified: false }),
-    { anchorId: 'sg-1', depth: 2, include_folded: true, include_verified: false });
-  assert.deepEqual(normalizeProjectCoreArguments('gm_search', { query: 'q', include_folded: true }), { query: 'q', include_folded: true });
-  assert.deepEqual(normalizeProjectCoreArguments('gm_recent', { include_folded: true }), { include_folded: true });
-});
-
-test('Pre-Phase-1 and Phase-1 Main sessions recover once file access is scoped', async () => {
-  const builtins = ['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control'];
-  const historicalSets = [
-    {
-      label: 'pre-Phase-1 (7 app tools)',
-      savedApp: ['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'],
-    },
-    {
-      label: 'Phase-1 (9 app tools)',
-      savedApp: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'],
-    },
-    {
-      label: 'Phase-2 (12 app tools)',
-      savedApp: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_goal_main'],
-    },
-  ];
-  const currentApp = [
-    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune',
-    'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
-    'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
-    'math_material_read', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main',
-  ];
-
-  for (const { label, savedApp } of historicalSets) {
-    let liveTools = [...builtins, ...savedApp];
-    const identity = {
-      sessionId: `legacy-${label.slice(0, 7)}`, path: `/fixture/${label.slice(0, 7)}.jsonl`, agentId: 'hana-math-main',
-      cwd: '/fixture/projects/legacy/main', namespace: 'home', ownerPluginId: APP, visibility: 'public',
-    };
-    const profiles = {
-      async getRoleModel() { return { role: 'main', agentId: identity.agentId, model, source: 'saved-role', instanceState: 'active' }; },
-      async getRoleToolStatus() { return { role: 'main', agentId: identity.agentId, resolvedMode: 'full', appEnabled: true, disabledTools: [] }; },
-    };
-    const sdk = createAppSdk({
-      dataDir: '/fixture/data', models: {}, hooks: {}, media: {}, providers: {}, storage: { global: {}, agent: () => ({}) },
-      tools: { async list() { return currentApp.map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } })); } },
-      bus: {
-        async request(verb, input) {
-          if (verb === 'model:list') return { models: [model] };
-          if (verb === 'session:get') return { session: { ...identity, modelId: null, sessionKind: 'math-project:legacy' } };
-          if (verb === 'session:list') {
-            const { namespace: _, ...row } = identity;
-            return { sessions: [{ ...row, modelId: null, kind: 'math-project:legacy', lifecycle: 'active' }] };
-          }
-          if (verb === 'session:context') return { sessionId: identity.sessionId, model, isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
-          if (verb === 'session:tool-selection') return { sessionId: identity.sessionId, toolNames: [...liveTools], effective: 'current', pendingToolNames: null };
-          if (verb === 'session:set-active-tools') {
-            liveTools = [...input.toolNames];
-            return { sessionId: identity.sessionId, toolNames: [...liveTools], effective: 'current', pendingToolNames: null };
-          }
-          assert.fail(`Unexpected bus verb: ${verb}`);
-        },
-      },
-    });
-    const binding = {
-      ...identity, state: 'ready', identityConfirmed: true, sessionPath: identity.path, kind: 'math-project:legacy',
-      model, sessionModel: model,
-      toolSelection: { sessionId: identity.sessionId, requested: [...liveTools], resolved: [...liveTools], effective: 'current', pendingToolNames: null },
-    };
-
-    await assert.rejects(readProjectMainRecoveryReadiness(sdk, { profiles, binding }), { code: 'TOOL_SELECTION_UNCONFIRMED' });
-
-    const ensured = await ensureProjectMainGoalTools(sdk, { profiles, binding });
-    assert.equal(ensured.state, 'ready');
-    assert.ok(!liveTools.includes('read'));
-    const readiness = await readProjectMainRecoveryReadiness(sdk, { profiles, binding: { ...binding, toolSelection: ensured.selection } });
-    assert.equal(readiness.ready, true, label);
-    for (const toolName of ['math_material_read', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal']) {
-      assert.ok(ensured.selection.requested.includes(toolName), `${label} should upgrade to include ${toolName}`);
-      assert.ok(liveTools.includes(toolName), `${label} live tools should include ${toolName}`);
-    }
-  }
-});
-
-test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (subgoal CRUD, cycle reject, graph nav, folding, bridge, revoke reopen)', posixOnly, async (t) => {
+async function timedRun(t, beforeCore) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-subgoal-2d-')));
   const dataDir = path.join(root, 'data');
   const packageRoot = path.join(root, 'package');
   const available = new Map(), sessions = new Map(), selections = new Map(), tasks = new Map(), schedules = new Map(), runtime = new Map();
   const hostSessionsByPath = new Map();
   const events = new Map();
-  const sent = new Map();
-  let research = null, projects = null, owner = null, registration = null;
+  const calls = [], done = deferred();
+  let pending = deferred();
+  let research = null, owner = null, registration = null;
 
   t.after(async () => {
     try {
-      await projects?.dispose();
       await research?.dispose();
       await owner?.dispose();
       await registration?.dispose();
@@ -316,10 +196,6 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
   ];
   const diskProjection = row => { const projected = clone(row); projected.modelId = null; delete projected.modelProvider; return projected; };
   const handlers = new Map();
-  const completions = new Map();
-  let pendingWorkerSend = deferred();
-  let pendingVerifierSend = deferred();
-  let workerRunDone = deferred();
 
   const port = {
     dataDir,
@@ -381,9 +257,7 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
       async getToolSelection({ sessionId }) { return clone(selections.get(sessionId)); },
       async send({ sessionId, text }) {
         const row = sessions.get(sessionId);
-        sent.set(sessionId, { row, text });
-        if (row.agentId === 'saved-worker') pendingWorkerSend.resolve(row);
-        if (row.agentId === 'saved-verifier') pendingVerifierSend.resolve(row);
+        pending.resolve({ row, text });
         return { accepted: true, sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
       },
       async abort({ sessionId }) { return { ok: true, aborted: true, sessionId }; },
@@ -398,12 +272,12 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
       async registerHandler(key, value) { handlers.set(key, value); return () => handlers.delete(key); },
       async create(value) {
         const taskId = `task-${tasks.size + 1}`;
+        const caller = hostSessionsByPath.get(origin.sessionPath);
         const isRoot = value.scope === 'session';
-        const caller = value.callToken === origin.callToken
-          ? { sessionId: 'creator-stable', path: origin.sessionPath }
-          : [...sessions.values()].find(s => s.agentId === 'saved-main') ?? { sessionId: 'creator-stable', path: origin.sessionPath };
+        const { callToken, ...definition } = value;
+        assert.equal(callToken, isRoot ? origin.callToken : undefined);
         const row = {
-          ...value, taskId, pluginId: APP, status: 'pending', handlerKey: value.handlerKey ?? null,
+          ...definition, taskId, pluginId: APP, status: 'pending', handlerKey: value.handlerKey ?? null,
           parentSessionId: isRoot ? caller.sessionId : null, parentSessionPath: isRoot ? caller.path : null,
         };
         tasks.set(taskId, row);
@@ -425,30 +299,31 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
         const row = tasks.get(id);
         row.status = 'completed';
         row.result = clone(result ?? {});
-        if (row.metadata?.projectId && completions.has(row.metadata.projectId)) completions.get(row.metadata.projectId).resolve(row);
-        if (row.scope === 'session' && completions.has('worker-run')) completions.get('worker-run').resolve(row);
+        if (row.scope === 'session') done.resolve(row);
         return clone(row);
       },
       async fail(id, error) {
         const row = tasks.get(id);
         row.status = 'failed';
         row.error = error;
-        if (row.metadata?.projectId && completions.has(row.metadata.projectId)) completions.get(row.metadata.projectId).resolve(row);
-        if (row.scope === 'session' && completions.has('worker-run')) completions.get('worker-run').resolve(row);
+        if (row.scope === 'session') done.resolve(row);
         return clone(row);
       },
     },
     runtime: {
       async start(input) {
         const isFrame = input.args[3]?.endsWith('research_read_frame.py');
+        let request;
         let requestId;
         if (isFrame) {
           requestId = input.args[5];
         } else {
-          const request = JSON.parse(await fs.readFile(input.args.at(-2), 'utf8'));
+          request = JSON.parse(await fs.readFile(input.args.at(-2), 'utf8'));
           requestId = request.requestId;
+          await beforeCore?.(request);
         }
         await exec(process.env.PYTHON312 || 'python3.12', input.args, { cwd: input.cwd, timeout: 15000 });
+        if (request) calls.push({ request, envelope: JSON.parse(await fs.readFile(input.args.at(-1), 'utf8')) });
         const row = { runtimeId: requestId, runtime: 'command', profile: 'scoped', network: 'none', state: 'exited', exitCode: 0, signal: null };
         runtime.set(row.runtimeId, row);
         return clone(row);
@@ -472,271 +347,222 @@ test('Phase 2D end-to-end: Project Main + Worker + Verifier + real Python Core (
     contexts, profiles, createCore, sessions: researchSessions,
     literature: { async search() { return { results: [] }; } },
   });
-  projects = await createProjectService(port, { pool: null,
-    contexts, profiles, createCore, research,
-    literature: { async search() { return { results: [] }; } },
+  registration = await registerMathResearch(port, research);
+  const invoke = (name, args, context = origin) => available.get(name).execute({ ...args, context });
+  const { runId, taskId } = good(await invoke('math_research', { action: 'run', problem: 'Synthetic timed problem', timeoutSeconds: 60 }));
+  assert.deepEqual(tasks.get(taskId), {
+    scope: 'session', handlerKey: 'math-research-once', delivery: 'next-step', label: 'Math bounded research',
+    metadata: { researchRunId: runId }, parentSessionId: 'creator-stable', parentSessionPath: origin.sessionPath,
+    taskId, pluginId: APP, status: 'pending',
   });
-  registration = await registerMathResearch(port, research, projects);
+  const schedule = [...schedules.values()].find(s => s.payload?.runId === runId);
+  await handlers.get(schedule.handlerKey).run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: clone(schedule.payload) });
 
-  // 1. Create a real project; verify Main session gets Phase 2 tools
-  const created = good(await available.get('math_project').execute({
-    action: 'create',
-    problem: 'Synthetic Phase 2D end-to-end problem',
-    workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 },
-    context: origin,
-  }));
-  const projectId = created.projectId;
-  const setupDone = deferred();
-  completions.set(projectId, setupDone);
-  const setupSchedule = [...schedules.values()].find(s => s.payload?.projectId === projectId);
-  assert.ok(setupSchedule, 'project setup schedule should exist');
-  await handlers.get(setupSchedule.handlerKey).run({ kind: 'schedule', scheduleId: setupSchedule.scheduleId, input: clone(setupSchedule.payload) });
-  await within(setupDone.promise, 'setupDone');
-  const status = good(await available.get('math_project').execute({ action: 'status', projectId, context: origin }));
-  assert.equal(status.state, 'ready', JSON.stringify(status));
-  const mainContext = { sessionPath: status.main.sessionPath, callToken: 'synthetic-main-token' };
-  const mainSelection = selections.get(status.main.sessionId);
-  const mainGraphTools = ['fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune'];
-  for (const name of ['fact_graph_map', 'graph_neighbors', 'math_subgoal', ...mainGraphTools]) {
-    assert.ok(mainSelection.toolNames.includes(name), `Main tool selection missing ${name}`);
+  async function turn(role) {
+    const { row, text } = await within(Promise.race([pending.promise, done.promise]), role);
+    if (!row) assert.fail(JSON.stringify(await status()));
+    assert.equal(row.agentId, 'saved-' + role);
+    pending = deferred();
+    const context = { sessionPath: row.path, callToken: 'synthetic-' + row.sessionId };
+    const listener = events.get(row.path);
+    listener({ type: 'agent_start' }, row.path);
+    const finish = () => {
+      const message = { role: 'assistant', content: [{ type: 'text', text: 'Synthetic turn complete.' }], stopReason: 'stop' };
+      listener({ type: 'message_end', message }, row.path);
+      listener({ type: 'agent_end', messages: [message] }, row.path);
+    };
+    const selected = selections.get(row.sessionId).toolNames.filter(name => available.has(name));
+    return { text, selected, call: (name, args = {}) => invoke(name, args, context), finish };
   }
+  const status = () => invoke('math_research', { action: 'status', runId }).then(good);
+  async function settle() {
+    const task = await within(done.promise, 'task completion');
+    assert.equal(task.status, 'completed', JSON.stringify(task));
+    const result = await status();
+    assert.equal(result.state, 'finished');
+    return result;
+  }
+  const runDir = path.join(dataDir, 'research/runs', runId);
+  const run = async () => JSON.parse(await fs.readFile(path.join(runDir, 'run.json')));
+  return { dataDir, runDir, run, turn, settle, calls };
+}
 
-  // 2. Main creates two flat subgoals (sg-step-1 -> sg-step-2) and rejects a cycle
-  const sg1 = good(await available.get('math_subgoal').execute({
-    action: 'create', subgoalId: 'sg-step-1', title: 'Establish base estimate', description: 'Prove lemma 1',
-    context: mainContext,
-  }));
-  assert.equal(sg1.subgoal.subgoalId, 'sg-step-1');
-  assert.equal(sg1.subgoal.status, 'active');
+test('Timed Main and Worker navigate local subgoals; independent verification, folding and revoke use real Core', posixOnly, async t => {
+  const h = await timedRun(t);
+  const plan = await h.turn('main');
+  for (const name of ['math_timed_subgoal', 'math_timed_assign', 'fact_graph_map', 'graph_neighbors']) assert.ok(plan.selected.includes(name));
+  const create = args => plan.call('math_timed_subgoal', { action: 'create', ...args }).then(good);
+  const first = await create({ subgoalId: 'sg-step-1', title: 'Establish base estimate', description: 'Prove lemma 1' });
+  assert.equal(first.subgoal.status, 'active');
+  const next = await create({ subgoalId: 'sg-step-2', title: 'Deduce main theorem', dependsOnSubgoalIds: ['sg-step-1'] });
+  assert.deepEqual(next.subgoal.dependsOnSubgoalIds, ['sg-step-1']);
+  const cycle = await plan.call('math_timed_subgoal', { action: 'update', subgoalId: 'sg-step-1', dependsOnSubgoalIds: ['sg-step-2'] });
+  assert.equal(cycle.details.error.code, 'SUBGOAL_CYCLE_DETECTED');
+  assert.deepEqual(good(await plan.call('fact_graph_map')).activeSubgoals.map(s => s.subgoalId), ['sg-step-1', 'sg-step-2']);
+  const task = 'Prove the base estimate for sg-step-1.';
+  assert.equal(good(await plan.call('math_timed_assign', { task })).assigned, true);
+  plan.finish();
 
-  const sg2 = good(await available.get('math_subgoal').execute({
-    action: 'create', subgoalId: 'sg-step-2', title: 'Deduce main theorem', dependsOnSubgoalIds: ['sg-step-1'],
-    context: mainContext,
-  }));
-  assert.deepEqual(sg2.subgoal.dependsOnSubgoalIds, ['sg-step-1']);
-
-  const cycleRes = await available.get('math_subgoal').execute({
-    action: 'update', subgoalId: 'sg-step-1', dependsOnSubgoalIds: ['sg-step-2'],
-    context: mainContext,
-  });
-  assert.equal(cycleRes.isError, true);
-  assert.equal(cycleRes.details.error.code, 'SUBGOAL_CYCLE_DETECTED');
-
-  const mainMap = good(await available.get('fact_graph_map').execute({ context: mainContext }));
-  assert.deepEqual(mainMap.activeSubgoals.map(s => s.subgoalId), ['sg-step-1', 'sg-step-2']);
-
-  // 3. Main tests non-blocking assign advisory, then binds worker-1 to sg-step-1 and starts a worker run
-  const unboundAssigned = good(await available.get('math_assign').execute({
-    task: 'Temporary unbound probe', context: mainContext,
-  }));
-  assert.equal(unboundAssigned.subgoalId, null);
-  assert.match(unboundAssigned.advisory, /sg-step-1, sg-step-2/);
-
-  const explicitUnbind = good(await available.get('math_assign').execute({
-    task: 'Explicitly unbound task', subgoalId: null, context: mainContext,
-  }));
-  assert.equal(explicitUnbind.subgoalId, null);
-  assert.equal(Object.hasOwn(explicitUnbind, 'advisory'), false);
-
-  const assigned = good(await available.get('math_assign').execute({
-    task: 'Prove base estimate for sg-step-1', subgoalId: 'sg-step-1', context: mainContext,
-  }));
-  assert.equal(assigned.subgoalId, 'sg-step-1');
-  assert.equal(assigned.subgoalTitle, 'Establish base estimate');
-  assert.equal(Object.hasOwn(assigned, 'advisory'), false);
-
-  const started = good(await available.get('math_project_main').execute({
-    action: 'start', projectId, context: mainContext,
-  }));
-  completions.set('worker-run', workerRunDone);
-  const runSchedule = [...schedules.values()].find(s => s.payload?.runId === started.runId);
-  assert.ok(runSchedule, 'worker run schedule should exist');
-  await handlers.get(runSchedule.handlerKey).run({ kind: 'schedule', scheduleId: runSchedule.scheduleId, input: clone(runSchedule.payload) });
-
-  const workerSession = await within(pendingWorkerSend.promise, 'workerSend1');
-  const workerContext = { sessionPath: workerSession.path, callToken: 'synthetic-worker-token' };
-  const workerSelection = selections.get(workerSession.sessionId);
-  assert.ok(workerSelection.toolNames.includes('fact_graph_map'));
-  assert.ok(workerSelection.toolNames.includes('graph_neighbors'));
-  assert.ok(workerSelection.toolNames.includes('math_subgoal_read'), 'Worker must receive read-only math_subgoal_read');
-  assert.equal(workerSelection.toolNames.includes('math_subgoal'), false, 'Worker must NOT receive math_subgoal');
-  for (const name of mainGraphTools)
-    assert.equal(workerSelection.toolNames.includes(name), ['fact_closure', 'fact_diff'].includes(name), name);
-  const workerKickoffText = sent.get(workerSession.sessionId)?.text ?? '';
-  assert.match(workerKickoffText, /Bound subgoal sg-step-1/);
-  assert.match(workerKickoffText, /check current guidance and any bound subgoal/);
-
-  // 4. Inside worker turn:
-  // (a) Worker calling math_subgoal directly is denied
-  const workerSubgoalDenied = await available.get('math_subgoal').execute({ action: 'list', context: workerContext });
-  assert.equal(workerSubgoalDenied.isError, true);
-  assert.equal(workerSubgoalDenied.details.error.code, 'ROLE_DENIED');
-
-  // (a2) Worker calling read-only math_subgoal_read succeeds against real Python Core
-  const workerSgList = good(await available.get('math_subgoal_read').execute({ action: 'list', context: workerContext }));
-  assert.equal(workerSgList.counts.active, 2);
-  const workerSgGet = good(await available.get('math_subgoal_read').execute({ action: 'get', subgoalId: 'sg-step-1', context: workerContext }));
-  assert.equal(workerSgGet.subgoal.title, 'Establish base estimate');
-
-  // (b) Worker reads fact_graph_map and graph_neighbors (exercises workerObservationMatches on macOS!)
-  const workerMap = good(await available.get('fact_graph_map').execute({ context: workerContext }));
-  assert.equal(workerMap.activeSubgoals.length, 2);
-
-  const workerNb = good(await available.get('graph_neighbors').execute({
-    anchorId: 'sg-step-1', depth: 2, context: workerContext,
-  }));
+  const worker = await h.turn('worker');
+  for (const name of ['fact_graph_map', 'graph_neighbors', 'math_subgoal_read']) assert.ok(worker.selected.includes(name));
+  assert.ok(!worker.selected.includes('math_timed_subgoal'));
+  assert.equal((await worker.call('math_timed_subgoal', { action: 'list' })).details.error.code, 'ROLE_DENIED');
+  assert.equal(good(await worker.call('math_material_read', { path: 'TASK.md' })).content, task + '\n');
+  assert.equal(good(await worker.call('math_subgoal_read', { action: 'list' })).counts.active, 2);
+  assert.equal(good(await worker.call('math_subgoal_read', { action: 'get', subgoalId: 'sg-step-1' })).subgoal.title, 'Establish base estimate');
+  assert.equal(good(await worker.call('fact_graph_map')).activeSubgoals.length, 2);
+  const workerNb = good(await worker.call('graph_neighbors', { anchorId: 'sg-step-1', depth: 2 }));
   assert.equal(workerNb.anchor.kind, 'subgoal');
   assert.equal(workerNb.anchor.id, 'sg-step-1');
   assert.ok(workerNb.subgoals.some(s => s.subgoalId === 'sg-step-2'));
-
-  // (c) Worker publishes a process memory (auto-stamped to sg-step-1) and submits a fact
-  const mem = good(await available.get('gm_add').execute({
-    kind: 'direction', claim: 'Unique step-1 scratch token phase2dscratch', context: workerContext,
-  }));
-  const memFull = good(await available.get('gm_get').execute({ id: mem.id, context: workerContext }));
-  assert.equal(memFull.entry.links.subgoal, 'sg-step-1');
-
-  const submitted = good(await available.get('fact_submit').execute({
-    statement: 'Synthetic base estimate for sg-step-1',
-    proof: 'Complete synthetic proof text for Phase 2D verification.',
-    context: workerContext,
+  const mem = good(await worker.call('gm_add', { kind: 'direction', claim: 'Unique phase2dscratch', links: { subgoal: 'sg-step-1' } }));
+  assert.equal(good(await worker.call('gm_get', { id: mem.id })).entry.links.subgoal, 'sg-step-1');
+  const submitted = good(await worker.call('fact_submit', {
+    statement: 'Synthetic base estimate for sg-step-1', proof: 'Complete synthetic proof text for independent verification.',
   }));
   assert.equal(submitted.pending, true);
+  worker.finish();
 
-  const emitEnd = (sessionPath, startFirst = false) => {
-    const listener = events.get(sessionPath);
-    assert.ok(listener, `No bus listener for ${sessionPath}`);
-    if (startFirst) listener({ type: 'agent_start' }, sessionPath);
-    const message = { role: 'assistant', content: [{ type: 'text', text: 'Synthetic turn complete.' }], stopReason: 'stop' };
-    listener({ type: 'message_end', message }, sessionPath);
-    listener({ type: 'agent_end', messages: [message] }, sessionPath);
-  };
-
-  // End worker turn -> triggers Verifier turn
-  pendingWorkerSend = deferred();
-  emitEnd(workerSession.path);
-  const verifierSession = await within(pendingVerifierSend.promise, 'verifierSend');
-  const verifierContext = { sessionPath: verifierSession.path, callToken: 'synthetic-verifier-token' };
-  const verifierSelection = selections.get(verifierSession.sessionId);
-  assert.equal(verifierSelection.toolNames.includes('fact_graph_map'), false, 'Verifier must stay isolated');
-  assert.equal(verifierSelection.toolNames.includes('graph_neighbors'), false, 'Verifier must stay isolated');
-  assert.equal(verifierSelection.toolNames.includes('math_subgoal'), false, 'Verifier must stay isolated');
-  assert.equal(verifierSelection.toolNames.includes('fact_get'), false, 'Verifier must stay isolated');
-  assert.equal(verifierSelection.toolNames.includes('fact_search'), false, 'Verifier must stay isolated');
-  for (const name of mainGraphTools) assert.equal(verifierSelection.toolNames.includes(name), false, `Verifier must NOT receive ${name}`);
-  assert.match(sent.get(verifierSession.sessionId).text, /^Project glossary\nglossary\.json\nCanonical predecessors\n/m);
-
-  // Verifier calling graph_neighbors, fact_graph_map, or fact_get is denied
-  assert.equal((await available.get('fact_graph_map').execute({ context: verifierContext })).isError, true);
-  assert.equal((await available.get('graph_neighbors').execute({ anchorId: 'sg-step-1', context: verifierContext })).isError, true);
-  assert.equal((await available.get('fact_get').execute({ fact_id: '0'.repeat(16), context: verifierContext })).isError, true);
-
-  // Verifier accepts the candidate -> creates verified fact F1
-  good(await available.get('math_verification_report').execute({
+  const verifier = await h.turn('verifier');
+  assert.deepEqual(verifier.selected, ['search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
+  assert.match(verifier.text, /^Project glossary\nglossary\.json\nCanonical predecessors\n/m);
+  for (const [name, args] of [['fact_graph_map', {}], ['graph_neighbors', { anchorId: 'sg-step-1' }], ['fact_get', { fact_id: FID }],
+    ['fact_search', { query: 'base' }], ['math_timed_subgoal', { action: 'list' }], ['math_subgoal_read', { action: 'list' }]]) {
+    assert.equal((await verifier.call(name, args)).details.error.code, 'ROLE_DENIED', name);
+  }
+  good(await verifier.call('math_verification_report', {
     verdict: 'correct',
     verification_report: { summary: 'Synthetic proof verified.', critical_errors: [], gaps: [] },
     repair_hints: '',
-    context: verifierContext,
   }));
-  emitEnd(verifierSession.path);
-
-  // Wait for worker feedback turn and finish worker round cleanly
-  await within(pendingWorkerSend.promise, 'workerSend2');
-  const workerFacts = good(await available.get('fact_search').execute({ query: 'base estimate', context: workerContext }));
+  verifier.finish();
+  const feedback = await h.turn('worker');
+  const workerFacts = good(await feedback.call('fact_search', { query: 'base estimate' }));
   assert.equal(workerFacts.results.length, 1);
   const factId = workerFacts.results[0].fact_id;
-  const workerClosure = good(await available.get('fact_closure').execute({ fact_ids: [factId], context: workerContext }));
-  const workerFull = good(await available.get('fact_closure').execute({ fact_ids: [factId], mode: 'full', context: workerContext }));
-  assert.equal(workerFull.nodes[0].statement, workerFacts.results[0].statement);
-  assert.ok(!('statement' in workerClosure.nodes[0]));
-  const workerDiff = good(await available.get('fact_diff').execute({ left: [factId], right: [factId], context: workerContext }));
-  for (const [op, input] of [['fact_prune_preview', { fact_ids: [factId] }], ['fact_frontier', {}]]) {
-    const denied = await available.get(op).execute({ ...input, context: workerContext });
-    assert.equal(denied.details.error.code, 'ROLE_DENIED');
-  }
-  emitEnd(workerSession.path, true);
-  await within(workerRunDone.promise, 'workerRunDone');
-
-  // 5. Main reads full fact via fact_get (including missing -> FACT_NOT_FOUND), then solves sg-step-1 with F1
-  const mainFact = good(await available.get('fact_get').execute({ fact_id: factId, context: mainContext }));
+  feedback.finish();
+  (await h.turn('worker')).finish();
+  const { call, finish } = await h.turn('main');
+  const mainFact = good(await call('fact_get', { fact_id: factId }));
   assert.equal(mainFact.fact_id, factId);
   assert.match(mainFact.markdown, /base estimate/i);
   assert.deepEqual(mainFact.predecessors, []);
-  const mainFactMissing = await available.get('fact_get').execute({ fact_id: '0'.repeat(16), context: mainContext });
+  const mainFactMissing = await call('fact_get', { fact_id: '0'.repeat(16) });
   assert.equal(mainFactMissing.isError, true);
   assert.equal(mainFactMissing.details.error.code, 'FACT_NOT_FOUND');
 
-  // Exercise Main's reversible graph operations before F1 becomes a solved subgoal's witness.
-  const frontier = good(await available.get('fact_frontier').execute({ context: mainContext }));
-  assert.deepEqual(frontier.frontier.map(f => f.fact_id), [factId]);
-  assert.equal(frontier.frontier[0].closure_size, 1);
-  const closure = good(await available.get('fact_closure').execute({ fact_ids: [factId], context: mainContext }));
-  assert.deepEqual(closure.closure, [factId]);
-  assert.deepEqual(closure, workerClosure);
-  const diff = good(await available.get('fact_diff').execute({ left: [factId], right: [factId], context: mainContext }));
-  assert.deepEqual(diff.shared, [factId]);
-  assert.deepEqual(diff, workerDiff);
-  assert.deepEqual(diff.left_only, []);
-  assert.deepEqual(diff.right_only, []);
-
-  const preview = good(await available.get('fact_prune_preview').execute({ fact_ids: [factId], context: mainContext }));
-  assert.deepEqual(preview.prunable, [factId]);
-  const pruned = good(await available.get('fact_prune').execute({
-    fact_ids: preview.prunable, reason: 'Set aside the base estimate', context: mainContext,
-  }));
-  assert.deepEqual(pruned.pruned, [factId]);
-  const prunedMap = good(await available.get('fact_graph_map').execute({ context: mainContext }));
-  assert.deepEqual(prunedMap.facts, []);
-  const archive = good(await available.get('fact_pruned_search').execute({ query: 'base estimate', context: mainContext }));
-  assert.deepEqual(archive.results.map(f => f.fact_id), [factId]);
-  assert.equal(archive.results[0].restorable, true);
-  assert.deepEqual(archive.results[0].restore_requires, []);
-  const restored = good(await available.get('fact_unprune').execute({
-    fact_ids: [factId], reason: 'Use the base estimate for sg-step-1', context: mainContext,
-  }));
-  assert.deepEqual(restored.unpruned, [factId]);
-  const restoredMap = good(await available.get('fact_graph_map').execute({ context: mainContext }));
-  assert.deepEqual(restoredMap.facts.map(f => f.fact_id), [factId]);
-
-  const solved = good(await available.get('math_subgoal').execute({
-    action: 'solve', subgoalId: 'sg-step-1', factIds: [factId], context: mainContext,
+  const solved = good(await call('math_timed_subgoal', {
+    action: 'solve', subgoalId: 'sg-step-1', factIds: [factId],
   }));
   assert.equal(solved.subgoal.status, 'solved');
   assert.deepEqual(solved.subgoal.solvedFactIds, [factId]);
 
-  const recentDefault = good(await available.get('gm_recent').execute({ context: mainContext }));
+  const recentDefault = good(await call('gm_recent', {}));
   assert.equal(recentDefault.entries.some(e => e.id === mem.id), false, 'solved subgoal memory must fold by default');
 
-  const recentExpanded = good(await available.get('gm_recent').execute({ include_folded: true, context: mainContext }));
+  const recentExpanded = good(await call('gm_recent', { include_folded: true }));
   assert.equal(recentExpanded.entries.some(e => e.id === mem.id), true, 'include_folded:true must expose folded memory');
 
-  const searchDefault = good(await available.get('gm_search').execute({ query: 'phase2dscratch', context: mainContext }));
+  const searchDefault = good(await call('gm_search', { query: 'phase2dscratch' }));
   assert.equal(searchDefault.results_by_kind.direction.count, 0);
-  const searchExpanded = good(await available.get('gm_search').execute({ query: 'phase2dscratch', include_folded: true, context: mainContext }));
+  const searchExpanded = good(await call('gm_search', { query: 'phase2dscratch', include_folded: true }));
   assert.equal(searchExpanded.results_by_kind.direction.count, 1);
 
-  // 6. graph_neighbors around sg-step-2 bridges solved sg-step-1 directly to verified F1 without leaking folded memory
-  const nbStep2 = good(await available.get('graph_neighbors').execute({
-    anchorId: 'sg-step-2', depth: 1, context: mainContext,
+  const nbStep2 = good(await call('graph_neighbors', {
+    anchorId: 'sg-step-2', depth: 1,
   }));
   assert.ok(nbStep2.facts.some(f => f.fact_id === factId), 'solved prerequisite subgoal must bridge to its verified fact');
   assert.ok(nbStep2.edges.some(e => e.relation === 'solved_subgoal_fact' && e.from === 'sg-step-2' && e.to === factId));
   assert.equal(nbStep2.memories.some(m => m.id === mem.id), false, 'folded local memories must stay hidden across bridge');
 
-  // 7. Main revokes F1 -> sg-step-1 mechanically reopens and its local memory immediately unfolds!
-  const revoked = good(await available.get('fact_revoke').execute({
-    fact_id: factId, reason: 'Synthetic revocation for Phase 2D test', context: mainContext,
+  const revoked = good(await call('fact_revoke', {
+    fact_id: factId, reason: 'Synthetic revocation for Phase 2D test',
   }));
   assert.deepEqual(revoked.reopenedSubgoals, ['sg-step-1']);
-  const mainFactRevoked = await available.get('fact_get').execute({ fact_id: factId, context: mainContext });
+  const mainFactRevoked = await call('fact_get', { fact_id: factId });
   assert.equal(mainFactRevoked.isError, true);
   assert.equal(mainFactRevoked.details.error.code, 'FACT_REVOKED');
 
-  const sg1After = good(await available.get('math_subgoal').execute({
-    action: 'get', subgoalId: 'sg-step-1', context: mainContext,
+  const sg1After = good(await call('math_timed_subgoal', {
+    action: 'get', subgoalId: 'sg-step-1',
   }));
   assert.equal(sg1After.subgoal.status, 'active');
 
-  const recentAfterReopen = good(await available.get('gm_recent').execute({ context: mainContext }));
+  const recentAfterReopen = good(await call('gm_recent', {}));
   assert.equal(recentAfterReopen.entries.some(e => e.id === mem.id), true, 'reopened subgoal memory must unfold immediately');
+  finish();
+  await h.settle();
+});
+
+for (const concurrent of [false, true]) test(`Timed Core GM size refusal preserves other in-flight writes, concurrent=${concurrent}`, posixOnly, async t => {
+  const held = deferred(), release = deferred();
+  const h = await timedRun(t, async request => {
+    if (request.operation === 'gm_add' && request.arguments.kind === 'direction') {
+      held.resolve();
+      await release.promise;
+    }
+  });
+  const plan = await h.turn('main');
+  good(await plan.call('math_timed_assign', { task: 'Check memory limits.' }));
+  plan.finish();
+  const worker = await h.turn('worker');
+  const { projectId } = await h.run();
+  // Fill one channel just below 1 MiB. The other channel must remain writable.
+  const seed = `import sys, uuid
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from hana_math_engine.research import dispatch
+for i in range(17):
+    result = dispatch(Path(sys.argv[2]), {
+        'schemaVersion': 1, 'requestId': str(uuid.uuid4()), 'operation': 'gm_add',
+        'context': {'projectId': sys.argv[3], 'runId': 'run-seed', 'role': 'worker', 'author': 'opaque-fixture'},
+        'arguments': {'kind': 'dead_end', 'claim': 'opaque' + 'x' * 59994},
+    })
+    assert result['ok'], result
+`;
+  await exec(process.env.PYTHON312 || 'python3.12', ['-I', '-S', '-B', '-c', seed, path.join(REPO, 'engine/src'), h.dataDir, projectId], { cwd: REPO, timeout: 15000 });
+  const project = path.join(h.dataDir, 'context/projects', projectId);
+  const gmFile = path.join(project, 'shared/global_memory/dead_end.jsonl'), before = await fs.readFile(gmFile);
+  let other, retained = [];
+  try {
+    if (concurrent) {
+      other = worker.call('gm_add', { kind: 'direction', claim: 'opaque held other mutation' });
+      await within(held.promise, 'other mutation admitted');
+      retained = (await h.run()).pendingMutations;
+      assert.equal(retained.length, 1);
+    }
+    const refused = await worker.call('gm_add', { kind: 'dead_end', claim: 'opaque eighteenth ' + 'x'.repeat(59982) });
+    assert.equal(refused.details.error.code, 'RESEARCH_RUNTIME_REJECTED');
+    const own = h.calls.find(c => c.request.operation === 'gm_add' && c.request.arguments.kind === 'dead_end');
+    assert.equal(own.envelope.ok, false);
+    assert.equal(own.envelope.error.code, 'size_limit');
+    assert.equal(Object.hasOwn(own.envelope.error, 'mutationState'), false);
+    const meta = await h.run();
+    assert.equal(meta.indeterminate, false);
+    assert.deepEqual(meta.pendingMutations, retained);
+    const dir = path.join(h.runDir, 'mutations');
+    const receipts = await Promise.all((await fs.readdir(dir)).map(async name => {
+      try { return JSON.parse(await fs.readFile(path.join(dir, name, 'receipt.json'))); }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    }));
+    const failure = receipts.find(r => r?.ok === false && r.operation === 'gm_add');
+    assert.equal(failure.coreError.code, 'size_limit');
+    const journal = JSON.parse(await fs.readFile(path.join(project, 'research/control', own.request.requestId + '.json')));
+    assert.equal(journal.state, 'ended');
+    assert.deepEqual(journal.response, own.envelope);
+    good(await worker.call('fact_search', { query: 'opaque' }));
+  } finally {
+    release.resolve();
+    if (other) good(await other);
+  }
+  worker.finish();
+  (await h.turn('worker')).finish();
+  (await h.turn('worker')).finish();
+  (await h.turn('main')).finish();
+  const status = await h.settle();
+  assert.equal(status.indeterminate, false);
+  assert.equal(status.cleanupPending, false);
+  assert.equal(status.candidateSettlement, null);
+  assert.deepEqual((await h.run()).pendingMutations, []);
+  assert.deepEqual(await fs.readFile(gmFile), before);
 });

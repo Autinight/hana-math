@@ -2,18 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   shortProjectTag,
-  shortWorkerTag,
   extractSnippet,
   extractProjectTitle,
   formatMainSessionTitle,
-  formatSubprojectMainTitle,
   formatWorkerSessionTitle,
   formatVerifierSessionTitle,
-  formatExplorerSessionTitle,
   formatReportSessionTitle,
   formatPaperEditorTitle,
   formatPaperSubagentTitle,
 } from '../packages/hana-math/session-naming.mjs';
+import { researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { createProjectMainSession } from '../packages/hana-math/project-main-session.mjs';
 import { createPaperEditorSession } from '../packages/hana-math/paper-studio/paper-editor-session.mjs';
@@ -23,9 +21,6 @@ test('session-naming pure helpers extract clean zero-cost anchors and snippets',
   assert.equal(shortProjectTag('project-rh'), '#rh');
   assert.equal(shortProjectTag(''), '');
 
-  assert.equal(shortWorkerTag('worker-1'), 'W1');
-  assert.equal(shortWorkerTag('worker-7'), 'W7');
-  assert.equal(shortWorkerTag(''), '');
 
   const md = `---
 author: test
@@ -48,48 +43,26 @@ test('session-naming formats all role titles consistently', () => {
     '[Main · #8f3c] 黎曼猜想零点密度估计',
   );
   assert.equal(
-    formatSubprojectMainTitle({
-      parentProjectId: 'project-8f3ca12b-1111-4000-8000-000000000000',
-      projectId: 'project-9999aaaa-1111-4000-8000-000000000000',
-      subgoalId: 'sg-03',
-      subgoalTitle: 'L函数二阶矩上界',
-    }),
-    '[Sub · #8f3c/sg-03] L函数二阶矩上界',
-  );
-  assert.equal(
     formatWorkerSessionTitle({
       projectId: 'project-8f3ca12b-1111-4000-8000-000000000000',
-      workerId: 'worker-1',
-      subgoalId: 'sg-02',
       displayTitle: 'Catenoid curvature',
     }),
-    '[W1 · #8f3c · sg-02] Catenoid curvature',
+    '[Worker · #8f3c] Catenoid curvature',
   );
   assert.equal(
     formatWorkerSessionTitle({
       projectId: 'project-8f3ca12b-1111-4000-8000-000000000000',
-      workerId: 'worker-2',
       task: 'Task: Prove Lemma 2.1 for compact hyperbolic surfaces',
     }),
-    '[W2 · #8f3c] Prove Lemma 2.1 for compact hyp…',
+    '[Worker · #8f3c] Prove Lemma 2.1 for compact hyp…',
   );
   assert.equal(
     formatVerifierSessionTitle({
       projectId: 'project-8f3ca12b-1111-4000-8000-000000000000',
-      workerId: 'worker-1',
       statement: 'Lemma: For every smooth f on M, the energy is nonnegative.',
       submissionId: 'sub-abcdef123456',
     }),
-    '[Verify · #8f3c · W1] Lemma: For every smooth f on M, the…',
-  );
-  assert.equal(
-    formatExplorerSessionTitle({
-      projectId: 'project-8f3ca12b-1111-4000-8000-000000000000',
-      label: '查文献：Selberg 筛法',
-      task: 'Search literature on Selberg sieve',
-      exploreId: 'exp-1234',
-    }),
-    '[Explore · #8f3c] 查文献：Selberg 筛法',
+    '[Verify · #8f3c] Lemma: For every smooth f on M, the…',
   );
   assert.equal(
     formatReportSessionTitle({ projectId: 'project-8f3ca12b-1111-4000-8000-000000000000', reportKind: 'summary' }),
@@ -136,11 +109,9 @@ test('createProjectMainSession applies title via sessions.update without passing
     },
     tools: {
       async list() {
-        return [
-          'math_material_read', 'math_project', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review', 'math_goal_main', 'math_assign', 'math_subgoal', 'math_explore', 'math_reference_read',
-          'fact_graph_map', 'graph_neighbors', 'gm_add', 'gm_search', 'gm_recent', 'gm_get',
-          'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'search_arxiv_theorems',
-        ].map(name => ({ name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));
+        return [...researchAppToolNames('main', { objective: true }), 'math_horizons_dialogue'].map(name => ({
+          name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true },
+        }));
       },
     },
     sessions: {
@@ -178,7 +149,7 @@ test('createProjectMainSession applies title via sessions.update without passing
     cwd,
     kind,
     title: '[Main · #8f3c] 黎曼猜想零点密度估计',
-    includeGoalTools: false,
+    privatePool: true,
     onState: async () => ({ ok: true }),
   });
   assert.equal(result.state, 'ready');

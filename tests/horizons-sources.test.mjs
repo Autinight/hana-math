@@ -25,13 +25,24 @@ async function fixture(t) {
     await fs.writeFile(file(name), typeof value === 'string' ? value : JSON.stringify(value));
   }
   async function project(projectId, extra = {}) {
-    await write(meta(projectId), { projectId, ...extra });
+    await write(meta(projectId), { projectId, schemaVersion: 2, collaboration: 'objective', researchers: [], ...extra });
     await fs.mkdir(file(facts(projectId)), { recursive: true });
   }
   const services = new Proxy({}, { get() { assert.fail('No live project, validity or unbounded review reads'); } });
   const sources = createHorizonSources({ dataDir, proofArtifacts: services, proofRefinement: services });
   return { ...sources, root, file, write, project };
 }
+
+test('a pre-Objective private pool cannot supply a source or an active navigation target', async t => {
+  const { project, write, locate, search } = await fixture(t);
+  await project(original);
+  await project(active, { collaboration: undefined, schemaVersion: 2 });
+  await write('research/lineages/' + original + '.json', pointer());
+  await write(facts(active) + '/' + factId + '.md', markdown('Retired result'));
+  assert.equal(await locate(actor, active), null);
+  assert.equal((await locate(actor, original)).activeProjectId, undefined);
+  assert.deepEqual((await search(actor, { query: 'Retired' }, guard)).items, []);
+});
 
 function pointer() {
   return { schemaVersion: 1, goalLineageId: original, activeProjectId: active, activeWorkspaceGeneration: 2,
@@ -40,7 +51,7 @@ function pointer() {
     staging: [{ projectId: pending, workspaceGeneration: 3 }] };
 }
 
-test('locate preserves legacy and child identities across succession and rollback, keeps cross-project navigation and skips staging', async t => {
+test('locate preserves Objective generation and excludes retired children across succession and rollback, keeps cross-project navigation and skips staging', async t => {
   const { project, write, locate, file, search } = await fixture(t);
   await project(original);
   const before = await fs.readFile(file(meta(original)));
@@ -52,11 +63,12 @@ test('locate preserves legacy and child identities across succession and rollbac
   const old = { projectId: original, workspaceGeneration: 1, lifecycle: 'superseded' };
   assert.deepEqual(await locate(actor, original), { ...old, activeProjectId: active });
   assert.deepEqual(await locate({ role: 'user' }, active), { projectId: active, lifecycle: 'active', workspaceGeneration: 2, activeProjectId: active });
-  await write(`${facts(child)}/${factId}.md`, markdown(`Trace in ${original}`));
-  const filtered = await search(actor, { projectIds: [child], query: 'Trace' }, guard);
-  assert.equal(filtered.items[0].projectId, child);
+  await write(`${facts(child)}/${factId}.md`, markdown('Trace retired'));
+  await write(`${facts(active)}/${factId}.md`, markdown(`Trace in ${original}`));
+  const filtered = await search(actor, { projectIds: [active, child], query: 'Trace' }, guard);
+  assert.deepEqual(filtered.items.map(item => item.projectId), [active]);
   assert.equal(filtered.items[0].summary, `Trace in ${original}`);
-  assert.deepEqual(await locate(actor, child), { projectId: child, lifecycle: 'archived', workspaceGeneration: 1, parentProjectId: original, activeProjectId: active });
+  assert.equal(await locate(actor, child), null);
   assert.equal(await locate(actor, pending), null);
   await write(`${facts(pending)}/${factId}.md`, markdown('Hidden'));
   assert.deepEqual((await search(actor, { projectIds: [pending], query: 'Hidden' }, guard)).items, []);
@@ -65,7 +77,7 @@ test('locate preserves legacy and child identities across succession and rollbac
   await write(`research/lineages/${original}.json`, { ...pointer(), activeProjectId: original, activeWorkspaceGeneration: 1,
     generations: [{ projectId: original, workspaceGeneration: 1, status: 'active' }, { projectId: active, workspaceGeneration: 2, status: 'rolled_back' }] });
   assert.deepEqual(await locate(actor, active), { projectId: active, lifecycle: 'archived', workspaceGeneration: 2, activeProjectId: original });
-  assert.equal((await locate(actor, child)).activeProjectId, original);
+  assert.equal(await locate(actor, child), null);
   assert.deepEqual(await fs.readFile(file(meta(original))), before);
 });
 

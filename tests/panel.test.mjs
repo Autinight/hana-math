@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import fs, { readFileSync } from 'node:fs';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadPanel, projectRoles, registerPanel } from '../packages/hana-math/panel-service.mjs';
+import { objectiveSessionInstructions } from '../packages/hana-math/profile-service.mjs';
+import { objectiveRole } from '../packages/hana-math/objective-tools.mjs';
+import { message } from '../packages/hana-math/messages.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = path.join(root, 'packages', 'hana-math');
 const read = (file) => fs.readFileSync(path.join(app, file), 'utf8');
-const cards = ['main', 'refiner', 'worker', 'verifier', 'explorer'].map((id) => ({ id, card: JSON.parse(read(`roles/${id}/card.json`)) }));
+const cards = ['main', 'refiner', 'worker', 'verifier'].map((id) => ({ id, card: JSON.parse(read(`roles/${id}/card.json`)) }));
 const roleRows = () => cards.map(({ id, card }) => ({ roleId: id, appId: 'hana-math', agent: card.agent, prompts: card.prompts }));
 function fakeSdk(agents = []) {
   const calls = [];
@@ -27,7 +29,7 @@ function fakeSdk(agents = []) {
 
 test('role projection preserves order without exposing identity, config, models, prompts or untrusted avatars', () => {
   const roles = projectRoles({ roles: roleRows().map((row) => ({ ...row, agent: { ...row.agent, identity: 'PRIVATE_IDENTITY', models: { secret: 'PRIVATE_MODEL' }, config: { token: 'PRIVATE_CONFIG' }, avatar: '/untrusted' } })) });
-  assert.deepEqual(roles.map(({ id, name }) => [id, name]), [['main', 'main'], ['refiner', 'refiner'], ['worker', 'worker'], ['verifier', 'verifier'], ['explorer', 'math explorer']]);
+  assert.deepEqual(roles.map(({ id, name }) => [id, name]), [['main', 'main'], ['refiner', 'refiner'], ['worker', 'worker'], ['verifier', 'verifier']]);
   assert.doesNotMatch(JSON.stringify(roles), /PRIVATE_|prompts|identity|models|config|untrusted/);
 });
 
@@ -37,9 +39,9 @@ test('panel needs no public assistant list and returns roles with their App avat
   assert.deepEqual(sdk.calls, [['roles.list'], ['agents.list', { lifecycle: 'all' }]]);
   assert.deepEqual(Object.keys(data), ['roles']);
   assert.equal(data.roles.state, 'ready');
-  assert.deepEqual(data.roles.items.map((item) => [item.id, item.agentId]), [['main', null], ['refiner', null], ['worker', null], ['verifier', null], ['explorer', null]]);
+  assert.deepEqual(data.roles.items.map((item) => [item.id, item.agentId]), [['main', null], ['refiner', null], ['worker', null], ['verifier', null]]);
   assert.ok(data.roles.items.every((item) => item.avatarUrl === `./assets/avatars/role-${item.id}.png`));
-  for (const id of ['main', 'refiner', 'worker', 'verifier', 'explorer', 'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader']) {
+  for (const id of ['main', 'refiner', 'worker', 'verifier', 'paper-editor', 'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader']) {
     assert.ok(fs.existsSync(path.join(app, 'ui', 'assets', 'avatars', `role-${id}.png`)), `missing role-${id}.png`);
   }
 });
@@ -54,7 +56,7 @@ test('role settings and optional TeX settings report read failures independently
     assert.deepEqual(result, { roles: { state: 'error', items: [] }, tex });
   }
   const result = await loadPanel(fakeSdk(), { async getSettingsPanel() { throw new Error('PRIVATE_TEX_ERROR'); } });
-  assert.equal(result.roles.items.length, 5);
+  assert.equal(result.roles.items.length, 4);
   assert.equal(result.tex.error.code, 'TEX_SETTINGS_READ_FAILED');
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TEX_ERROR/);
 });
@@ -68,7 +70,7 @@ test('invalid/foreign/duplicate role templates and forged private bindings fail 
     const sdk = fakeSdk(); sdk.roles.list = async () => ({ roles });
     const panel = await loadPanel(sdk);
     assert.deepEqual(panel.roles.unavailable, ['main']);
-    assert.deepEqual(panel.roles.items.map(item => item.id), ['refiner', 'worker', 'verifier', 'explorer']);
+    assert.deepEqual(panel.roles.items.map(item => item.id), ['refiner', 'worker', 'verifier']);
   }
   const sdk = fakeSdk([{ id: 'foreign', name: 'Foreign Main', state: 'active', visibility: 'plugin_private', ownerPluginId: 'other' }]);
   sdk.storage.global.get = async (key) => key === 'profile.role.main' ? { agentId: 'foreign' } : null;
@@ -91,7 +93,7 @@ test('persisted active role instance supplies the edited name without leaking pr
 
 test('native CharacterCards enforce structural invariants, shared notation, and verifier verdict gate without upstream Danus files', () => {
   assert.deepEqual(fs.readdirSync(path.join(app, 'roles')).sort(), [
-    'explorer', 'main',
+    'main',
     'paper-citation', 'paper-editor', 'paper-reader', 'paper-referee', 'paper-writer',
     'refiner', 'verifier', 'worker',
   ]);
@@ -110,6 +112,26 @@ test('native CharacterCards enforce structural invariants, shared notation, and 
   assert.match(verifier, /Never supply an omitted argument on the author’s behalf\./);
 });
 
+test('Main shares the role card without mixing Objective and timed instructions', () => {
+  const { prompts } = cards.find(({ id }) => id === 'main').card;
+  const role = objectiveRole('main');
+  assert.equal(prompts.identity, role.identity);
+  const ordinary = prompts.agents + objectiveSessionInstructions('main');
+  assert.ok(ordinary.includes(role.common));
+  assert.ok(ordinary.includes(role.duty));
+  assert.doesNotMatch(ordinary, /handoff|due reviews|exploratory advice|gm_/i);
+  const planning = message('B1', { deadline: 'noon' });
+  assert.match(planning, /math_timed_assign/);
+  for (const turn of [planning, message('B3', { assignment: 'A', runFactIdsOrNone: 'none', handoffBlock: 'B' })]) {
+    const timed = prompts.agents + turn;
+    assert.match(timed, /as leads, not proof/);
+    assert.match(timed, /choose a task that advances the argument/);
+    assert.doesNotMatch(timed, /A freed slot is unused mathematical capacity/);
+    assert.doesNotMatch(timed, /Leave the lane idle only when the project is\s+complete/);
+    assert.doesNotMatch(timed, /Project Notes|shared objectives/);
+  }
+});
+
 test('registration is awaited; only role editors and optional TeX settings accompany /panel', async () => {
   const tex = { configuredPath: null, available: false };
   for (const texService of [undefined, { getSettingsPanel: async () => tex }]) {
@@ -126,7 +148,7 @@ test('registration is awaited; only role editors and optional TeX settings accom
     ]);
     const result = await routes[0].handler({ json: (body) => body });
     assert.deepEqual(Object.keys(result), texService ? ['roles', 'tex'] : ['roles']);
-    assert.equal(result.roles.items.length, 5);
+    assert.equal(result.roles.items.length, 4);
     assert.equal(result.tex, texService ? tex : undefined);
     assert.deepEqual(sdk.calls, [['roles.list'], ['agents.list', { lifecycle: 'all' }]]);
   }

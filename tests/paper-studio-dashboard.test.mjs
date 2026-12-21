@@ -76,7 +76,6 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
           markdown: `---\nfact_id: ${args.fact_id}\npredecessors: []\nglossary_introduces: {}\nexternal_refs: [{"key":"Ref2024","title":"Example","year":2024}]\n---\n\n## Statement\nMain theorem.\n\n## Proof\nProof.\n`,
         };
       }
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected ${op}`);
     },

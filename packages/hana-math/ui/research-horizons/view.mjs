@@ -143,7 +143,6 @@ function renderEntry(row, target, { follow, reader, openDashboard }) {
         const original = el('div');
         const state = { active: '现役', superseded: '已换代', archived: '已归档' }[place.lifecycle] ?? place.lifecycle;
         original.append(el('div', 'meta', `原代际 · 第 ${place.workspaceGeneration} 代 · ${state}`), el('code', null, place.projectId));
-        if (place.parentProjectId) original.append(el('code', 'source-id', `父项目 ${place.parentProjectId}`));
         lineage.append(original);
         if (place.activeProjectId) {
           const active = el('div');

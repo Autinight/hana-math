@@ -1,33 +1,17 @@
 import { types } from 'node:util';
-import { normalizeResearchWorkerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS } from '../worker-policy.mjs';
-import { researchModeGuidance } from '../research-mode.mjs';
 import { runtimeRejectionInfo } from '../runtime/research-runtime.mjs';
-import { PROJECT_WORKER_IDS, isProjectWorkerId, workerRoster, formatWorkerDisplay, normalizeWorkerLabel } from '../project-workers.mjs';
-import { referenceText } from '../messages.mjs';
-import { MAIN_TOOLS } from '../tool-normalizer.mjs';
-export { MAIN_TOOLS };
 
 export const APP = 'hana-math';
 export const BASE = 'research/projects';
 export const HANDLER = 'math-project-setup';
-export const WORKER = PROJECT_WORKER_IDS[0];
 export const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 export const CORE_QUEUE_LIMIT = 16;
 export const PROJECT_CORE_QUEUE_WAIT_MS = 60000;
 export const PROJECT_CONTROL_MS = 30000;
 export const CORE_MUTATIONS = new Set([
-  'gm_add', 'fact_revoke', 'fact_prune', 'fact_unprune',
-  'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen',
-  'subgoal_delegate', 'subgoal_undelegate',
-  'subproject_mount_seeds', 'subproject_import_bundle', 'seed_mount_closure', 'seed_invalidate',
-]);
-// These bridge errors occur before run allocation; post-admission failures carry runId.
-export const START_REJECTIONS = new Set([
-  'WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED',
-  'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING', 'PROJECT_WORKER_DISABLED',
+  'objective_fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'seed_mount_closure', 'seed_invalidate',
 ]);
 export const FACT_ID = /^[a-f0-9]{16}$/;
-export const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const MAIN_IDENTITY = [
   'sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace',
   'visibility', 'ownerPluginId', 'state', 'identityConfirmed',
@@ -77,18 +61,13 @@ export function targetRecordValid(record, projectId, paperId) {
     && ids.every(id => Object.hasOwn(record.factDigests, id) && typeof record.factDigests[id] === 'string' && SHA256.test(record.factDigests[id]));
 }
 
-// meta.worker is worker-1; meta.extraWorkers (absent for N=1) holds worker-2..N with the same shape.
-export function workersOf(meta) {
-  if (meta.schemaVersion === 2) return meta.researchers;
-  return [meta.worker, ...(Array.isArray(meta.extraWorkers) ? meta.extraWorkers : [])];
-}
+export function workersOf(meta) { return meta.researchers; }
 export function isProjectSuperseded(meta) {
   return Boolean(meta && (meta.lifecycle === 'superseded'
     || (typeof meta.supersededByProjectId === 'string' && meta.supersededByProjectId.length > 0)));
 }
 export function isHiddenFromPrimaryDashboard(meta) {
   if (!meta || typeof meta !== 'object') return true;
-  if (isSubproject(meta)) return true;
   if (isProjectSuperseded(meta)) return true;
   if (meta.lifecycle === 'staging') return true;
   return false;
@@ -96,42 +75,14 @@ export function isHiddenFromPrimaryDashboard(meta) {
 export function assertNotSuperseded(p) {
   check(!isProjectSuperseded(p?.meta), 'PROJECT_SUPERSEDED_READONLY');
 }
-export function isSubproject(meta) {
-  if (!meta || typeof meta !== 'object') return false;
-  if (typeof meta.parentProjectId === 'string' && meta.parentProjectId.length > 0) return true;
-  if (Number.isInteger(meta.depth) && meta.depth >= 1) return true;
-  return meta.projectKind === 'subproject';
-}
-// Delegated subprojects are created synchronously by parent Main without a Host setup task.
-// Accept both new records (confirmed/confirmed) and legacy disk records (not-attempted/settled).
 export function setupTaskSettled(meta) {
-  if (!meta) return false;
-  if (meta.taskCreation === 'confirmed' && meta.taskSettlement === 'confirmed') return true;
-  return isSubproject(meta) && meta.taskId === null
-    && ['not-attempted', 'confirmed'].includes(meta.taskCreation)
-    && ['settled', 'confirmed'].includes(meta.taskSettlement);
+  return meta?.taskCreation === 'confirmed' && meta.taskSettlement === 'confirmed';
 }
 export function startupSettled(state) { return state === 'accepted' || state === 'skipped'; }
 export function workerRecordValid(worker, workerId) {
-  if (!(object(worker) && worker.workerId === workerId && object(worker.assignment) && object(worker.start) && Array.isArray(worker.runs))) return false;
-  if (Object.hasOwn(worker, 'dispatchEnabled') && typeof worker.dispatchEnabled !== 'boolean') return false;
-  if (Object.hasOwn(worker, 'label')) {
-    try { if (normalizeWorkerLabel(worker.label) !== worker.label) return false; } catch { return false; }
-  }
-  return true;
+  return object(worker) && worker.workerId === workerId && object(worker.assignment) && object(worker.start) && Array.isArray(worker.runs);
 }
 export function validResearchMode(mode) { return mode === 'default' || mode === 'focused'; }
-export function projectWorkerPolicy(meta) {
-  if (!Object.hasOwn(meta, 'workerPolicy')) return undefined;
-  check(object(meta.workerPolicy) && Object.keys(RESEARCH_WORKER_POLICY_DEFAULTS).every(key => Object.hasOwn(meta.workerPolicy, key)), 'PROJECT_WORKER_POLICY_INVALID');
-  try { return normalizeResearchWorkerPolicy(meta.workerPolicy); }
-  catch { throw failure('PROJECT_WORKER_POLICY_INVALID'); }
-}
-export function workerPolicyPrompt(meta) {
-  const policy = projectWorkerPolicy(meta);
-  if (!policy) return 'Each job has at most three mathematical rounds and a 60-900 second timeout (default 900). For this legacy project, math_project_main stop is immediate.';
-  return `Research worker policy: maxRounds=${policy.maxRounds} (${policy.maxRounds === 0 ? 'unlimited mathematical rounds' : 'maximum mathematical rounds'}), roundTimeoutSeconds=${policy.roundTimeoutSeconds} per mathematical round, roundDelaySeconds=${policy.roundDelaySeconds}, maxConsecutiveFailures=${policy.maxConsecutiveFailures} (${policy.maxConsecutiveFailures === 0 ? 'failure cutoff disabled' : 'consecutive-failure cutoff'}). Omitting start.timeoutSeconds sets no total run time cap; an explicit 60-900 seconds caps the whole run, not each round. math_project_main stop requests a stop at the mathematical round boundary; force=true requests immediate termination.`;
-}
 export function invocation(ctx) { check(typeof ctx?.callToken === 'string' && ctx.callToken && typeof ctx.sessionPath === 'string' && ctx.sessionPath, 'CALLER_UNBOUND'); }
 export function boundedFor(promise, ms) {
   let timer;
@@ -170,45 +121,12 @@ export function snapshotPlanData(value, errCode = 'PROJECT_INVALID_INPUT', depth
   return array ? entries.map(([, item]) => item) : Object.fromEntries(entries);
 }
 
-export function workerOf(args) { check(args.workerId === undefined || isProjectWorkerId(args.workerId), 'PROJECT_WORKER_DENIED'); }
-// Omission selects worker-1 only for single-worker projects; never guessed for N>1.
-export function workerFor(p, args) {
-  const all = workersOf(p.meta);
-  if (args.workerId === undefined) {
-    if (all.length !== 1) throw Object.assign(failure('PROJECT_WORKER_REQUIRED'), workerRoster(all));
-    return all[0];
-  }
-  const worker = all.find(w => w.workerId === args.workerId);
+export function workerFor(p, { workerId }) {
+  const worker = workersOf(p.meta).find(w => w.workerId === workerId);
   check(worker, 'PROJECT_WORKER_DENIED');
   return worker;
-}
-// Resolve physical identity even for inactive slots. Gate only a new dispatch, never replay, recovery or stop.
-export function assertWorkerEnabled(p, worker) {
-  if (worker.dispatchEnabled === false) throw Object.assign(failure('PROJECT_WORKER_DISABLED'), workerRoster(workersOf(p.meta)));
 }
 export function hasRecord(records, predicate) {
   for (const record of records.values()) if (predicate(record)) return true;
   return false;
-}
-
-export const legacySubgoalTool = meta => meta.parentProjectId ? 'math_child_subgoal' : 'math_subgoal';
-
-export function setupKickoff(meta, binding, goalInfo, { prefixOnly = false } = {}) {
-  const workers = workersOf(meta), { enabledWorkerIds, dispatchHint } = workerRoster(workers);
-  return [
-    `Hana Math project ${meta.projectId} | workers: ${workers.map(formatWorkerDisplay).join(', ')}. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
-    dispatchHint ?? `enabledWorkerIds: ${enabledWorkerIds.join(', ')}.`,
-    ...(workers.length > 1 ? [
-      'Each has its own TASK and local memory; all share global memory and the fact graph. Writes share one project lock.',
-      'math_assign and math_project_main start require workerId. math_project_main stop without workerId stops all workers, including disabled slots.',
-    ] : []),
-    `Use ${legacySubgoalTool(meta)} for key mathematical objectives. Link them via dependsOnSubgoalIds, then assign workers via math_assign(subgoalId).`,
-    ...(prefixOnly ? [] : [researchModeGuidance(meta.researchMode ?? 'default', 'startup')]),
-    workerPolicyPrompt(meta),
-    ...(Array.isArray(meta.referenceProjects) && meta.referenceProjects.length ? [referenceText(meta.referenceProjects)] : []),
-    ...(binding.explorer?.state === 'unavailable' ? ['Explorer is unavailable for this request. You can continue the research without a consultation.'] : []),
-    ...(goalInfo ? [
-      `Active Goal ${goalInfo.goalId} (gen ${goalInfo.generation}) | due: control=${goalInfo.controlAt}, audit=${goalInfo.auditAt}. Create subgoals, assign/start workers, and acknowledge exact due points via math_goal_main.`,
-    ] : []),
-  ].join('\n');
 }

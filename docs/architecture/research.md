@@ -1,6 +1,6 @@
 # 研究运行时：从派工到交卷
 
-[文档索引](../README.md) · [开发与验证](../development.md)
+**1.1.7 实现基线。** 轮次、交卷、全局频道与下钻仅用于定位替换点。新版见[运行与交接](../design/context-delivery.md)及[实施路线](../roadmap.md)。
 
 Verifier 判断候选是否正确，Core 登记可引用的 Fact，Main 判断这些 Fact 是否完成里程碑。Worker 交卷不替代其中任何一步。下文的 `shared/`、`workers/` 均相对 App 数据目录中的 `context/projects/<projectId>/`。
 
@@ -10,7 +10,7 @@ Verifier 判断候选是否正确，Core 登记可引用的 Fact，Main 判断�
 
 **私有项目。** [派工服务](../../packages/hana-math/project/private-dispatch.mjs)在 `math_team_main status` 中按授权列出罗马名、职责、点数和可用状态。`spawn` 把一份完整委托交给指定成员。提交时重验当前 Main、Goal 代次、成员资格、所选配置、指定子目标和可用点数。相同凭据和参数返回原请求结果，冲突请求不会再占点。启动未决时保留预占，查询原尝试。待审、终止请求和清理中都不能提前归还点数。
 
-[首发校验](../../packages/hana-math/research/assignment.mjs)比对任务、工作区回执、授权者和实际接收会话。`workers/<稳定身份>/TASK.md` 与首轮收到的委托对应。普通 `steer` 是建议，`reassign: true` 搭配完整正文才申请改派。[切换](../../packages/hana-math/research/directions.mjs)等待当前工具和待审候选到达可切换点。只有确认换题才推进委托版本并新开会话。旧反馈、交卷、停止和私人笔记均按原归属处理。
+[首发校验](../../packages/hana-math/research/assignment.mjs)比对任务、工作区回执、授权者和实际接收会话。当前项目的个人指导和同题消息通过[收件箱](../../packages/hana-math/research/objective-inbox.mjs)交付，转组前先结清原委派。
 
 **旧槽位项目。** Main 用 `math_assign` 保存任务，另调 `math_project_main start` 启动。多槽位明确给出 `workerId`。旧项目保留原工作区、槽位和轮次策略。可通过 [Worker 上下文](../../packages/hana-math/worker-context.mjs)校对任务。项目记录保存在 `research/projects/<projectId>/project.json`，运行状态、候选、已验编号和交卷记录在 `research/runs/<runId>/run.json`。
 
@@ -46,7 +46,7 @@ Main 用 `solve` 关联活跃 Fact，或用 `abandon` 说明换路原因。`solv
 
 ## 下钻：种子进子图，哪些事实回母图？
 
-[下钻服务](../../packages/hana-math/project/subprojects.mjs)要求母 Goal 与目标均活跃，深度限一层，同时最多三个，准备中和暂停也占位。累计第 25 个只触发提醒。私池下钻显式指定父题授权内的子集，父子共用 Capacity。子题 Main 只有本地子目标动作。`delegate` 先把 `dependsOnFactIds` 和 `extraSeedFactIds` 指定的事实连同术语表交给子项目，再标记委派、启动独立子 Goal、解除母槽位绑定。`subproject_abort` 默认收回为活跃，也可放弃。
+旧下钻服务已经退役。普通项目使用 [Objective 协作](objective.md)，继任项目通过固定证明挂载闭包种子。
 
 [种子与导入](../../engine/src/hana_math_engine/subproject.py)有两条不同边界：
 
@@ -55,8 +55,8 @@ Main 用 `solve` 关联活跃 Fact，或用 `abandon` 说明换路原因。`solv
 
 ## 按改动选回归
 
-- [派工与改派](../../tests/subgoal-phase2b.test.mjs)核对读取和自动挂接同步变化；[图导航](../../engine/tests/test_graph_nav_phase2c.py)查折叠、直读与重开。
+- [限时任务](../../tests/subgoal-phase2d.test.mjs)核对派工、只读和依赖关系；[图导航](../../engine/tests/test_graph_nav_phase2c.py)查折叠、直读与重开。
 - [研究服务](../../tests/research-service.test.mjs)查预检、同会话反馈和写后回读；[交卷事件](../../tests/worker-handoff-and-events.test.mjs)查假编号、忙时缓存和提前唤醒；[节拍](../../tests/main-control-service.test.mjs)查过期确认不能清掉新到期点。
-- [下钻生命周期](../../tests/subproject-phase3.test.mjs)查并发占位；[导入校验](../../engine/tests/test_subproject_phase3a.py)查篡改拒绝、两种导入及级联撤销；[闭包种子](../../engine/tests/test_closure_seeds_phase1b.py)查依赖保留和本地失效。
+- [导入校验](../../engine/tests/test_subproject_phase3a.py)查篡改拒绝、两种导入及级联撤销；[闭包种子](../../engine/tests/test_closure_seeds_phase1b.py)查依赖保留和本地失效。
 - [私池派工](../../tests/private-dispatch.test.mjs)核对点数、重复请求、授权和停止。用 [Main 与 Worker 联调](../../tests/main-goal-worker-integration.test.mjs)对照委托换版、中途事实、交卷、延迟停止和重启。
 - [长回复](../../tests/complete-read-pages.test.mjs)覆盖不同角色读回、范围与版本变化、原文转义和片段顺序。

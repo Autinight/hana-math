@@ -1,10 +1,10 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
-import { makeBackup } from '../packages/hana-math/horizons/transfer.mjs';
 import { hashRequestPayload } from '../packages/hana-math/idempotency-store.mjs';
 
 const user = { role: 'user' };
@@ -18,6 +18,7 @@ const rejects = (promise, code) => assert.rejects(promise, { code: `HORIZONS_${c
 
 async function fixture(t) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-test-'));
+  await objectiveProjects(dataDir, a, b, 'project-c');
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const reopen = () => createHorizonArchive({ dataDir });
   const { read, write } = reopen();
@@ -25,6 +26,38 @@ async function fixture(t) {
   const search = (actor = user, args = {}) => read(actor, { action: 'search', ...args });
   return { dataDir, reopen, write, get, search };
 }
+
+test('retired project dependencies leave the active archive without changing saved history or independent entries', async t => {
+  const { dataDir, reopen, write, get, search } = await fixture(t);
+  const { inspirationId } = await write(director, create('i', 'Independent idea'));
+  const { aspirationId } = await write(director, create('a', 'Independent ambition', { kind: 'aspiration' }));
+  const scoped = create('old', 'Old lead', { originProjectId: a, shared: true });
+  const old = await write(director, scoped);
+  const claim = await write(director, create('e', 'Old proof', { claims: [{ statement: 'Old proof', proofs: [proof(a)] }] }));
+  await write(director, { action: 'link', inspirationId: old.inspirationId, aspirationId, idempotencyKey: 'link' });
+  const { candidateGoalId } = await write(director, { action: 'candidate', body: 'Old plan', reason: 'Old source',
+    sourceInspirationIds: [old.inspirationId, inspirationId], idempotencyKey: 'candidate' });
+  const { nominationId } = await write(main(a), nominate('Old nomination', 'old'));
+  const file = path.join(dataDir, 'horizons', 'archive.json');
+  const before = await fs.readFile(file, 'utf8');
+  await fs.writeFile(path.join(dataDir, 'research/projects', a, 'project.json'), JSON.stringify({ projectId: a, schemaVersion: 2 }));
+  assert.equal((await search()).total, 2);
+  assert.equal((await search(main(b))).total, 0);
+  assert.deepEqual((await get({ aspirationId })).related, []);
+  assert.deepEqual((await get({ inspirationId })).related, []);
+  for (const id of [{ inspirationId: old.inspirationId }, { inspirationId: claim.inspirationId }, { candidateGoalId }, { nominationId }]) {
+    await rejects(get(id), 'NOT_FOUND');
+  }
+  await rejects(write(director, scoped), 'NOT_FOUND');
+  await rejects(write(director, { action: 'candidate', sourceInspirationIds: [old.inspirationId], body: 'New', reason: 'test', idempotencyKey: 'new' }), 'NOT_FOUND');
+  assert.doesNotMatch(JSON.stringify(await reopen().backup()), /Old lead|Old plan|Old proof|Old nomination/);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  await write(director, create('current', 'Current lead', { originProjectId: b }));
+  assert.equal((await search()).total, 3);
+  const saved = JSON.parse(await fs.readFile(file, 'utf8')).state;
+  assert.deepEqual(saved.records[old.inspirationId], JSON.parse(before).state.records[old.inspirationId]);
+  assert.deepEqual(saved.links, JSON.parse(before).state.links);
+});
 
 test('empty reads are lazy; role, action, field, key and ID checks precede persistence', async t => {
   const { dataDir, get, write, search } = await fixture(t);
@@ -49,7 +82,7 @@ test('empty reads are lazy; role, action, field, key and ID checks precede persi
     { reviewId: 'dr-123456789abc' }, { originProjectId: a, reviewId: 'rev-123456789abc' },
     { originProjectId: a, reviewId: 'dr-../../' },
   ]) await rejects(write(director, create('key', 'idea', args)), 'INVALID_INPUT');
-  assert.deepEqual(await fs.readdir(dataDir), []);
+  assert.deepEqual(await fs.readdir(dataDir), ['research']);
 });
 
 test('concurrent revisions keep exact Markdown versions, attribution and bounded conflict details', async t => {
@@ -93,7 +126,7 @@ test('claims require distinct verbatim statements and exact bounded proof refere
       { factId: 'B'.repeat(16) }, { factId: 1234567890123456 }, { currentValidity: 'valid' }, { status: 'verified' },
     ].map(fields => [{ statement, proofs: [{ ...proof(a), ...fields }] }]),
   ]) await rejects(write(director, create('bad', body, { claims })), 'INVALID_INPUT');
-  assert.deepEqual(await fs.readdir(dataDir), []);
+  assert.deepEqual(await fs.readdir(dataDir), ['research']);
   const claims = Array.from('12345678', statement => ({ statement, proofs: Array.from('abcd', n => ({ ...proof(a), factId: n.repeat(16) })) }));
   const { inspirationId } = await write(director, create('max', '12345678', { claims }));
   assert.deepEqual((await get({ inspirationId })).claims, claims);
@@ -243,18 +276,16 @@ test('Main in any project can search only the explicitly shared current excerpt,
   assert.equal((await search(main(b))).items[0].body, 'open to all');
 });
 
-test('nomination retries keep the original Goal and replay legacy receipts without relaxing guards or input checks', async t => {
+test('nomination retries keep the original Goal after restart and restore without relaxing guards or input checks', async t => {
   const { write, reopen } = await fixture(t);
   const request = { ...nominate('original', 'reference'), originGoalId: 'goal-first', factIds: [proof(a).factId] };
   const receipt = await write(main(a), request);
-  const { state } = await reopen().backup();
-  // Previous archives included the automatically attached Goal in the request hash.
+  const backup = await reopen().backup();
   const key = hashRequestPayload(['main', main(a).agentId, a, request.idempotencyKey]);
   const { originGoalId, ...retry } = request;
-  assert.equal(state.receipts[key].hash, hashRequestPayload(retry));
-  state.receipts[key].hash = hashRequestPayload(request);
+  assert.equal(backup.state.receipts[key].hash, hashRequestPayload(retry));
   const restored = (await fixture(t)).reopen();
-  await restored.restore(makeBackup(state), () => true);
+  await restored.restore(backup, () => true);
   for (const archive of [reopen(), restored]) {
     assert.deepEqual(await archive.write(main(a), retry), receipt);
     assert.deepEqual(await archive.write(main(a), { ...retry, originGoalId: 'goal-next' }), receipt);
@@ -342,7 +373,7 @@ test('merge rechecks both versions and keeps cross-project sources private even 
   }
   await write(director, { action: 'candidate', body: 'Independent?', reason: 'why', idempotencyKey: 'solo' });
   assert.equal((await search(director, { kind: 'candidate' })).total, 2);
-  assert.deepEqual(await fs.readdir(dataDir), ['horizons']);
+  assert.deepEqual((await fs.readdir(dataDir)).sort(), ['horizons', 'research']);
 });
 
 test('candidate provenance is the union of its selected inspirations and aspirations, not linked neighbors', async t => {

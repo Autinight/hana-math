@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { MATERIAL_READ, predecessorPath } from './material-read.mjs';
+import { readCursorSchema } from './read-pages.mjs';
 export const READ_EVIDENCE_LIMITS = Object.freeze({ predecessors: 128, candidateBytes: 1 << 20, depth: 16, nodes: 16384,
   entries: 16384, records: 16384, resultBytes: 1 << 20, totalResultBytes: 8 << 20, outputBytes: 256 << 10 });
 export const data = (value, key) => value !== null && typeof value === 'object' && !isProxy(value)
@@ -55,7 +56,9 @@ export function candidatePredecessors(bytes, identity) {
     && b.role === 'worker' && (privateWorker
       ? candidate.assignmentVersion === identity.assignmentVersion && b.author === identity.romanName
       : b.author === identity.workerId || b.author === identity.workerAgentId), 'CANDIDATE_BINDING_INVALID');
-  keys(a, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
+  keys(a, ['factId', 'title', 'statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
+  if (Object.hasOwn(a, 'factId')) check(typeof a.factId === 'string' && FID.test(a.factId));
+  if (Object.hasOwn(a, 'title')) text(a.title, 4096, true);
   text(a.statement, 256 << 10, true); text(a.proof, 256 << 10, true);
   if (Object.hasOwn(a, 'intuition')) text(a.intuition, 256 << 10);
   if (a.source_id != null) text(a.source_id, 4096);
@@ -130,22 +133,39 @@ function truncation(message) {
   if (typeof data(value, 'firstLineExceedsLimit') === 'boolean') result.firstLineExceedsLimit = data(value, 'firstLineExceedsLimit');
   return result;
 }
+const cursorPattern = new RegExp(readCursorSchema.pattern);
+const pageCursor = value => typeof value === 'string' && value.length <= readCursorSchema.maxLength && cursorPattern.test(value);
+function factTarget(args, facts) {
+  const row = facts.get(data(args, 'factId'));
+  if (!row) return {};
+  const cursor = data(args, 'cursor') ?? null;
+  const unknown = !plainEvidence(args) || Reflect.ownKeys(args).some(key => !['factId', 'section', 'proofId', 'cursor'].includes(key)
+    || !Object.hasOwn(Object.getOwnPropertyDescriptor(args, key), 'value'))
+    || (data(args, 'section') ?? 'statement') !== 'statement' || data(args, 'proofId') != null
+    || (cursor !== null && !pageCursor(cursor));
+  return { row, cursor, unknown, matchBasis: 'assigned-fact-statement', range: null };
+}
 // Hash only bytes present in the recorded result. A cursor or version alone
 // says nothing about the content returned to the reviewer.
-function materialResult(call, text, pending) {
+function assignedResult(call, text, pending) {
   let page;
   try { page = JSON.parse(text); } catch { return null; }
-  if (page?.path !== call.path) return null;
-  if (typeof page.content === 'string' && !call.cursor && !page.fragment && !page.hasMore) {
-    return { text: page.content, complete: true };
+  const fact = call.matchBasis === 'assigned-fact-statement', field = fact ? 'statement' : 'content';
+  if (fact ? page?.factId !== call.row.factId : page?.path !== call.path) return null;
+  if (typeof page[field] === 'string' && !call.cursor && !page.fragment && !page.hasMore) {
+    if (fact && (Object.keys(page).length !== 2 || !page.statement.isWellFormed())) return null;
+    return { text: page[field], complete: true };
   }
   const f = page.fragment, previous = pending.get(call.row);
-  if (f?.group !== 'content' || typeof f.text !== 'string' || !f.text.isWellFormed()
+  if (f?.group !== field || typeof f.text !== 'string' || !f.text.isWellFormed()
     || f.end !== f.start + [...f.text].length || f.end > f.total || !SHA.test(page.readVersion)
     || page.hasMore !== (f.end < f.total) || (page.hasMore && !page.nextCursor)) return null;
-  const chain = call.cursor ? previous : { hash: createHash('sha256'), version: page.readVersion,
+  if (fact && (Object.keys(page).length !== 6 || page.complete !== false || typeof page.readVersion !== 'string'
+    || f.index !== null || f.encoding !== 'text' || !f.text || !Number.isSafeInteger(f.total) || f.hasMore !== page.hasMore
+    || (page.hasMore ? !pageCursor(page.nextCursor) : page.nextCursor !== null))) return null;
+  const chain = call.cursor ? previous : { hash: createHash('sha256'), version: page.readVersion, name: call.name,
     total: f.total, end: 0, cursor: null, pages: 0, bytes: 0 };
-  if (!chain || chain.cursor !== call.cursor || chain.end !== f.start
+  if (!chain || (fact && chain.name !== call.name) || chain.cursor !== call.cursor || chain.end !== f.start
     || chain.total !== f.total || chain.version !== page.readVersion) return null;
   chain.hash.update(f.text);
   chain.bytes += Buffer.byteLength(f.text);
@@ -160,7 +180,7 @@ function materialResult(call, text, pending) {
   return { text: f.text, complete: true, whole: { sha256: chain.hash.digest('hex'), bytes: chain.bytes, pages: chain.pages } };
 }
 /** Host payload already materialized. Never touch unrelated text, thinking, args or result bodies. */
-export function parseVerificationReads(response, identity, predecessors, cwd, canonicalPaths, verifierSessionId, reviewToolAliases = []) {
+export function parseVerificationReads(response, identity, predecessors, cwd, canonicalPaths, verifierSessionId, reviewToolAliases = [], reviewFactTools) {
   if (predecessors.length > READ_EVIDENCE_LIMITS.predecessors) return readEvidenceDTO(identity, 'limited', ['PREDECESSOR_LIMIT'], predecessors.slice(0, READ_EVIDENCE_LIMITS.predecessors), verifierSessionId);
   let dto = readEvidenceDTO(identity, 'complete', [], predecessors, verifierSessionId);
   const reasons = new Set();
@@ -194,8 +214,10 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
     const chain = []; let node = map.get(leaf);
     while (node) { cap(chain.length < entries.length, 'ANCESTOR_LIMIT'); chain.push(node); node = map.get(node.parent); }
     chain.reverse();
-    const canonical = new Map(predecessors.map((p, i) => [canonicalPaths[i], dto.predecessors[i]]));
-    const materials = new Map(dto.predecessors.map(row => [predecessorPath(row.factId), row]));
+    // Only historical sessions have path-based readers. Never infer an alias from the result body.
+    const readers = reviewFactTools && new Set(reviewFactTools);
+    const canonical = !readers && new Map(predecessors.map((p, i) => [canonicalPaths[i], dto.predecessors[i]]));
+    const materials = new Map(dto.predecessors.map(row => [readers ? row.factId : predecessorPath(row.factId), row]));
     const pending = new Map();
     const calls = new Map(), results = new Map();
     function append(map, id, value) { const list = map.get(id) || []; list.push(value); map.set(id, list); }
@@ -212,10 +234,11 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
           const id = data(block, 'id'), name = data(block, 'name');
           if (!evidenceId(id)) { limited('CALL_ID_INVALID'); continue; }
           const call = { id, name, order, entryId: node.id };
-          if (name === 'read' || name === MATERIAL_READ
+          if (readers ? readers.has(name) : name === 'read' || name === MATERIAL_READ
             || (reviewToolAliases.includes(name) && materials.has(data(data(block, 'arguments'), 'path')))) {
             const args = data(block, 'arguments');
-            if (name === 'read') Object.assign(call, target(args, cwd, canonical));
+            if (readers) Object.assign(call, factTarget(args, materials));
+            else if (name === 'read') Object.assign(call, target(args, cwd, canonical));
             else {
               call.path = data(args, 'path');
               call.row = materials.get(call.path);
@@ -241,7 +264,8 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
         append(results, id, { entryId: node.id, name: data(message, 'toolName'), message, order });
       }
     }
-    for (const [id, group] of results) if (!calls.has(id) && group.some(result => result.name === 'read' || result.name === MATERIAL_READ)) limited('READ_CORRELATION_UNKNOWN');
+    for (const [id, group] of results) if (!calls.has(id) && group.some(result => readers
+      ? readers.has(result.name) : result.name === 'read' || result.name === MATERIAL_READ)) limited('READ_CORRELATION_UNKNOWN');
     for (const [id, group] of calls) for (const call of group) {
       if (!call.row) continue;
       const row = call.row, matches = results.get(id) || [];
@@ -263,7 +287,7 @@ export function parseVerificationReads(response, identity, predecessors, cwd, ca
       }
       const bytes = Buffer.byteLength(text); resultBytes += bytes;
       cap(resultBytes <= READ_EVIDENCE_LIMITS.totalResultBytes, 'RESULT_TOTAL_LIMIT');
-      const body = call.name === 'read' ? { text, complete: true } : materialResult(call, text, pending);
+      const body = !readers && call.name === 'read' ? { text, complete: true } : assignedResult(call, text, pending);
       if (!body) { row.ambiguousCount++; limited('RESULT_TEXT_UNSUPPORTED'); continue; }
       const metadata = { entryId: call.entryId, resultEntryId: result.entryId, callId: id,
         bytes: Buffer.byteLength(body.text), sha256: sha256(body.text), ...body.whole,

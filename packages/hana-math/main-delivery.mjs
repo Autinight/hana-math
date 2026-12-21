@@ -1,56 +1,80 @@
 import { randomUUID } from 'node:crypto';
-import { createMainResults, resultBody, rootDelivery } from './main-events.mjs';
+import { createMainResults } from './main-events.mjs';
 import { line } from './messages.mjs';
-import { reviewText } from './project/roster.mjs';
+import { objectiveEvent } from './objective-tools.mjs';
+import { strategyText, restoredContext } from './project/roster.mjs';
 import { SESSION_PROMPT_BYTES } from './verification-report.mjs';
 
 const fits = text => Buffer.byteLength(text) <= SESSION_PROMPT_BYTES;
 const join = (...parts) => parts.filter(Boolean).join('\n\n');
-const due = m => Object.entries(m.due).some(([kind, point]) => point && !point.notified
-  && !(m.send?.invoked && m.send.generation === point.generation && m.send.points[kind] === point.at));
+const due = m => m.due.control || m.due.audit;
 const reviewPoints = m => ({ control: m.due.control?.at ?? null, audit: m.due.audit?.at ?? null });
 
-export function reviewFor(meta, mode, combined, points = reviewPoints(meta)) {
-  return reviewText(meta.projectId, mode, { generation: meta.generation, goalId: meta.goalId,
-    controlAt: points.control, auditAt: points.audit }, { combined });
+function reviewFor(points) {
+  return points.audit != null
+    ? 'Strategic review\nWhat has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.'
+    : 'Research review\nWhere has work stalled or begun to overlap? Decide whether the current allocation still makes sense.';
 }
 
 export function createMainDelivery({ sdk, store, now, active, save, bounded, track, block, check,
-  checkBinding, verifyRecipient, collectDue, arm, budgetExhausted, currentMode, recoveryReadiness,
-  workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding }) {
+  checkBinding, verifyRecipient, collectDue, arm, currentMode, recoveryReadiness,
+  workerStopSettled, onStartupKickoffAccepted, refreshDashboardTerminal, checkOutstanding, objectiveContext, teamStatus }) {
   function results(p) {
     return p.results ??= createMainResults({ meta: p.meta, store, now });
   }
-  function outstanding(p, full = true) {
-    return results(p).outstanding(checkOutstanding, full);
+  function outstanding(p) {
+    return results(p).outstanding(checkOutstanding);
   }
-  async function reviewHistory(p) {
-    const list = await outstanding(p, false);
-    if (!list.length) return '';
-    const locators = list.map(r => r.unavailable ?? r.factId ?? `${r.researcher} · Assignment ${r.version}`);
-    const text = line('unprocessed') + '\n' + locators.join('\n');
-    return Buffer.byteLength(text) <= SESSION_PROMPT_BYTES / 4 ? text
-      : line('unprocessed') + '\nmath_team_main status';
+  async function resumeText(p) {
+    const { projectId } = p.meta;
+    const context = p.startupPrefix ? null : await objectiveContext?.(projectId);
+    return join(p.startupPrefix || strategyText(currentMode(projectId)),
+      context && restoredContext(context, SESSION_PROMPT_BYTES - 512), 'Outstanding events: team.status');
   }
-
   function wanted(p) {
-    return active(p) && !p.setupPending && (due(p.meta) || p.wake || p.pendingEvents.length > 0 && !budgetExhausted(p));
+    return active(p) && !p.setupPending && (p.startupPrefix || due(p.meta) || p.wake || p.checkIdle || p.pendingEvents.length > 0);
   }
-  function notify(p, event, { confirmRegistration = false } = {}) {
-    if (event.refinement || event.refinementBranchId) return false;
+  // A continuation's own agent_end is not a new idle period.
+  function researchChanged(p, working) {
+    if (working) { p.idleKey = null; return; }
+    if (!teamStatus) return;
+    p.checkIdle = true;
+    kick(p);
+  }
+  async function idleKey(p) {
+    let team;
+    try { team = await bounded(teamStatus(p.meta.projectId)); }
+    catch { return null; }
+    const { capacity, remaining, researchers, inFlight } = team;
+    if (!researchers || inFlight) {
+      p.idleKey = null;
+      return null;
+    }
+    const key = JSON.stringify([capacity, remaining, researchers.map(r => [r.romanName, r.status, r.objectiveId, r.version])]);
+    return key !== p.idleKey && !p.mainBusy && !p.pendingEvents.length ? key : null;
+  }
+  async function stillIdle(p, main, key) {
+    let context;
+    try { context = await bounded(sdk.sessions.context({ sessionId: main.sessionId })); }
+    catch { return false; }
+    return context?.sessionId === main.sessionId && context.isStreaming === false && context.isCompacting === false
+      && !context.pendingMessageCount && key === await idleKey(p);
+  }
+  function notify(p, event, { confirmRegistration = false, confirm } = {}) {
     const { generation } = p.meta;
-    const send = !event.historical && active(p, generation);
+    const send = event.kind !== 'fact_accepted' && !event.historical && active(p, generation);
     const add = results(p).register(event);
     track(p, add.then(input => {
-      if (input && send && active(p, generation) && !budgetExhausted(p)) {
-        p.pendingEvents.push({ ...input, generation });
+      if (input && send && active(p, generation)) {
+        p.pendingEvents.push({ ...input, generation, confirm });
+        if (teamStatus) p.checkIdle = true;
         kick(p);
       }
     }).catch(e => { if (active(p, generation)) return block(p, e); }));
-    return confirmRegistration ? add.then(() => true) : true;
+    return confirmRegistration ? add.then(input => input !== false) : true;
   }
   function signal(p, change) {
-    if (!active(p) || budgetExhausted(p)) return false;
+    if (!active(p)) return false;
     p.pendingEvents.push({ change, generation: p.meta.generation });
     kick(p);
     return true;
@@ -62,11 +86,11 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       check(input || !active(p, generation), 'MAIN_CONTROL_BINDING_MISMATCH');
       return false;
     }
-    if (input?.change?.confirm && !await bounded(input.change.confirm())) return false;
+    if (input?.confirm && !await bounded(input.confirm())) return false;
     return active(p, generation) && p.meta.main === identity;
   }
   async function sendToMain(main, text) {
-    const receipt = await sdk.sessions.send({ sessionId: main.sessionId, text });
+    const receipt = await sdk.sessions.send({ sessionId: main.sessionId, deliverAs: 'steer', text });
     const correct = receipt?.sessionPath === main.sessionPath && receipt.sessionId === main.sessionId &&
       (!receipt.sessionRef || receipt.sessionRef.sessionId === main.sessionId && receipt.sessionRef.sessionPath === main.sessionPath);
     return correct && receipt.accepted === true && receipt.ok !== false && !receipt.error ? 'accepted'
@@ -86,35 +110,47 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     }
     if (collectDue(p)) { await save(p); await arm(p); }
     if (!wanted(p) || !current()) return;
-    const input = !budgetExhausted(p) && !p.wake && !p.startupPrefix ? p.pendingEvents.shift() : null;
+    // One receipt covers one notification. A concurrent deadline remains due
+    // until its own review is sent, and never settles an event from history.
+    const { wake, startupPrefix } = p;
+    const input = !wake && !startupPrefix ? p.pendingEvents.shift() : null;
     if (input && input.generation !== generation) return;
     const row = input?.row;
-    if (!await confirm(p, main, input, generation)) return;
-    const root = row && await bounded(rootDelivery(sdk, input.event, main)).catch(() => null);
-    const wake = p.wake;
-    const needed = () => input || wake || p.startupPrefix || due(m);
-    const history = !input && (wake || due(m)) ? await reviewHistory(p) : '';
-    if (!current() || !needed()) return;
-    const { projectId } = m;
-    const sending = { id: 'send-' + randomUUID(), generation, state: 'pending', invoked: false,
-      at: now(), settledAt: null, late: false, points: reviewPoints(m), kind: input ? 'event' : 'review' };
-    let body = row ? resultBody(input.event) : '';
-    let complete = row?.source.kind !== 'fact_accepted' || !!input.event.statement;
-    if (row && !fits(body)) {
-      body = resultBody(input.event, { fallback: true });
-      complete = false;
+    const review = !wake && !startupPrefix && !input && due(m);
+    let idle;
+    if (!wake && !startupPrefix && !input && !review) {
+      p.checkIdle = false;
+      idle = await idleKey(p);
+      if (!idle) return;
     }
-    if (row) await results(p).begin(row, sending, body, complete, root);
-    if (root) return;
+    if (!await confirm(p, main, input, generation)) return;
+    const resume = wake && await bounded(resumeText(p));
+    if (!current()) return;
+    const { projectId } = m;
+    const points = review ? reviewPoints(m) : { control: null, audit: null };
+    const sending = { id: 'send-' + randomUUID(), generation, state: 'pending', invoked: false,
+      at: now(), settledAt: null, late: false, points, kind: input || idle ? 'event' : 'review' };
+    const complete = !row || fits(input.event.text);
+    const body = complete ? input?.event?.text : 'Outstanding events: team.status';
+    if (row) await results(p).begin(row, sending, body, complete);
+    const previous = m.send;
     const finish = async state => {
+      if (row && state === 'unknown' && m.send === sending) m.send = previous;
       sending.state = state;
       sending.acceptance = state;
       sending.settledAt = now();
       sending.late = !current();
       if (sending.late) m.lateDelivery = { id: sending.id, generation, state, at: sending.settledAt };
       if (row) await results(p).finish(row, sending, main);
+      if (!sending.late && sending.invoked) {
+        // A beat is an attempted notification, not a debt for Main. Never
+        // consume a newer deadline that arrived while the receipt was pending.
+        for (const k of ['control', 'audit']) {
+          if (m.due[k]?.generation === generation && m.due[k].at === sending.points[k]) m.due[k] = null;
+        }
+        if (state === 'accepted' && sending.points.audit != null) m.lastAuditAt = sending.points.audit;
+      }
       if (!sending.late && state === 'accepted') {
-        for (const k of ['control', 'audit']) if (m.due[k]?.generation === generation && m.due[k].at === sending.points[k]) m.due[k].notified = true;
         p.recoveryReview = false;
         if (wake === p.wake) p.wake = null;
         if (p.startupPrefix) {
@@ -125,44 +161,45 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       p.dashboardSendCommit = sending;
       try { await save(p); }
       finally { if (p.dashboardSendCommit === sending) p.dashboardSendCommit = null; }
+      // A delayed Host receipt can settle after the bounded send job has ended.
+      if (sending.late) refreshDashboardTerminal(projectId);
     };
     if (!current()) { if (row) await finish('rejected'); return; }
-    if (input && m.continuationBudget?.limit > 0) m.continuationBudget.reserved++;
-    const previous = m.send;
     m.send = sending;
     await save(p);
     let raw;
     try {
       if (!await confirm(p, main, input, generation) || !current()) return;
-      if (!needed()) {
+      if (idle && !await stillIdle(p, main, idle)) {
+        if (!current()) return;
         m.send = previous;
         return save(p);
       }
-      const points = reviewPoints(m);
-      sending.points = points;
+      if (!current()) return;
       const modeChange = input?.change === 'changedMode';
-      const context = p.startupPrefix || wake || modeChange || points.control != null || points.audit != null
-        ? reviewFor(m, currentMode(projectId), !!p.startupPrefix, points) : '';
-      let text = join(p.startupPrefix, wake && line(wake), modeChange && line('changedMode'),
-        input?.change?.text, context, history, body);
-      if (row && !fits(text)) {
-        text = body;
-        sending.points = { control: null, audit: null };
-      }
+      const text = join(wake && wake !== 'handedOver' && line(wake), resume || startupPrefix,
+        modeChange && line('changedMode'), modeChange && strategyText(currentMode(projectId)),
+        body, review && reviewFor(points), idle && objectiveEvent('mainContinue'));
+      if (idle) p.idleKey = idle;
       check(text && fits(text), 'MAIN_CONTROL_MESSAGE_TOO_LARGE');
       sending.invoked = true;
-      raw = track(p, sendToMain(main, text).then(finish, () => finish('unknown')));
+      raw = sendToMain(main, text).catch(() => 'unknown');
     } finally {
       if (m.send === sending && !sending.invoked) {
         sending.notSent = true;
         await finish('rejected');
       }
     }
-    try { await bounded(raw); }
+    let receipt;
+    try { receipt = await bounded(raw); }
     catch (error) {
-      if (sending.state === 'pending') await finish('unknown');
-      throw error;
+      // A late receipt updates the original event. Never send it again.
+      await bounded(finish('unknown'));
+      track(p, raw.then(finish).catch(error => { if (current()) return block(p, error); }));
+      if (wake || startupPrefix) throw error;
+      return;
     }
+    await bounded(finish(receipt));
     if ((wake || p.startupPrefix) && !sending.late) check(sending.state === 'accepted',
       sending.state === 'rejected' ? 'MAIN_CONTROL_SEND_REJECTED' : 'MAIN_CONTROL_SEND_UNKNOWN');
   }
@@ -178,5 +215,5 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       if (wanted(p)) kick(p);
     }).catch(() => {});
   }
-  return { notify, signal, kick, outstanding };
+  return { notify, signal, kick, outstanding, resumeText, researchChanged };
 }

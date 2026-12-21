@@ -217,19 +217,19 @@ test('not-ready, malformed and throwing Project interfaces fail closed without a
   await checked(await idle.send(`${prefix}/current`), 200, { state: 'idle' });
 });
 
-test('workspace-monitor exposes sanitized project family list and switches views via POST /select', async () => {
+test('workspace-monitor exposes sanitized project list and switches views via POST /select', async () => {
   const family = [
-    { projectId: 'project-parent', role: 'parent', label: '主项目', state: 'active' },
-    { projectId: 'project-child-1', role: 'subproject', label: 'Spectral lemma', state: 'paused', subgoalId: 'sg-1' },
+    { projectId: 'project-alpha', role: 'parent', label: '主项目', state: 'active' },
+    { projectId: 'project-beta', role: 'parent', label: 'Spectral lemma', state: 'paused' },
   ];
-  let selected = 'project-parent';
+  let selected = 'project-alpha';
   const f = await routes(() => ({
     current(guard, surfaceKey) {
       assert.equal(guard(), true);
       assert.equal(surfaceKey, 'opaque-surface-session-label');
-      return selected === 'project-parent'
-        ? { state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family, leaked: 'hidden' }
-        : { state: 'saved', projectId: 'project-child-1', generation: 'gen-child', asOf: 1795312000123, projects: family };
+      return selected === 'project-alpha'
+        ? { state: 'active', projectId: 'project-alpha', generation: 'gen-alpha', projects: family, leaked: 'hidden' }
+        : { state: 'saved', projectId: 'project-beta', generation: 'gen-beta', asOf: 1795312000123, projects: family };
     },
     select(targetId, guard, surfaceKey) {
       assert.equal(guard(), true);
@@ -240,29 +240,29 @@ test('workspace-monitor exposes sanitized project family list and switches views
     },
     read(selection, gen, guard) {
       assert.equal(guard(), true);
-      const expected = selected === 'project-parent' ? 'gen-parent' : 'gen-child';
+      const expected = selected === 'project-alpha' ? 'gen-alpha' : 'gen-beta';
       return gen === expected ? witness[selection.view] : unavailable;
     },
   }));
   await checked(await f.send(`${prefix}/current`), 200, {
-    state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family,
+    state: 'active', projectId: 'project-alpha', generation: 'gen-alpha', projects: family,
   });
   // Strict validation on POST /select
   await checked(await f.send(`${prefix}/select`, { method: 'POST', body: '{}' }), 400, unavailable);
-  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-child-1', extra: true }) }), 400, unavailable);
-  await checked(await f.send(`${prefix}/select?foo=bar`, { method: 'POST', body: JSON.stringify({ projectId: 'project-child-1' }) }), 400, unavailable);
-  await checked(await f.send(`${prefix}/select`, { method: 'POST', headers: header, body: JSON.stringify({ projectId: 'project-child-1' }) }), 400, unavailable);
-  await checked(await f.send(`${prefix}/select`, { method: 'POST', stamp: () => requestStamp({ connectionKind: 'lan' }), body: JSON.stringify({ projectId: 'project-child-1' }) }), 403, unavailable);
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-beta', extra: true }) }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select?foo=bar`, { method: 'POST', body: JSON.stringify({ projectId: 'project-beta' }) }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', headers: header, body: JSON.stringify({ projectId: 'project-beta' }) }), 400, unavailable);
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', stamp: () => requestStamp({ connectionKind: 'lan' }), body: JSON.stringify({ projectId: 'project-beta' }) }), 403, unavailable);
   // Foreign project rejected with 403
   await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-foreign' }) }), 403, unavailable);
-  // Valid subproject switch returns saved subproject scope with family list
-  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-child-1' }) }), 200, {
-    state: 'saved', projectId: 'project-child-1', generation: 'gen-child', asOf: 1795312000123, projects: family,
+  // Switching projects returns the saved scope and catalog
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-beta' }) }), 200, {
+    state: 'saved', projectId: 'project-beta', generation: 'gen-beta', asOf: 1795312000123, projects: family,
   });
-  await checked(await f.send(`${prefix}/api/overview`, { headers: { [generation]: 'gen-child' } }), 200, witness.overview);
-  await checked(await f.send(`${prefix}/api/overview`, { headers: { [generation]: 'gen-parent' } }), 409, unavailable);
-  // Switch back to parent
-  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-parent' }) }), 200, {
-    state: 'active', projectId: 'project-parent', generation: 'gen-parent', projects: family,
+  await checked(await f.send(`${prefix}/api/overview`, { headers: { [generation]: 'gen-beta' } }), 200, witness.overview);
+  await checked(await f.send(`${prefix}/api/overview`, { headers: { [generation]: 'gen-alpha' } }), 409, unavailable);
+  // Switch back to the live project
+  await checked(await f.send(`${prefix}/select`, { method: 'POST', body: JSON.stringify({ projectId: 'project-alpha' }) }), 200, {
+    state: 'active', projectId: 'project-alpha', generation: 'gen-alpha', projects: family,
   });
 });

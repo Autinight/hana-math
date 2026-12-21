@@ -10,8 +10,8 @@ import { formatMainSessionTitle } from '../session-naming.mjs';
 import {
   APP, BASE, HANDLER, mainIdentity, sameMain,
   object, copy, failure, check, fields, json, code,
-  workersOf, assertNotSuperseded, isSubproject, setupTaskSettled, startupSettled,
-  invocation, jobUnsettled, setupKickoff,
+  workersOf, assertNotSuperseded, setupTaskSettled, startupSettled,
+  invocation, jobUnsettled,
 } from './primitives.mjs';
 
 export function createProjectMainHandoff({
@@ -28,7 +28,6 @@ export function createProjectMainHandoff({
   setupAbortOwners,
   followConsent,
   workspaceDashboardGrants,
-  dashboardSubprojectScopes,
   get,
   live,
   ready,
@@ -145,8 +144,7 @@ export function createProjectMainHandoff({
   // Project owns the incumbent Main; Goal owns the scheduling snapshot & wake receipt.
   async function resumeWithNewMain(args, ctx) {
     const goals = getGoals();
-    fields(args, ['projectId', 'maxAutomaticContinues'], ['projectId']);
-    check(args.maxAutomaticContinues === undefined || Number.isSafeInteger(args.maxAutomaticContinues) && args.maxAutomaticContinues >= 0, 'PROJECT_INVALID_INPUT');
+    fields(args, ['projectId']);
     const p = get(args.projectId), requestedMain = p.meta.main, alreadySwitching = p.rebindingMain;
     check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
     check(!alreadySwitching && p.meta.main === requestedMain, 'PROJECT_CONTROL_BUSY');
@@ -155,7 +153,7 @@ export function createProjectMainHandoff({
     try {
       const rebindJob = control(p, async () => {
         const old = p.meta.main, projectId = p.meta.projectId, priorHandoff = p.meta.mainHandoff;
-        check(!isSubproject(p.meta) && setupTaskSettled(p.meta), 'PROJECT_MAIN_REBIND_UNAVAILABLE');
+        check(old?.privatePool === true && setupTaskSettled(p.meta), 'PROJECT_MAIN_REBIND_UNAVAILABLE');
         check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
         p.rebindingMain = owned = true;
         let goal = await goals.status({ projectId }, ctx);
@@ -166,7 +164,6 @@ export function createProjectMainHandoff({
         const retirement = goal.managed ? await goals.prepareMainHandoff(projectId) : null;
         let checkRetirement;
         if (retirement) {
-          check(args.maxAutomaticContinues === undefined, 'MAIN_CONTROL_INVALID_INPUT');
           check(goal.main.sessionId === old.sessionId && goal.main.sessionPath === old.sessionPath, 'MAIN_CONTROL_BINDING_MISMATCH');
           checkRetirement = await checkRetiredMain({ projectId, main: goal.main, guard: retirement.guard }, rebindJob);
           checkRetirement();
@@ -192,10 +189,10 @@ export function createProjectMainHandoff({
         try {
           guard();
           const rebindTitle = formatMainSessionTitle({ projectId, title: p.meta.title });
-          if (p.meta.schemaVersion === 2) await pool.roster(projectId);
+          await pool.roster(projectId);
           guard();
           next = await createMainSession(sdk, {
-            privatePool: p.meta.schemaVersion === 2, child: !!p.meta.parentProjectId, profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}), includeGoalTools: true,
+            privatePool: true, profiles, cwd: old.cwd, kind: old.kind, ...(rebindTitle ? { title: rebindTitle } : {}),
             onState: async state => {
               attempt.candidate = copy(state);
               await save(p);
@@ -203,7 +200,7 @@ export function createProjectMainHandoff({
             },
           });
           guard();
-          check(next?.state === 'ready' && next.identityConfirmed === true && next.sessionId !== old.sessionId && next.sessionPath !== old.sessionPath
+          check(next?.state === 'ready' && next.privatePool === true && next.identityConfirmed === true && next.sessionId !== old.sessionId && next.sessionPath !== old.sessionPath
             && next.agentId === old.agentId && next.cwd === old.cwd && next.kind === old.kind
             && next.namespace === old.namespace && next.visibility === old.visibility && next.ownerPluginId === APP,
           'PROJECT_MAIN_UNCONFIRMED');
@@ -229,11 +226,6 @@ export function createProjectMainHandoff({
           if (retirement) await confirmRetiredMainIdle(goal.main, guard);
         }));
         workspaceDashboardGrants.delete(p);
-        if (dashboardSubprojectScopes) {
-          for (const [key, scope] of dashboardSubprojectScopes) {
-            if (scope.projectId === projectId) dashboardSubprojectScopes.delete(key);
-          }
-        }
         invalidateDashboardProjectAvailability(projectId);
         // Drain reply cleanup at shutdown, not in the recovery fence for mathematical work.
         const retiring = retireHorizonTasks(sdk, r => r.projectId === projectId && r.mainSessionId === old.sessionId);
@@ -323,13 +315,13 @@ export function createProjectMainHandoff({
         };
         const savedInput = await checked(() => store.readJson(location(p, 'input.json')));
         const startGoal = savedInput.startGoal !== false;
-        if (meta.schemaVersion === 2 && startGoal) await checked(() => pool.roster(id, { validate: true }));
+        if (startGoal) await checked(() => pool.roster(id, { validate: true }));
         const tools = await checked(() => restoreSetupTools(recoverySdk, { profiles, binding: main, guard: hostGuard, claim, verifyMain }));
         check(claimed, 'PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED');
         const { toolSelectionFailure: _priorToolError, ...confirmedMain } = main;
         const binding = {
           ...confirmedMain, state: 'ready', phase: 'ready', error: null, failurePhase: null,
-          toolSelection: copy(tools.selection), explorer: copy(tools.explorer),
+          toolSelection: copy(tools.selection),
         };
         if (!startGoal) {
           await failedTask();
@@ -352,14 +344,14 @@ export function createProjectMainHandoff({
         await verifyMain(); guard();
         let goalInfo = null;
         try {
-          if (!goals.diagnostic(id)) goalInfo = await checked(() => goals.startFromSetup(id, binding));
-          const kickoff = meta.schemaVersion === 2 ? await checked(() => roster.kickoff(p, goalInfo)) : setupKickoff(meta, binding, goalInfo);
+          goalInfo = await checked(() => goals.startFromSetup(id, binding));
+          const kickoff = await checked(() => roster.kickoff(p, goalInfo));
           dispatched = true;
           const sent = await checked(() => sdk.sessions.send({ sessionId: main.sessionId, text: kickoff }));
           check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === main.sessionPath
             && (!Object.hasOwn(sent, 'sessionId') || sent.sessionId === main.sessionId)
             && (!Object.hasOwn(sent, 'sessionRef') || sent.sessionRef?.sessionId === main.sessionId && sent.sessionRef.sessionPath === main.sessionPath), 'PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN');
-          if (goalInfo && binding.privatePool) await goals.startupAccepted(id, goalInfo);
+          await goals.startupAccepted(id, goalInfo);
         } catch (error) {
           if (goalInfo) await goals.failSetup(id, error).catch(() => {});
           throw error;
@@ -394,8 +386,7 @@ export function createProjectMainHandoff({
     const p = get(projectId), handoff = inspectMainHandoff({ projectId, goalId, main: previous });
     if (handoff?.state === (resumeWake ? 'aligned' : 'committed')
       && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
-      if (p.meta.schemaVersion === 2) return roster.kickoff(p, null);
-      return `Continue the existing project in this replacement Main session. Read the present workspace, fact graph and global memory. Check existing Worker status before dispatching new work. Do not recreate the project or rerun setup.\n\n${setupKickoff(p.meta, p.meta.main, null, { prefixOnly: true })}`;
+      return roster.kickoff(p, null);
     }
     return null;
   }

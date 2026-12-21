@@ -9,18 +9,15 @@ import {
   computeLocalDownstreamAffected,
   evaluateUpstreamSeedProvenance,
 } from '../packages/hana-math/seed-provenance.mjs';
-import { isProjectSuperseded, MAIN_TOOLS } from '../packages/hana-math/project/primitives.mjs';
+import { isProjectSuperseded } from '../packages/hana-math/project/primitives.mjs';
 import { SPOOF_KEYS, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 import { UNSAFE_TOOLS } from '../packages/hana-math/prepared-tool-selection.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import {
-  RESEARCH_ROLE_TOOLS,
-  REFINEMENT_STRIPPED_WORKER_TOOLS,
   researchToolNames,
   createResearchBindings,
 } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
-import { EXPLORE_TOOL_NAMES, EXPLORE_APP_READ_TOOLS } from '../packages/hana-math/explorer-service.mjs';
 import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
 import {
   PAPER_ROLE_IDS,
@@ -47,7 +44,7 @@ function runPython(code, payload) {
 // Phase 3.2 — Cross-Language Semantic Parity & Consolidated Predicates
 // ============================================================================
 
-test('Phase 3.2 cross-language parity: Python subproject._compute_downstream_affected matches JS computeLocalDownstreamAffected', async () => {
+test('Core seed_status and JS agree on downstream invalidation of proof seeds', async () => {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p3-parity-'));
   const dataDir = await fs.realpath(rawTmp);
   const projectId = 'proj-p3-parity';
@@ -79,22 +76,17 @@ test('Phase 3.2 cross-language parity: Python subproject._compute_downstream_aff
     await writeFact('facts', loc3, [seedB], 'Local 3 depends on Seed B');
     await writeFact('_revoked', revLoc, [seedA], 'Revoked local fact');
 
-    const seedIds = [seedA, seedB, seedChildOfA];
+    const source = { sourceProjectId: 'project-src', sourceArtifactId: 'pa-1234567890ab', sourceContentHash: 'd'.repeat(64) };
+    const seed = (factId, predecessors = []) => ({
+      factId, predecessors, sourceAuthor: 'Iris', statementPreview: 'Fixture', origin: 'seeded', readonly: true,
+      mountedSha256: 'a'.repeat(64), seedProvenance: { sourceProjectId: source.sourceProjectId,
+        sourceArtifactId: source.sourceArtifactId, sourceFactId: factId, sourceContentSha256: 'b'.repeat(64) },
+    });
     const seedsStore = {
-      version: 2,
-      kind: 'closure_dag',
-      sourceProjectId: 'proj-src',
-      sourceArtifactId: 'pa-1234567890ab',
-      mountedAt: '2026-01-01T00:00:00Z',
-      rootSeedIds: [seedChildOfA, seedB],
-      seedIds,
-      seeds: {
-        [seedA]: { factId: seedA, predecessors: [], sourceProjectId: 'proj-src', mountedSha256: 'a'.repeat(64) },
-        [seedB]: { factId: seedB, predecessors: [], sourceProjectId: 'proj-src', mountedSha256: 'b'.repeat(64) },
-        [seedChildOfA]: { factId: seedChildOfA, predecessors: [seedA], sourceProjectId: 'proj-src', mountedSha256: 'c'.repeat(64) },
-      },
+      version: 2, mode: 'closure_dag', source, mountedAt: '2026-01-01T00:00:00Z', rootFactIds: [seedChildOfA, seedB],
+      seeds: { [seedA]: seed(seedA), [seedB]: seed(seedB), [seedChildOfA]: seed(seedChildOfA, [seedA]) },
       invalidated: {
-        [seedA]: { reason: 'Synthetic invalidation', at: '2026-01-02T00:00:00Z', actor: 'user' },
+        [seedA]: { factId: seedA, reason: 'Synthetic invalidation', evidenceSummary: null, invalidatedAt: '2026-01-02T00:00:00Z', author: 'user' },
       },
     };
     await fs.writeFile(path.join(fgDir, 'seeds.json'), JSON.stringify(seedsStore, null, 2), 'utf8');
@@ -103,15 +95,11 @@ test('Phase 3.2 cross-language parity: Python subproject._compute_downstream_aff
     const pyResult = runPython(`
 import json, sys
 from pathlib import Path
-from hana_math_engine.subproject import _compute_downstream_affected
+from hana_math_engine.research import execute
 req = json.loads(sys.stdin.read())
-s, l, a = _compute_downstream_affected(Path(req['sharedRoot']), set(req['seedIds']), req['invalidated'])
-sys.stdout.write(json.dumps({
-    'affectedSeedFactIds': s,
-    'affectedLocalFactIds': l,
-    'affectedFactIds': a,
-}))
-`, { sharedRoot, seedIds, invalidated: [seedA] });
+result = execute(Path(req['sharedRoot']), None, {'operation': 'seed_status', 'arguments': {}, 'context': {'projectId': req['projectId']}})
+sys.stdout.write(json.dumps(result))
+`, { sharedRoot, projectId });
 
     assert.deepEqual(jsResult.affectedSeedFactIds, pyResult.affectedSeedFactIds);
     assert.deepEqual(jsResult.affectedLocalFactIds, pyResult.affectedLocalFactIds);
@@ -190,7 +178,7 @@ sys.stdout.write(json.dumps(_load_revocation_reasons(Path(req['srcShared']), lam
   }
 });
 
-test('Phase 3.2 consolidated predicates: isProjectSuperseded, SPOOF_KEYS, UNSAFE_TOOLS, MAIN_TOOLS', () => {
+test('Phase 3.2 consolidated predicates: isProjectSuperseded, SPOOF_KEYS, UNSAFE_TOOLS', () => {
   assert.equal(isProjectSuperseded(null), false);
   assert.equal(isProjectSuperseded({ lifecycle: 'active' }), false);
   assert.equal(isProjectSuperseded({ lifecycle: 'superseded' }), true);
@@ -202,9 +190,9 @@ test('Phase 3.2 consolidated predicates: isProjectSuperseded, SPOOF_KEYS, UNSAFE
   for (const tool of ['write', 'edit', 'exec', 'bash', 'shell', 'python', 'terminal', 'run_command']) {
     assert.equal(UNSAFE_TOOLS.has(tool), true);
   }
-  assert.equal(MAIN_TOOLS.has('fact_frontier'), true);
-  assert.equal(MAIN_TOOLS.has('math_explore'), true);
-  assert.equal(MAIN_TOOLS.has('math_assign'), false);
+  const main = researchToolNames('main', { objective: true });
+  for (const name of ['fact_graph', 'team', 'goal', 'search_arxiv_theorems']) assert.ok(main.includes(name), name);
+  for (const name of ['math_timed_assign', 'math_project', 'math_goal']) assert.ok(!main.includes(name), name);
 });
 
 // ============================================================================
@@ -214,9 +202,6 @@ test('Phase 3.2 consolidated predicates: isProjectSuperseded, SPOOF_KEYS, UNSAFE
 async function registerResearchToolSurface({
   projects = null,
   research = null,
-  explorer = null,
-  refinement = null,
-  horizons = null,
 } = {}) {
   const registered = new Map();
   const sdk = {
@@ -245,21 +230,17 @@ async function registerResearchToolSurface({
       create: async () => ({}),
       list: async () => ({}),
       status: async () => ({}),
-      assign: async () => ({ handled: false }),
-      start: async () => ({}),
       stop: async () => ({}),
       result: async () => ({}),
       invoke: async () => ({ handled: false }),
       handles: () => false,
       goal: async () => ({}),
-      mainGoal: async () => ({}),
-      invokeExplorer: async () => ({ handled: false }),
+      invokeObjective: async (name, args) => ({ routedTo: 'main', name, args }),
       invokeRefiner: async () => ({ handled: false }),
       refinement: async () => ({ handled: false }),
       doctor: async () => ({}),
       ...(projects || {}),
     },
-    { horizons },
   );
   return registered;
 }
@@ -268,7 +249,7 @@ test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', as
   const tools = await registerResearchToolSurface();
   const expectedReadOnlyMarked = [
     'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors',
-    'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_pruned_search',
+    'branch_fact_graph_map', 'branch_graph_neighbors', 'math_branch_context',
     'gm_recent', 'gm_get', 'gm_search', 'search_arxiv_theorems',
     'math_subgoal_read', 'math_worker_context', 'math_material_read', 'math_reference_read',
   ];
@@ -277,10 +258,10 @@ test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', as
   }
 
   const mustNotBeReadOnly = [
-    'math_research', 'math_project', 'math_project_main', 'math_goal', 'math_goal_main',
-    'math_assign', 'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune',
-    'math_subgoal', 'math_explore', 'math_local_memory', 'math_worker_handoff',
-    'math_verification_report', 'math_proof_refinement',
+    'math_research', 'math_project', 'math_goal', 'goal', 'team', 'objective', 'fact_graph',
+    'math_timed_assign', 'gm_add', 'fact_submit', 'fact_revoke', 'objective_fact_prune', 'objective_fact_revoke',
+    'math_timed_subgoal', 'math_timed_memory', 'math_branch_memory', 'math_worker_handoff',
+    'math_verification_report', 'math_proof_refinement', 'math_team_refinement',
   ];
   for (const name of mustNotBeReadOnly) {
     assert.ok(tools.has(name), `${name} must be registered`);
@@ -288,90 +269,28 @@ test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', as
   }
 });
 
-test('Wave 5C A5a: math_assign accepts subgoalId: null in both persistent project and timed research while rejecting project-only fields in timed research', async () => {
-  let researchAssignCalls = 0;
-  let lastResearchAssignArgs = null;
-  let projectAssignCalls = 0;
-
-  const projectTools = await registerResearchToolSurface({
-    projects: {
-      handles: () => true,
-      assign: async (args) => {
-        projectAssignCalls += 1;
-        return { assigned: true, subgoalId: args.subgoalId ?? null };
-      },
-    },
-  });
-  const projRes = await projectTools.get('math_assign').execute({
-    task: 'Prove synthetic lemma L',
-    subgoalId: null,
-    context: { sessionPath: '/tmp/main.jsonl', callToken: 'tok-main' },
-  });
-  assert.equal(projRes.isError, false);
-  assert.equal(projectAssignCalls, 1);
-
-  const timedTools = await registerResearchToolSurface({
-    projects: {
-      handles: () => false,
-    },
-    research: {
-      invoke: async (name, args) => {
-        researchAssignCalls += 1;
-        lastResearchAssignArgs = structuredClone(args);
-        return { routedTo: 'research', name, args };
-      },
-    },
-  });
-
-  // subgoalId: null placeholder is accepted in timed research and stripped before dispatch
-  const nullSubgoalRes = await timedTools.get('math_assign').execute({
-    task: 'Prove synthetic lemma L',
-    subgoalId: null,
-    context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
-  });
-  assert.equal(nullSubgoalRes.isError, false);
-  assert.equal(researchAssignCalls, 1);
-  assert.deepEqual(lastResearchAssignArgs, { task: 'Prove synthetic lemma L' });
-
-  // Non-null subgoalId and project-only fields are still rejected in timed research
-  const nonNullSubgoalRes = await timedTools.get('math_assign').execute({
-    task: 'Prove synthetic lemma L',
-    subgoalId: 'sg-1',
-    context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
-  });
-  assert.equal(nonNullSubgoalRes.isError, true);
-  assert.equal(nonNullSubgoalRes.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-
-  const workerFieldRes = await timedTools.get('math_assign').execute({
-    task: 'Prove synthetic lemma L',
-    workerId: 'worker-1',
-    context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
-  });
-  assert.equal(workerFieldRes.isError, true);
-  assert.equal(workerFieldRes.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-
-  // Omitting subgoalId succeeds in timed research
-  const omittedRes = await timedTools.get('math_assign').execute({
-    task: 'Prove synthetic lemma L',
-    context: { sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' },
-  });
-  assert.equal(omittedRes.isError, false);
-  assert.equal(researchAssignCalls, 2);
+test('timed assignment is task-only; team assignment requires an Objective and a named roster', async () => {
+  const tools = await registerResearchToolSurface();
+  const context = { sessionPath: '/fixture/main.jsonl', callToken: 'fixture' };
+  const timed = tools.get('math_timed_assign'), team = tools.get('team');
+  const task = { task: 'Check the bound' }, assignment = { action: 'assign', objectiveId: 'obj-1', researchers: ['Iris'] };
+  assert.deepEqual((await timed.execute({ ...task, context })).details, { routedTo: 'research', name: timed.name, args: task });
+  assert.deepEqual((await team.execute({ ...assignment, context })).details, { routedTo: 'main', name: team.name, args: assignment });
+  for (const [tool, args] of [[timed, { ...task, subgoalId: null }], [timed, { ...task, ...assignment }],
+    [team, { action: 'assign', researchers: ['Iris'] }], [team, { ...assignment, workerId: 'worker-1' }],
+    [team, { ...assignment, researchers: [] }], [team, { ...assignment, individualGuidance: { Vera: 'Other' } }]]) {
+    assert.equal((await tool.execute({ ...args, context })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  }
 });
 
-test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore tools while persistent project retains them', async () => {
-  const timedAdvertised = researchToolNames('main', { assign: true, timed: true });
-  const projectAdvertised = researchToolNames('main', { assign: true });
-  const a5bTools = [
-    'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview',
-    'fact_pruned_search', 'fact_prune', 'fact_unprune', 'math_explore',
-  ];
-  for (const name of a5bTools) {
-    assert.ok(!timedAdvertised.includes(name), `${name} must NOT be advertised to timed-research main`);
-    assert.ok(projectAdvertised.includes(name), `${name} remains advertised to persistent-project main`);
-    assert.ok(MAIN_TOOLS.has(name), `${name} is accepted by persistent-project MAIN_TOOLS`);
+test('timed Main cannot invoke persistent Objective operations even with a live binding', async () => {
+  const advertised = researchToolNames('main', { assign: true, timed: true });
+  const projectOnly = ['team', 'goal', 'objective', 'fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'objective_fact_get'];
+  const projectAdvertised = researchToolNames('main', { objective: true });
+  for (const name of projectOnly) {
+    assert.ok(!advertised.includes(name), name);
+    assert.ok(projectAdvertised.includes(name), name);
   }
-  const advertised = timedAdvertised;
 
   // Launch a real timed research run with fake Host/model and test live research.invoke during planning turn
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p3-timed-'));
@@ -539,32 +458,17 @@ test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore too
     await handler.run({ kind: 'schedule', scheduleId: 'sched-1', input: scheduledPayload });
     await planningStarted;
 
-    // Runtime timed-research session must not advertise any of the 8 unsupported tools.
-    for (const name of a5bTools) {
-      assert.ok(!startedToolNames.includes(name), `runtime timed-research main session must hide ${name}`);
-    }
+    for (const name of projectOnly) assert.ok(!startedToolNames.includes(name), name);
 
     const mainCtx = { sessionId: mainSessionId, sessionPath: mainSessionPath, callToken: mainToken };
 
-    // A5b: All 8 tools advertised to timed-research main fail with TOOL_NOT_ALLOWED at research.invoke
-    for (const name of a5bTools) {
-      await assert.rejects(
-        () => service.invoke(name, {}, mainCtx),
-        (err) => err?.code === 'TOOL_NOT_ALLOWED',
-        `timed-research main invoke(${name}) should fail with TOOL_NOT_ALLOWED`,
-      );
+    for (const name of projectOnly) {
+      await assert.rejects(() => service.invoke(name, {}, mainCtx), { code: 'ROLE_DENIED' }, name);
     }
-
-    // A5c: timed Main guidance only recommends core subgoal actions; list succeeds while delegate fails with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT
     assert.match(startedPrompt, /one attainable objective.*math_timed_assign/);
     assert.doesNotMatch(startedPrompt, /subproject_merge|subproject_status/);
     const sgList = await service.invoke('math_timed_subgoal', { action: 'list' }, mainCtx);
     assert.equal(sgList.op, 'subgoal_list');
-    await assert.rejects(
-      () => service.invoke('math_timed_subgoal', { action: 'delegate', subgoalId: 'sg-1' }, mainCtx),
-      (err) => err?.code === 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
-      'timed-research main math_timed_subgoal(delegate) should fail with SUBPROJECT_REQUIRES_PERSISTENT_PROJECT',
-    );
   } finally {
     finishPlanningTurn?.();
     await service.dispose();
@@ -572,26 +476,29 @@ test('Wave 5C A5b & A5c: timed-research main hides unsupported graph/explore too
   }
 });
 
-test('Phase 3.3 role capability matrix: research roles, refinement worker, explorer, refiner, and all 5 Paper Studio roles', async () => {
-  // 1. Research roles: main, worker, refinement-worker, verifier
-  const normalWorker = researchToolNames('worker');
+test('role capabilities keep Objective, timed, refinement and paper authority separate', async () => {
+  const tools = await registerResearchToolSurface();
   const refinementWorker = researchToolNames('worker', { refinement: true });
-  for (const stripped of REFINEMENT_STRIPPED_WORKER_TOOLS) {
-    assert.ok(normalWorker.includes(stripped), `normal worker includes ${stripped}`);
-    assert.ok(!refinementWorker.includes(stripped), `refinement worker strips ${stripped}`);
+  const timedWorker = researchToolNames('worker', { timed: true });
+  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read']) {
+    assert.ok(timedWorker.includes(name), name);
+    assert.ok(!refinementWorker.includes(name), name);
+  }
+  for (const name of ['branch_fact_submit', 'math_branch_memory', 'math_branch_context']) {
+    assert.ok(refinementWorker.includes(name), name);
+    assert.ok(!timedWorker.includes(name), name);
+  }
+  for (const role of ['main', 'worker', 'verifier']) {
+    for (const options of [{ objective: true }, { timed: true }, ...(role === 'worker' ? [{ objective: true, leader: true }, { refinement: true }] : [])]) {
+      for (const name of researchToolNames(role, options)) {
+        assert.ok(!UNSAFE_TOOLS.has(name), name);
+        assert.ok(tools.has(name) || ['web_search', 'web_fetch'].includes(name), name);
+      }
+    }
   }
   assert.deepEqual(researchToolNames('verifier'), ['web_search', 'web_fetch', 'search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
 
-  // 2. Explorer: read-only tools only, zero mutating or unsafe tools
-  for (const tool of EXPLORE_TOOL_NAMES) {
-    assert.ok(!UNSAFE_TOOLS.has(tool), `explorer must never receive unsafe tool ${tool}`);
-  }
-  for (const mutating of ['fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'gm_add', 'math_assign', 'math_subgoal']) {
-    assert.ok(!EXPLORE_APP_READ_TOOLS.includes(mutating), `explorer must not have mutating tool ${mutating}`);
-  }
-
-  // 3. Refiner: no unsafe tools and no forbidden expansion tools
-  for (const forbidden of ['fact_submit', 'fact_revoke', 'gm_add', 'math_assign', 'math_subgoal', 'math_goal_main', 'math_project_main', 'decide_refinement_review', 'manage_proof_artifact', 'start_refinement']) {
+  for (const forbidden of ['fact_submit', 'fact_revoke', 'gm_add', 'math_timed_assign', 'math_timed_subgoal', 'team', 'goal', 'objective_fact_prune', 'decide_refinement_review', 'manage_proof_artifact', 'start_refinement']) {
     assert.ok(!REFINER_APP_TOOLS.includes(forbidden), `refiner must not have ${forbidden}`);
   }
   for (const unsafe of UNSAFE_TOOLS) {
@@ -653,28 +560,14 @@ test('Phase 3.3 role capability matrix: research roles, refinement worker, explo
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/manuscript/main.tex', 'v1').ok, true);
   assert.equal(checkPaperFileAccess('paper-writer', 'write', 'versions/v1/manuscript/refs.bib', 'v1').ok, false);
   assert.equal(PAPER_ROLE_APP_TOOLS['paper-editor'].includes('paper_deliver'), true);
-  assert.equal(RESEARCH_ROLE_TOOLS.main.includes('fact_frontier'), true);
 });
 
-test('Rework A5: branch_create removed from model surfaces and timed Main math_subgoal clarifies persistent-only subproject actions', async () => {
+test('retired actions are absent from schemas and fail before dispatch', async () => {
   const timedSubgoalCalls = [];
-  const tools = await registerResearchToolSurface({
-    research: {
-      handlesSession: (sessionPath) => sessionPath === '/tmp/timed-main.jsonl',
-      invoke: async (name, args) => {
-        if (name === 'math_subgoal') {
-          timedSubgoalCalls.push(args);
-          if (['delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'].includes(args.action)) {
-            const err = new Error('SUBPROJECT_REQUIRES_PERSISTENT_PROJECT');
-            err.code = 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT';
-            throw err;
-          }
-          return { ok: true, subgoals: [] };
-        }
-        return { routedTo: 'research', name, args };
-      },
-    },
-  });
+  const tools = await registerResearchToolSurface({ research: { invoke: async (name, args) => {
+    timedSubgoalCalls.push({ name, args });
+    return { subgoals: [] };
+  } } });
 
   // 1. branch_create is absent from math_proof_refinement schema, examples, error replies, and diagnostics skill
   const refTool = tools.get('math_proof_refinement');
@@ -695,11 +588,11 @@ test('Rework A5: branch_create removed from model surfaces and timed Main math_s
   const diagSkill = await fs.readFile(path.join(REPO_ROOT, 'packages/hana-math/skills/research-diagnostics/SKILL.md'), 'utf8');
   assert.doesNotMatch(diagSkill, /branch_create/);
 
-  const subgoalTool = tools.get('math_subgoal');
+  const subgoalTool = tools.get('math_timed_subgoal');
   for (const [name, forbidden] of [
-    ['math_child_subgoal', /delegate|subproject_/],
-    ['math_team_main', /worker_models|workerId|slot|thinkingLevel/i],
-    ['math_team_goal', /continue_work|math_project_main/],
+    ['math_timed_subgoal', /delegate|subproject_/],
+    ['team', /worker_models|workerId|slot|thinkingLevel/i],
+    ['goal', /continue_work|math_project_main/],
     ['math_team_refinement', /workerId|legacy slot|plan_save|plan_start/],
     ['math_proof_refinement', /run_worker|task_create/],
   ]) {
@@ -709,17 +602,13 @@ test('Rework A5: branch_create removed from model surfaces and timed Main math_s
       assert.ok(parameters.properties.action.description?.includes(action), name + '.' + action);
     }
   }
-  assert.match(subgoalTool.parameters.properties.action.description, /subproject_merge/);
-
-  // 3. Timed Main can still manage subgoals (list) and receives a clear persistent-only error on delegate
   const timedCtx = { sessionId: 'timed-main', sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' };
   const okList = await subgoalTool.execute({ action: 'list', context: timedCtx });
   assert.equal(okList.isError ?? false, false);
-  assert.equal(timedSubgoalCalls.at(-1).action, 'list');
-
-  const deniedDelegate = await subgoalTool.execute({ action: 'delegate', subgoalId: 'sg-1', context: timedCtx });
-  assert.equal(deniedDelegate.isError, true);
-  assert.equal(deniedDelegate.details.error.code, 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT');
-  assert.match(deniedDelegate.details.error.message, /persistent projects/i);
-  assert.match(deniedDelegate.details.error.message, /create, update, solve, abandon, reopen, list, or get/);
+  assert.deepEqual(timedSubgoalCalls, [{ name: 'math_timed_subgoal', args: { action: 'list' } }]);
+  for (const action of ['delegate', 'subproject_status', 'subproject_merge']) {
+    const denied = await subgoalTool.execute({ action, subgoalId: 'sg-1', context: timedCtx });
+    assert.equal(denied.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  }
+  assert.equal(timedSubgoalCalls.length, 1);
 });

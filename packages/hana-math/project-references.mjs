@@ -1,35 +1,20 @@
-import { readPages, readCursorSchema } from './read-pages.mjs';
-import { memoryKinds } from './tool-contracts.mjs';
+import { readPages } from './read-pages.mjs';
+import { isObjectiveProject } from './data-compat.mjs';
 // Read-only cross-project reference mounting & query service for Hana Math research projects.
 // Allows creating or mid-project attaching existing Hana Math projects as strictly read-only
 // references visible to Main and Workers (strictly isolated from Verifier).
 // Reference project facts are NEVER part of the current project's canonical Fact Graph.
 import { createContextStore } from './context-service.mjs';
-import { createProjectReadQuery } from './paper-studio/project-read-query.mjs';
+import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+import { objectiveInput, objectiveTools } from './objective-tools.mjs';
 
 export const MAX_PROJECT_REFERENCES = 8;
 export const MAX_REFERENCE_LABEL_BYTES = 128;
 export const MAX_REFERENCE_NOTE_BYTES = 2048;
 export const REFERENCE_READ_TOOL = 'math_reference_read';
-export const REFERENCE_READ_ACTIONS = Object.freeze([
-  'list',
-  'docs',
-  'fact_graph_map',
-  'fact_search',
-  'fact_get',
-  'graph_neighbors',
-  'gm_recent',
-  'gm_search',
-  'gm_get',
-]);
-export const REFERENCE_GRAPH_AUTHORITY = 'reference-project-fact-graph';
-export const REFERENCE_MEMORY_AUTHORITY = 'reference-project-non-canonical-memory';
-export const REFERENCE_READONLY_WARNING = 'Read-only reference project data. Not part of current project Fact Graph; never cite these fact_ids as predecessors in fact_submit.';
+export const REFERENCE_READ_ACTIONS = Object.freeze([...objectiveTools[REFERENCE_READ_TOOL].parameters.properties.action.enum]);
 
 const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
-const FACT_ID_RE = /^[a-f0-9]{16}$/;
-const SUBGOAL_ID_RE = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
-export const referenceKinds = { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string', enum: memoryKinds } };
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -131,210 +116,8 @@ export function detachReferenceProjects(existing = [], removeIds = [], { errorCo
   return { referenceProjects: remaining, removedProjectIds };
 }
 
-const REFERENCE_READ_ALLOWED_BY_ACTION = Object.freeze({
-  list: Object.freeze(['action']),
-  docs: Object.freeze(['action', 'projectId']),
-  fact_graph_map: Object.freeze(['action', 'projectId', 'includeSolvedSubgoals']),
-  fact_search: Object.freeze(['action', 'projectId', 'query', 'limit']),
-  fact_get: Object.freeze(['action', 'projectId', 'factId']),
-  graph_neighbors: Object.freeze(['action', 'projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified']),
-  gm_recent: Object.freeze(['action', 'projectId', 'limit', 'kinds', 'author', 'subgoal', 'beforeId', 'includeVerified', 'includeFolded']),
-  gm_search: Object.freeze(['action', 'projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded']),
-  gm_get: Object.freeze(['action', 'projectId', 'id']),
-});
-
-const REFERENCE_READ_ALIASES = Object.freeze({
-  project_id: 'projectId',
-  label: 'projectId',
-  fact_id: 'factId',
-  anchor_id: 'anchorId',
-  before_id: 'beforeId',
-  limit_per_kind: 'limitPerKind',
-  include_solved_subgoals: 'includeSolvedSubgoals',
-  include_verified: 'includeVerified',
-  include_folded: 'includeFolded',
-});
-
-function actionUsageHint(action) {
-  switch (action) {
-    case 'list':
-      return 'Use {action:"list"} (no query/path needed) to list mounted reference projectIds.';
-    case 'docs':
-      return 'Use {action:"docs", projectId?} with a full project ID or unique label. Omit projectId for a single mount.';
-    case 'fact_graph_map':
-      return 'Use {action:"fact_graph_map", projectId?, includeSolvedSubgoals?}.';
-    case 'fact_search':
-      return 'Use {action:"fact_search", query, projectId?, limit?} (limit 1..50; query non-empty string).';
-    case 'fact_get':
-      return 'Use {action:"fact_get", factId, projectId?} where factId is a 16-char lowercase hex ID.';
-    case 'graph_neighbors':
-      return 'Use {action:"graph_neighbors", anchorId, projectId?, depth?, includeFolded?, includeVerified?} where anchorId is a 16-hex fact ID or sg-* subgoalId and depth is 1 or 2.';
-    case 'gm_recent':
-      return 'Use {action:"gm_recent", projectId?, limit?, kinds?, author?, subgoal?, beforeId?, includeVerified?, includeFolded?}.';
-    case 'gm_search':
-      return 'Use {action:"gm_search", query, projectId?, kinds?, limitPerKind?, includeVerified?, includeFolded?} (limitPerKind 1..25; query non-empty string).';
-    case 'gm_get':
-      return 'Use {action:"gm_get", id, projectId?} where id is a 16-char lowercase hex global-memory ID.';
-    default:
-      return `Valid actions: ${REFERENCE_READ_ACTIONS.join(', ')}.`;
-  }
-}
-
-/** Validate and normalize arguments to `math_reference_read` (accepts null optionals & snake_case aliases). */
-export function validateReferenceReadInput(input, { errorCode = 'RESEARCH_TOOL_INVALID_INPUT' } = {}) {
-  check(
-    isPlainObject(input) && typeof input.action === 'string' && REFERENCE_READ_ACTIONS.includes(input.action),
-    errorCode,
-    `Invalid math_reference_read input: action must be one of ${REFERENCE_READ_ACTIONS.join(', ')}.`,
-  );
-  const action = input.action;
-  const usage = actionUsageHint(action);
-  const allowed = [...REFERENCE_READ_ALLOWED_BY_ACTION[action], 'cursor'];
-
-  // Normalize null/undefined optionals and snake_case aliases so models accustomed to
-  // fact_get(fact_id) / gm_search(limit_per_kind, include_verified) do not trip blindly.
-  const normalized = { action };
-  const unknownKeys = [];
-  for (const [rawKey, rawVal] of Object.entries(input)) {
-    if (rawKey === 'action') continue;
-    let key = REFERENCE_READ_ALIASES[rawKey] ?? rawKey;
-    if (action === 'gm_search' && key === 'limit' && input.limitPerKind == null && input.limit_per_kind == null) {
-      key = 'limitPerKind';
-    } else if (action === 'fact_get' && key === 'id' && input.factId == null && input.fact_id == null) {
-      key = 'factId';
-    }
-    if (!allowed.includes(key)) {
-      if (rawVal === null || rawVal === undefined) continue;
-      unknownKeys.push(rawKey);
-      continue;
-    }
-    if (rawVal === null || rawVal === undefined) continue;
-    if (Object.hasOwn(normalized, key) && normalized[key] !== rawVal) {
-      throw fail(errorCode, `Invalid math_reference_read(${action}) input: conflicting values for ${key}. ${usage}`);
-    }
-    normalized[key] = rawVal;
-  }
-  if (unknownKeys.length > 0) {
-    throw fail(
-      errorCode,
-      `Invalid math_reference_read(${action}) input: unsupported field(s) [${unknownKeys.join(', ')}]. Allowed fields: ${allowed.join(', ')}. ${usage}`,
-    );
-  }
-  if (normalized.cursor != null) {
-    check(typeof normalized.cursor === 'string' && normalized.cursor.length <= readCursorSchema.maxLength
-      && new RegExp(readCursorSchema.pattern).test(normalized.cursor), errorCode, 'Use the cursor from this mount or omit it to restart.');
-  }
-  if (action === 'list') {
-    return normalized;
-  }
-
-  if (normalized.projectId !== undefined) {
-    const message = 'projectId must be a mounted project-... ID or a unique label. Use {action:"list"} to check the mounts.';
-    normalized.projectId = cleanOptionalText(normalized.projectId, MAX_REFERENCE_LABEL_BYTES, errorCode, { singleLine: true, message });
-    check(normalized.projectId, errorCode, message);
-  }
-  if (action === 'fact_graph_map' && normalized.includeSolvedSubgoals !== undefined) {
-    check(typeof normalized.includeSolvedSubgoals === 'boolean', errorCode,
-      `Invalid math_reference_read(fact_graph_map) input: includeSolvedSubgoals must be a boolean. ${usage}`);
-  }
-  if (action === 'fact_search') {
-    check(typeof normalized.query === 'string' && normalized.query.trim().length > 0 && !normalized.query.includes('\0') && Buffer.byteLength(normalized.query, 'utf8') <= 4096,
-      errorCode, `Invalid math_reference_read(fact_search) input: query must be a non-empty string (<=4096 bytes). ${usage}`);
-    if (normalized.limit !== undefined) {
-      check(Number.isInteger(normalized.limit) && normalized.limit >= 1 && normalized.limit <= 50,
-        errorCode, `Invalid math_reference_read(fact_search) input: limit must be an integer 1..50. ${usage}`);
-    }
-  }
-  if (action === 'fact_get') {
-    check(typeof normalized.factId === 'string' && FACT_ID_RE.test(normalized.factId),
-      errorCode, `Invalid math_reference_read(fact_get) input: factId must be a 16-character lowercase hex fact ID. ${usage}`);
-  }
-  if (action === 'graph_neighbors') {
-    check(typeof normalized.anchorId === 'string' && (FACT_ID_RE.test(normalized.anchorId) || SUBGOAL_ID_RE.test(normalized.anchorId)),
-      errorCode, `Invalid math_reference_read(graph_neighbors) input: anchorId must be a 16-hex fact ID or sg-* subgoalId. ${usage}`);
-    if (normalized.depth !== undefined) {
-      check(Number.isInteger(normalized.depth) && normalized.depth >= 1 && normalized.depth <= 2,
-        errorCode, `Invalid math_reference_read(graph_neighbors) input: depth must be 1 or 2. ${usage}`);
-    }
-    if (normalized.includeFolded !== undefined) {
-      check(typeof normalized.includeFolded === 'boolean', errorCode,
-        `Invalid math_reference_read(graph_neighbors) input: includeFolded must be a boolean. ${usage}`);
-    }
-    if (normalized.includeVerified !== undefined) {
-      check(typeof normalized.includeVerified === 'boolean', errorCode,
-        `Invalid math_reference_read(graph_neighbors) input: includeVerified must be a boolean. ${usage}`);
-    }
-  }
-  if ((action === 'gm_recent' || action === 'gm_search') && normalized.kinds !== undefined) {
-    const { kinds } = normalized;
-    check(Array.isArray(kinds) && kinds.length >= referenceKinds.minItems && kinds.length <= referenceKinds.maxItems
-      && kinds.every(k => memoryKinds.includes(k)), errorCode,
-    `Invalid math_reference_read(${action}) input: kinds must be a non-empty array of ${memoryKinds.join(', ')}. ${usage}`);
-  }
-  if (action === 'gm_recent') {
-    if (normalized.limit !== undefined) {
-      check(Number.isInteger(normalized.limit) && normalized.limit >= 1 && normalized.limit <= 50,
-        errorCode, `Invalid math_reference_read(gm_recent) input: limit must be an integer 1..50. ${usage}`);
-    }
-    if (normalized.author !== undefined) {
-      check(typeof normalized.author === 'string' && normalized.author.trim().length > 0 && normalized.author.length <= 128,
-        errorCode, `Invalid math_reference_read(gm_recent) input: author must be a non-empty string (<=128 chars). ${usage}`);
-    }
-    if (normalized.subgoal !== undefined) {
-      check(typeof normalized.subgoal === 'string' && SUBGOAL_ID_RE.test(normalized.subgoal),
-        errorCode, `Invalid math_reference_read(gm_recent) input: subgoal must be a valid sg-* subgoalId. ${usage}`);
-    }
-    if (normalized.beforeId !== undefined) {
-      check(typeof normalized.beforeId === 'string' && FACT_ID_RE.test(normalized.beforeId),
-        errorCode, `Invalid math_reference_read(gm_recent) input: beforeId must be a 16-character lowercase hex ID. ${usage}`);
-    }
-    if (normalized.includeVerified !== undefined) {
-      check(typeof normalized.includeVerified === 'boolean', errorCode,
-        `Invalid math_reference_read(gm_recent) input: includeVerified must be a boolean. ${usage}`);
-    }
-    if (normalized.includeFolded !== undefined) {
-      check(typeof normalized.includeFolded === 'boolean', errorCode,
-        `Invalid math_reference_read(gm_recent) input: includeFolded must be a boolean. ${usage}`);
-    }
-  }
-  if (action === 'gm_search') {
-    check(typeof normalized.query === 'string' && normalized.query.trim().length > 0 && !normalized.query.includes('\0') && Buffer.byteLength(normalized.query, 'utf8') <= 4096,
-      errorCode, `Invalid math_reference_read(gm_search) input: query must be a non-empty string (<=4096 bytes). ${usage}`);
-    if (normalized.limitPerKind !== undefined) {
-      check(Number.isInteger(normalized.limitPerKind) && normalized.limitPerKind >= 1 && normalized.limitPerKind <= 25,
-        errorCode, `Invalid math_reference_read(gm_search) input: limitPerKind must be an integer 1..25. ${usage}`);
-    }
-    if (normalized.includeVerified !== undefined) {
-      check(typeof normalized.includeVerified === 'boolean', errorCode,
-        `Invalid math_reference_read(gm_search) input: includeVerified must be a boolean. ${usage}`);
-    }
-    if (normalized.includeFolded !== undefined) {
-      check(typeof normalized.includeFolded === 'boolean', errorCode,
-        `Invalid math_reference_read(gm_search) input: includeFolded must be a boolean. ${usage}`);
-    }
-  }
-  if (action === 'gm_get') {
-    check(typeof normalized.id === 'string' && FACT_ID_RE.test(normalized.id),
-      errorCode, `Invalid math_reference_read(gm_get) input: id must be a 16-character lowercase hex global-memory ID. ${usage}`);
-  }
-  return normalized;
-}
-
 function mountInfo({ projectId, label, note, attachedAt }) {
   return { projectId, ...(label ? { label } : {}), ...(note ? { note } : {}), attachedAt: attachedAt ?? null };
-}
-
-function selectReference(mounted, selector) {
-  check(mounted.length, 'PROJECT_REFERENCE_NONE');
-  if (selector !== undefined) {
-    const exact = mounted.find(ref => ref.projectId === selector);
-    if (exact) return exact;
-    const label = selector.toLowerCase();
-    mounted = mounted.filter(ref => typeof ref.label === 'string' && ref.label.trim().toLowerCase() === label);
-    check(mounted.length, 'PROJECT_REFERENCE_NOT_MOUNTED');
-  }
-  check(mounted.length === 1, 'PROJECT_REFERENCE_AMBIGUOUS');
-  return mounted[0];
 }
 
 /**
@@ -350,164 +133,103 @@ export function createProjectReferenceReader({
   resolveMounted = null,
 } = {}) {
   const ctxStore = store || createContextStore(dataDir);
-  const readQuery = createProjectReadQuery({ sdk, dataDir, store: ctxStore, createCore, readCore });
 
-  async function getMounted(currentProjectId, { allowUnregistered = false } = {}) {
-    if (typeof resolveMounted === 'function') {
-      const list = await resolveMounted(currentProjectId);
-      check(Array.isArray(list), 'PROJECT_REFERENCE_UNAVAILABLE', 'Could not confirm mounted projects.');
-      return list;
-    }
-    try {
-      const meta = await ctxStore.readJson(`research/projects/${currentProjectId}/project.json`);
-      return Array.isArray(meta?.referenceProjects) ? meta.referenceProjects : [];
-    } catch (error) {
-      // Standalone legacy run workspaces can predate the project registry.
-      if (allowUnregistered && error?.code === 'ENOENT') return [];
-      throw fail('PROJECT_REFERENCE_UNAVAILABLE', 'Could not confirm mounted projects.');
-    }
+  // Schema 2 alone also covers pre-Objective private projects. Never consult
+  // their documents or graph, even if a stale mount remains on disk.
+  async function objectiveProject(projectId) {
+    check(typeof projectId === 'string' && PROJECT_ID_RE.test(projectId), 'PROJECT_REFERENCE_INVALID');
+    const meta = await ctxStore.readJson(`research/projects/${projectId}/project.json`).catch(error => {
+      throw fail(error.code === 'ENOENT' ? 'PROJECT_REFERENCE_NOT_FOUND' : 'PROJECT_REFERENCE_UNAVAILABLE');
+    });
+    check(meta?.projectId === projectId, 'PROJECT_REFERENCE_UNAVAILABLE');
+    if (!isObjectiveProject(meta)) return null;
+    check(meta.state === 'ready', 'PROJECT_REFERENCE_UNAVAILABLE');
+    return meta;
   }
 
-  async function read(currentProjectId, rawArgs, { subject, recheck = () => {} } = {}) {
-    const args = validateReferenceReadInput(rawArgs);
-    const mounted = await getMounted(currentProjectId);
+  async function assertObjectiveReferences(refs) {
+    for (const ref of refs) check(await objectiveProject(ref.projectId), 'PROJECT_REFERENCE_NOT_FOUND');
+  }
 
-    if (args.action === 'list') {
-      const entries = mounted.map(mountInfo);
-      const enriched = await Promise.all(entries.map(async ref => {
-        try {
-          const info = await readQuery.inspectProject({ projectId: ref.projectId, maxTerminalFacts: 0 });
-          return {
-            ...ref,
-            problemPreview: info.problemPreview ?? '',
-            goalState: info.goalState ?? 'unknown',
-            completed: Boolean(info.completed),
-            completionFactIds: Array.isArray(info.completionFactIds) ? info.completionFactIds : [],
-            totalFacts: info.totalFacts,
-            hasResearchNarrative: Boolean(info.hasResearchNarrative),
-          };
-        } catch {
-          return { ...ref, unavailable: true };
-        }
-      }));
-      return readPages(['reference', currentProjectId, subject, entries], args, () => ({
-        ok: true,
-        count: enriched.length,
-        referenceProjects: enriched,
-        readOnlyReference: true,
-        authority: REFERENCE_MEMORY_AUTHORITY,
-        warning: REFERENCE_READONLY_WARNING,
-      }), async () => {
-        const current = await getMounted(currentProjectId);
-        check(JSON.stringify(current.map(mountInfo)) === JSON.stringify(entries), 'PROJECT_REFERENCE_NOT_MOUNTED');
-        await recheck();
-      });
+  async function objectiveMounts(currentProjectId, reference) {
+    const current = await objectiveProject(currentProjectId);
+    check(current, 'ROLE_DENIED');
+    const refs = current.referenceProjects ?? [];
+    check(Array.isArray(refs) && refs.length <= MAX_PROJECT_REFERENCES, 'PROJECT_REFERENCE_UNAVAILABLE');
+    const select = entries => reference === undefined ? entries : entries.filter(ref => ref.projectId === reference);
+    const selected = select(refs).map(mountInfo);
+    if (resolveMounted) {
+      const currentMounts = await resolveMounted(currentProjectId);
+      check(Array.isArray(currentMounts), 'PROJECT_REFERENCE_UNAVAILABLE');
+      const live = select(currentMounts).map(mountInfo);
+      check(JSON.stringify(live) === JSON.stringify(selected), 'PROJECT_REFERENCE_NOT_MOUNTED');
     }
+    const mounts = await Promise.all(selected.map(async ref => {
+      check(ref.projectId !== currentProjectId && Number.isSafeInteger(ref.attachedAt), 'PROJECT_REFERENCE_INVALID');
+      const source = await objectiveProject(ref.projectId);
+      return source && { entry: ref, sourceTask: source.taskId };
+    }));
+    const available = mounts.filter(Boolean);
+    check(reference === undefined || available.length === 1, 'PROJECT_REFERENCE_NOT_MOUNTED');
+    return available;
+  }
 
-    const { projectId, attachedAt } = selectReference(mounted, args.projectId);
-    const scoped = readQuery.scope({ projectIds: [projectId] });
+  async function getObjectiveMounted(currentProjectId) {
+    return (await objectiveMounts(currentProjectId)).map(item => item.entry);
+  }
 
-    const wrapResult = (payload, authority) => ({
-      ...payload,
-      ok: true,
-      referenceProjectId: projectId,
-      readOnlyReference: true,
-      authority,
-      warning: REFERENCE_READONLY_WARNING,
-    });
-
-    return readPages(['reference', currentProjectId, subject, attachedAt], { ...args, projectId }, load, async () => {
-      const current = await getMounted(currentProjectId);
-      check(current.some(ref => ref.projectId === projectId && ref.attachedAt === attachedAt), 'PROJECT_REFERENCE_NOT_MOUNTED');
-      await recheck();
-    });
-
-    async function load(cursor) {
-      if (args.action === 'docs') {
-        const [docs, glossary, goals] = await Promise.allSettled([
-          scoped.projectDocs(),
-          scoped.glossary(),
-          scoped.subgoals(),
-        ]);
-        const available = goals.status === 'fulfilled' && Array.isArray(goals.value?.subgoals);
-        const subgoals = available ? goals.value.subgoals : null;
-        const counts = available ? goals.value.counts ?? null : null;
-        const incomplete = available && (goals.value.truncated === true || counts?.total > subgoals.length);
-        const subgoalStatus = !available ? 'unavailable' : incomplete ? 'partial' : 'complete';
-        return wrapResult({
-          problemMd: docs.value?.problem ?? null,
-          researchNarrativeMd: docs.value?.researchNarrative ?? null,
-          goalState: docs.value?.goalState ?? null,
-          completion: docs.value?.completion ?? null,
-          glossary: glossary.value?.glossary ?? null,
-          documentsAvailable: docs.status === 'fulfilled', glossaryAvailable: glossary.status === 'fulfilled',
-          subgoals, subgoalStatus, subgoalCounts: counts, subgoalsReturned: subgoals?.length ?? null,
-          partial: subgoalStatus !== 'complete' || docs.status !== 'fulfilled' || glossary.status !== 'fulfilled',
-        }, REFERENCE_MEMORY_AUTHORITY);
-      }
-      if (args.action === 'fact_graph_map') {
-        const res = await scoped.factGraphMap({
-          cursor,
-          includeSolvedSubgoals: Boolean(args.includeSolvedSubgoals),
-        });
-        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-      }
-      if (args.action === 'fact_search') {
-        const res = await scoped.factSearch({
-          cursor,
-          query: args.query,
-          limit: args.limit,
-        });
-        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-      }
-      if (args.action === 'fact_get') {
-        const res = await scoped.factGet({ factId: args.factId });
-        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-      }
-      if (args.action === 'graph_neighbors') {
-        const res = await scoped.graphNeighbors({
-          cursor,
-          anchorId: args.anchorId,
-          depth: args.depth,
-          includeFolded: Boolean(args.includeFolded),
-          includeVerified: Boolean(args.includeVerified),
-        });
-        return wrapResult(res, REFERENCE_GRAPH_AUTHORITY);
-      }
-      if (args.action === 'gm_recent') {
-        const res = await scoped.gmRecent({
-          limit: args.limit,
-          kinds: args.kinds,
-          author: args.author,
-          subgoal: args.subgoal,
-          beforeId: args.beforeId,
-          includeVerified: Boolean(args.includeVerified),
-          includeFolded: Boolean(args.includeFolded),
-        });
-        return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
-      }
-      if (args.action === 'gm_search') {
-        const res = await scoped.gmSearch({
-          cursor,
-          query: args.query,
-          kinds: args.kinds,
-          limitPerKind: args.limitPerKind,
-          includeVerified: Boolean(args.includeVerified),
-          includeFolded: Boolean(args.includeFolded),
-        });
-        return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
-      }
-      if (args.action === 'gm_get') {
-        const res = await scoped.gmGet({ cursor, id: args.id });
-        return wrapResult(res, REFERENCE_MEMORY_AUTHORITY);
-      }
-      throw fail('RESEARCH_TOOL_INVALID_INPUT', `Unsupported math_reference_read action: ${args.action}`);
+  // Use Project Core's task lifecycle without extending Paper Studio's allowlist
+  // or writing a control record to the source. One access serializes each source.
+  const sources = new Map();
+  let disposed = false;
+  function objectiveReadCore(projectId, operation, input, authorize) {
+    if (readCore) return readCore(projectId, operation, input);
+    if (!sources.has(projectId)) {
+      const access = createProjectCoreAccess(sdk, { projectId, author: 'objective-reference-reader', createCore,
+        onState: () => PROJECT_CORE_STATE_PERSISTED });
+      sources.set(projectId, { access, tail: Promise.resolve() });
     }
+    const source = sources.get(projectId);
+    const job = source.tail.then(async () => {
+      await authorize();
+      return source.access.call(operation, input);
+    });
+    source.tail = job.catch(() => {});
+    return job;
+  }
+
+  async function readObjective(currentProjectId, rawArgs, { subject, recheck } = {}) {
+    check(Array.isArray(subject) && (subject[0] === 'main' && subject.length === 2 || subject[0] === 'worker' && subject.length === 4)
+      && subject.every(id => typeof id === 'string' && id.length) && typeof recheck === 'function', 'ROLE_DENIED');
+    const args = objectiveInput(REFERENCE_READ_TOOL, rawArgs);
+    const { action, reference, cursor, ...selection } = args;
+    check(!disposed && await recheck() !== false, 'ROLE_DENIED');
+    const mounts = await objectiveMounts(currentProjectId, reference);
+    async function confirm() {
+      const current = await objectiveMounts(currentProjectId, reference);
+      check(JSON.stringify(current) === JSON.stringify(mounts), 'PROJECT_REFERENCE_NOT_MOUNTED');
+      check(await recheck() !== false && !disposed, 'ROLE_DENIED');
+    }
+    return readPages([REFERENCE_READ_TOOL, currentProjectId, subject, mounts], args, async source => {
+      if (action === 'list') return { references: mounts.map(({ entry: { projectId, label, note } }) => ({
+        reference: projectId, ...(label && { label }), ...(note && { note }),
+      })) };
+      const scope = { referenceProjectId: reference, readOnlyReference: true };
+      if (action === 'problem') {
+        const bytes = await ctxStore.read(`context/projects/${reference}/main/PROBLEM.md`);
+        return { ...scope, problem: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
+      }
+      check(action === 'fact_get' || action === 'fact_search', 'ROLE_DENIED');
+      const result = await objectiveReadCore(reference, 'objective_' + action, source ? { ...selection, cursor: source } : selection, confirm);
+      return { ...result, ...scope };
+    }, confirm);
   }
 
   async function dispose() {
-    await readQuery.dispose?.();
+    disposed = true;
+    await Promise.allSettled([...sources.values()].map(({ access }) => access.dispose()));
+    sources.clear();
   }
 
-  return Object.freeze({ getMounted, read, dispose });
+  return Object.freeze({ assertObjectiveReferences, getObjectiveMounted, readObjective, dispose });
 }

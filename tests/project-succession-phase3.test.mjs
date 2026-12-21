@@ -19,6 +19,7 @@ import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { PYTHON_VERSION } from '../packages/hana-math/runtime/python-launch.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { branchRefiner, forkMain, startGoal } from './helpers/objective-proof-project.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -75,12 +76,12 @@ print(json.dumps(dispatch(data_dir, req), ensure_ascii=False))
   return env.result;
 }
 
-async function submitVerifiedFact(dataDir, projectId, { statement, proof, predecessors = [], glossary_introduces = {} }) {
+async function submitVerifiedFact(dataDir, projectId, { statement, proof, predecessors = [], objectiveId }) {
   const args = {
     statement,
     proof,
     predecessors,
-    glossary_introduces,
+    ...(objectiveId && { objective_id: objectiveId, title: statement.split(':')[0] }),
     intuition: 'Phase 3 synthetic verified fact',
     external_refs: [],
   };
@@ -111,6 +112,7 @@ async function submitVerifiedFact(dataDir, projectId, { statement, proof, predec
     },
   });
   assert.equal(sub.accepted, true);
+  if (objectiveId) assert.ok(sub.proof_id);
   return sub.fact_id;
 }
 
@@ -191,7 +193,7 @@ async function createFixtureWithRealCore(t, onSuccessionPhase) {
   return f;
 }
 
-async function setupSeededProject(f, svc, { title = 'Phase 3 Gen 1', problem = 'Prove Theorem C via A -> B -> C.' } = {}) {
+async function setupSeededProject(f, svc, { objectiveFacts = false, title = 'Phase 3 Gen 1', problem = 'Prove Theorem C via A -> B -> C.' } = {}) {
   const created = await f.create({
     problem,
     title,
@@ -199,18 +201,23 @@ async function setupSeededProject(f, svc, { title = 'Phase 3 Gen 1', problem = '
     startGoal: false,
   });
   const pid = created.projectId;
-  const st = await svc.status(pid, origin);
+  // Historical artifacts use the shared Core format. Formal Main corrections need Objective proof identities.
+  const objectiveId = objectiveFacts ? (await svc.invokeObjective('objective', {
+    action: 'create', title, statement: problem,
+  }, created.context)).objectiveId : undefined;
   const fidA = await submitVerifiedFact(f.dataDir, pid, {
+    objectiveId,
     statement: 'Base Lemma A: For all real x >= 0, the test functional g(x) = x^2 is nonnegative.',
     proof: 'Because every real square x^2 satisfies x^2 >= 0 pointwise on [0, infinity), g(x) >= 0 holds universally.',
-    glossary_introduces: { g: 'base test functional' },
   });
   const fidB = await submitVerifiedFact(f.dataDir, pid, {
+    objectiveId,
     statement: 'Intermediate Lemma B: Under Base Lemma A, the energy E(u) is strictly convex.',
     proof: 'By Base Lemma A, the second variation d^2 E(u)[v, v] = integral g(|nabla v|) dx is strictly positive for nonzero v.',
     predecessors: [fidA],
   });
   const fidC = await submitVerifiedFact(f.dataDir, pid, {
+    objectiveId,
     statement: 'Main Result C: Strict convexity from Lemma B implies uniqueness of minimizers.',
     proof: 'Applying Intermediate Lemma B, if u1 and u2 both minimize E then their midpoint achieves strictly smaller energy unless u1 = u2.',
     predecessors: [fidB],
@@ -226,8 +233,7 @@ async function setupSeededProject(f, svc, { title = 'Phase 3 Gen 1', problem = '
   });
   return {
     projectId: pid,
-    mainSessionPath: st.main?.sessionPath ?? created.mainSessionPath,
-    mainCtx: { callToken: `main-token-${pid}`, sessionPath: st.main?.sessionPath ?? created.mainSessionPath },
+    mainCtx: created.context,
     fidA,
     fidB,
     fidC,
@@ -237,9 +243,9 @@ async function setupSeededProject(f, svc, { title = 'Phase 3 Gen 1', problem = '
 }
 
 async function expectPruningReadOnly(svc, gen) {
-  for (const op of ['fact_prune', 'fact_unprune']) {
-    await assert.rejects(svc.invoke(op, { fact_ids: [gen.fidC], reason: 'Archived generation' }, gen.mainCtx),
-      { code: 'PROJECT_SUPERSEDED_READONLY' }, `invoke(${op}) should reject`);
+  for (const args of [{ action: 'archive', reason: 'Archived generation' }, { action: 'restore' }]) {
+    await assert.rejects(svc.invokeObjective('objective_fact_prune', { ...args, factIds: [gen.evidenceId] }, gen.mainCtx),
+      { code: 'PROJECT_SUPERSEDED_READONLY' }, args.action);
   }
 }
 
@@ -254,6 +260,13 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
   const paperSvc = await createPaperServiceForFixture(f, svc);
   try {
     gen1 = await setupSeededProject(f, svc, { title: 'Index-4 Rigidity Gen 1' });
+    const { objectiveId } = await svc.invokeObjective('objective', {
+      action: 'create', title: 'Convexity', statement: 'Check convexity independently.',
+    }, gen1.mainCtx);
+    gen1.evidenceId = await submitVerifiedFact(f.dataDir, gen1.projectId, {
+      objectiveId, statement: 'The quadratic functional is convex.', proof: 'Its second variation is nonnegative.',
+    });
+    await svc.invokeObjective('project_notes', { action: 'write', content: 'Verified convexity.' }, gen1.mainCtx);
 
     // Create a Paper bound to Gen 1 BEFORE superseding, plus a pending Refinement Proposal targeting Gen 1
     const existingPaper = await paperSvc.create({
@@ -328,30 +341,22 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     await expectSuperseded('goal(resume, newMain)', () => svc.goal('resume', { projectId: gen1.projectId, newMain: true }, origin));
     await expectSuperseded('goal(pause)', () => svc.goal('pause', { projectId: gen1.projectId }, origin));
     await expectSuperseded('goal(stop)', () => svc.goal('stop', { projectId: gen1.projectId }, origin));
-    await expectSuperseded('mainGoal(resume)', () => svc.mainGoal('resume', { projectId: gen1.projectId }, gen1.mainCtx));
-    await expectSuperseded('mainGoal(pause)', () => svc.mainGoal('pause', { projectId: gen1.projectId }, gen1.mainCtx));
-    await expectSuperseded('mainGoal(stop)', () => svc.mainGoal('stop', { projectId: gen1.projectId }, gen1.mainCtx));
-    await expectSuperseded('mainGoal(complete)', () => svc.mainGoal('complete', { projectId: gen1.projectId, factIds: [gen1.fidC] }, gen1.mainCtx));
-
-    // Worker & project config mutations
-    await expectSuperseded('assign', () => svc.assign({ task: 'Try new proof on superseded project' }, gen1.mainCtx));
-    await expectSuperseded('start(main)', () => svc.start({ projectId: gen1.projectId }, gen1.mainCtx));
-    await expectSuperseded('setMaxRounds', () => svc.setMaxRounds({ projectId: gen1.projectId, maxRounds: 5 }, origin));
+    const main = (tool, args) => svc.invokeObjective(tool, args, gen1.mainCtx);
+    for (const action of ['resume', 'stop']) await expectSuperseded(action, () => main('goal', { action }));
+    await expectSuperseded('complete', () => main('goal', { action: 'complete', factIds: [gen1.fidC] }));
+    await expectSuperseded('team.assign', () => main('team', { action: 'assign', objectiveId, researchers: ['Iris'] }));
+    await expectSuperseded('authorize', () => svc.privateProjectSettings('authorize', {
+      projectId: gen1.projectId, researchers: [], capacity: 1, expectedRevision: 0,
+    }, () => {}));
     await expectSuperseded('setResearchMode', () => svc.setResearchMode({ projectId: gen1.projectId, researchMode: 'default' }, origin));
-    await expectSuperseded('configureWorkers', () => svc.configureWorkers({ projectId: gen1.projectId, workers: 2 }, origin));
     await expectSuperseded('attachReference', () => svc.attachReference({ projectId: gen1.projectId, referenceProjects: [{ projectId: forked.projectId }] }, origin));
     await expectSuperseded('detachReference', () => svc.detachReference({ projectId: gen1.projectId, referenceProjectIds: [forked.projectId] }, origin));
     await expectSuperseded('finalize(write)', () => svc.finalize({ projectId: gen1.projectId, factIds: [gen1.fidC] }, origin));
 
     await expectPruningReadOnly(svc, gen1);
-    await expectSuperseded('invoke(gm_add)', () => svc.invoke('gm_add', { kind: 'note', claim: 'Illegal write to superseded GM' }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_explore)', () => svc.invoke('math_explore', { action: 'spawn', task: 'Try exploring' }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_subgoal create)', () => svc.invoke('math_subgoal', { action: 'create', title: 'Illegal subgoal', description: 'Must fail' }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_subgoal update)', () => svc.invoke('math_subgoal', { action: 'update', subgoalId: 'sg-1', title: 'Mutate' }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_subgoal solve)', () => svc.invoke('math_subgoal', { action: 'solve', subgoalId: 'sg-1', factIds: [gen1.fidC] }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_subgoal abandon)', () => svc.invoke('math_subgoal', { action: 'abandon', subgoalId: 'sg-1', reason: 'no' }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_subgoal reopen)', () => svc.invoke('math_subgoal', { action: 'reopen', subgoalId: 'sg-1' }, gen1.mainCtx));
-    await expectSuperseded('invoke(math_subgoal delegate)', () => svc.invoke('math_subgoal', { action: 'delegate', subgoalId: 'sg-1', brief: 'no' }, gen1.mainCtx));
+    await expectSuperseded('project_notes.write', () => main('project_notes', { action: 'write', content: 'Forbidden change' }));
+    await expectSuperseded('objective.create', () => main('objective', { action: 'create', title: 'New work', statement: 'Must fail' }));
+    await expectSuperseded('objective.update', () => main('objective', { action: 'update', objectiveId, title: 'Changed' }));
 
     // A draft does not block succession or move to the new generation.
     const getPlan = { action: 'plan_get', projectId: gen1.projectId, planId: plan.planId };
@@ -396,24 +401,23 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     assert.deepEqual(afterForbiddenSnapshot, beforeSnapshot, 'Superseded project must have zero disk drift after all forbidden write attempts');
 
     // --- ALLOWED OPERATIONS ON SUPERSEDED PROJECT ---
-    // 1. Read-only history inspection (status, goal status, fact_get, fact_search, gm_recent, fact_graph_map, subgoal list, refinement list)
-    const st = await svc.status(gen1.projectId, origin);
+    // 1. The creator and the bound Main can still inspect the evidence.
+    const st = await svc.lineageInfo(gen1.projectId, origin);
     assert.equal(st.projectId, gen1.projectId);
+    assert.equal((await svc.status(gen1.projectId, origin)).projectId, gen1.projectId);
     assert.equal(st.lifecycle, 'superseded');
     const gSt = await svc.goal('status', { projectId: gen1.projectId }, origin);
-    assert.ok(gSt);
-    const mgSt = await svc.mainGoal('status', { projectId: gen1.projectId }, gen1.mainCtx);
-    assert.ok(mgSt);
-    const factRead = await svc.invoke('fact_get', { fact_id: gen1.fidC }, gen1.mainCtx);
-    assert.equal(factRead.fact_id, gen1.fidC);
-    const factSearch = await svc.invoke('fact_search', { query: 'convex' }, gen1.mainCtx);
-    assert.ok(Array.isArray(factSearch.results) || Array.isArray(factSearch.facts) || Array.isArray(factSearch.matches));
-    const gmRecent = await svc.invoke('gm_recent', { limit: 5 }, gen1.mainCtx);
-    assert.ok(gmRecent);
-    const fgMap = await svc.invoke('fact_graph_map', {}, gen1.mainCtx);
-    assert.ok(fgMap);
-    const sgList = await svc.invoke('math_subgoal', { action: 'list' }, gen1.mainCtx);
-    assert.ok(Array.isArray(sgList.subgoals));
+    assert.equal(gSt.projectId, gen1.projectId);
+    assert.deepEqual(await main('goal', { action: 'status' }), gSt);
+    const factRead = await main('objective_fact_get', { factId: gen1.evidenceId });
+    assert.equal(factRead.factId, gen1.evidenceId);
+    const factSearch = await main('objective_fact_search', { query: 'convex' });
+    assert.ok(factSearch.results.some(row => row.factId === gen1.evidenceId));
+    assert.equal((await main('project_notes', { action: 'read' })).content, 'Verified convexity.');
+    const graph = await main('fact_graph', { action: 'map' });
+    assert.deepEqual(new Set(graph.nodes.map(n => n.factId)), new Set([gen1.evidenceId]));
+    const { objectives } = await main('objective', { action: 'list' });
+    assert.deepEqual(objectives.map(o => o.objectiveId), [objectiveId]);
     const brList = await svc.refinement({ action: 'branch_list', projectId: gen1.projectId }, origin);
     assert.equal(brList.branches.length, 0);
 
@@ -468,8 +472,7 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     assert.equal(derived.mountedSeedCount, 3);
     assert.equal(derived.mountedEdgeCount, 2);
 
-    // Gen 1 project metadata, sharedContext (fact_graph / GM / subgoals), and mainControl remain 100% untouched
-    // (only transient core/control-*.json audit logs from the 5 allowed Main read RPCs may appear).
+    // Only control audit logs may change. The project, its notes and the proof graph must not.
     const afterAllowedSnapshot = await snapshotTreeHashes(gen1Paths);
     const stripReadAuditLogs = (snap) => Object.fromEntries(
       Object.entries(snap).filter(([k]) => !k.startsWith('researchProject/core/control-')),
@@ -499,8 +502,7 @@ test('3B Reverse: local seed_invalidate refreshes local artifact validity, block
       idempotencyKey: 'p3b-rev-fork',
     }, origin);
     const gen2Id = forked.projectId;
-    const gen2Status = await svc.status(gen2Id, origin);
-    const gen2MainCtx = { callToken: `main-token-${gen2Id}`, sessionPath: gen2Status.main?.sessionPath ?? gen2Status.mainSessionPath };
+    const gen2MainCtx = await forkMain(f, gen2Id);
 
     // Build local facts D (depends on seed B) and E (depends on seed C and local D) in Gen 2
     const fidD = await submitVerifiedFact(f.dataDir, gen2Id, {
@@ -579,14 +581,9 @@ test('3B Reverse: local seed_invalidate refreshes local artifact validity, block
     );
 
     // 3. Goal completion on Gen 2 referencing fact E (downstream of invalidated seed B) MUST BE BLOCKED
-    const gen2Goal = await svc.goal('start', { projectId: gen2Id, authorized: true }, origin);
+    await startGoal(f, gen2Id);
     await assert.rejects(
-      () => svc.mainGoal('complete', {
-        projectId: gen2Id,
-        goalId: gen2Goal.goalId,
-        generation: gen2Goal.generation,
-        factIds: [fidE],
-      }, gen2MainCtx),
+      () => svc.invokeObjective('goal', { action: 'complete', factIds: [fidE] }, gen2MainCtx),
       (err) => err?.code === 'PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED',
     );
     const goalAfterBlocked = await svc.goal('status', { projectId: gen2Id }, origin);
@@ -598,12 +595,7 @@ test('3B Reverse: local seed_invalidate refreshes local artifact validity, block
       proof: 'Avoids invalidated Lemma B completely by integrating the nonnegative functional from Base Lemma A directly.',
       predecessors: [gen1.fidA],
     });
-    const completed = await svc.mainGoal('complete', {
-      projectId: gen2Id,
-      goalId: gen2Goal.goalId,
-      generation: gen2Goal.generation,
-      factIds: [fidH],
-    }, gen2MainCtx);
+    const completed = await svc.invokeObjective('goal', { action: 'complete', factIds: [fidH] }, gen2MainCtx);
     assert.equal(completed.state, 'completed');
 
     // 4. Source project's fact_graph is 100% BYTE-FOR-BYTE UNTOUCHED
@@ -630,7 +622,7 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
-    const gen1 = await setupSeededProject(f, svc, { title: 'Origin Gen 1' });
+    const gen1 = await setupSeededProject(f, svc, { objectiveFacts: true, title: 'Origin Gen 1' });
 
     // Supersede Gen 1 so we also prove formal fact_revoke works on a superseded source after review
     const gen2 = await svc.forkFromProof({
@@ -654,8 +646,7 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
       idempotencyKey: 'p3b-fwd-d1',
     }, origin);
     const d1Id = derived1.projectId;
-    const d1Status = await svc.status(d1Id, origin);
-    const d1MainCtx = { callToken: `main-token-${d1Id}`, sessionPath: d1Status.main?.sessionPath ?? d1Status.mainSessionPath };
+    const d1MainCtx = await forkMain(f, d1Id);
 
     const fidF = await submitVerifiedFact(f.dataDir, d1Id, {
       statement: 'Derived Theorem F: Consequence of mounted Lemma B.',
@@ -708,11 +699,11 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
     assert.equal(alertsBefore.pendingCount, 1);
 
     // Source researcher reviews alert and executes formal fact_revoke on superseded Gen 1!
-    const revokeRes = await svc.invoke('fact_revoke', {
-      fact_id: gen1.fidB,
+    const revokeRes = await svc.invokeObjective('objective_fact_revoke', {
+      action: 'revoke_fact', factId: gen1.fidB,
       reason: 'Confirmed flaw after reviewing Gen 2 alert',
     }, gen1.mainCtx);
-    assert.ok(Array.isArray(revokeRes.revoked) && revokeRes.revoked.includes(gen1.fidB));
+    assert.ok(Array.isArray(revokeRes.revokedFactIds) && revokeRes.revokedFactIds.includes(gen1.fidB));
 
     // Review alert on Gen 1 automatically reflects resolved_revoked
     const alertsAfter = await svc.listSeedReviewAlerts(gen1.projectId, origin);
@@ -739,14 +730,9 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
     assert.ok(d1ArtAfter.artifact.currentValidity.upstreamRevokedFactIds.includes(gen1.fidB));
 
     // 1-hop completion & re-forking are both blocked
-    const d1Goal = await svc.goal('start', { projectId: d1Id, authorized: true }, origin);
+    await startGoal(f, d1Id);
     await assert.rejects(
-      () => svc.mainGoal('complete', {
-        projectId: d1Id,
-        goalId: d1Goal.goalId,
-        generation: d1Goal.generation,
-        factIds: [fidF],
-      }, d1MainCtx),
+      () => svc.invokeObjective('goal', { action: 'complete', factIds: [fidF] }, d1MainCtx),
       (err) => err?.code === 'PROJECT_COMPLETION_BLOCKED_SEED_INVALIDATED',
     );
     await svc.goal('pause', { projectId: d1Id }, origin);
@@ -926,7 +912,7 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
   const svc = f.service;
   const paperSvc = await createPaperServiceForFixture(f, svc);
   try {
-    const gen1 = await setupSeededProject(f, svc, { title: 'Pre-Existing Branch Source' });
+    const gen1 = await setupSeededProject(f, svc, { objectiveFacts: true, title: 'Pre-Existing Branch Source' });
 
     // Create a refinement branch + ready task BEFORE superseding via startRefinement
     const startedPre = await svc.startRefinement({
@@ -939,11 +925,7 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
     }, origin);
     const br = { branch: startedPre.branch };
     const task = { task: startedPre.task };
-    const refinerCtxPre = {
-      callToken: 'refiner-p3-pre',
-      sessionId: startedPre.refinerSessionId,
-      sessionPath: startedPre.refinerSessionPath,
-    };
+    const refinerCtxPre = await branchRefiner(f, gen1.projectId, startedPre.branchId);
 
     // Supersede Gen 1 -> Gen 2 (branch & ready task are stationary so succession succeeds)
     const gen2 = await svc.forkFromProof({
@@ -958,11 +940,11 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
 
     // Continuing pre-existing refinement branch/task on superseded Gen 1 MUST fail with PROJECT_SUPERSEDED_READONLY (even for bound refiner!)
     for (const [label, fn] of [
-      ['refinement(task_create)', () => svc.refinement({ action: 'task_create', projectId: gen1.projectId, branchId: br.branch.branchId, type: 'replace', objective: 'More work', constraints: { targetFactIds: [gen1.fidB] } }, refinerCtxPre)],
-      ['refinement(task_transition)', () => svc.refinement({ action: 'task_transition', projectId: gen1.projectId, taskId: task.task.taskId, toStatus: 'paused', reason: 'pause' }, refinerCtxPre)],
-      ['refinement(branch_memory_add)', () => svc.refinement({ action: 'branch_memory_add', projectId: gen1.projectId, branchId: br.branch.branchId, kind: 'note', claim: 'blocked' }, refinerCtxPre)],
-      ['refinement(import_facts)', () => svc.refinement({ action: 'import_facts', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidA] }, refinerCtxPre)],
-      ['refinement(report_error)', () => svc.refinement({ action: 'report_error', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidB], reason: 'blocked' }, refinerCtxPre)],
+      ['refinement(task_create)', () => svc.refinement({ action: 'task_create', projectId: gen1.projectId, branchId: br.branch.branchId, type: 'replace', objective: 'More work', constraints: { targetFactIds: [gen1.fidB] } }, refinerCtxPre, 'math_team_refinement')],
+      ['refinement(task_transition)', () => svc.refinement({ action: 'task_transition', projectId: gen1.projectId, taskId: task.task.taskId, toStatus: 'paused', reason: 'pause' }, refinerCtxPre, 'math_team_refinement')],
+      ['refinement(branch_memory_add)', () => svc.refinement({ action: 'branch_memory_add', projectId: gen1.projectId, branchId: br.branch.branchId, kind: 'note', claim: 'blocked' }, refinerCtxPre, 'math_team_refinement')],
+      ['refinement(import_facts)', () => svc.refinement({ action: 'import_facts', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidA] }, refinerCtxPre, 'math_team_refinement')],
+      ['refinement(report_error)', () => svc.refinement({ action: 'report_error', projectId: gen1.projectId, branchId: br.branch.branchId, factIds: [gen1.fidB], reason: 'blocked' }, refinerCtxPre, 'math_team_refinement')],
       ['forkFromProof(sourceBranchId on superseded)', () => svc.forkFromProof({ sourceProjectId: gen1.projectId, sourceBranchId: br.branch.branchId, seedRootFactIds: [gen1.fidC], mode: 'derive_new_goal', newProblem: 'Should reject branch snapshot on superseded' }, origin)],
     ]) {
       await assert.rejects(fn, (err) => {
@@ -994,8 +976,7 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
     );
 
     // Cross-project bound Main sessions are strictly rejected on another project's 3B endpoints
-    const gen2Status = await svc.status(gen2.projectId, origin);
-    const gen2MainCtx = { callToken: `main-tok-${gen2.projectId}`, sessionPath: gen2Status.main?.sessionPath };
+    const gen2MainCtx = await forkMain(f, gen2.projectId);
     for (const fn of [
       () => svc.invalidateProjectSeed({ projectId: gen2.projectId, factId: gen1.fidB, reason: 'Cross-project main denied' }, gen1.mainCtx),
       () => svc.seedStatus(gen2.projectId, gen1.mainCtx),
@@ -1030,7 +1011,7 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
     });
 
     // Now formally revoke fidB on superseded Gen 1
-    await svc.invoke('fact_revoke', { fact_id: gen1.fidB, reason: 'Revoked upstream' }, gen1.mainCtx);
+    await svc.invokeObjective('objective_fact_revoke', { action: 'revoke_fact', factId: gen1.fidB, reason: 'Revoked upstream' }, gen1.mainCtx);
 
     // Fresh Proof Artifact extraction on dClean citing upstream-revoked fidB MUST be blocked!
     await assert.rejects(
@@ -1197,7 +1178,7 @@ test('P3-2 Regression: superseded project blocks rollbackEmptyBranch, markDiscov
   const svc = f.service;
   let reopened = null;
   try {
-    const gen1 = await setupSeededProject(f, svc, { title: 'P3-2 Refinement Guard Source' });
+    const gen1 = await setupSeededProject(f, svc, { objectiveFacts: true, title: 'P3-2 Refinement Guard Source' });
 
     // 1. Pre-existing empty branch (target for rollbackEmptyBranch)
     const emptyBr = await svc.proofRefinement.createBranch({
@@ -1258,10 +1239,15 @@ test('P3-2 Regression: superseded project blocks rollbackEmptyBranch, markDiscov
       scope: { targetFactIds: [gen1.fidB] },
     });
 
-    // Supersede Gen 1 -> Gen 2
+    // Carry a separate historical result forward. The old Objective branch must still receive corrections.
+    const statement = 'Every real square is nonnegative.';
+    const carried = await submitVerifiedFact(f.dataDir, gen1.projectId, { statement, proof: 'Use the two signs of the factor.' });
+    const { artifact } = await svc.proofArtifacts.extract({
+      projectId: gen1.projectId, artifactKind: 'independent_result', rootFactIds: [carried], targetStatement: statement,
+    });
     await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
-      sourceArtifactId: gen1.artifactId,
+      sourceArtifactId: artifact.artifactId,
       mode: 'supersede_goal',
       confirmSupersede: true,
       title: 'P3-2 Gen 2',
@@ -1338,8 +1324,8 @@ test('P3-2 Regression: superseded project blocks rollbackEmptyBranch, markDiscov
     assert.equal(openBrAfterRestart.branch.errorFreeze, null);
 
     // Formal fact_revoke on superseded Gen 1 STILL legally runs internal revocation broadcast and freezes affected branches!
-    await reopened.invoke('fact_revoke', {
-      fact_id: gen1.fidB,
+    await reopened.invokeObjective('objective_fact_revoke', {
+      action: 'revoke_fact', factId: gen1.fidB,
       reason: 'Formal confirmed error on superseded source project',
     }, gen1.mainCtx);
     const openBrAfterFormalRevoke = await reopened.proofRefinement.getBranch({ projectId: gen1.projectId, branchId: openBr.branch.branchId });

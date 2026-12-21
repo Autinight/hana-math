@@ -2,9 +2,8 @@
 // task settlement, session creation, Goal admission, or discovery of other projects.
 import { createHash } from 'node:crypto';
 import { readPriorProjectScope } from './research-prior-scope.mjs';
-import { PROJECT_WORKER_IDS, isProjectWorkerCount } from './project-workers.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
-import { ensureProjectMainGoalTools, restoreTeamSelection } from './project-main-session.mjs';
+import { restoreTeamSelection } from './project-main-session.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection } from './prepared-tool-selection.mjs';
 
 const APP = 'hana-math';
@@ -26,7 +25,7 @@ const originalTaskConfirmed = meta => meta.taskCreation === 'confirmed' && meta.
   && meta.scheduleCleanup.error === null;
 function originalMainConfirmed(main, creator, cwd, kind) {
   const readback = main.modelReadback, created = main.creation;
-  return main.identityConfirmed === true && main.createState === 'confirmed' && main.lifecycle === 'active'
+  return main.privatePool === true && main.identityConfirmed === true && main.createState === 'confirmed' && main.lifecycle === 'active'
     && ownMain(main) && main.cwd === cwd && main.kind === kind
     && [main.sessionId, main.sessionPath, main.agentId].every(text) && main.sessionId !== creator.sessionId && main.sessionPath !== creator.sessionPath
     && ownMain(created) && created.path === main.sessionPath && created.sessionPath === main.sessionPath
@@ -60,11 +59,8 @@ export function assertOriginalSetupFailure(meta, workers, cwd, kind) {
   // an error or a stopped/rolled-back assignment is not proof of no attempt.
   check(history?.available === true && history.coverage === 'complete' && history.total === 0 && history.omitted === 0
     && history.recordingComplete !== false && Array.isArray(history.assignments) && history.assignments.length === 0
-    && !meta.cleanupPending && !meta.indeterminate && (meta.schemaVersion === 2
-      ? meta.main.privatePool === true && workers.length === 0 : isProjectWorkerCount(workers.length))
-    && workers.every((worker, i) => worker.workerId === PROJECT_WORKER_IDS[i]
-      && Object.keys(worker).length === 6 && onlyState(worker.assignment, 'unassigned') && onlyState(worker.start, 'idle')
-      && worker.lastRun === null && worker.status === null && Array.isArray(worker.runs) && worker.runs.length === 0), 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED');
+    && !meta.cleanupPending && !meta.indeterminate && meta.schemaVersion === 2
+    && meta.collaboration === 'objective' && workers.length === 0, 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED');
 }
 
 export async function verifyPristineSetupWorkspace(store, projectId, binding, guard) {
@@ -79,15 +75,16 @@ export async function verifyPristineSetupWorkspace(store, projectId, binding, gu
     guard(); check(!exists, 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED');
   };
   await empty(`${base}/shared/fact_graph/facts`);
-  await empty(`${base}/shared/global_memory`);
+  await empty(`${base}/workers`, true);
+  await empty(`${base}/shared/global_memory`, true);
   await empty(`${base}/research`, true);
   await empty(`research/projects/${projectId}/reports`, true);
   await absent(`research/main-controls/${projectId}.json`);
   const context = await store.readJson(`${base}/project.json`); guard();
   const receipt = await store.readJson(`${main}/project-workspace.json`); guard();
-  const shared = { root: store.absolute(`${base}/shared`), factGraph: store.absolute(`${base}/shared/fact_graph`),
-    globalMemory: store.absolute(`${base}/shared/global_memory`) };
-  const sameShared = value => value && Object.keys(value).length === 3 && Object.keys(shared).every(key => value[key] === shared[key]);
+  const shared = { root: store.absolute(`${base}/shared`), factGraph: store.absolute(`${base}/shared/fact_graph`) };
+  const sameShared = value => value && Object.keys(value).length === Object.keys(shared).length
+    && Object.keys(shared).every(key => value[key] === shared[key]);
   check(context?.schemaVersion === 1 && context.projectId === projectId && context.state === 'ready' && DIGEST.test(context.referenceSha256)
     && receipt?.schemaVersion === 1 && receipt.projectId === projectId && receipt.role === 'main' && receipt.scope === 'project-main'
     && receipt.state === 'ready' && receipt.cwd === binding.cwd && receipt.referenceSha256 === context.referenceSha256 && sameShared(receipt.shared)
@@ -172,17 +169,14 @@ export async function restoreSetupTools(sdk, { profiles, binding, guard, claim, 
         guard();
         try { return await recoverFreshToolSelection(error, input, port); }
         catch {
-          // Do not let the Goal helper's ordinary unavailable-tool fallback
-          // retry any failed step after the shared compatibility helper ran.
           check(false, 'PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED');
         }
       }
     },
   } };
   // Historical selection is evidence, not a current target or permission. Force
-  // a fresh Host set/readback without changing the historical object or cache.
-  const result = binding.privatePool ? await restoreTeamSelection(scoped, { profiles, binding })
-    : await ensureProjectMainGoalTools(scoped, { profiles, binding: { ...binding, toolSelection: null } });
+  // a fresh Host set/readback without changing the historical object.
+  const result = await restoreTeamSelection(scoped, { profiles, binding });
   guard();
   check(result?.state === 'ready' && result.selection?.sessionId === binding.sessionId && result.selection.effective === 'current'
     && result.selection.pendingToolNames === null, 'PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED');

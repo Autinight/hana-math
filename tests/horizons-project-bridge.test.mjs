@@ -5,7 +5,6 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonHandoffs } from '../packages/hana-math/horizons/handoffs.mjs';
@@ -37,13 +36,16 @@ print(json.dumps(dispatch(Path(sys.argv[1]), json.loads(sys.argv[2]))))`;
   return envelope.result;
 }
 
-async function setup(t, { privatePool = false } = {}) {
-  const f = await fixture(t, { privatePool, recoveryIdle: privatePool, multiWorker: true, createCore: () => ({
+const grantTeam = (projects, projectId, expectedRevision = 0, capacity = 2) => projects.privateProjectSettings('authorize',
+  { projectId, researchers: [], expectedRevision, capacity }, () => {});
+
+async function setup(t) {
+  const f = await fixture(t, { recoveryIdle: true, multiWorker: true, createCore: () => ({
     call: (binding, op, args) => dispatch(f.dataDir, binding, op, args),
     dispose: async () => ({ confirmed: true }),
   }) });
   const { dataDir, service: projects } = f;
-  const pool = privatePool ? createPrivatePool(f.sdk) : null;
+  const pool = createPrivatePool(f.sdk);
   const { projectId: sourceProjectId, status } = await f.create({ problem: 'Establish elementary bounds.', startGoal: false });
   assert.equal(status.state, 'ready');
   const actor = { role: 'director', agentId: 'ordinary-user-agent', revision: 1 };
@@ -57,7 +59,7 @@ async function setup(t, { privatePool = false } = {}) {
     checkSources: (...args) => checkedSources(bridge, ...args) });
   async function prepare(draft) {
     const result = await open().run(actor, { action: 'prepare', candidateGoalId, expectedVersion: 1,
-      mode: 'create', ...(!pool && { workers: 2 }), idempotencyKey: 'handoff', ...draft }, origin, allow, pool);
+      mode: 'create', researchers: [], capacity: 2, idempotencyKey: 'handoff', ...draft }, origin, allow, pool);
     assert.equal(result.state, 'prepared');
     assert.equal(result.candidateGoalId, candidateGoalId);
     assert.equal(result.version, 1);
@@ -78,7 +80,7 @@ async function setup(t, { privatePool = false } = {}) {
   async function idle(projectId) {
     const receipt = await projects.horizonReceipt(projectId, origin);
     assert.equal(receipt.state, 'ready');
-    assert.equal(receipt.workers, pool ? undefined : 2);
+    assert.equal(receipt.workers, undefined);
     assert.equal(receipt.startGoal, false);
     assert.equal(receipt.startup.state, 'skipped');
     assert.equal(receipt.goalState, 'unmanaged');
@@ -172,9 +174,10 @@ test('25: ordinary references are not predecessors; queued setup and a separate 
   assert.equal((await projects.seedStatus(projectId, origin)).mode, 'none');
   await assert.rejects(worker(projectId, 'prepare_submission', { statement: positive, proof: 'Add one to a nonnegative real.',
     predecessors: [base], glossary_introduces: {}, intuition: 'Synthetic bound.', external_refs: [] }), err => err.coreError?.code === 'not_found');
+  await grantTeam(projects, projectId);
   assert.equal((await run('start', handoffId)).state, 'started');
   assert.equal((await projects.goal('status', { projectId }, origin)).state, 'active');
-  for (let i = 0; i < 100 && (await projects.status(projectId, origin)).startup.state !== 'accepted'; i++) await wait(10);
+  await t.waitFor(async () => assert.equal((await projects.horizonReceipt(projectId, origin)).startup.state, 'accepted'));
   assert.deepEqual(await projects.horizonReceipt(projectId, origin), { ...receipt, goalState: 'active', startup: { state: 'accepted' } });
   await links(projectId, 'started', handoffId);
   assert.equal(f.calls.sends.length, 1);
@@ -183,7 +186,7 @@ test('25: ordinary references are not predecessors; queued setup and a separate 
   assert.equal(f.calls.sends.length, 1);
 });
 
-test('authorized changes to references and slots preserve the original receipt and allow one explicit start', async t => {
+test('authorized changes to references and team capacity preserve the original receipt and allow one explicit start', async t => {
   const { f, projects, sourceProjectId, prepare, run } = await setup(t);
   const { handoffId } = await prepare();
   const queued = await run('execute', handoffId);
@@ -192,17 +195,19 @@ test('authorized changes to references and slots preserve the original receipt a
   assert.equal((await run('check', handoffId)).state, 'ready');
   await projects.attachReference({ projectId, referenceProjects: [{ projectId: sourceProjectId }] }, origin);
   assert.equal((await run('check', handoffId)).state, 'ready');
-  await projects.configureWorkers({ projectId, workers: 3 }, origin);
+  await grantTeam(projects, projectId, 0, 3);
   assert.equal((await run('execute', handoffId)).state, 'ready');
+  await assert.rejects(run('start', handoffId), { code: 'HORIZONS_ROSTER_CHANGED' });
+  await grantTeam(projects, projectId, 1);
   assert.equal(f.calls.sends.length, 0);
   assert.equal((await run('start', handoffId)).state, 'started');
   assert.equal((await run('check', handoffId)).state, 'started');
   assert.equal(f.calls.sends.length, 1);
   const file = path.join(f.dataDir, 'research/projects', projectId, 'input.json');
   const input = JSON.parse(await fs.readFile(file, 'utf8'));
-  assert.equal(input.workers, 2);
+  assert.equal(input.workers, undefined);
   assert.equal(input.referenceProjects, undefined);
-  for (const change of [{ workers: 3 }, { referenceProjects: [{ projectId: sourceProjectId }] }]) {
+  for (const change of [{ startGoal: true }, { referenceProjects: [{ projectId: sourceProjectId }] }]) {
     await fs.writeFile(file, JSON.stringify({ ...input, ...change }));
     await assert.rejects(run('check', handoffId), { code: 'HORIZONS_RECEIPT_MISMATCH' });
   }
@@ -219,8 +224,9 @@ test('an ordinary Goal start before the first check keeps the verified link and 
   const { projectId } = queued;
   await finishSetup(f, queued);
   await links(projectId, 'queued', handoffId);
+  await grantTeam(projects, projectId);
   assert.equal((await projects.goal('start', { projectId, authorized: true }, origin)).state, 'active');
-  for (let i = 0; i < 100 && (await projects.status(projectId, origin)).startup.state !== 'accepted'; i++) await wait(10);
+  await t.waitFor(async () => assert.equal((await projects.horizonReceipt(projectId, origin)).startup.state, 'accepted'));
   const receipt = await projects.horizonReceipt(projectId, origin);
   assert.equal(receipt.startGoal, false);
   assert.equal(receipt.startup.state, 'accepted');
@@ -292,9 +298,10 @@ test('25–27: evolving branch and lost fork response still mount exactly the pi
   assert.deepEqual(seeds.seedFactIds, [base, root].sort());
   assert.deepEqual(seeds.seeds[root].predecessors, [base]);
   await links(projectId, 'ready', handoffId, 'derive_new_goal');
+  await grantTeam(projects, projectId);
   assert.equal((await run('start', handoffId)).state, 'started');
   assert.equal((await projects.goal('status', { projectId }, origin)).state, 'active');
-  await projects.configureWorkers({ projectId, workers: 3 }, origin);
+  await grantTeam(projects, projectId, 1, 3);
   assert.equal((await run('check', handoffId)).state, 'started');
 });
 
@@ -344,7 +351,7 @@ test('27: queued callback survives lost create response; missing startup evidenc
 });
 
 test('T54 a handoff pins a private team without granting or starting it, including after a name change', async t => {
-  const f = await fixture(t, { privatePool: true, recoveryIdle: true });
+  const f = await fixture(t, { recoveryIdle: true });
   const { sdk, dataDir, service: projects } = f;
   const pool = createPrivatePool(sdk);
   const archive = createHorizonArchive({ dataDir });
@@ -372,6 +379,8 @@ test('T54 a handoff pins a private team without granting or starting it, includi
     researchers: ['Iris'], capacity: 2, idempotencyKey: 'prep' };
   assert.equal(Object.hasOwn(tool.parameters.properties, 'workers'), false);
   await run({ ...prepare, researchers: null }, 'HORIZONS_INVALID_INPUT');
+  await run({ ...prepare, capacity: null }, 'HORIZONS_INVALID_INPUT');
+  await run({ ...prepare, researchers: ['iris'] }, 'HORIZONS_ROSTER_CHANGED');
   const { handoffId } = await run(prepare);
   assert.equal(f.calls.tasks.length, 0);
   const queued = await run({ action: 'execute', handoffId });
@@ -412,7 +421,7 @@ test('T54 a handoff pins a private team without granting or starting it, includi
 });
 
 test('T54 a private derivation recovers the pinned project and needs its own matching grant before start', async t => {
-  const { f, projects, pool, sourceProjectId, base, extract, prepare, run, idle } = await setup(t, { privatePool: true });
+  const { f, projects, pool, sourceProjectId, base, extract, prepare, run, idle } = await setup(t);
   const { artifactId: sourceArtifactId, contentHash } = await extract(base, square);
   const team = { researchers: ['Iris'], capacity: 2 };
   await pool.saveProfile({ expectedRevision: 0, changes: { romanName: 'Iris', displayName: 'Synthetic', cost: 1,

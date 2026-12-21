@@ -7,9 +7,12 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import re
 
 from .dashboard_factgraph import _parse_fact_frontmatter
-from .research import FID, VERIFICATION_REASONS, matches, require
+from .objective_graph import PROOFS, REVOKED, ROOT
+from .research import FID, VERIFICATION_REASONS, matches, report as validate_report, require
+from .subproject import SubprojectError, _decode_json_strict
 
 CHANNELS = (
     ('conclusion', 'result'), ('example', 'result'), ('counterexample', 'result'),
@@ -24,6 +27,8 @@ _SEEDS_FILE = Path('fact_graph/seeds.json')
 _IMPORTS_FILE = Path('fact_graph/imports.json')
 _PUBLIC_FILES = frozenset((*_CHANNEL_FILES.values(), _STATUS_FILE, _SUBGOALS_FILE, _SEEDS_FILE, _IMPORTS_FILE, Path('fact_graph/revocation_log.jsonl')))
 _FACT_DIRS = {Path('fact_graph/facts'), Path('fact_graph/_revoked')}
+_AUDIT_DIR = ROOT / 'verification'
+_AUDIT_FILE = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json')
 _ENTRY = ('id', 'timestamp_utc', 'author', 'kind', 'claim', 'evidence', 'verifiable',
           'status', 'fact_id', 'links', 'glossary')
 
@@ -37,6 +42,17 @@ def valid_selection(args):
             and type(args['kind']) is str and args['kind'] in _CHANNEL_FILES)
 
 
+def _proof_record(p):
+    return ((p.parent.parent, p.suffix) in ((PROOFS, '.md'), (REVOKED, '.json'))
+            and matches(FID, p.parent.name) and matches(FID, p.stem))
+
+
+def _objective_audits(inventory):
+    paths = {p for p in inventory if p.parent == _AUDIT_DIR and matches(_AUDIT_FILE, p.name)}
+    # A rejected first submission has no proof; a mounted proof has no local verification.
+    return paths if paths or any(_proof_record(p) for p in inventory) else None
+
+
 def inventory_revision(project_id, inventory):
     """One content witness for all dashboard selections, over checked shared bytes only."""
     digest = sha256(b'hana-math-dashboard-inventory-v1\0')
@@ -46,15 +62,32 @@ def inventory_revision(project_id, inventory):
         digest.update(value)
 
     frame(project_id.encode('utf-8'))
-    visible = (p for p in inventory if p in _PUBLIC_FILES or
-               (p.parent in _FACT_DIRS and p.suffix == '.md' and matches(FID, p.stem)))
+    visible = {p for p in inventory if p in _PUBLIC_FILES or _proof_record(p) or
+               (p.parent in _FACT_DIRS and p.suffix == '.md' and matches(FID, p.stem))}
+    if (audits := _objective_audits(inventory)) is not None:
+        visible.discard(_CHANNEL_FILES['verification'])
+        visible.update(audits)
     for p in sorted(visible, key=lambda p: p.as_posix()):
         frame(p.as_posix().encode('utf-8'))
         frame(inventory[p])
     return digest.hexdigest()
 
 
+def _audit_verdict(raw):
+    try:
+        audit = _decode_json_strict(raw, code='invalid_request', label='Objective verification')
+        report = audit['verification']['report']
+    except (SubprojectError, KeyError, TypeError):
+        raise ValueError('invalid Objective verification record') from None
+    validate_report(report)
+    return report['verdict']
+
+
 def _rows(inventory, kind):
+    if kind == 'verification' and (audits := _objective_audits(inventory)) is not None:
+        for path in sorted(audits):
+            yield {'verdict': _audit_verdict(inventory[path])}
+        return
     try:
         text = inventory.get(_CHANNEL_FILES[kind], b'').decode('utf-8')
     except UnicodeError:

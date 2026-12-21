@@ -157,7 +157,7 @@ test('actual Runtime -> Project reported runtime reference -> registered tool; J
     createCore: options => f.create(options), onState: async packet => { packets.push(JSON.parse(JSON.stringify(packet))); } });
   t.after(() => access.dispose()); let wrapped;
   const unused = async () => { throw new Error('unused project operation'); };
-  const projects = Object.fromEntries(['create','list','status','assign','start','stop','invoke','handles','goal','mainGoal'].map(k => [k, unused]));
+  const projects = Object.fromEntries(['create','list','status','stop','invoke','handles','goal','invokeObjective'].map(k => [k, unused]));
   projects.result = async (_args, ctx) => { assert.equal(ctx, context); try { return await access.call('fact_list_page', {}); } catch (e) { wrapped = e; throw e; } };
   const call = await toolsFor(t, f, unused, projects), reply = await call('math_project');
   assert.equal(reply.isError, true); assert.equal(reply.details.error.rejection.reason, 'response-bytes');

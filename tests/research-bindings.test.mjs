@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
-import { createResearchBindings, assertResearchOwner, researchToolNames, researchAppToolNames,
-  RESEARCH_ROLE_TOOLS, RESEARCH_IO_TOOLS } from '../packages/hana-math/research-bindings.mjs';
+import { createResearchBindings, assertResearchOwner, researchToolNames, researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 
 // Official SDK over a fixed bus fixture, never a real host/model/filesystem.
 // Agent metadata matches profile.test.mjs and app-contract/agents.d.ts;
@@ -73,11 +72,11 @@ test('backend worker on a Windows drive retains exact Host cwd and cannot use an
 });
 
 const expectedRoles = {
-  main: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems'],
-  worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems'],
-  verifier: ['search_arxiv_theorems'],
+  main: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_revoke', 'math_timed_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_material_read', 'math_timed_assign'],
+  worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems', 'math_material_read', 'math_timed_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'],
+  verifier: ['search_arxiv_theorems', 'math_material_read', 'math_verification_report'],
 };
-const expectedIO = { main: ['math_material_read', 'math_assign'], worker: ['math_material_read', 'math_local_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'], verifier: ['math_material_read', 'math_verification_report'] };
+const operation = name => ({ math_timed_assign: 'math_assign', math_timed_subgoal: 'math_subgoal', math_timed_memory: 'math_local_memory' })[name] ?? name;
 
 test('host resolves invocation path to stable ID; only host locator changes persist', async () => {
   const f = fixture();
@@ -93,18 +92,14 @@ test('host resolves invocation path to stable ID; only host locator changes pers
   await f.authorize(); assert.equal(f.changes.length, 1);
 });
 
-for (const role of Object.keys(expectedRoles)) test(`${role} exact public tool table and dispatch authority`, async () => {
-  assert.deepEqual(RESEARCH_ROLE_TOOLS[role], expectedRoles[role]);
-  assert.deepEqual(RESEARCH_IO_TOOLS[role], expectedIO[role]);
-  assert.deepEqual(researchAppToolNames(role), [...expectedRoles[role], ...expectedIO[role]]);
-  assert.deepEqual(researchAppToolNames(role, { assign: false }), [...expectedRoles[role], ...expectedIO[role].filter((name) => name !== 'math_assign')]);
-  assert.deepEqual(researchToolNames(role), ['web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role]]);
-  assert.deepEqual(researchToolNames(role, { assign: false }),
-    ['web_search', 'web_fetch', ...expectedRoles[role], ...expectedIO[role].filter((name) => name !== 'math_assign')]);
-  const f = fixture(role, role === 'worker' ? 'worker-1' : undefined);
-  const allowed = [...expectedRoles[role], ...expectedIO[role]];
+for (const [role, expected] of Object.entries(expectedRoles)) test('Timed '+role+' exact public tool table and dispatch authority', async () => {
+  assert.deepEqual(researchAppToolNames(role), expected);
+  assert.deepEqual(researchToolNames(role), ['web_search', 'web_fetch', ...expected]);
+  assert.deepEqual(researchToolNames(role, { assign: false }), ['web_search', 'web_fetch', ...expected.filter(name => name !== 'math_timed_assign')]);
+  const f = fixture(role);
+  const allowed = expected.map(operation);
   for (const name of allowed) assert.equal((await f.authorize(name)).role, role);
-  const all = new Set([...Object.values(expectedRoles).flat(), ...Object.values(expectedIO).flat(),
+  const all = new Set([...Object.values(expectedRoles).flat().map(operation),
     'exec', 'write', 'read', 'web_search', 'web_fetch', 'constructor', 'math_project', 'app:hana-math/fact_submit']);
   for (const name of all) if (!allowed.includes(name)) await assert.rejects(f.authorize(name), hasCode('ROLE_DENIED'));
 });
@@ -293,7 +288,8 @@ test('registered inputs, returned copies, locator callbacks and snapshots cannot
   f.hooks.locator = async (changed) => { changed.role = 'main'; changed.active = false; changed.author = 'spoof'; };
   const moved = await f.authorize(); assert.equal(moved.role, 'worker'); assert.equal(moved.active, true);
   assert.equal(moved.author, originalAgent);
-  assert.throws(() => RESEARCH_ROLE_TOOLS.worker.push('fact_revoke'), TypeError);
+  researchAppToolNames('worker').push('fact_revoke');
+  assert.ok(!researchAppToolNames('worker').includes('fact_revoke'));
 });
 
 test('unbound external caller returns CALLER_UNBOUND instead of APP_HOST_ERROR', async () => {
@@ -348,18 +344,11 @@ test('bound hot-path authorization skips session:list and coalesces concurrent a
   assert.equal(f.service.hasActivePath('/fixture/other.jsonl'), false);
 });
 
-test('only a bound ordinary project Worker gains closure and route comparison', async () => {
-  const unbound = fixture('worker'), project = fixture('worker', 'worker-1');
-
-  for (const op of ['fact_closure', 'fact_diff']) {
-    assert.ok(researchToolNames('worker').includes(op));
-    for (const options of [{ timed: true }, { refinement: true }]) assert.ok(!researchToolNames('worker', options).includes(op));
-    assert.ok(!researchToolNames('verifier').includes(op));
-    await assert.rejects(unbound.authorize(op), hasCode('ROLE_DENIED'));
-    assert.equal((await project.authorize(op)).workerId, 'worker-1');
+test('a Worker identifier alone does not grant legacy graph operations', async () => {
+  for (const f of [fixture('worker'), fixture('worker', 'worker-1')]) {
+    for (const op of ['fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_frontier', 'fact_unprune', 'fact_pruned_search', 'fact_revoke'])
+      await assert.rejects(f.authorize(op), hasCode('ROLE_DENIED'));
   }
-  for (const op of ['fact_prune_preview', 'fact_prune', 'fact_frontier', 'fact_unprune', 'fact_pruned_search', 'fact_revoke'])
-    await assert.rejects(project.authorize(op), hasCode('ROLE_DENIED'));
 });
 
 test('bounded planning, summary and refinement publish only actions used by that session', () => {

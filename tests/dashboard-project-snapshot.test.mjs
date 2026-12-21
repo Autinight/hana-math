@@ -64,13 +64,13 @@ test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit sur
   const dir=path.join(g.f.dataDir,'research/projects',g.p.projectId,'core');
   await fs.mkdir(dir,{recursive:true});
   const old=path.join(dir,'control-legacy.json');
-  const oldRecord={operationId:'control-legacy',operation:'fact_list_page',revision:13,projectId:g.p.projectId,author:g.p.status.main.agentId,
+  const oldRecord={operationId:'control-legacy',operation:'fact_list_page',revision:13,projectId:g.p.projectId,author:g.p.main.agentId,
     role:'main',phase:'finished',pending:false,taskStatus:'failed',outcome:{state:'failed'},cleanup:{confirmed:true},settlement:{confirmed:true}};
   await fs.writeFile(old,JSON.stringify(oldRecord));const oldBytes=await fs.readFile(old);await g.restart();
   const lower=Date.now(), reply=await g.request();assert.equal(reply.isError,false,JSON.stringify(reply.details));
   assert.equal(g.f.calls.tasks.length-g.startTasks,1);assert.equal(g.calls.length,1);assert.equal(g.stages.length,1);
   const [{body,bytes,input}]=g.stages;
-  assert.deepEqual(body,{schemaVersion:1,kind:'hana-math.factgraph-snapshot',projectId:g.p.projectId,asOf:serial(1),capturedAt:body.capturedAt,graph:graphFor(g.p.projectId)});
+  assert.deepEqual(body,{schemaVersion:1,kind:'hana-math.factgraph-snapshot',projectId:g.p.projectId,asOf:serial(1),capturedAt:body.capturedAt,graph:graphFor(g.p.projectId),collaboration:{projectNotes:'',objectives:[]}});
   assert.ok(Number.isSafeInteger(body.capturedAt)&&body.capturedAt>=lower&&body.capturedAt<=Date.now());
   assert.equal(input.name,'factgraph.hanamathgraph');assert.equal(input.mime,'application/vnd.hana-math.factgraph+json');assert.equal(input.deliverAs,'attachment');
   assert.ok(bytes.length<=MIB);assert.equal((await fs.stat(input.path)).mode&0o777,0o600);
@@ -81,9 +81,9 @@ test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit sur
   const id=g.calls[0].binding.runId, record=path.join(g.f.dataDir,'research/projects',body.projectId,'core',id+'.json');
   const saved=await fs.readFile(record);await g.restart();
   const s=await g.f.service.status(g.p.projectId,origin);
-  assert.ok(s.coreOperations.some(x=>x.operationId===id&&x.operation==='dashboard_factgraph'&&x.outcome==='succeeded'&&!x.pending));
-  assert.ok(s.coreOperations.some(x=>x.operationId===oldRecord.operationId&&x.outcome==='failed'&&!x.pending));
-  assert.equal(s.coreUnsettled,false);assert.deepEqual(await fs.readFile(record),saved);assert.deepEqual(await fs.readFile(old),oldBytes);
+  assert.equal(s.state,'ready');assert.equal(s.coreOperations,undefined);
+  assert.partialDeepStrictEqual(JSON.parse(saved),{operationId:id,operation:'dashboard_factgraph',outcome:{state:'succeeded'},pending:false});
+  assert.deepEqual(await fs.readFile(record),saved);assert.deepEqual(await fs.readFile(old),oldBytes);
   assert.equal(g.calls.length,1);assert.equal(g.stages.length,1);
 });
 

@@ -2,62 +2,20 @@
 
 [文案目录](README.md) · [本人规范](roles.md) · [Main 收件](main.md) · [精炼专用委托](refinement.md)
 
+普通持久研究按 [Objective](objective.md) 装配。Worker 每次送审后等待独立判定，登记不结束委派。限时研究按 B1–B3 装配，精炼按 [Q3](refinement.md#q3-分支-worker-首轮与接续) 取稿。
+
 | 入口 | 当次交付 | 收件人的判断 |
 |---|---|---|
-| 私池普通 Worker 首会话 | R1、完整委托、有则附 R3 | 哪条 Fact 能推进委托 |
-| 原会话收到建议、改派或核验 | R2 与 V3 按所属题版分别送达，未切换前仍答原题 | 哪些旧结果仍可用，是否需要修证 |
-| 新会话接续 | R1、B2、Q3 三选一，再接 R4，反馈只计一次 | 断点在哪里，是否还能继续 |
+| 新会话接续 | B2 或 Q3，再接 R4，反馈只计一次 | 断点在哪里，是否还能继续 |
 | 冷启动 Verifier | V1 或 V2 的首行、V0、所选块余文 | 所给证明是否成立，或已验结论是否足够 |
 | 限时研究 | B1 → 当次 B2 → 正常结束时一次 B3 | 一次有界委托取得了什么 |
-| Explorer | E1 或 E2 | 哪项测试能区分路线 |
-
-## R1 普通 Worker 首条消息
-
-新模式直接放入本次实际绑定的委托。`subgoalTag` 有绑定才插入 ` · subgoal {{subgoalId}}`。`roundLimit` 无上限写 `unlimited`。首行不带本项目 UUID、槽位或选模配置。已给题不要求重新领取。
-
-```text
-{{romanName}}{{subgoalTag}} · round {{round}} of {{roundLimit}} · {{timeoutSeconds}} s per round · text-only mathematics
-Assignment {{assignmentVersion}}
-{{task}}
-
-PROBLEM.md holds the full original problem if needed.
-```
-
-`task` 来自已核对的不可变题版。`TASK.md` 只是已存副本，不能反推已接收版本。总时限另给 `Run deadline {{deadline}}.`。送审与交卷分别由 [T20](tools/knowledge.md#t20-fact_submit)、[T09](tools/study.md#t09-math_worker_handoff) 说明。缺工具先修正可见集，不用教程代替入口。`assignmentVersion` 和下文 `assignmentLabel` 指本次可辨认的委托版本，不能只用可能重复的题名，更不要求模型回填后台票据。
-
-| 条件 | 英文增补或替换段 |
-|---|---|
-| 仅私池，接在 R1 正文后，精炼接在 [Q3](refinement.md#q3-分支-worker-首轮与接续) 首行后 | Aim for one Fact, even if it settles only part of the assignment. You may revise a rejected submission. Once your first Fact passes review and is registered, this run ends automatically with no handoff needed. |
-| 确实超过首发能力，能核对同版续读，替换委托正文 | This assignment continues beyond the message limit. Read assignment {{assignmentVersion}} in full through math_worker_context before using it. |
-| 无可靠交付，拒绝启动，回 Main | The complete assignment could not be delivered to {{romanName}}. No work started. |
-| 旧持久项目只能取题，替换整块，按实际策略给轮次和时限 | {{slot}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics. Read PROBLEM.md and OPERATOR.md. Recover this run’s assignment through math_worker_context and check current guidance and any bound subgoal. |
-
-生成时将私池专用行装入 R1；Q3 由运行时按私池绑定选用。同会话改派 R2 不重复拼接私池行。旧项目能直接交题就提供当前委托、去掉取题句，不加私池专用行。只有确认未开工才回报未启动，受理不明走 [T02](tools/control.md)。
-
-## R2 在途变更
-
-普通建议只发第一块。原工具批次结束、已送候选按原版处理、运行仍可继续且确认切换后才发第二块。首条 Fact 已确认登记则不切换，后续另派。每次改派都有新题版，包括改回同一题。新绑定或绑定变更时给出子目标行；无绑定用 `No subgoal is bound.`。换题不改变既有截止点。不明、停止或已换人时只回报 Main，不给下一次运行转发。
-
-```text
-Suggestion for assignment {{assignmentVersion}}. The objective is unchanged.
-{{guidance}}
-```
-
-```text
-Assignment {{newVersion}} replaces {{oldVersion}}.
-Bound subgoal {{subgoalId}}
-{{newTask}}
-
-Check whether any earlier work still applies under the new assumptions.
-```
 
 ## R3 可用资料
 
-仅在 T13 实际可用时列出授权挂载的完整项目编号，标签和备注有则附。首行逐项，已有工具说明时省去第二行。没有挂载不发，查询失败不当作空。给 Main、Worker 和 Explorer 分别选取，新会话补齐，同会话只补变化。
+挂载列表只给获准读者。普通持久研究通过 `math_reference_read` 查证。首行逐项，标签和备注有则附。没有挂载不发，查询失败不当作空。
 
 ```text
 Read-only reference {{projectId}} · {{label}} · {{note}}
-These projects supply background through math_reference_read. Their Fact IDs cannot serve as local premises.
 ```
 
 | 条件 | 当次英文 |
@@ -66,9 +24,8 @@ These projects supply background through math_reference_read. Their Fact IDs can
 | 仅选择了索引、确有外部查证需要 | The theorem index provides leads. Full source access has not been confirmed. |
 | 允许原生查源且出现节选 | This is an excerpt. Check the relevant passage and its standing assumptions in the source before citing it. |
 | 来源未能读到 | The requested passage could not be retrieved. Its contents remain unverified. |
-| 未配置、身份不确定或不支持 | Explorer is unavailable for this request. You can continue the research without a consultation. |
 
-查源补救随失败或截断回执给出，不常驻。保留真实网络授权和材料读取范围，不给未授权的替代渠道。移除 `nativeExplorationGuidance` 中全局代理、线程和模型选择配方。旧线程只保留历史归属，不重放。Explorer 独立于 Worker 名单。
+查源补救随失败或截断回执给出，不常驻。保留真实网络授权和材料读取范围，不给未授权的替代渠道。
 
 ## R4 接续
 
@@ -82,7 +39,7 @@ Registered Fact IDs for this work — {{factIdsOrNone}}.
 
 | 恢复证据 | 只取适用状态 |
 |---|---|
-| 压缩或换题后题版不清，T07 可用 | If the assignment is unclear, recover the current assignment through {{contextTool}} before reporting a result. |
+| 压缩后题版不清，T07 可用 | If the assignment is unclear, recover the current assignment through {{contextTool}} before reporting a result. |
 | 确认仍待审 | Independent review is still pending. End this turn without a new submission or handoff. |
 | 已收到停止要求 | A stop has been requested for this assignment. Do not start new work. |
 
@@ -131,13 +88,13 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 
 ## V3 反馈
 
-[T10](tools/study.md#t10-math_verification_report) 的收件人是 Verifier。以下只发给仍获授权的原作答 Worker。**一条归属、一个结果；退稿须交付原报告摘要、每处问题及位置和修订建议。** 私池首条 Fact 确认登记后不再唤醒 Worker；退稿且仍可继续时允许修订。同轮回原会话，换轮按 R4 补回一次。目标覆盖交回 [Q4](refinement.md#q4-交回分支)，不走这里。
+[T10](tools/study.md#t10-math_verification_report) 的收件人是 Verifier。以下只发给仍获授权的原作答 Worker。**一条归属、一个结果；退稿须交付原报告摘要、每处问题及位置和修订建议。** 精炼首条 Fact 确认登记后不再唤醒 Worker；退稿且仍可继续时允许修订。同轮回原会话，换轮按 R4 补回一次。目标覆盖交回 [Q4](refinement.md#q4-交回分支)，不走这里。
 
-先标明所属委托。现题用 `Review of {{assignmentLabel}}`；旧题改用 `Review of {{oldVersion}}. The active assignment is {{currentVersion}}.`。若当前题版不明，保留原归属，先按 R4 核对。同题版在 R4 已紧邻标出时可省现题标题。后台保留与候选、尝试的对应关系，不以题名合并。旧题结果可供参考，删去要求重交、改题或结束现题的操作指令。
+每份反馈与原委托、候选和核验尝试对应，不以题名合并。同一条反馈在 R4 里只出现一次。
 
 | 结果，按判定和登记证据选一行 | 英文 |
 |---|---|
-| 限时或旧项目，正式登记并回读确认且可续答 | Independent review passed. Fact {{factId}} is registered. |
+| 限时，正式登记并回读确认且可续答 | Independent review passed. Fact {{factId}} is registered. |
 | 未通过 | The submitted proof did not pass independent review. |
 | 核验通过，但确认未登记 | Review passed but no Fact was registered. This candidate cannot be cited as a Fact. |
 | 未通过且后续写入失败 | The proof did not pass review. The recording failure does not reverse that judgment. |
@@ -158,7 +115,7 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 
 **超限不是缺档。** 消息装不下时保留归属、判定和能放下的原文，明确未完，给同一 Worker 获准读回这份完整反馈的实际入口和必要定位。`feedbackReadback` 只填经过验证、可直接使用的读取方式；按项目、题版、候选、尝试、报告版本和当前权限复核。不能以私记节选或已存档代替交付。入口不可用或源记录本身残缺时明确报缺，不算完整送达。
 
-| 超限、旧版或异常时按实选用 | 英文 |
+| 超限或异常时按实选用 | 英文 |
 |---|---|
 | 本委托的 rejected 或 not-recorded 提交有完整 wrong 报告且反馈超限 | This feedback is incomplete here. Read the full review and repair guidance for this submission via {{feedbackReadback}}. |
 | 消息未完且无可用读回 | This feedback is incomplete. The full review and repair guidance are unavailable in this session. |
@@ -169,27 +126,29 @@ Does that conclusion alone imply the entire target? A stronger result suffices i
 | 仅有建议，替换普通建议行 | Only repair guidance is available in this message. {{repairHints}} |
 | 只有未通过的判定 | No issue details or repair guidance are available in this message. |
 
-[旧版实测](../design/research-tools.md#退稿意见的交付)中全无分类时只送建议；新版不得因分类缺省选用异常句。保留能核实的字段，不推测摘要、位置、问题、分类或修订建议。反馈送达与核验、登记各自取证；不改变 T10 判定条件和独立核验门禁。
+分类缺省不影响问题和修订建议的交付。保留能核实的字段，不推测摘要、位置、问题、分类或修订建议。反馈送达与核验、登记各自取证；不改变 T10 判定条件和独立核验门禁。
 
 ## B1 限时规划
 
 ```text
 Planning turn for a bounded run ending at {{deadline}}.
-Read PROBLEM.md and any initial suggestion in TASK.md. Choose one attainable objective and issue the complete assignment through math_timed_assign.
+Read PROBLEM.md and any initial suggestion in TASK.md. Choose one attainable objective.
 ```
 
 ## B2 限时 Worker
 
-每轮是新会话，沿用限时取题。首轮用 B2，后续接 R4，不能再单独附同一份 V3。轮次和总截止点取实际记录，不加私有池、持久审查或新图权限。最后一轮送审后可能直接进入总结，不承诺原会话续答。
+每轮是新会话，直接附上 Main 的委派原文。首轮用 B2，后续接 R4。
 
 ```text
 Bounded run · turn {{turn}} of 3 · deadline {{deadline}} · text-only mathematics
-Read PROBLEM.md and fetch your assignment through math_worker_context.
+Read PROBLEM.md.
+
+{{assignment}}
 ```
 
 ## B3 限时总结
 
-正常进入总结时新 Main 会话只收一次 B3，不重放 B1 或开放 T05。按[限时交卷](../design/worker-validation.md#优先修复)在安全结束后跳过后续 Worker 轮次。`assignment` 取规划实派原文，绝不取启动建议。`handoffBlock` 取下方两块之一。交卷状态、摘要和当时所附编号与本次运行仍有效的成果分开，附卷后失效的编号另标 `No longer valid for this summary — {{invalidatedIds}}.`，不得继续作依据。这是交卷时的证据与运行现状两个集合，即使恰好相同也不相互替代。无法确认末态、停止、超时、清理异常各按真实终态报告。
+Main 根据本次委派和登记的成果总结。
 
 ```text
 Final summary only. Read PROBLEM.md, compare the registered statements against the original target, and state what was established and what remains open.
@@ -197,35 +156,4 @@ Worker assignment
 {{assignment}}
 
 Registered, non-revoked Fact IDs from this run — {{runFactIdsOrNone}}.
-
-{{handoffBlock}}
-```
-
-```text
-Worker handoff — {{status}}
-Fact IDs cited at handoff — {{handoffFactIdsOrNone}}
-{{summary}}
-```
-
-```text
-No worker handoff was recorded.
-```
-
-## E1 首问和 E2 追问
-
-只发给已授权的只读 Explorer。`focus` 有则给 `Subgoal {{subgoalId}} · {{label}}`，按实际值删去缺项和分隔符。E1 的问题自带假设与范围；E2 只续原咨询，缺少必要前文时先补可核对的原问题或说明缺项，不能让新会话猜测指代。最后一块给 Main，自动送达和主动取回共用，不另加 T14 的同义结果头。答复轮次取实际答复，不取当前请求轮次；旧答或不完整时先用 [T14](tools/planning.md#t14-math_explore) 的对应状态说明。
-
-```text
-Consultation for {{projectId}} · {{focus}}
-{{question}}
-```
-
-```text
-Follow-up {{turn}} · {{focus}}
-{{followUp}}
-```
-
-```text
-Explorer’s provisional assessment · {{exploreId}} · turn {{turn}}
-{{advice}}
 ```

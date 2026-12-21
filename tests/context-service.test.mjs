@@ -77,6 +77,9 @@ test('research workspaces use their verified archive and shared tree independent
   const contexts = createContextService({ dataDir }, { packageRoot: root });
   const main = await contexts.prepareProjectWorkspace({ projectId, role: 'main' });
   assert.equal(await fs.readFile(path.join(main.cwd, 'PROBLEM.md'), 'utf8'), 'P');
+  const paths = JSON.parse(await fs.readFile(path.join(main.cwd, 'PATHS.json'), 'utf8'));
+  assert.equal(paths.shared.factGraph, prepared.shared.factGraph);
+  assert.equal(Object.hasOwn(paths.shared, 'globalMemory'), false);
   await fs.rm(prepared.shared.globalMemory, { recursive: true });
   await assert.rejects(contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId: 'worker-a' }), { code: 'PROJECT_NOT_READY' });
 });
@@ -162,8 +165,8 @@ test('reconcileWorkerTask survives a concurrently rejecting lock holder and repa
   const [prepResult, reconcileResult] = await Promise.allSettled([
     f.service.prepareProjectWorkspace({ projectId, role: 'worker', workerId }),
     f.service.reconcileWorkerTask(
-      { projectId, person: workerId, sha256: prevSha, subgoalId: null },
-      { projectId, person: workerId, sha256: nextSha, subgoalId: null },
+      { projectId, person: workerId, sha256: prevSha },
+      { projectId, person: workerId, sha256: nextSha },
     ),
   ]);
   assert.equal(prepResult.status, 'rejected');

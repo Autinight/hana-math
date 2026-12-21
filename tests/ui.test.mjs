@@ -12,7 +12,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 const turn = () => new Promise(setImmediate);
 const response = (body, ok = true) => ({ ok, json: async () => clone(body) });
 const panel = () => ({
-  roles: { state: 'ready', items: ['main', 'refiner', 'worker', 'verifier', 'explorer'].map((id) => ({ id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: `saved-${id}` })) },
+  roles: { state: 'ready', items: ['main', 'refiner', 'worker', 'verifier'].map((id) => ({ id, name: id, avatarUrl: '/fixtures/role.png', avatarSource: 'app-reference', agentId: `saved-${id}` })) },
 });
 const editor = (id = 'main', isPreset = false) => ({
   kind: 'role', id, agentId: isPreset ? null : `saved-${id}`, name: id, latinName: 'Original', model: { provider: 'openai-codex', id: 'model-a' },
@@ -137,7 +137,7 @@ function selectModel(f, provider, id) {
   assert.ok(option && !option.disabled, `available model option ${value}`); option.click();
 }
 
-test('Math keeps Worker out of the four research roles and the empty private pool while retaining the legacy editor', async () => {
+test('Settings retain three research roles, private pool and timed Worker editor', async () => {
   const payload = {
     ...panel(), tex: texPanel(),
     assistants: { state: 'ready', items: [{ id: 'legacy-public', name: '旧版普通助手', isPrimary: true, avatarUrl: '/fixtures/legacy-public.png' }] },
@@ -153,7 +153,7 @@ test('Math keeps Worker out of the four research roles and the empty private poo
   assert.doesNotMatch(f.root.textContent, /旧版普通助手/);
   assert.equal(f.root.querySelector('.tex-group').hidden, false);
   const buttons = f.root.querySelectorAll('.avatar-button');
-  const ids = ['main', 'refiner', 'verifier', 'explorer'];
+  const ids = ['main', 'refiner', 'verifier'];
   assert.deepEqual(buttons.map((button) => button.dataset.memberId), ids);
   for (const button of buttons) {
     button.click(); edit(f); await turn();
@@ -193,16 +193,12 @@ test('TeX path and compile test send the edited path to their distinct settings 
   f.view.destroy();
 });
 
-test('unconfirmed explorer displays unavailable, not fresh preset, while healthy role editors remain accessible', async () => {
+test('a failed Main binding does not block the Verifier editor', async () => {
   const payload = panel();
-  Object.assign(payload.roles.items.find(({ id }) => id === 'explorer'), { name: 'math explorer', agentId: null, state: 'unavailable', errorCode: 'EXPLORER_CREATION_UNCONFIRMED', avatarUrl: '/fixtures/preset.png' });
+  Object.assign(payload.roles.items.find(({ id }) => id === 'main'), { agentId: null, state: 'unavailable', errorCode: 'INVALID_BINDING', avatarUrl: '/fixtures/preset.png' });
   const f = await setup(() => response({ ok: true, editor: editor('verifier') }), payload);
   const group = f.root.querySelector('.role-group'), buttons = group.querySelectorAll('.avatar-button');
-  assert.equal(buttons.length, 4);
-  const unavailable = buttons.find(button => button.dataset.memberId === 'explorer');
-  assert.match(unavailable.getAttribute('aria-label'), /暂不可用，初始化或配置未确认/);
-  assert.doesNotMatch(unavailable.getAttribute('aria-label'), /角色预设/);
-  assert.ok(group.querySelectorAll('.member-name').some(name => name.textContent === 'math explorer（暂不可用）'));
+  assert.deepEqual(buttons.map(button => button.dataset.memberId), ['main', 'refiner', 'verifier']);
   buttons.find(button => button.dataset.memberId === 'verifier').click(); edit(f); await turn();
   assert.equal(f.calls.at(-1).path, '/editor/role/verifier'); assert.ok(f.root.querySelector('dialog'));
   assert.equal(f.calls.some(call => call.init.method === 'POST'), false); f.view.destroy();
@@ -212,7 +208,7 @@ test('default role selection is local: main preferred when present; explicit cho
   const items = panel().roles.items.slice().reverse();
   assert.equal(defaultSelection(items), 'main');
   assert.equal(defaultSelection(items, 'worker'), 'worker');
-  assert.equal(defaultSelection(items.slice(0, 1), 'main'), 'explorer');
+  assert.equal(defaultSelection(items.slice(0, 1), 'main'), 'verifier');
   assert.equal(defaultSelection([]), null);
 });
 
@@ -244,7 +240,7 @@ test('partial and conflicting saves disclose field results and never claim compl
 
 test('stacked role images select without requests; arrow keys work and failed images use a silhouette', async () => {
   const f = await setup(() => { throw new Error('Unexpected editor request'); });
-  assert.equal(f.calls.length, 1); assert.equal(f.root.querySelectorAll('img').length, 4);
+  assert.equal(f.calls.length, 1); assert.equal(f.root.querySelectorAll('img').length, 3);
   const roles = f.root.querySelector('.role-group').querySelectorAll('.avatar-button');
   assert.equal(roles[0].getAttribute('aria-pressed'), 'true');
   roles[1].click(); assert.equal(roles[1].getAttribute('aria-pressed'), 'true');
@@ -427,7 +423,7 @@ test('a transient panel registration miss can recover while unknown errors remai
     assert.deepEqual(calls.toSorted(), [...reads, ...reads].sort());
     assert.equal(f.root.querySelector('.worker-member').textContent, researcher.displayName);
     assert.ok(f.root.querySelector('.worker-add'));
-    assert.deepEqual(f.root.querySelectorAll('.member-name').map((node) => node.textContent), ['main', 'refiner', 'verifier', 'explorer']);
+    assert.deepEqual(f.root.querySelectorAll('.member-name').map((node) => node.textContent), ['main', 'refiner', 'verifier']);
     view.destroy();
   }
   for (const miss of [() => Response.json({ error: { code: 'MATH_BOOTSTRAP_UNAVAILABLE' } }, { status: 503 }),
@@ -648,7 +644,7 @@ test('panel mounts paperRoles group inside data-hana-app-ui before mounting Butt
   assert.equal(groups.length, 2, 'research and paper role groups both mounted');
   const [researchGroup, paperGroup] = groups;
   assert.equal(researchGroup.querySelector('.group-status').textContent, '');
-  assert.equal(researchGroup.querySelectorAll('.avatar-button').length, 4);
+  assert.equal(researchGroup.querySelectorAll('.avatar-button').length, 3);
   assert.ok(paperGroup.className.includes('paper-role-group'), 'second group is paper-role-group');
   assert.equal(paperGroup.querySelector('.group-status').textContent, '');
   assert.equal(paperGroup.querySelectorAll('.avatar-button').length, 5);

@@ -7,7 +7,11 @@ import { fixtureFactPage } from '../fact-page-fixture.mjs';
 import { createContextService } from '../../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../../packages/hana-math/project-service.mjs';
 
-const teamNames = ['math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_team_explore'];
+const teamNames = ['objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
+  'objective_fact_search', 'objective_fact_get', 'objective_reference_read', 'fact_graph', 'objective_fact_prune',
+  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems', 'math_horizons_dialogue'];
+const availableAppTools = [...teamNames, 'math_team_refinement', 'submit_refinement_review',
+  'math_material_read', 'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'gm_search', 'gm_recent', 'gm_get'];
 export const APP = 'hana-math';
 export const defer = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 export const origin = { callToken: 'opaque-origin-token', sessionPath: '/fixture/creator.jsonl' };
@@ -47,11 +51,7 @@ export async function fixture(t, behavior = {}) {
     getRoleToolStatus: async (role, options) => {
       assert.ok(role === 'main' || role === 'refiner', `unexpected role ${role}`);
       if (role === 'main') {
-        const child = options.additionalAppTools.includes('math_child_subgoal');
-        const expected = behavior.privatePool
-          ? teamNames.map(name => child && name === 'math_team_subgoal' ? 'math_child_subgoal' : name)
-          : ['math_project_main', 'math_goal_main', ...(child ? ['math_child_subgoal'] : [])];
-        assert.deepEqual(options, { additionalAppTools: expected });
+        assert.deepEqual(options, { additionalAppTools: teamNames });
         return { role, agentId: 'saved-main', resolvedMode: 'full', appEnabled: true, disabledTools: [] };
       }
       return { role, agentId: 'saved-refiner', resolvedMode: 'full', appEnabled: true, disabledTools: [] };
@@ -60,13 +60,13 @@ export async function fixture(t, behavior = {}) {
   const sdk = { dataDir,
     bus: { async subscribe(listener, options) {
       assert.ok(host.has(options.sessionPath));
-      assert.deepEqual(options.types, behavior.privatePool ? ['agent_end', 'turn_end'] : ['agent_start', 'agent_end', 'turn_end', 'error']);
+      assert.deepEqual(options.types, ['agent_end', 'turn_end']);
       return Object.assign(() => {}, { ready: Promise.resolve() });
     } },
     agents: { list: async () => ({ agents: structuredClone(agents) }) },
     models: { listAvailable: async () => ({ models: [{ provider: 'fixture-provider', id: 'fixture-model' }] }) },
     tools: { list: async ({ scope }) => {
-      assert.equal(scope, 'own'); return ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_material_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', 'submit_refinement_review', 'math_goal', 'math_goal_main', ...teamNames, 'math_child_subgoal'].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
+      assert.equal(scope, 'own'); return availableAppTools.map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
     } },
     sessions: {
       async get(input) {
@@ -109,14 +109,15 @@ export async function fixture(t, behavior = {}) {
       },
       async setActiveTools({ sessionId, toolNames }) {
         assert.ok([...host.values()].some(s => s.sessionId === sessionId && s.ownerPluginId === APP));
-        const available = new Set(['read', 'web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks', 'current_status', 'loop_control', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_subgoal', 'math_material_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project', 'math_project_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', 'submit_refinement_review', 'math_goal_main', ...teamNames, 'math_child_subgoal']);
+        const available = new Set(['web_search', 'web_fetch', 'wait_for_tasks', 'task', 'current_status', ...availableAppTools]);
         if (behavior.missingNative) available.delete(behavior.missingNative);
         if (new Set(toolNames).size !== toolNames.length || toolNames.some(name => !available.has(name))) {
           const missing = toolNames.filter(name => !available.has(name));
           throw Object.assign(new Error(`setSessionActiveTools: requested tools are unavailable for this session: ${missing.join(', ')}`),
             { code: 'APP_HOST_ERROR', operation: 'session:set-active-tools' });
         }
-        selections.set(sessionId, [...toolNames]); return { sessionId, toolNames: [...toolNames], effective: 'current', pendingToolNames: null };
+        const resolved = toolNames.map(name => behavior.toolAliases?.get(name) ?? name);
+        selections.set(sessionId, resolved); return { sessionId, toolNames: [...resolved], effective: 'current', pendingToolNames: null };
       },
       async getToolSelection({ sessionId }) { if (behavior.toolSelectionError) throw Object.assign(new Error('private fixture text must not reach task display'), { code: 'HOST_TOOL_SELECTION_FAILED' });
         return behavior.goalToolsPending ? { sessionId, toolNames: [], effective: 'next-turn', pendingToolNames: selections.get(sessionId) }
@@ -131,7 +132,7 @@ export async function fixture(t, behavior = {}) {
         if (behavior.disposeHandler) dispose.disposeAsync = async () => { await behavior.disposeHandler(key); dispose(); }; return dispose; },
       async create(input) {
         calls.tasks.push(input); assert.ok(!Object.hasOwn(input, 'parentSessionId')); assert.ok(!Object.hasOwn(input, 'parentSessionPath'));
-        if (input.scope === 'session') assert.ok(input.callToken === origin.callToken || input.metadata?.role === 'explorer' && typeof input.callToken === 'string' && input.callToken.length > 0);
+        if (input.scope === 'session') assert.equal(input.callToken, origin.callToken);
         else { assert.equal(input.scope, 'app'); assert.equal(input.delivery, 'none'); assert.equal(input.callToken, undefined); }
         const taskId = `task-${calls.tasks.length}`, row = { ...input, taskId, pluginId: APP, status: 'pending',
           parentSessionId: input.scope === 'session' ? 'creator-stable' : null, parentSessionPath: input.scope === 'session' ? origin.sessionPath : null };
@@ -160,9 +161,9 @@ export async function fixture(t, behavior = {}) {
         if (behavior.unscheduleError || !schedules.has(id)) throw Object.assign(new Error('Host schedule deletion failed or schedule not found'), { code: 'APP_HOST_ERROR' });
         schedules.delete(id); return { ok: true };
       },
-      async complete(id, result) { const row = tasks.get(id); row.status = row.scope === 'session' && behavior.completeUnconfirmed ? 'pending' : 'completed'; row.result = result; if (row.scope === 'session' && row.metadata?.role !== 'explorer') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
+      async complete(id, result) { const row = tasks.get(id); row.status = row.scope === 'session' && behavior.completeUnconfirmed ? 'pending' : 'completed'; row.result = result; if (row.scope === 'session') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
       async cancel(id, reason) { const row = tasks.get(id); row.status = 'canceled'; row.reason = String(reason ?? ''); return structuredClone(row); },
-      async fail(id, error) { const row = tasks.get(id); row.status = 'failed'; if (row.scope === 'session') assert.equal(typeof error, 'string'); row.error = String(error); if (row.scope === 'session' && row.metadata?.role !== 'explorer') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
+      async fail(id, error) { const row = tasks.get(id); row.status = 'failed'; if (row.scope === 'session') assert.equal(typeof error, 'string'); row.error = String(error); if (row.scope === 'session') completions.get(row.metadata.projectId)?.resolve(); return structuredClone(row); },
     },
   };
   const contexts = createContextService(sdk), jobs = new Map(), contextWrites = new Set();
@@ -193,7 +194,7 @@ export async function fixture(t, behavior = {}) {
       assert.equal(typeof options.assertAdmission, 'function');
       const file = path.join(dataDir, 'research/projects', input.projectId, 'project.json');
       const meta = JSON.parse(await fs.readFile(file));
-      const worker = meta.schemaVersion === 2 ? meta.researchers.find(w => w.workerId === input.workerId) : multiWorker ? [meta.worker, ...(meta.extraWorkers ?? [])].find(value => value.workerId === input.workerId) : meta.worker;
+      const worker = meta.researchers.find(w => w.workerId === input.workerId);
       assert.equal(worker.start.state, 'pending');
       behavior.onAdmission?.();
       if (behavior.admissionGate) await behavior.admissionGate.promise;
@@ -265,13 +266,11 @@ export async function fixture(t, behavior = {}) {
   };
   const literature = { async search(...args) { calls.literature.push(args); return { query: args[0], results: [] }; } };
   let service;
-  async function open() { service = await createProjectService(sdk, { pool: behavior.privatePool ? undefined : null, directorAccess: behavior.directorAccess, contexts, profiles, research, createCore, literature,
+  async function open() { service = await createProjectService(sdk, { directorAccess: behavior.directorAccess, contexts, profiles, research, createCore, literature,
     // Timing tests are written against short deterministic budgets; production defaults are longer.
     timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
     ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
-    ...(behavior.explorerSessions ? { explorerSessions: behavior.explorerSessions } : {}),
     ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}),
-    ...(behavior.onAfterRefinementWorkerLaunch ? { onAfterRefinementWorkerLaunch: behavior.onAfterRefinementWorkerLaunch } : {}),
     ...(behavior.onSuccessionPhase ? { onSuccessionPhase: behavior.onSuccessionPhase } : {}) }); return service; }
   await open();
   t.after(async () => {
@@ -281,6 +280,7 @@ export async function fixture(t, behavior = {}) {
     await fs.rm(dataDir, { recursive: true, force: true });
   });
   async function create(input = { problem: '  opaque 用户输入\r\n', operatorProfile: 'opaque 操作者\t' }) {
+    if (input.startGoal === undefined && input.researchers === undefined) input = { ...input, startGoal: false };
     const queued = await service.create(input, origin); assert.equal(queued.state, 'queued');
     const done = defer(); completions.set(queued.projectId, done);
     const schedule = [...schedules.values()].find(s => s.payload.projectId === queued.projectId);
@@ -293,9 +293,9 @@ export async function fixture(t, behavior = {}) {
       assert.equal(record.taskSettlement, behavior.completeUnconfirmed ? 'unknown' : 'confirmed');
       return record;
     }, { interval: 1 });
-    const { main } = behavior.privatePool ? saved : status;
+    const { main } = saved;
     const context = main?.sessionPath ? { callToken: 'opaque-main-token', sessionPath: main.sessionPath } : null;
-    return { queued, status, context, projectId: queued.projectId };
+    return { queued, status, main, context, projectId: queued.projectId };
   }
   return { get service() { return service; }, open, create, contexts, profiles, sdk, host, agents, tasks, schedules, handlers, calls, jobs, completions, dataDir, behavior, research };
 }

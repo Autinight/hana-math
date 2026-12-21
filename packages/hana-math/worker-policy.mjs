@@ -7,16 +7,9 @@ export const RESEARCH_WORKER_POLICY_DEFAULTS = Object.freeze({
   roundDelaySeconds: 5,
   maxConsecutiveFailures: 5,
 });
-export const LEGACY_WORKER_POLICY_DEFAULTS = Object.freeze({
-  mode: 'legacy-bounded',
-  maxRounds: 3,
-  totalTimeoutSeconds: 900,
-});
 const RESEARCH_FIELDS = Object.keys(RESEARCH_WORKER_POLICY_DEFAULTS);
-const LEGACY_FIELDS = Object.keys(LEGACY_WORKER_POLICY_DEFAULTS);
 const failure = (code, message) => Object.assign(new TypeError(message), { code });
 const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
-const legacyTimeout = value => Number.isInteger(value) && value >= 60 && value <= 900;
 const runTimeout = value => Number.isInteger(value) && value >= 60 && value <= MAX_TIMER_SECONDS;
 
 function record(value, fields) {
@@ -59,18 +52,4 @@ export function readResearchExecutionPolicy(input) {
   }
   return Object.freeze({ mode: 'research-rounds', workerPolicy: normalizeResearchWorkerPolicy(input.workerPolicy),
     totalTimeoutSeconds: input.totalTimeoutSeconds });
-}
-
-// Compatibility snapshot: timeout is for the WHOLE run, not for each round.
-export function createLegacyWorkerPolicy(totalTimeoutSeconds = 900) {
-  if (!legacyTimeout(totalTimeoutSeconds)) throw failure('LEGACY_WORKER_POLICY_INVALID_TIMEOUT',
-    'Legacy total timeout must be an integer from 60 to 900 seconds.');
-  return Object.freeze({ ...LEGACY_WORKER_POLICY_DEFAULTS, totalTimeoutSeconds });
-}
-
-// Recognizes exact persisted/JSON shapes as well as freshly frozen snapshots.
-// Missing or malformed snapshots are not silently reclassified or upgraded.
-export function isLegacyWorkerPolicy(value) {
-  return record(value, LEGACY_FIELDS) && LEGACY_FIELDS.every(key => Object.hasOwn(value, key))
-    && value.mode === 'legacy-bounded' && value.maxRounds === 3 && legacyTimeout(value.totalTimeoutSeconds);
 }

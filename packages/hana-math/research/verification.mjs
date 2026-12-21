@@ -1,5 +1,8 @@
 import { factSections } from '../fact-sections.mjs';
+import { selectedProofId } from '../proof-artifact-pins.mjs';
+import { evaluateSeedInvalidationImpact } from '../seed-provenance.mjs';
 import { line } from '../messages.mjs';
+import { objectiveEvent } from '../objective-tools.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { formatVerifierSessionTitle } from '../session-naming.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
@@ -8,7 +11,7 @@ import { contextId } from '../context-service.mjs';
 import { createResearchBindings } from '../research-bindings.mjs';
 import { MATERIAL_READ, predecessorPath, readMaterial } from '../material-read.mjs';
 import { auditVerificationReads } from '../verification-read-audit.mjs';
-import { workerSubmission, hasReview, workerVerificationFeedback, verificationPrompt, reviewText } from '../verification-report.mjs';
+import { workerSubmission, hasReview, workerVerificationFeedback, verificationPrompt, reviewText, SESSION_PROMPT_BYTES } from '../verification-report.mjs';
 import {
   FID,
   SHA,
@@ -88,13 +91,33 @@ export function createResearchVerification({
     return attempt;
   }
 
-  function verifierPrompt(args) {
+  function verifierPrompt(args, objective = false) {
     const predecessors = args.predecessors ?? [];
     check(Array.isArray(predecessors) && predecessors.every((id) => typeof id === 'string' && FID.test(id)), 'INVALID_INPUT');
-    const paths = predecessors.map((fact_id) => ({ fact_id, path: predecessorPath(fact_id) }));
-    return verificationPrompt('V1', { glossaryLocation: 'glossary.json', factIdAndLocationList: JSON.stringify(paths),
-      statementBytes: Buffer.byteLength(args.statement), statement: args.statement,
-      proofBytes: Buffer.byteLength(args.proof), proof: args.proof });
+    const parts = { statementBytes: Buffer.byteLength(args.statement), statement: args.statement,
+      proofBytes: Buffer.byteLength(args.proof), proof: args.proof };
+    if (!objective) {
+      const paths = predecessors.map((fact_id) => ({ fact_id, path: predecessorPath(fact_id) }));
+      return verificationPrompt('V1', { ...parts, glossaryLocation: 'glossary.json', factIdAndLocationList: JSON.stringify(paths) });
+    }
+    const prompt = objectiveEvent('verification', { ...parts, factIds: JSON.stringify(predecessors) });
+    check(Buffer.byteLength(prompt) <= SESSION_PROMPT_BYTES, 'VERIFIER_INPUT_TOO_LARGE');
+    return prompt;
+  }
+
+  function objectiveRejectedText(feedback, submissionId) {
+    const review = reviewText(feedback, { includeVerdict: false });
+    const full = objectiveEvent('rejected', { review });
+    return Buffer.byteLength(`${submissionId}\n\n${full}`) <= SESSION_PROMPT_BYTES ? full
+      : objectiveEvent('rejected', { review: objectiveEvent('reviewContinues', {
+        reviewPath: `reviews/${submissionId}.md`,
+      }) });
+  }
+
+  function coreSubmission(args, objectiveId) {
+    if (!objectiveId) return args;
+    const { factId, title, statement, ...proof } = args;
+    return { objective_id: objectiveId, ...proof, ...(factId ? { fact_id: factId } : { title, statement }) };
   }
 
   function operationalFailure(r, scope, job, error) {
@@ -105,7 +128,9 @@ export function createResearchVerification({
 
   function assertCandidate(owner, marker = true) {
     const { r, sub } = owner; assertRound(owner);
-    check(r.roundSubmission === sub.submissionId && r.meta.submissions.includes(sub), 'CANDIDATE_SCOPE_CHANGED');
+    check(r.meta.submissions.includes(sub) && (r.meta.privateAssignment?.objectiveId
+      ? sub.assignmentVersion === r.meta.assignmentVersion && sub.workerSessionId === r.meta.sessions.findLast(s => s.role === 'worker')?.sessionId
+      : r.roundSubmission === sub.submissionId), 'CANDIDATE_SCOPE_CHANGED');
     if (marker) check(r.candidateOwner === owner && r.meta.candidateSettlement === owner.marker
       && candidateProjection(r.meta)?.valid === true, 'CANDIDATE_SETTLEMENT_INVALID');
   }
@@ -126,9 +151,9 @@ export function createResearchVerification({
     assertCandidate(owner);
   }
 
-  async function readCanonical(owner, binding, factId, offerRetirement) {
+  async function readCanonical(owner, binding, factId, proofId, offerRetirement) {
     const { r } = owner;
-    const read = () => coreCall(r, binding, 'fact_get', { fact_id: factId }, undefined, { guard: () => assertCandidate(owner), offerRetirement });
+    const read = () => coreCall(r, binding, 'fact_get', { fact_id: factId, ...(proofId ? { proof_id: proofId } : {}) }, undefined, { guard: () => assertCandidate(owner), offerRetirement });
     assertCandidate(owner);
     for (let attempt = 0; ; attempt++) {
       try { return await read(); }
@@ -168,25 +193,67 @@ export function createResearchVerification({
     await job;
   }
 
+  // The App resolves the active projection in the submitted candidate's
+  // project. No proof, title or author enters the independent review.
+  async function readStatement(owner, binding, factId) {
+    const stored = await coreCall(owner.r, binding, 'fact_get', { fact_id: factId }, undefined,
+      { guard: () => assertCandidate(owner, false) });
+    check(canonicalLookupMatches(stored, factId) && selectedProofId(stored.markdown), 'INVALID_FACT_SECTION');
+    const impact = await evaluateSeedInvalidationImpact(sdk.dataDir, binding.projectId);
+    check(!impact.affectedFactIds.includes(factId), 'PROOF_SEED_INVALIDATED');
+    return { factId, statement: factSections(stored.markdown, factId).statement };
+  }
+
   async function verifySubmission(r, submissionId) {
     const sub = r.meta.submissions.find((s) => s.submissionId === submissionId);
+    const objective = r.meta.privateAssignment?.objectiveId;
     check(sub?.state === 'pending' && (!r.meta.privateAssignment || sub.assignmentVersion === r.meta.assignmentVersion),
       'SUBMISSION_NOT_ACTIVE');
     const owner = candidateOwner(r, sub);
-    await phase(r, 'verifying');
+    if (!objective || r.meta.phase === 'working') await phase(r, 'verifying');
     const payload = await store.readJson(sub.candidateFile);
+    if (objective) check(recordDigest(payload) === sub.candidateSha256 && payload.assignmentVersion === sub.assignmentVersion,
+      'CANDIDATE_SCOPE_CHANGED');
     const verify = await workspace(r, 'verifier', sub.submissionId);
     sub.reportFile = verifierReportPath(r, sub.submissionId);
-    await store.write(`${verify.relative}/STATEMENT.md`, payload.arguments.statement);
-    await store.write(`${verify.relative}/PROOF.md`, payload.arguments.proof);
+    if (objective) {
+      verify.readStatement = readStatement.bind(null, owner, payload.binding);
+    } else {
+      verify.predecessors = payload.arguments.predecessors;
+      await store.write(`${verify.relative}/STATEMENT.md`, payload.arguments.statement);
+      await store.write(`${verify.relative}/PROOF.md`, payload.arguments.proof);
+    }
     await store.mkdir(`${verify.relative}/results/${sub.submissionId}`);
     sub.state = 'verifying'; await persist(r);
     const verifierTitle = formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, statement: payload.arguments.statement, submissionId: sub.submissionId });
-    verify.predecessors = payload.arguments.predecessors;
-    const verdict = await round(r, 'verifier', verify, verifierPrompt(payload.arguments), sub.submissionId, verifierTitle);
+    const verdict = await round(r, 'verifier', verify, verifierPrompt(payload.arguments, objective), sub.submissionId, verifierTitle);
+    const commit = () => registerReview(owner, payload, verdict);
+    if (!objective) return commit();
+    // Judgments run independently. Only publishing to the shared graph and
+    // reading back the selected proof use the run's single settlement journal.
+    const job = (r.registration ?? Promise.resolve()).then(commit);
+    r.registration = job;
+    try { return await job; }
+    finally { if (r.registration === job) delete r.registration; }
+  }
+
+  async function registerReview(owner, payload, verdict) {
+    const { r, sub } = owner, { submissionId } = sub;
+    const objective = r.meta.privateAssignment?.objectiveId;
+    assertCandidate(owner, false);
+    if (objective && (verdict.interrupted || !sub.reportWritten)) {
+      assertCandidate(owner, false); candidateFencesClear(r);
+      check(!candidatePending(r.meta) && !r.unsettledMutation && (!sub.reportWriting || sub.reportWritten), 'SUBMISSION_UNSETTLED');
+      const code = verdict.interrupted ?? 'VERIFICATION_REPORT_MISSING';
+      await persist(r, { commit: meta => {
+        const item = meta.submissions.find(s => s.submissionId === submissionId);
+        item.state = 'interrupted'; item.interruption = code;
+      } });
+      return { submissionId, interrupted: code, text: objectiveEvent('reviewInterrupted') };
+    }
     check(sub.reportWritten === true, 'VERIFICATION_REPORT_MISSING');
-    const actualReport = report(await store.readJson(sub.reportFile));
-    check(sub.reportDigest === reportDigest(actualReport), 'VERIFICATION_REPORT_CHANGED');
+    const actualReport = await store.readJson(sub.reportFile);
+    check(sub.reportDigest === recordDigest(actualReport), 'VERIFICATION_REPORT_CHANGED');
     await phase(r, 'submitting');
     assertCandidate(owner, false); candidateFencesClear(r);
     check(!candidatePending(r.meta) && !r.unsettledMutation, 'CANDIDATE_SETTLEMENT_PENDING');
@@ -196,12 +263,24 @@ export function createResearchVerification({
     let outcome, retireExchange, retireLookup, statement;
     for (let attempt = 0; ; attempt++) {
       try {
-        outcome = await coreCall(r, payload.binding, 'fact_submit', payload.arguments, { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, {
+        outcome = await coreCall(r, payload.binding, 'fact_submit', coreSubmission(payload.arguments, objective), { candidateDigest: payload.prepared.candidateDigest, predecessorDigests: payload.prepared.predecessorDigests, verifierSessionId: verdict.sessionId, report: actualReport }, {
           guard: () => assertCandidate(owner), offerRetirement: (retire) => { retireExchange = retire; },
         });
         break;
       } catch (error) {
-        if (!confirmedCoreBusy(error, 'fact_submit')) throw error;
+        const busy = confirmedCoreBusy(error, 'fact_submit');
+        if (objective && error.code === 'RESEARCH_RUNTIME_REJECTED' && error.indeterminate === false
+          && (!busy || attempt >= 4 || actualReport.verdict === 'wrong')) {
+          const code = busy ? 'CANDIDATE_CORE_BUSY' : diagnosticCode(error.coreError?.code, error.code);
+          const operationalFailure = { kind: 'operational_failure', code, verification_verdict: actualReport.verdict };
+          await closeCandidate(owner, { state: actualReport.verdict === 'wrong' ? 'rejected' : 'not-recorded', operationalFailure });
+          if (actualReport.verdict === 'wrong') {
+            // The audit copy failed, not the independent judgment.
+            return { submissionId, accepted: false, verdict: 'wrong', text: objectiveRejectedText(actualReport, submissionId) };
+          }
+          return { submissionId, registrationFailed: code.toUpperCase(), text: objectiveEvent('registrationFailed', { reason: code }) };
+        }
+        if (!busy) throw error;
         if (attempt < 4) {
           assertCandidate(owner); candidateFencesClear(r);
           await waitCanonicalRetry(owner, 1000); assertCandidate(owner);
@@ -222,7 +301,8 @@ export function createResearchVerification({
     check(object(outcome) && typeof outcome.accepted === 'boolean', 'CORE_RESULT_INVALID');
     check(outcome.accepted === (actualReport.verdict === 'correct'), 'CORE_VERDICT_MISMATCH');
     sub.resultFile = pathOf(r, `submissions/${sub.submissionId}/result.json`); await store.write(sub.resultFile, encoded(outcome));
-    if (outcome.write_error || outcome.accepted && !FID.test(outcome.fact_id || '')) throw Object.assign(failure('FACT_WRITE_FAILED', 'Verifier acceptance did not confirm fact persistence'), { indeterminate: true });
+    if (outcome.write_error || outcome.accepted && (!FID.test(outcome.fact_id || '')
+      || objective && (!FID.test(outcome.proof_id || '') || typeof outcome.alternative !== 'boolean'))) throw Object.assign(failure('FACT_WRITE_FAILED', 'Verifier acceptance did not confirm fact persistence'), { indeterminate: true });
     if (outcome.accepted) {
       assertCandidate(owner);
       // Include newly accepted fact_id in the Worker's active refinementScope BEFORE canonical readback
@@ -235,32 +315,38 @@ export function createResearchVerification({
       }
       r.meta.candidateSettlement = owner.marker = { ...r.meta.candidateSettlement, stage: 'canonical-readback', factId: outcome.fact_id, resultFile: sub.resultFile };
       await persist(r); assertCandidate(owner);
-      const stored = await readCanonical(owner, payload.binding, outcome.fact_id, (retire) => { retireLookup = retire; });
+      const stored = await readCanonical(owner, payload.binding, outcome.fact_id, outcome.proof_id, (retire) => { retireLookup = retire; });
       const canonicalFact = canonicalLookupMatches(stored, outcome.fact_id);
       check(r.meta.privateAssignment ? canonicalFact : stored.fact_id === outcome.fact_id && typeof stored.markdown === 'string',
         'FACT_PERSISTENCE_UNCONFIRMED');
-      if (r.meta.privateAssignment && !r.meta.refinementScope) {
-        try { statement = factSections(stored.markdown, outcome.fact_id).statement; }
-        catch { /* No reliable statement available. Preserve the confirmed ID. */ }
+      if (objective) {
+        statement = factSections(stored.markdown, outcome.fact_id).statement;
+        check(selectedProofId(stored.markdown) === outcome.proof_id && statement === payload.arguments.statement
+          && (!payload.arguments.factId || payload.arguments.factId === outcome.fact_id), 'FACT_PERSISTENCE_UNCONFIRMED');
       }
       if (!canonicalFact) retireExchange = retireLookup = null;
       assertCandidate(owner);
     } else { check(outcome.verdict === 'wrong' && actualReport.verdict === 'wrong', 'VERIFICATION_REJECTED_WITH_ERROR'); }
-    await closeCandidate(owner, outcome.accepted ? { state: 'accepted', factId: outcome.fact_id } : { state: 'rejected' }, outcome.accepted ? outcome.fact_id : undefined);
+    await closeCandidate(owner, outcome.accepted ? { state: 'accepted', factId: outcome.fact_id,
+      ...(outcome.proof_id ? { proofId: outcome.proof_id } : {}), ...(outcome.alternative !== undefined ? { alternative: outcome.alternative } : {}) } : { state: 'rejected' }, outcome.accepted ? outcome.fact_id : undefined);
     const feedback = workerVerificationFeedback({
       submissionId: sub.submissionId, accepted: outcome.accepted,
-      verdict: actualReport.verdict, fact_id: sub.factId || null, repair_hints: actualReport.repair_hints,
+      verdict: actualReport.verdict, fact_id: outcome.fact_id || sub.factId || null, repair_hints: actualReport.repair_hints,
     }, actualReport.verification_report, sub.assignmentVersion);
-    if (r.meta.privateAssignment) r.roundFeedback = feedback;
-    if (outcome.accepted && r.meta.mode === 'project-worker' && sub.factId) {
+    if (objective && outcome.accepted) {
+      Object.assign(feedback, {
+        factId: outcome.fact_id, proofId: outcome.proof_id, alternative: outcome.alternative,
+        title: payload.prepared.title, statement,
+      });
+      feedback.text = objectiveEvent(outcome.alternative ? 'alternativeRegistered' : 'registered', feedback);
+    } else if (objective) feedback.text = objectiveRejectedText(feedback, sub.submissionId);
+    if (r.meta.privateAssignment && !objective) r.roundFeedback = feedback;
+    if (outcome.accepted && r.meta.refinementScope && sub.factId) {
       notifyWorkerEvent({
         kind: 'fact_accepted', ...(statement && { statement }),
         projectId: r.meta.projectId,
-        workerId: r.meta.workerId ?? 'worker-1',
-        ...(r.meta.workerLabel ? { workerLabel: r.meta.workerLabel } : {}),
-        ...(r.meta.refinementScope ? { refinementBranchId: r.meta.refinementScope.branchId, refinementTaskId: r.meta.refinementScope.taskId ?? null } : {}),
-        runId: r.meta.runId,
-        subgoalId: sub.subgoalId ?? r.meta.subgoalId ?? null,
+        workerId: r.meta.workerId, runId: r.meta.runId,
+        refinementBranchId: r.meta.refinementScope.branchId, refinementTaskId: r.meta.refinementScope.taskId,
         ...(sub.assignmentVersion && { assignmentVersion: sub.assignmentVersion }),
         factId: sub.factId,
         at: Date.now(),
@@ -306,6 +392,11 @@ export function createResearchVerification({
     beginSubmissionAttempt(r, binding, 'tool-validation', 'input-rejected', diagnosticCode(safeCode, 'SUBMISSION_INPUT_REJECTED'));
     const job = persist(r); r.operations.add(job);
     try { await job; return true; } finally { r.operations.delete(job); }
+  }
+
+  async function notSubmitted(r, reason) {
+    await persist(r);
+    return { pending: false, accepted: false, text: objectiveEvent('notSubmitted', { reason }) };
   }
 
   async function releaseSubmissionSlot(r, binding, entry, hostContext, validateOutcome = () => true) {
@@ -411,44 +502,77 @@ export function createResearchVerification({
   }
 
   async function handleFactSubmit({ r, binding, entry, args, hostContext, invocationLive, releaseAfterAuthority, attempt, setSubmissionStage, setPrepareBusyError }) {
-    setSubmissionStage('slot');
-    check(binding.role === 'worker' && !entry.submitted, 'SUBMISSION_ALREADY_PENDING');
-    setSubmissionStage('input');
-    fields(args, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
-    text(args.statement, 256 * 1024); text(args.proof, 256 * 1024);
+    const objective = r.meta.privateAssignment?.objectiveId;
+    check(binding.role === 'worker', 'ROLE_DENIED');
+    if (!objective) {
+      setSubmissionStage('slot');
+      check(!entry.submitted, 'SUBMISSION_ALREADY_PENDING');
+      setSubmissionStage('input');
+    }
+    if (objective) {
+      const claim = args.factId === undefined ? ['title', 'statement'] : ['factId'];
+      fields(args, [...claim, 'proof', 'predecessors', 'intuition', 'external_refs'], [...claim, 'proof']);
+      if (args.factId !== undefined) check(typeof args.factId === 'string' && FID.test(args.factId), 'INVALID_INPUT');
+      else text(args.title, 4096);
+    } else fields(args, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
+    text(args.proof, 256 * 1024);
+    if (!args.factId) { text(args.statement, 256 * 1024); verifierPrompt(args, objective); }
+    const input = coreSubmission(args, objective);
     const submissionId = `submission-${randomUUID()}`;
-    verifierPrompt(args); // Reject before consuming this worker's submission slot.
-    entry.submitted = true;
+    if (!objective) entry.submitted = true;
     setSubmissionStage('prepare');
-    await persist(r); runStore.ensure(r); // The synchronous slot check/set above stays ahead of every await.
+    await persist(r); runStore.ensure(r);
     let prepared, retirePreparation;
-    try { prepared = await coreCall(r, binding, 'prepare_submission', args, undefined, { guard: invocationLive, offerRetirement: (retire) => { retirePreparation = retire; } }); }
+    try { prepared = await coreCall(r, binding, 'prepare_submission', input, undefined, { guard: invocationLive, offerRetirement: (retire) => { retirePreparation = retire; } }); }
     catch (error) { if (confirmedCoreBusy(error, 'prepare_submission')) setPrepareBusyError(error); throw error; }
-    check(object(prepared) && SHA.test(prepared.candidateDigest || '') && object(prepared.predecessorDigests) && Object.entries(prepared.predecessorDigests).every(([k, v]) => FID.test(k) && typeof v === 'string' && SHA.test(v)) && object(prepared.precheck) && typeof prepared.precheck.passed === 'boolean', 'PREPARATION_INVALID');
-    if (!prepared.precheck.passed) {
+    if (prepared?.precheck?.passed === false) {
       attempt.outcome = 'precheck-rejected'; attempt.code = 'SUBMISSION_PRECHECK_REJECTED'; attempt.precheck = precheckDiagnostic(prepared.precheck);
+      if (objective) return notSubmitted(r, prepared.precheck.detail || prepared.precheck.status || attempt.code);
       r.roundFeedback = { accepted: false, pending: false, precheck: prepared.precheck };
       await persist(r);
       await releaseSubmissionSlot(r, binding, entry, hostContext);
       return r.roundFeedback;
     }
+    check(passedPreparationMatches(input, prepared), 'PREPARATION_INVALID');
+    const candidateArgs = { ...args };
+    if (args.factId) {
+      check(prepared.statement && prepared.title, 'PREPARATION_INVALID');
+      candidateArgs.statement = prepared.statement; candidateArgs.title = prepared.title;
+      verifierPrompt(candidateArgs, objective);
+    }
     const candidateFile = pathOf(r, `submissions/${submissionId}/candidate.json`);
-    await store.write(candidateFile, encoded({ binding: coreBinding(binding), arguments: args, prepared,
-      ...(binding.assignmentVersion && { assignmentVersion: binding.assignmentVersion }) })); runStore.ensure(r);
+    const { candidateDigest, predecessorDigests, precheck } = prepared;
+    const candidate = encoded({ binding: coreBinding(binding), arguments: candidateArgs,
+      prepared: { candidateDigest, predecessorDigests, precheck, ...(objective && { title: prepared.title ?? args.title }) },
+      ...(binding.assignmentVersion && { assignmentVersion: binding.assignmentVersion }) });
+    await store.write(candidateFile, candidate); runStore.ensure(r);
     const submission = { submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId,
-      attemptId: attempt.attemptId, workerAgentId: binding.agentId,
-      ...(r.meta.privateAssignment && { assignmentVersion: binding.assignmentVersion, subgoalId: binding.subgoalId ?? null }) };
-    r.meta.submissions.push(submission); r.roundSubmission = submissionId;
+      ...(objective && { candidateSha256: createHash('sha256').update(candidate).digest('hex') }),
+      workerAgentId: binding.agentId,
+      attemptId: attempt.attemptId,
+      ...(r.meta.privateAssignment && { assignmentVersion: binding.assignmentVersion }) };
+    r.meta.submissions.push(submission);
+    if (objective) entry.submitted = true; // Recovery evidence, never an admission check.
+    else r.roundSubmission = submissionId;
     attempt.outcome = 'registered'; attempt.code = 'SUBMISSION_REGISTERED'; attempt.submissionId = submissionId;
     await persist(r); runStore.ensure(r);
-    r.submissionReady?.();
-    if (retirePreparation && passedPreparationMatches(args, prepared)) await releaseAfterAuthority(retirePreparation, () =>
-      entry.submitted && r.roundSubmission === submissionId && submission.state === 'pending' && r.meta.submissions.includes(submission));
+    if (objective) r.submissionReady(submissionId);
+    if (retirePreparation) {
+      const saved = () => r.meta.submissions.includes(submission) && (!!objective || entry.submitted && submission.state === 'pending');
+      try { await releaseAfterAuthority(retirePreparation, saved); }
+      catch (error) {
+        // Leave the exchange intact on a lookup timeout. An explicit denial still fails the call, not the review.
+        if (!objective || error?.code && !['RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'AUTHORITY_TIMEOUT', 'APP_RUNTIME_IPC_TIMEOUT'].includes(error.code)) throw error;
+        invocationLive();
+      }
+    }
+    if (!objective) r.submissionReady?.(submissionId);
     return { pending: true, submissionId, accepted: false,
-      nextAction: line(r.meta.mode === 'project-worker' ? 'submissionPending' : 'timedSubmissionPending') };
+      ...(objective ? { text: objectiveEvent('submitted') }
+        : { nextAction: line(r.meta.mode === 'project-worker' ? 'submissionPending' : 'timedSubmissionPending') }) };
   }
 
-  function reportDigest(value) { return createHash('sha256').update(encoded(value)).digest('hex'); }
+  function recordDigest(value) { return createHash('sha256').update(encoded(value)).digest('hex'); }
 
   async function readReview(r, binding, id) {
     const meta = r.meta;
@@ -463,12 +587,10 @@ export function createResearchVerification({
       if (error.code === 'ENOENT' || error instanceof SyntaxError) throw failure('WORKER_REVIEW_INTEGRITY');
       throw error;
     }
-    try { report(original); } catch { throw failure('WORKER_REVIEW_INTEGRITY'); }
-    check(reportDigest(original) === sub.reportDigest, 'WORKER_REVIEW_INTEGRITY');
+    check(recordDigest(original) === sub.reportDigest, 'WORKER_REVIEW_INTEGRITY');
     check(original.verdict === 'wrong', 'WORKER_REVIEW_UNAVAILABLE');
-    const f = workerVerificationFeedback({ verdict: original.verdict, repair_hints: original.repair_hints,
-      ...(sub.operationalFailure ?? {}) }, original.verification_report, sub.assignmentVersion);
-    return { section: 'review', submissionId: id, review: reviewText(f) };
+    const review = reviewText({ ...original, ...sub.operationalFailure }, { includeVerdict: !binding.objectiveId });
+    return { section: 'review', submissionId: id, review };
   }
 
   async function handleVerificationReport({ r, binding, entry, args }) {
@@ -476,10 +598,14 @@ export function createResearchVerification({
     const sub = r.meta.submissions.find((s) => s.submissionId === binding.submissionId);
     check(sub?.state === 'verifying' && sub.reportFile, 'SUBMISSION_NOT_ACTIVE');
     report(args);
-    if (sub.reportWritten) { check(canonical(await store.readJson(sub.reportFile)) === canonical(args), 'REPORT_CONFLICT'); return { written: true }; }
+    const receipt = { written: true, ...(binding.objectiveId && { text: 'Report recorded. End your turn.' }) };
+    if (binding.objectiveId && args.verdict === 'correct') text(args.verification_report.summary, 256 * 1024);
+    if (sub.reportWritten) { check(canonical(await store.readJson(sub.reportFile)) === canonical(args), 'REPORT_CONFLICT'); return receipt; }
     check(!sub.reportWriting, 'REPORT_BUSY'); sub.reportWriting = true;
     try {
-      await store.write(sub.reportFile, encoded(args)); sub.reportDigest = reportDigest(args); sub.reportWritten = true; await persist(r); runStore.ensure(r); return { written: true };
+      await store.write(sub.reportFile, encoded(args));
+      sub.reportDigest = recordDigest(args); sub.reportWritten = true;
+      await persist(r); runStore.ensure(r); return receipt;
     } catch (e) {
       sub.reportWriting = false;
       void terminate(r, 'failed', e); throw e;
@@ -491,6 +617,13 @@ export function createResearchVerification({
       attempt.outcome = submissionStage === 'slot' ? 'slot-rejected' : submissionStage === 'input' ? 'input-rejected' : 'prepare-error';
       attempt.code = diagnosticCode(error?.code, 'SUBMISSION_FAILED');
       if (['revoked_candidate', 'revoked'].includes(error?.coreError?.code)) attempt.coreCode = error.coreError.code;
+      if (binding.objectiveId && submissionStage === 'input') return notSubmitted(r, attempt.code);
+      if (binding.objectiveId && submissionStage === 'prepare'
+        && (error.code === 'VERIFIER_INPUT_TOO_LARGE' || error.code === 'RESEARCH_RUNTIME_REJECTED'
+          && error.indeterminate === false && error.cleanup?.confirmed !== false)) {
+        runStore.ensure(r);
+        return notSubmitted(r, diagnosticCode(error.coreError?.code, attempt.code));
+      }
       if (prepareBusyError === error) {
         await persist(r); // No retry permission until this attempt's diagnostic is durable.
         await releaseSubmissionSlot(r, binding, entry, hostContext, () => confirmedCoreBusy(error, 'prepare_submission'));

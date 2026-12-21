@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { factSections } from '../fact-sections.mjs';
+import { selectedProofId } from '../proof-artifact-pins.mjs';
 // Cross-project closure computation, compact topological skeleton, auto-seeding
 // (NARRATIVE.md, NOTATION.md, REFERENCE_LEDGER.json), and headline fact validity check.
 // Built strictly on top of project-read-query.mjs (100% read-only on source projects).
@@ -86,6 +88,18 @@ export function parseFactMetadata(fact) {
   };
 }
 
+function factRef(mount, factId, proofId) {
+  return [mount, factId, proofId].filter(Boolean).join(':');
+}
+
+export function matchingSourceFacts(nodes, key) {
+  // Old ledgers omitted the proof suffix. Resolve it only within that exact mount.
+  const matches = nodes.filter(n => key === n.factId || key === n.ref || (n.proofId && n.ref === `${key}:${n.proofId}`));
+  check(matches.every(n => n.proofId === matches[0].proofId && n.markdown === matches[0].markdown), 'PAPER_SOURCE_AMBIGUOUS',
+    `Different mounted proofs of ${key}: ${matches.map(n => n.ref).join(', ')}`);
+  return matches;
+}
+
 /** Deterministic sorted-pass topological ordering + depth + dependents for one project's fact map. */
 function topoOrderProject(factMap, headlineSet) {
   const remainingInitial = [...factMap.keys()].sort(byStr);
@@ -153,7 +167,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
    * Resolve sources:
    * - Pinned Proof Artifact sources (Phase 4A): load immutable Proof Artifact, verify live validity
    *   and optional contentHash pin, and lock artifactId + artifactContentHash + rootFactIds.
-   * - Legacy raw projectId sources: inherit completionFactIds when headlineFactIds omitted.
+   * - Direct project sources: inherit completionFactIds when headlineFactIds omitted.
    */
   async function resolveSources(rawSources, { allowInvalidPinned = false } = {}) {
     const sources = normalizeSources(rawSources);
@@ -232,6 +246,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         projectId: src.projectId,
         label: src.label,
         headlineFactIds: [...new Set(headlineFactIds)],
+        ...(src.proofPins ? { proofPins: src.proofPins } : {}),
       });
     }
     return { sources: resolved, docsByProject, pinnedArtifactsByKey };
@@ -246,7 +261,6 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
     const { sources, docsByProject, pinnedArtifactsByKey } = await resolveSources(rawSources, { allowInvalidPinned });
     const nodes = [];
     const glossariesBySource = new Map();
-    const provenanceByProject = new Map();
     let totalCount = 0;
 
     for (const src of sources) {
@@ -268,8 +282,12 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
           const syntheticMd = typeof af.rawMarkdown === 'string' && af.rawMarkdown.trim()
             ? af.rawMarkdown
             : `---\nfact_id: ${fid}\nauthor: ${af.author || 'unknown'}\n---\n## Statement\n${af.statement || ''}\n\n## Proof\n${af.proof || ''}\n`;
+          const proofId = artifact.proofManifest?.proofIds?.[fid] ?? af.proofId;
+          check((!af.proofId || proofId === af.proofId) && (!af.rawMarkdown || !proofId || selectedProofId(af.rawMarkdown) === proofId),
+            'PAPER_SOURCE_PIN_MISMATCH', `Inconsistent proof of ${fid} in ${src.artifactId}`);
           factMap.set(fid, {
             fact_id: fid,
+            proofId,
             predecessors: Array.isArray(af.predecessors) ? [...af.predecessors] : [],
             statement: af.statement || '',
             author: af.author || null,
@@ -282,7 +300,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         const ordered = topoOrderProject(factMap, headlineSet);
         for (const item of ordered) {
           const f = item.fact;
-          const ref = `${mount}:${f.fact_id}`;
+          const ref = factRef(mount, f.fact_id, f.proofId);
           nodes.push({
             ref,
             projectId: pid,
@@ -290,15 +308,15 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
             artifactId: src.artifactId,
             artifactContentHash: src.artifactContentHash,
             factId: f.fact_id,
+            proofId: f.proofId,
             statement: f.statement || 'The registered statement was unavailable when this summary was prepared.',
             depth: item.depth,
             dependents: item.dependents,
             isHeadline: item.isHeadline,
-            predecessors: f.predecessors.map(p => `${mount}:${p}`),
+            predecessors: f.predecessors.map(p => factRef(mount, p, factMap.get(p).proofId)),
             localPredecessors: f.predecessors,
             glossaryIntroduces: f.glossaryIntroduces || {},
             externalRefs: f.externalRefs || [],
-            encapsulatedFrom: null,
             author: f.author || null,
             markdown: f.markdown,
           });
@@ -306,32 +324,12 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         continue;
       }
 
-      // Load optional glossary & subproject provenance for legacy raw project source
       const gl = await readQuery.glossary({ projectId: pid }).catch(() => ({ glossary: {} }));
       glossariesBySource.set(src, gl?.glossary || {});
 
-      let prov = null;
-      try {
-        prov = await readQuery.subprojectProvenance({ projectId: pid });
-      } catch {
-        prov = null;
-      }
-      provenanceByProject.set(pid, prov);
-      const encapsulatedByFact = new Map();
-      for (const imp of Array.isArray(prov?.imports) ? prov.imports : []) {
-        if (imp?.mode === 'encapsulated' && Array.isArray(imp.importedParentFactIds)) {
-          for (const fid of imp.importedParentFactIds) {
-            encapsulatedByFact.set(fid, {
-              importId: imp.importId ?? null,
-              subgoalId: imp.subgoalId ?? null,
-              childProjectId: imp.childProjectId ?? null,
-              closureCount: imp.closureCount ?? 0,
-            });
-          }
-        }
-      }
-
-      // BFS/DFS transitive closure of predecessors within this source project
+      // The first traversal chooses each proof. Subsequent traversals follow only those
+      // immutable copies, including their original edges, never the live projection.
+      const pins = {};
       const factMap = new Map();
       const frontier = [...src.headlineFactIds];
       while (frontier.length > 0) {
@@ -339,8 +337,18 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         if (factMap.has(fid)) continue;
         check(totalCount < MAX_CLOSURE_FACTS, 'PAPER_CLOSURE_TOO_LARGE',
           `Cross-project closure exceeds ${MAX_CLOSURE_FACTS} facts`);
-        const res = await readQuery.factGet({ projectId: pid, factId: fid });
-        const canonical = res.fact;
+        const pin = src.proofPins?.[fid];
+        check(!src.proofPins || pin, 'PAPER_SOURCE_PIN_MISMATCH', `Missing source pin for ${fid}`);
+        const canonical = pin?.proofId
+          ? await readQuery.archivedProof({ projectId: pid, factId: fid, proofId: pin.proofId })
+          : (await readQuery.factGet({ projectId: pid, factId: fid })).fact;
+        check(canonical?.fact_id === fid && typeof canonical.markdown === 'string',
+          'PAPER_SOURCE_INVALID_FACT', `Invalid source fact ${fid}`);
+        const proofId = selectedProofId(canonical.markdown) ?? undefined;
+        const sha256 = createHash('sha256').update(canonical.markdown).digest('hex');
+        check(!pin || (pin.proofId === proofId && pin.sha256 === sha256),
+          'PAPER_SOURCE_PIN_MISMATCH', `Pinned proof of fact ${fid} changed`);
+        pins[fid] = { sha256, ...(proofId ? { proofId } : {}) };
         factMap.set(fid, canonical);
         totalCount += 1;
         for (const pred of canonical.predecessors || []) {
@@ -348,25 +356,30 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         }
       }
 
+      check(!src.proofPins || Object.keys(src.proofPins).length === factMap.size,
+        'PAPER_SOURCE_PIN_MISMATCH', `Pinned closure for ${pid} changed`);
+      src.proofPins = pins;
+      if (!allowInvalidPinned && Object.values(pins).some(pin => pin.proofId)) {
+        await readQuery.checkProofPins({ projectId: pid, proofPins: pins });
+      }
       const ordered = topoOrderProject(factMap, headlineSet);
       for (const item of ordered) {
         const parsed = parseFactMetadata(item.fact);
-        const ref = `${pid}:${parsed.factId}`;
-        const enc = encapsulatedByFact.get(parsed.factId) || null;
+        const ref = factRef(pid, parsed.factId, pins[parsed.factId].proofId);
         nodes.push({
           ref,
           projectId: pid,
           sourceLabel: src.label,
           factId: parsed.factId,
+          proofId: pins[parsed.factId].proofId,
           statement: parsed.statement,
           depth: item.depth,
           dependents: item.dependents,
           isHeadline: item.isHeadline,
-          predecessors: parsed.predecessors.map(p => `${pid}:${p}`),
+          predecessors: parsed.predecessors.map(p => factRef(pid, p, pins[p].proofId)),
           localPredecessors: parsed.predecessors,
           glossaryIntroduces: parsed.glossaryIntroduces,
           externalRefs: parsed.externalRefs,
-          encapsulatedFrom: enc,
           author: parsed.author,
           markdown: item.fact.markdown,
         });
@@ -379,7 +392,6 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
       nodes,
       docsByProject,
       glossariesBySource,
-      provenanceByProject,
     };
   }
 
@@ -395,6 +407,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         sourceLabel: n.sourceLabel,
         ...(n.artifactId ? { artifactId: n.artifactId, artifactContentHash: n.artifactContentHash } : {}),
         factId: n.factId,
+        proofId: n.proofId,
         statement: n.statement,
         depth: n.depth,
         dependents: n.dependents,
@@ -402,7 +415,6 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         predecessors: n.predecessors,
         glossaryKeys: Object.keys(n.glossaryIntroduces).sort(byStr),
         externalRefCount: n.externalRefs.length,
-        ...(n.encapsulatedFrom ? { encapsulatedFrom: n.encapsulatedFrom } : {}),
       })),
     };
   }
@@ -417,12 +429,10 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
       const headlines = closure.nodes.filter(n => n.projectId === src.projectId
         && n.artifactId === src.artifactId && n.isHeadline);
       blocks.push(substitute(heading, src, 'P9') + '\n'
-        + headlines.map(n => `${n.factId}\n${n.statement}`).join('\n\n'));
+        + headlines.map(n => `${n.ref}\n${n.statement}`).join('\n\n'));
       const handoffOrProblem = docs.researchNarrative || docs.problem;
       if (handoffOrProblem) blocks.push(substitute(handoffBlock, { handoffOrProblem }, 'P9'));
-      if (docs.latestMasterGuidance?.claim) {
-        blocks.push(substitute(guidanceBlock, { guidance: docs.latestMasterGuidance.claim }, 'P9'));
-      }
+      if (docs.projectNotes) blocks.push(substitute(guidanceBlock, { guidance: docs.projectNotes }, 'P9'));
     }
     return blocks.join('\n\n') + '\n';
   }
@@ -518,14 +528,35 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
     };
   }
 
-  /** Mechanical validity check: confirm every mounted headlineFactId (and pinned Proof Artifact closure) is still valid. */
+  // A lookup lives for one authorized tool call, so batch reads share a single closure.
+  function pinnedFactLookup(sources) {
+    const mounted = new Map();
+    return async (projectId, factId, { artifactId, proofId, ref } = {}) => {
+      const matches = [];
+      for (const src of sources) {
+        if (src.projectId !== projectId || (artifactId && src.artifactId !== artifactId)) continue;
+        if (!src.artifactId && !src.proofPins?.[factId]) continue;
+        if (!mounted.has(src)) mounted.set(src, computeClosure([src], { allowInvalidPinned: true }));
+        const node = (await mounted.get(src)).nodes.find(n => n.factId === factId);
+        if (node && (!proofId || node.proofId === proofId)) matches.push(node);
+      }
+      const [node] = matchingSourceFacts(matches, ref ?? factId);
+      if (!node) return null;
+      return { fact_id: factId, ref: node.ref, markdown: node.markdown, predecessors: node.localPredecessors,
+        ...(node.artifactId && { artifactId: node.artifactId }),
+        ...(node.proofId && { proof_id: node.proofId, proofId: node.proofId }) };
+    };
+  }
+
+  /** Check every pinned dependency, not just the headline facts. */
   async function verifyHeadlineFacts(sources) {
     const normalized = normalizeSources(sources);
     const invalid = [];
     const checked = [];
     for (const src of normalized) {
-      if (src.artifactId && proofArtifacts && typeof proofArtifacts.get === 'function') {
+      if (src.artifactId) {
         try {
+          check(proofArtifacts?.get, 'PAPER_ARTIFACT_SERVICE_REQUIRED', 'Pinned artifact service unavailable');
           const { artifact } = await proofArtifacts.get({
             projectId: src.projectId,
             artifactId: src.artifactId,
@@ -558,6 +589,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
               ref: `${src.projectId}:${src.artifactId}`,
               code: 'PAPER_PINNED_ARTIFACT_INVALID',
               revokedFactIds: artifact.currentValidity?.revokedFactIds || [],
+              revokedProofs: artifact.currentValidity?.revokedProofs || {},
               missingFactIds: artifact.currentValidity?.missingFactIds || [],
               message: artifact.currentValidity?.reason || `Pinned artifact ${src.artifactId} is invalid`,
             });
@@ -599,19 +631,21 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
         continue;
       }
 
-      for (const factId of src.headlineFactIds) {
-        try {
-          await readQuery.factGet({ projectId: src.projectId, factId });
-          checked.push(`${src.projectId}:${factId}`);
-        } catch (error) {
-          invalid.push({
-            projectId: src.projectId,
-            factId,
-            ref: `${src.projectId}:${factId}`,
-            code: error?.code || 'FACT_UNAVAILABLE',
-            message: error?.message || 'Headline fact is missing or revoked',
-          });
-        }
+      try {
+        const { sources: [resolved] } = await computeClosure([src]);
+        checked.push(...resolved.headlineFactIds.map(fid => `${src.projectId}:${fid}`));
+      } catch (error) {
+        const validity = error.currentValidity;
+        const revokedProofs = validity?.revokedProofs || {};
+        const factId = Object.keys(revokedProofs)[0] ?? validity?.revokedFactIds?.[0]
+          ?? validity?.missingFactIds?.[0] ?? validity?.tamperedFactIds?.[0]
+          ?? error.factId ?? (src.headlineFactIds.length === 1 ? src.headlineFactIds[0] : null);
+        invalid.push({
+          projectId: src.projectId, factId, ref: factId ? `${src.projectId}:${factId}` : src.projectId,
+          revokedProofs,
+          code: error?.code || 'FACT_UNAVAILABLE',
+          message: error?.message || 'Project proof unavailable',
+        });
       }
     }
     return {
@@ -633,11 +667,14 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
     const bindings = [];
     for (const src of normalized) {
       if (!src.artifactId) {
+        const validity = src.proofPins ? await verifyHeadlineFacts([src]) : null;
         bindings.push({
           projectId: src.projectId,
           label: src.label,
-          pinned: false,
-          bindingMode: 'legacy_project',
+          pinned: Boolean(src.proofPins),
+          bindingMode: src.proofPins ? 'project_proofs' : 'legacy_project',
+          ...(validity ? { currentValidity: { status: validity.valid ? 'valid' : 'invalid',
+            reason: validity.invalid[0]?.message ?? null, revokedProofs: validity.invalid[0]?.revokedProofs || {} } } : {}),
           headlineFactIds: [...src.headlineFactIds],
           upgradeAvailable: false,
         });
@@ -764,6 +801,7 @@ export function createPaperSourceReader({ readQuery, proofArtifacts = null } = {
 
   return Object.freeze({
     resolveSources,
+    pinnedFactLookup,
     computeClosure,
     buildSkeleton,
     seedNarrative,

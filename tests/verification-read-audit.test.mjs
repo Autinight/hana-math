@@ -5,7 +5,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { auditVerificationReads, verificationReadBudget } from '../packages/hana-math/verification-read-audit.mjs';
 import { sha256 } from '../packages/hana-math/verification-read-evidence.mjs';
-const ids = { projectId: 'project-fixture', runId: 'run-fixture', workerId: 'worker-1', submissionId: 'submission-fixture' };
+const ids = { projectId: 'project-fixture', runId: 'run-fixture', workerId: 'person-' + '1'.repeat(32), submissionId: 'submission-fixture' };
 const root = '/fixture/private-app', fid = 'a'.repeat(16), raw = 'opaque canonical Markdown\n';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const turn = () => new Promise(setImmediate);
@@ -21,9 +21,14 @@ function fixture(identity = ids) {
   const worker = { role: 'worker', agentId: 'saved-worker', cwd: workerCwd, sessionId: 'worker-sid', sessionPath: '/private-host/worker.jsonl', binding: binding('worker', workerCwd) };
   const verifier = { role: 'verifier', agentId: 'saved-verifier', cwd, sessionId: 'verifier-sid', sessionPath: '/private-host/verifier.jsonl', binding: binding('verifier', cwd),
     submissionId: ids.submissionId, kind: 'math-research:run-fixture:1', state: 'completed', active: false, cleanupPending: false, finalizing: false, setupPending: false, sendPending: false, sendState: 'accepted', modelStopReason: 'stop', error: null };
-  const meta = { ...ids, schemaVersion: 1, mode: 'project-worker', selections: { worker: selection('worker'), verifier: selection('verifier') },
-    sessions: [worker, verifier], submissions: [{ submissionId: ids.submissionId, candidateFile, workerSessionId: worker.sessionId, state: 'rejected' }] };
-  const candidate = { binding: { projectId: ids.projectId, runId: ids.runId, workerId: ids.workerId, role: 'worker', author: 'saved-worker' },
+  const meta = { ...ids, schemaVersion: 2, mode: 'project-worker', assignmentVersion: 3,
+    privateAssignment: { kind: 'goal', objectiveId: 'obj-a', person: ids.workerId, projectId: ids.projectId, attempt: ids.runId, romanName: 'Iris', version: 3 },
+    selections: { worker: { ...selection('worker'), source: 'private-pool', romanName: 'Iris' }, verifier: selection('verifier') },
+    sessions: [worker, verifier], submissions: [{ submissionId: ids.submissionId, candidateFile, workerSessionId: worker.sessionId,
+      workerAgentId: worker.agentId, assignmentVersion: 2, state: 'rejected' }] };
+  worker.assignmentVersion = 2;
+  Object.assign(worker.binding, { author: ids.workerId, romanName: 'Iris', assignmentVersion: 2 });
+  const candidate = { assignmentVersion: 2, binding: { projectId: ids.projectId, runId: ids.runId, workerId: ids.workerId, role: 'worker', author: 'Iris' },
     arguments: { statement: 'SECRET candidate statement', proof: 'SECRET proof body', predecessors: [fid] },
     prepared: { candidateDigest: 'b'.repeat(64), predecessorDigests: { [fid]: sha256(raw) }, precheck: { passed: true } } };
   const host = { sessionId: verifier.sessionId, path: verifier.sessionPath, ownerPluginId: 'hana-math', namespace: 'app', visibility: 'plugin_private', agentId: verifier.agentId, cwd, kind: verifier.kind, lifecycle: 'active' };
@@ -55,16 +60,7 @@ test('a clean rejected verifier is enough; no acceptance gate, persistence, Core
   assert.equal(f.calls.filter(c => c[0] === 'list').length, 2); assert.equal(JSON.stringify({ meta: f.meta, candidate: f.candidate, host: f.host }), before);
 });
 test('private review evidence uses the author and assignment bound to that submission', async () => {
-  const person = 'person-' + '1'.repeat(32);
-  const f = fixture({ ...ids, workerId: person });
-  f.meta.schemaVersion = 2;
-  f.meta.assignmentVersion = 3;
-  f.meta.privateAssignment = { person, projectId: ids.projectId, attempt: ids.runId, romanName: 'Iris', version: 3 };
-  Object.assign(f.meta.selections.worker, { source: 'private-pool', romanName: 'Iris' });
-  Object.assign(f.worker.binding, { author: person, romanName: 'Iris', assignmentVersion: 2 });
-  f.meta.submissions[0].workerAgentId = f.worker.agentId;
-  f.worker.assignmentVersion = f.meta.submissions[0].assignmentVersion = f.candidate.assignmentVersion = 2;
-  f.candidate.binding.author = 'Iris';
+  const f = fixture();
   assert.equal((await f.run()).predecessors[0].exactMatchCount, 1);
   for (const [target, key, wrong] of [[f.candidate, 'assignmentVersion', 3], [f.worker, 'assignmentVersion', 3],
     [f.meta.submissions[0], 'workerAgentId', 'foreign'], [f.meta.privateAssignment, 'person', 'person-' + '2'.repeat(32)],

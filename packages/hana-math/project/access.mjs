@@ -5,8 +5,8 @@ import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from '..
 import { operatorKey } from '../operator-identity.mjs';
 import {
   APP, HANDLER, mainIdentity, sameMain,
-  object, copy, failure, check, fields, json, workersOf,
-  assertNotSuperseded, isSubproject, workerRecordValid, invocation,
+  object, copy, failure, check, fields, json,
+  assertNotSuperseded, invocation,
 } from './primitives.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
@@ -21,7 +21,6 @@ export function createProjectAccess({
   dataDir,
   bounded,
   projects,
-  damaged,
   get,
   live,
   ready,
@@ -83,6 +82,8 @@ export function createProjectAccess({
     catch (e) { if (e.code === 'ENOENT') return {}; throw failure('PROJECT_OPERATOR_PROFILE_UNAVAILABLE'); }
     fields(record, ['schemaVersion', 'answers']);
     check(record.schemaVersion === 1, 'PROJECT_OPERATOR_PROFILE_INVALID');
+    // The App-wide profile outlives projects. Retired roster preferences are not authorization.
+    if (object(record.answers)) delete record.answers.workerRoster;
     return updateOperatorAnswers(record.answers, {});
   }
 
@@ -249,17 +250,18 @@ export function createProjectAccess({
     const { sessionId, agentId } = main ?? {};
     function assertCurrent() {
       ready(p); assertNotSuperseded(p);
-      check(get(projectId) === p && (p.meta.lifecycle == null || p.meta.lifecycle === 'active')
+      check(get(projectId) === p && p.meta.collaboration === 'objective' && main?.privatePool === true
+        && (p.meta.lifecycle == null || p.meta.lifecycle === 'active')
         && !p.rebindingMain && p.meta.mainRebind?.state !== 'creating' && p.meta.main === main
         && main.sessionId === sessionId && main.agentId === agentId, 'PROJECT_MAIN_DENIED');
     }
     assertCurrent();
-    return { projectId, agentId, sessionId, privatePool: main.privatePool === true, goalId: peekGoalState(projectId)?.goalId, assertCurrent };
+    return { projectId, agentId, sessionId, assertCurrent };
   }
 
   async function horizonMain(projectId, ctx) {
     const p = await boundMain(ctx, { readOnly: true });
-    check((projectId === undefined || projectId === p.meta.projectId) && ctx.document == null && ctx.principal?.kind !== 'app'
+    check((projectId === undefined || projectId === p.meta.projectId) && ctx.document == null && ctx.principal?.kind !== 'app' && ctx.appId == null
       && (ctx.sessionId == null || ctx.sessionId === p.meta.main.sessionId), 'PROJECT_MAIN_DENIED');
     return horizonBinding(p);
   }
@@ -267,12 +269,12 @@ export function createProjectAccess({
   async function horizonReceipt(projectId, ctx) {
     const p = get(projectId);
     openForBusiness();
-    check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
+    check(await authorize(p, ctx) === 'creator' && p.meta.collaboration === 'objective', 'PROJECT_OWNER_DENIED');
     const { taskId } = p.meta;
     const input = await store.readJson(location(p, 'input.json'));
     const task = taskId && taskReceipt(p, await bounded(sdk.tasks.get(taskId)));
     const { derivedFrom, startup, lifecycle, setupRecovery } = p.meta;
-    check(!isSubproject(p.meta) && (lifecycle == null || lifecycle === 'active'), 'PROJECT_OWNER_DENIED');
+    check(lifecycle == null || lifecycle === 'active', 'PROJECT_OWNER_DENIED');
     let { state } = p.meta;
     if (!taskId) check(derivedFrom?.mode === 'derive_new_goal', 'PROJECT_TASK_UNCONFIRMED');
     else if (state === 'ready' && setupRecovery) {
@@ -302,7 +304,7 @@ export function createProjectAccess({
     live(p);
     return {
       projectId, state, taskId, startup: { state: startup?.state }, derivedFrom: derivedFrom ? copy(derivedFrom) : null,
-      goalState: peekGoalState(projectId)?.state ?? 'unmanaged', problem, workers: input.workers,
+      goalState: peekGoalState(projectId)?.state ?? 'unmanaged', problem,
       referenceProjectIds: Array.isArray(referenceProjects) ? referenceProjects.map(ref => ref?.projectId) : null,
       startGoal: input.startGoal,
     };
@@ -318,12 +320,6 @@ export function createProjectAccess({
     return target;
   }
 
-  function boundProjectId(ctx) {
-    if (typeof ctx?.sessionPath !== 'string' || !ctx.sessionPath) return null;
-    const matches = [...projects.values()].filter(p => p.meta.main?.sessionPath === ctx.sessionPath);
-    return matches.length === 1 ? matches[0].meta.projectId : null;
-  }
-
   async function handles(ctx) {
     if (typeof ctx?.sessionPath !== 'string') return false;
     const bindings = [...projects.values()].map(p => p.meta.main).filter(binding => binding?.sessionPath || binding?.sessionId);
@@ -332,22 +328,6 @@ export function createProjectAccess({
     const agentIds = [...new Set(bindings.map(binding => binding.agentId).filter(Boolean))];
     const own = agentIds.length ? (await Promise.all(agentIds.map(id => ownSessions(id)))).flat() : [];
     return bindings.some(binding => own.some(row => row.path === ctx.sessionPath && row.sessionId !== null && row.sessionId === binding.sessionId));
-  }
-
-  async function authorizeRecoveryActor(p, ctx, guard) {
-    try {
-      const actor = await authorize(p, ctx, false, guard, { readOnly: true });
-      if (actor === 'creator' || actor === 'main') return actor;
-    } catch (error) {
-      if (!isSubproject(p.meta) || !['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(error?.code)) throw error;
-      const parent = projects.get(p.meta.parentProjectId);
-      check(parent && parent.meta.projectId === p.meta.parentProjectId, 'PROJECT_OWNER_DENIED');
-      const parentActor = await authorize(parent, ctx, true, guard, { readOnly: true });
-      check(parentActor === 'main', 'PROJECT_OWNER_DENIED');
-      if (p.detailsDeferred) await ensureProjectDetails(p);
-      return 'parent-main';
-    }
-    throw failure('PROJECT_OWNER_DENIED');
   }
 
   function paperCreatorGuard(p, ctx, changedCode) {
@@ -364,39 +344,6 @@ export function createProjectAccess({
         && meta.main === main && keys.every(key => main?.[key] === identity[key]), changedCode);
     };
     return guard;
-  }
-
-  // Optional retirement of math_research result, not access to a different
-  // run. Use only the loaded current worker reference, without loading project
-  // details or authorizing by a historical run ID supplied to a tool.
-  function projectWorkerResultGuard({ projectId, workerId, runId, sessionId }, ctx) {
-    const p = projects.get(projectId);
-    if (!p || damaged.has(projectId) || p.meta.creator?.sessionId !== sessionId || p.meta.creator.sessionPath !== ctx.sessionPath) return null;
-    const members = workersOf(p.meta);
-    const worker = members.find(w => w?.workerId === workerId);
-    if (!workerRecordValid(worker, workerId)) return null;
-    const start = worker.start, startState = start.state;
-    if (!['started', 'settled'].includes(startState)) return null;
-    const sameProject = paperCreatorGuard(p, ctx, 'PROJECT_WORKER_RESULT_CHANGED');
-    const guard = () => {
-      sameProject(); ready(p);
-      const all = workersOf(p.meta);
-      const owners = all.flatMap(w => Array.isArray(w?.runs) ? w.runs.filter(id => id === runId).map(() => w) : []);
-      return !p.control && all.length === members.length && all.every((w, i) => w === members[i])
-        && worker.workerId === workerId && worker.lastRun === runId && worker.start === start
-        && start.state === startState && start.runId === runId && owners.length === 1 && owners[0] === worker;
-    };
-    if (!guard()) return null;
-    return {
-      guard,
-      async reauthorize() {
-        const requireCurrent = () => check(guard(), 'PROJECT_WORKER_RESULT_CHANGED');
-        requireCurrent();
-        // finalStatus skips deferred detail loads; guard still requires a live ready project.
-        check(await authorize(p, ctx, false, requireCurrent, { readOnly: true, finalStatus: true }) === 'creator', 'PROJECT_OWNER_DENIED');
-        return guard;
-      },
-    };
   }
 
   async function list(ctx, options = null) {
@@ -453,11 +400,8 @@ export function createProjectAccess({
     horizonMain,
     horizonReceipt,
     horizonTarget,
-    boundProjectId,
     handles,
-    authorizeRecoveryActor,
     paperCreatorGuard,
-    projectWorkerResultGuard,
     list,
   });
 }

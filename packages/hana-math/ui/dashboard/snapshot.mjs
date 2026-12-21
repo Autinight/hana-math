@@ -14,6 +14,62 @@ const matches = (value, re) => typeof value === 'string' && re.test(value);
 const integer = (value, max) => Number.isSafeInteger(value) && value >= 0 && value <= max;
 const boundedList = (value, max) => Array.isArray(value) && value.length <= max;
 
+const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const text = v => typeof v === 'string';
+const nonempty = v => text(v) && v.length > 0;
+
+export function validCollaboration(value) {
+  if (!hasShape(value, ['projectNotes', 'objectives']) || !text(value.projectNotes) || !Array.isArray(value.objectives)) return false;
+  const ids = new Set(), members = new Set();
+  for (const row of value.objectives) {
+    if (!hasShape(row, ['objectiveId', 'title', 'statement', 'leader', 'members', 'notes', 'memory'])
+      || !matches(row.objectiveId, ID) || ids.has(row.objectiveId) || !nonempty(row.title) || !nonempty(row.statement)
+      || !text(row.notes) || !Array.isArray(row.members) || !(row.leader === null || row.members.includes(row.leader))
+      || !Array.isArray(row.memory) || !row.memory.every(m => hasShape(m, ['id', 'author', 'time', 'content'])
+        && matches(m.id, ID) && nonempty(m.author) && integer(m.time, 8.64e15) && text(m.content))) return false;
+    ids.add(row.objectiveId);
+    for (const name of row.members) {
+      if (!nonempty(name) || members.has(name)) return false;
+      members.add(name);
+    }
+  }
+  return true;
+}
+
+const validPreds = ids => boundedList(ids, MAX_PREDECESSORS) && ids.every(id => matches(id, FACT_ID))
+  && new Set(ids).size === ids.length;
+
+// The index carries proof identities and separate dependency lists, not bodies.
+// Only the selected proof must agree with the projected DAG; an alternative
+// may cite a currently archived Fact.
+export function validDashboardNode(n, { index = false, detailLoaded = false } = {}) {
+  const keys = ['id', 'author', 'statement', 'predecessors', 'depth'];
+  if (!index) keys.push('problem_id', 'proof', 'intuition');
+  if (detailLoaded) keys.push('detailLoaded');
+  const multiple = n != null && Object.hasOwn(n, 'proofs');
+  if (multiple) keys.push('title', 'activeProofId', 'proofs');
+  if (!hasShape(n, keys) || !matches(n.id, FACT_ID) || !text(n.author) || !nonempty(n.statement)
+    || !integer(n.depth, Number.MAX_SAFE_INTEGER) || !validPreds(n.predecessors)
+    || (!index && (!text(n.problem_id) || !nonempty(n.proof) || !text(n.intuition)))
+    || (detailLoaded && n.detailLoaded !== false)) return false;
+  if (!multiple) return true;
+  if (!nonempty(n.title) || !matches(n.activeProofId, FACT_ID) || !boundedList(n.proofs, 4096)) return false;
+  const proofKeys = ['proofId', 'author', 'objectiveId', 'predecessors'];
+  if (!index) proofKeys.push('proof', 'intuition', 'externalRefs');
+  const seen = new Set();
+  for (const p of n.proofs) {
+    if (!hasShape(p, proofKeys) || !matches(p.proofId, FACT_ID) || seen.has(p.proofId)
+      || !nonempty(p.author) || !matches(p.objectiveId, ID) || !validPreds(p.predecessors) || p.predecessors.includes(n.id)) return false;
+    if (!index && (!nonempty(p.proof) || !text(p.intuition) || !boundedList(p.externalRefs, 128)
+      || !p.externalRefs.every(ref => ref !== null && typeof ref === 'object' && !Array.isArray(ref)))) return false;
+    if (p.proofId === n.activeProofId && (p.author !== n.author || p.predecessors.length !== n.predecessors.length
+      || p.predecessors.some((id, i) => id !== n.predecessors[i])
+      || (!index && (p.proof !== n.proof || p.intuition !== n.intuition)))) return false;
+    seen.add(p.proofId);
+  }
+  return seen.has(n.activeProofId);
+}
+
 export function decodeSnapshot(readResult) {
   // The bound Preview read returns the byte payload as {content, encoding:"base64", ...metadata}.
   const content = readResult?.content;
@@ -34,9 +90,14 @@ export async function decodeSnapshotFile(file) {
 
 function decodeSnapshotBytes(bytes) {
   const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  check(hasShape(value, ['schemaVersion', 'kind', 'projectId', 'asOf', 'capturedAt', 'graph'])
+  const keys = ['schemaVersion', 'kind', 'projectId', 'asOf', 'capturedAt', 'graph'];
+  if (value != null && Object.hasOwn(value, 'collaboration')) {
+    check(validCollaboration(value.collaboration));
+    keys.push('collaboration');
+  }
+  check(hasShape(value, keys)
     && value.schemaVersion === 1 && value.kind === 'hana-math.factgraph-snapshot'
-    && matches(value.projectId, /^[a-z0-9][a-z0-9-]{0,63}$/) && matches(value.asOf, /^[a-f0-9]{64}$/)
+    && matches(value.projectId, ID) && matches(value.asOf, /^[a-f0-9]{64}$/)
     && integer(value.capturedAt, 8.64e15));
   const g = value.graph;
   const hasSubgoals = g !== null && typeof g === 'object' && !Array.isArray(g)
@@ -59,11 +120,7 @@ function decodeSnapshotBytes(bytes) {
   }
   const nodes = new Map();
   for (const n of g.nodes) {
-    check(hasShape(n, ['id', 'author', 'problem_id', 'statement', 'proof', 'intuition', 'predecessors', 'depth'])
-      && matches(n.id, FACT_ID) && !nodes.has(n.id) && integer(n.depth, g.max_depth)
-      && ['statement', 'proof'].every(key => typeof n[key] === 'string' && n[key].length > 0)
-      && ['author', 'problem_id', 'intuition'].every(key => typeof n[key] === 'string')
-      && boundedList(n.predecessors, MAX_PREDECESSORS));
+    check(validDashboardNode(n) && !nodes.has(n.id) && n.depth <= g.max_depth);
     nodes.set(n.id, n);
   }
   let max = 0;

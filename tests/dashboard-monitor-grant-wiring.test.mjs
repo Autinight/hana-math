@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { directorAccess, assignObjective, authorizeTeam } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
@@ -37,7 +38,7 @@ async function setup(t, behavior = {}) {
     const dest = path.join(root,file); await fs.mkdir(path.dirname(dest),{recursive:true}); await fs.writeFile(dest,text,{mode:0o700});
   }
   let core, hold;
-  const f = await fixture(t,{ ...behavior, createCore:options => core.createCore(options) });
+  const f = await fixture(t,{ directorAccess, recoveryIdle: true, ...behavior, createCore:options => core.createCore(options) });
   core = createAppResearchCore(f.sdk,{ packageRoot:root });
   t.after(() => core.dispose());
   const starts = [], receipts = new Map();
@@ -81,15 +82,11 @@ async function setup(t, behavior = {}) {
       return handlers.get(new URL(req.url).pathname)({ req:{raw:req}, get(key) { assert.equal(key,'appRequestContext'); return context; } });
     };
   }
-  const start = async project => {
-    await f.service.assign({task:'Synthetic fixture task; no model'}, project.context);
-    await f.service.start({projectId:project.projectId},project.context);
-  };
   const settleGoal = project => until(async () => {
     const status = await f.service.goal('status',{projectId:project.projectId},origin);
-    return !status.sendInFlight && status.send?.state === 'accepted' && status;
+    return !status.sendInFlight && status.lastSend?.state === 'accepted' && status;
   });
-  return { f, start, mount, starts, settleGoal, hold() { hold = { started:defer(), release:defer() }; const gate = hold; t.after(()=>gate.release.resolve()); return gate; } };
+  return { f, mount, starts, settleGoal, hold() { hold = { started:defer(), release:defer() }; const gate = hold; t.after(()=>gate.release.resolve()); return gate; } };
 }
 const discover = route => route('/current').then(r=>r.json());
 
@@ -99,7 +96,8 @@ test('fresh confirmed creator setup enables only the active project; canceled se
   const fresh = await g.f.create(idleProject);
   await until(async () => (await discover(route)).state === 'idle');
   assert.equal(g.starts.length,0);
-  await g.start(fresh);
+  await authorizeTeam(g.f, fresh);
+  await g.f.service.goal('start', { projectId: fresh.projectId, authorized: true }, origin);
   const first = await until(async () => { const s = await discover(route); return s.state === 'active' && s; });
   assert.equal(first.projectId,fresh.projectId);
   const wrong = { ...stamp, principal:{ ...stamp.principal, connectionKind:'relay' } };
@@ -113,26 +111,39 @@ test('fresh confirmed creator setup enables only the active project; canceled se
     if (result.scope !== 'session' || result.handlerKey !== 'math-project-setup') return result;
     g.f.tasks.get(id).status = 'canceled'; return { ...result,status:'canceled' };
   };
-  const canceled = await g.f.create(idleProject); await g.start(canceled);
+  const canceled = await g.f.create({ problem: 'Canceled setup', researchers: [], capacity: 1 });
+  assert.equal(g.f.tasks.get(canceled.queued.taskId).status, 'canceled');
   assert.equal((await discover(route)).projectId,fresh.projectId,'a canceled but cleaned setup must not create a grant');
   assert.deepEqual(g.starts.map(row=>row.projectId),[fresh.projectId]);
 });
 
-test('reopened idle records do not backfill; new workers and creator Goal start/resume track live, and a switched route cannot deliver late data', options, async t => {
+test('a blocked Goal cannot hide a running Worker from its followed dashboard or override unfollow', options, async t => {
+  const g = await setup(t), { f } = g, route = g.mount();
+  const p = await f.create(idleProject), id = { projectId: p.projectId };
+  await authorizeTeam(f, p, ['Iris']);
+  await f.service.goal('start', { ...id, authorized: true }, origin);
+  await g.settleGoal(p);
+  await assignObjective(f.service, p, ['Iris']);
+  assert.equal((await discover(route)).state, 'active');
+  f.behavior.toolSelectionError = true;
+  await f.service.setResearchMode({ ...id, researchMode: 'focused' }, origin);
+  await until(async () => (await f.service.goal('status', id, origin)).state === 'blocked');
+  const live = await discover(route);
+  assert.partialDeepStrictEqual(live, { ...id, state: 'active' });
+  assert.equal((await route('/api/overview', live.generation)).status, 200);
+  await f.service.dashboardUnfollow(id, origin);
+  assert.notEqual((await discover(route)).projectId, p.projectId);
+  assert.equal((await route('/api/overview', live.generation)).status, 409);
+});
+
+test('reopened idle records do not backfill; creator Goal start/resume track live, and a switched route cannot deliver late data', options, async t => {
   const g = await setup(t);
   const historical = await g.f.create(idleProject);
+  await authorizeTeam(g.f, historical);
   await g.f.service.dispose(); await g.f.open(); // Same synthetic data root, new process-local grant registry.
   const route = g.mount();
   assert.deepEqual(await discover(route),{state:'idle'});
-  await g.start(historical);
-  const resumedWorker = await discover(route);
-  assert.equal(resumedWorker.state,'active'); assert.equal(resumedWorker.projectId,historical.projectId);
-  assert.equal(g.starts.length,0);
-  const fresh = await g.f.create(idleProject); await g.start(fresh);
-  await g.f.service.stop({projectId:historical.projectId},origin);
-  await g.start(historical);
-  // Stop historical worker before verifying fresh is tracked when historical is quiet.
-  await g.f.service.stop({projectId:historical.projectId,force:true},origin);
+  const fresh = await g.f.create({ problem: 'Active project', researchers: [], capacity: 1 });
   const initial = await discover(route); assert.equal(initial.projectId,fresh.projectId);
   const id = historical.projectId;
   await assert.rejects(g.f.service.goal('start',{projectId:id,authorized:true},historical.context),{code:'MAIN_CONTROL_FORBIDDEN'});
@@ -165,6 +176,7 @@ test('reopened idle records do not backfill; new workers and creator Goal start/
 test('Main handoff carries valid Σ consent into a fresh reader, never a revoked or corrupt binding', options, async t => {
   const g = await setup(t), { f } = g, route = g.mount();
   const p = await f.create(idleProject), id = { projectId: p.projectId };
+  await authorizeTeam(f, p);
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
   const disk = async () => JSON.parse(await fs.readFile(file));
   const replace = async () => {
@@ -201,12 +213,21 @@ test('Main handoff carries valid Σ consent into a fresh reader, never a revoked
 test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow survives another reopen', options, async t => {
   const g = await setup(t), { f } = g;
   const p = await f.create(idleProject), unfollowed = await f.create(idleProject);
-  for (const project of [p, unfollowed]) await f.service.assign({ task:'Opaque fixture assignment' }, project.context);
+  await authorizeTeam(f, p, ['Iris']);
+  await authorizeTeam(f, unfollowed, ['Sage']);
   await f.service.dashboardUnfollow({ projectId:unfollowed.projectId }, origin);
   await f.service.dispose(); await f.open();
   let route = g.mount();
-  const start = project => f.service.start({ projectId:project.projectId },project.context);
-  const stop = project => f.service.stop({ projectId:project.projectId, force:true },project.context);
+  const start = async project => {
+    const { projectId } = project;
+    const goal = await f.service.goal('status', { projectId }, origin);
+    if (goal.managed) await f.service.goal('resume', { projectId }, origin);
+    else await f.service.goal('start', { projectId, authorized: true }, origin);
+    await g.settleGoal(project);
+    const [row] = await assignObjective(f.service, project, [project === p ? 'Iris' : 'Sage']);
+    return row;
+  };
+  const stop = project => f.service.goal('stop', { projectId: project.projectId, force: true }, origin);
   const id = { projectId:p.projectId };
   const old = await start(p);
   assert.partialDeepStrictEqual(await discover(route),{state:'active',projectId:p.projectId});
@@ -242,7 +263,7 @@ test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow 
   const late = await pending;
   assert.equal(late.status,409); assert.deepEqual(await late.json(),unavailable);
   assert.deepEqual(await discover(route),unavailable);
-  assert.equal((await f.service.goal('status',id,origin)).managed,false);
+  assert.equal((await f.service.goal('status',id,origin)).state,'active');
   await stop(p);
   await f.service.dispose(); await f.open(); route = g.mount(); await start(p);
   const launches = g.starts.length;
@@ -272,26 +293,26 @@ test('D44 private overview tracks stop receipt and holds charged cost until rele
     assert.doesNotMatch(JSON.stringify(data), /person-|fixture-model|fixture-provider|worker-1|agentId/);
     return data.team;
   };
-  const status = async () => (await f.service.status(projectId, context)).researchers[0];
+  const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Monotonicity', statement: 'Check monotonicity.' }, context);
   assert.equal((await team()).members[0].state, 'idle');
   const preview = await f.service.authorizeDashboardView({ projectId }, origin);
   assert.doesNotMatch(JSON.stringify(await preview({ view: 'overview' }, () => true)), /同名|profileId|person-|team/);
-  await f.service.teamCommand({ action: 'spawn', researcher: 'Iris', decision: (await status()).decision, task: 'Check monotonicity.' }, context);
+  await f.service.invokeObjective('team', { action: 'assign', researchers: ['Iris'], leader: 'Iris', objectiveId }, context);
   await pool.saveProfile({ profileId: person.profileId, expectedRevision: person.revision, changes: { cost: 1 } }, operator);
   const row = [...f.jobs.values()][0];
   row.verifying = true;
   assert.deepEqual(await team(), { capacity: 2, remaining: 0, members: [
-    { displayName: '同名', romanName: 'Iris', cost: 2, state: 'verifying', accepting: true, subgoalId: null },
+    { displayName: '同名', romanName: 'Iris', cost: 2, state: 'verifying', accepting: true, subgoalId: null, objectiveId, leader: true, status: 'verifying' },
   ] });
   f.research.stopProjectWorker = () => structuredClone(row);
-  await f.service.teamCommand({ action: 'stop', researcher: 'Iris', decision: (await status()).stopDecision }, context);
+  await f.service.invokeObjective('team', { action: 'withdraw', researcher: 'Iris' }, context);
   assert.equal((await team()).members[0].state, 'requested');
   Object.assign(row, { state: 'stopped', cleanupPending: true, coordinatorActive: false, verifying: false });
   const stopping = await team();
   assert.equal(stopping.members[0].state, 'delivered');
   assert.equal(stopping.remaining, 0);
   row.cleanupPending = false;
-  await status();
+  await f.service.invokeObjective('team', { action: 'status' }, context);
   const completed = await team();
   assert.equal(completed.members[0].state, 'settled');
   assert.equal(completed.members[0].cost, 1);

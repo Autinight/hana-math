@@ -7,6 +7,7 @@ import { isResearcherId, isResearcherName } from './project-workers.mjs';
 import { validateWorkerModel, validateWorkerSelection } from './worker-selection.mjs';
 import { PERSONA_MAX_BYTES, validateAvatar } from './profile-service.mjs';
 import template from './researcher-template.generated.mjs';
+import { objectiveRole } from './objective-tools.mjs';
 
 export const POOL_ROOT = 'research/private-pool';
 const INDEX = POOL_ROOT + '/index.json';
@@ -38,9 +39,23 @@ const fields = ['romanName', 'displayName', 'description', 'identity', 'instruct
 const defaults = Object.freeze({ description: template.description, identity: template.identity, instructions: template.duty,
   cost: 1, thinkingLevel: null, avatarDataUrl: null });
 
-export function researcherPrompts(profile) {
-  return { identity: profile.identity, agentsMd: [template.heading, template.writing, template.standards,
-    profile.instructions].join('\n\n') + '\n' };
+export function researcherPrompts(profile, { refinement = false } = {}) {
+  const parts = [template.heading];
+  let identity = profile.identity;
+  if (refinement) {
+    parts.push(template.writing, template.standards, profile.instructions);
+  } else {
+    const role = objectiveRole('worker');
+    // Profiles persist the original template as well as any personal edits.
+    if (identity.trim() === template.identity) identity = role.identity;
+    parts.push(role.common, role.duty);
+    const preferences = profile.instructions.startsWith(template.duty)
+      ? profile.instructions.slice(template.duty.length).trimStart() : profile.instructions;
+    if (preferences) parts.push(preferences);
+  }
+  const agentsMd = parts.join('\n\n') + '\n';
+  for (const text of [identity, agentsMd]) requirePool(Buffer.byteLength(text) <= PERSONA_MAX_BYTES, 'POOL_PERSONA_TOO_LARGE');
+  return { identity, agentsMd };
 }
 
 function validateConfig(input, catalog) {
@@ -52,7 +67,8 @@ function validateConfig(input, catalog) {
   requirePool(singleLine(profile.description) && /[A-Za-z]/.test(profile.description)
     && !/\p{Script=Han}/u.test(profile.description), 'POOL_DESCRIPTION_REQUIRED');
   requirePool(!profile.instructions.includes(template.writing) && !profile.instructions.includes(template.standards), 'POOL_DUPLICATE_STANDARDS');
-  for (const text of Object.values(researcherPrompts(profile))) requirePool(Buffer.byteLength(text) <= PERSONA_MAX_BYTES, 'POOL_PERSONA_TOO_LARGE');
+  // Keep existing profiles readable even if the new duties exceed the launch limit.
+  researcherPrompts(profile, { refinement: true });
   if (profile.avatarDataUrl !== null) validateAvatar(profile.avatarDataUrl);
   if (catalog) validateWorkerSelection({ model: profile.model, ...(profile.thinkingLevel === null ? {} : { thinkingLevel: profile.thinkingLevel }) }, catalog);
   return profile;
@@ -72,16 +88,10 @@ function validateIndex(index) {
   for (const [id, g] of Object.entries(index.grants)) {
     valid(contextId(id) === id && positive(g?.revision) && positive(g.capacity)
       && Array.isArray(g.members) && unique(g.members.map(m => m.id)));
-    const visited = new Set([id]);
-    for (let p = g; p.parent; p = index.grants[p.parent]) {
-      valid(!visited.has(p.parent) && Object.hasOwn(index.grants, p.parent));
-      visited.add(p.parent);
-    }
-    valid(g.root === [...visited].at(-1) && g.capacity === index.grants[g.root].capacity);
+    valid(g.root === id && !g.parent);
     for (const m of g.members) {
       valid(isResearcherId(m.id) && positive(m.revision) && m.revision <= index.people[m.id]?.revision && !index.people[m.id].retired && typeof m.accepting === 'boolean'
         && typeof m.membership === 'string' && /^[a-f0-9-]{36}$/.test(m.membership));
-      if (g.parent) valid(index.grants[g.parent].members.some(s => s.id === m.id));
     }
   }
   for (const [id, lease] of Object.entries(index.reservations)) {
@@ -103,15 +113,8 @@ export function launchConfig({ romanName, cost, model, thinkingLevel, identity, 
   return digest(JSON.stringify([romanName, cost, model.provider, model.id, thinkingLevel, identity, instructions]));
 }
 
-function memberAccepting(index, projectId, member) {
-  let accepting = member.accepting && !index.suspended;
-  for (let parent = index.grants[projectId].parent; accepting && parent; parent = index.grants[parent].parent)
-    accepting = index.grants[parent].members.some(row => row.id === member.id && row.accepting);
-  return accepting;
-}
-
 export function memberState(index, projectId, member) {
-  const accepting = memberAccepting(index, projectId, member);
+  const accepting = member.accepting && !index.suspended;
   const active = Object.values(index.reservations).find(a => a.projectId === projectId && a.person === member.id);
   return { member, profileId: member.id, romanName: index.people[member.id].romanName, accepting, active };
 }
@@ -251,6 +254,7 @@ export function createPrivatePool(sdk) {
       const select = modelChanged || config.thinkingLevel !== current.thinkingLevel;
       if (!select) validateWorkerModel(config.model);
       const next = validateConfig(config, select ? await models() : null);
+      researcherPrompts(next);
       const owner = profileIdByName(index, next.romanName);
       requirePool(!owner || id === owner, 'POOL_NAME_TAKEN');
       const profile = { profileId: id, revision, ...next };
@@ -292,66 +296,55 @@ export function createPrivatePool(sdk) {
     });
   }
 
-  function authorize(input, authority) {
+  let stopRevoked;
+  async function authorize(input, authority) {
     keys(input, ['projectId', 'researchers', 'capacity', 'expectedRevision', 'suspended', ...(authority?.actor === 'operator' ? ['profileIds'] : [])]);
     const { projectId, researchers, capacity, expectedRevision, suspended = [], profileIds } = structuredClone(input);
     contextId(projectId);
     requirePool(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
     if (profileIds !== undefined) requirePool(Array.isArray(profileIds) && profileIds.length === researchers.length);
     requirePool(Array.isArray(suspended) && unique(suspended) && suspended.every(n => researchers.includes(n)), 'POOL_INVALID_ROSTER');
-    requirePool(authority && ['operator', 'director', 'delegate'].includes(authority.actor)
+    requirePool(authority && ['operator', 'director'].includes(authority.actor)
       && typeof authority.guard === 'function' && typeof authority.recheck === 'function', 'POOL_ACCESS_DENIED');
-    const parent = authority.parentProjectId ?? null;
-    if (parent !== null) contextId(parent);
-    return transaction(async ({ index, commit }) => {
+    requirePool(positive(capacity), 'POOL_INVALID_CAPACITY');
+    const revoked = [];
+    const result = await transaction(async ({ index, commit }) => {
       authority.guard();
       const prior = index.grants[projectId];
-      requirePool((prior?.revision ?? 0) === expectedRevision && (!prior || prior.parent === parent), 'POOL_CONFLICT');
-      if (authority.actor === 'delegate') requirePool(parent && !prior && Object.hasOwn(index.grants, parent), 'POOL_ACCESS_DENIED');
-      const root = parent ? index.grants[parent]?.root : projectId;
-      requirePool(root && (!parent || capacity === undefined || capacity === index.grants[root].capacity), 'POOL_CAPACITY_SHARED');
-      const points = parent ? index.grants[root].capacity : capacity;
-      requirePool(positive(points), 'POOL_INVALID_CAPACITY');
+      requirePool((prior?.revision ?? 0) === expectedRevision, 'POOL_CONFLICT');
       const members = researchers.map((name, i) => {
         const matches = Object.entries(index.people).filter(([, p]) => !p.retired && p.romanName === name);
         requirePool(matches.length === 1, 'POOL_NAME_UNAVAILABLE');
         const [id, profile] = matches[0];
         if (profileIds) requirePool(profileIds[i] === id, 'POOL_CONFLICT');
-        if (parent) requirePool(index.grants[parent].members.some(p => p.id === id), 'POOL_NAME_UNAVAILABLE');
         const previous = prior?.members.find(m => m.id === id);
         return { id, revision: profile.revision, accepting: !suspended.includes(name),
           membership: previous?.membership ?? randomUUID(), ...(previous?.step && { step: previous.step }) };
       });
       requirePool(unique(members.map(m => m.id)), 'POOL_NAME_UNAVAILABLE');
       const authorizedBy = { role: authority.actor, ...(authority.actor === 'director'
-        ? { agentId: authority.agentId, revision: authority.bindingRevision }
-        : authority.actor === 'delegate' ? { parent, revision: index.grants[parent].revision } : {}) };
-      const grant = { root, parent, revision: expectedRevision + 1, members, capacity: points, authorizedBy };
-      const visible = id => JSON.stringify(index.grants[id].members.map(m => [m.id, memberAccepting(index, id, m)]));
-      const previous = new Map(Object.entries(index.grants).filter(([, g]) => g.root === root)
-        .map(([id, g]) => [id, { roster: visible(id), capacity: g.capacity }]));
+        ? { agentId: authority.agentId, revision: authority.bindingRevision } : {}) };
+      const grant = { root: projectId, revision: expectedRevision + 1, members, capacity, authorizedBy };
+      const rosterChanged = prior?.members.length !== members.length || members.some((member, i) =>
+        prior.members[i].id !== member.id || prior.members[i].accepting !== member.accepting);
       index.grants[projectId] = grant;
-      // Remove descendants' grants atomically. Restoring a parent grant later
-      // cannot silently restore a previously revoked child membership.
-      const pending = [projectId], changes = new Map();
-      for (const pid of pending) {
-        const before = previous.get(pid);
-        if (before?.roster !== visible(pid)) changes.set(pid, 'roster');
-        else if (before.capacity !== points) changes.set(pid, 'capacity');
-        if (pid !== projectId && changes.has(pid)) index.grants[pid].revision++;
-        for (const [childId, child] of Object.entries(index.grants)) {
-          if (child.parent !== pid) continue;
-          child.members = child.members.filter(m => index.grants[pid].members.some(p => p.id === m.id));
-          child.capacity = points;
-          pending.push(childId);
-        }
+      // Suspension affects new admissions only. Removal invalidates the old
+      // membership immediately, but its points belong to the terminating run.
+      for (const lease of Object.values(index.reservations)) {
+        if (lease.projectId !== projectId || lease.kind !== 'goal'
+          || members.some(m => m.id === lease.person && m.membership === lease.membership)) continue;
+        lease.stopping = true;
+        revoked.push(lease);
       }
-      const { rows, remaining } = await team(index, projectId, authority.actor === 'delegate');
+      const { rows, remaining } = await team(index, projectId);
       requirePool(remaining >= 0, 'POOL_CAPACITY_IN_USE');
       await commit(authority);
-      for (const [pid, reason] of changes) changed(pid, reason);
-      return { revision: grant.revision, capacity: points, remaining, researchers: rows.map(publicResearcher) };
+      if (rosterChanged) changed(projectId, 'roster');
+      else if (prior.capacity !== capacity) changed(projectId, 'capacity');
+      return { revision: grant.revision, capacity, remaining, researchers: rows.map(publicResearcher) };
     });
+    if (revoked.length) await stopRevoked?.(projectId, revoked);
+    return result;
   }
 
   function authorizedNames(projectId) {
@@ -362,7 +355,8 @@ export function createPrivatePool(sdk) {
     });
   }
 
-  return Object.freeze({ settings, saveProfile, checkProfile, authorize, roster, authorizedNames, transaction, team, subscribe });
+  return Object.freeze({ settings, saveProfile, checkProfile, authorize, roster, authorizedNames, transaction, team, subscribe,
+    onRevoked(stop) { stopRevoked = stop; } });
 }
 
 export function publicResearcher({ romanName, description, cost, accepting, active }) {

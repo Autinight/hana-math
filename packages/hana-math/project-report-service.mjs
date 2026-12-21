@@ -28,7 +28,7 @@ async function bounded(promise, ms = 30000) {
 }
 
 export async function createProjectReportService({ sdk, store, summaryWriter, authorizeCreator, projects, getProject,
-  assertLive, gatherFacts, withReportPublication, readInput, track, projectLocation,
+  assertLive, gatherFacts, withReportPublication, readInput, track, projectLocation, objectiveSnapshot,
   deferHistoricalWork = false, isFreshProject = () => false }) {
   const records = new Map(), active = new Map(), damaged = new Set(), damagedReports = new Set(), admitting = new Set();
   const deferredByProject = new Map(), historyPreparation = new WeakMap();
@@ -230,7 +230,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         confirmed: CONFIRMED_RECOVERY_STOPS.has(m.recoveryStop), error: m.recoveryError ?? null,
       } : null,
       leakFindings: m.leakFindings ?? [],
-      writer: m.writer ? {
+      writer: m.writer && !m.objective ? {
         sessionId: m.writer.sessionId, agentId: m.writer.agentId,
         state: CONFIRMED_RECOVERY_STOPS.has(m.recoveryStop) && ACTIVE_WRITER_STATES.has(m.writer.state) ? 'stopped' : m.writer.state,
         ...researchSessionDiagnostics(m.writer),
@@ -340,10 +340,25 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         try { gathered = await gatherFacts(p.meta.projectId, { guard, assertActive }); break; }
         catch (error) { if (error.code !== 'PROJECT_SUMMARY_GRAPH_CHANGED' || attempt >= 1) throw error; }
       }
+      let snapshot = null;
+      const interruptions = [];
+      if (objectiveSnapshot) {
+        await guard();
+        snapshot = await objectiveSnapshot(p.meta.projectId);
+        await guard();
+        if (snapshot !== null) {
+          check(object(snapshot), 'OBJECTIVE_RECORD_INVALID');
+          r.meta.objective = true;
+          if (p.unconfirmedResults) interruptions.push('Delivery of some updates is unconfirmed.');
+          if (p.coreBlocked) interruptions.push('Access to results is blocked.');
+          if (p.persistenceFailed) interruptions.push('Changes could not be saved.');
+        }
+      }
       current(p, r); r.meta.asOf = gathered.asOf; r.meta.snapshotCapturedAt = Date.now(); await save(p, r);
       const input = await readInput(p);
       check(typeof input?.problem === 'string', 'PROJECT_RECORD_INVALID');
-      const prompt = buildPrompt({ writerPrompt: await readWriterPrompt(), problem: input.problem, facts: gathered.facts, language: r.meta.language });
+      const prompt = buildPrompt({ writerPrompt: await readWriterPrompt(), problem: input.problem,
+        facts: gathered.facts, language: r.meta.language, snapshot, interruptions });
       check(Buffer.byteLength(prompt) <= 512 * 1024, 'PROJECT_SUMMARY_INPUT_TOO_LARGE');
       const cwd = await store.mkdir(directory(p, r.meta.reportId)); current(p, r);
       r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r);

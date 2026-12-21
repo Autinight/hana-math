@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { assertCoreCheck, registerMathContext } from '../packages/hana-math/math-context-tool.mjs';
 import { profileService, ProfileError } from '../packages/hana-math/profile-service.mjs';
 
-const roles = ['main', 'refiner', 'worker', 'verifier', 'explorer'];
+const roles = ['main', 'refiner', 'worker', 'verifier'];
 const savedSelection = (role) => ({ role, agentId: `saved-${role}`, instanceState: 'active', model: { provider: 'saved-provider', id: `saved-${role}-model` }, source: 'saved-role' });
 async function fixture({ injectProfiles = true } = {}) {
   const calls = []; let definition;
@@ -129,13 +129,13 @@ test('role_status reports each failed role, sets top-level ok false and keeps su
   const response = await f.execute({ action: 'role_status' });
   assert.equal(response.isError, true); assert.equal(response.details.ok, false);
   assert.equal(JSON.parse(response.content[0].text).ok, false);
-  assert.deepEqual(response.details.result, { ok: false, roles: [savedSelection('main'), savedSelection('refiner'), { role: 'worker', error: { code: 'ROLE_NOT_CONFIGURED', message: 'The Math operation failed.' } }, savedSelection('verifier'), savedSelection('explorer')] });
+  assert.deepEqual(response.details.result, { ok: false, roles: [savedSelection('main'), savedSelection('refiner'), { role: 'worker', error: { code: 'ROLE_NOT_CONFIGURED', message: 'The Math operation failed.' } }, savedSelection('verifier')] });
   assert.deepEqual(f.calls, roles.map(role => ['getRoleModel', role]));
 });
 
 test('only Main, Worker and Verifier can request a probe', async () => {
   const f = await fixture(), context = { callToken: 'opaque-fixture-token' };
-  for (const role of ['explorer', 'refiner']) {
+  for (const role of ['paper-writer', 'refiner']) {
     const denied = await f.execute({ action: 'probe', projectId: 'fixture', role, context });
     assert.equal(denied.isError, true); assert.equal(denied.details.error.code, 'MATH_CONTEXT_INVALID_INPUT');
   }
@@ -145,19 +145,6 @@ test('only Main, Worker and Verifier can request a probe', async () => {
     assert.equal(response.isError, undefined);
     assert.deepEqual(f.calls.splice(0), [['getRoleModel', role], ['probe', { projectId: 'fixture', role, model: savedSelection(role).model, modelSelection: { source: 'saved-role', agentId: `saved-${role}` } }, context]]);
   }
-});
-test('failed explorer role_status retains all healthy business-role DTOs without inference or writes', async () => {
-  const f = await fixture();
-  f.services.profiles.getRoleModel = async role => {
-    f.calls.push(['getRoleModel', role]);
-    if (role === 'explorer') throw new ProfileError('EXPLORER_CREATION_UNCONFIRMED', 'Opaque unconfirmed initialization');
-    return savedSelection(role);
-  };
-  const response = await f.execute({ action: 'role_status' });
-  assert.equal(response.isError, true); assert.equal(response.details.ok, false);
-  assert.deepEqual(response.details.result.roles.slice(0, 4), ['main', 'refiner', 'worker', 'verifier'].map(savedSelection));
-  assert.deepEqual(response.details.result.roles[4], { role: 'explorer', error: { code: 'EXPLORER_CREATION_UNCONFIRMED', message: 'The Math profile operation failed; inspect the error code.' } });
-  assert.deepEqual(f.calls, roles.map(role => ['getRoleModel', role]));
 });
 
 test('invalid role_status and probe inputs never query saved profiles or start probes', async () => {
@@ -207,23 +194,6 @@ test('tool shares the existing profileService and its default role_status reads 
   const probe = await f.execute({ action: 'probe', projectId: 'fixture', role: 'main', context });
   assert.equal(probe.isError, undefined);
   assert.deepEqual(f.calls.at(-1), ['probe', { projectId: 'fixture', role: 'main', model: { provider: 'saved-provider', id: 'saved-model' }, modelSelection: { source: 'saved-role', agentId: 'hana-math-main' } }, context]);
-});
-
-test('explicit explorer role_status uses saved profiles and exposes only a strict read-only model-selection DTO', async () => {
-  const f = await savedProfilesFixture(), id = 'hana-math-explorer';
-  f.state.agents = [{ ...f.row(id), identity: 'PRIVATE_PERSONA', plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'explorer' } }];
-  f.state.binding = { agentId: id };
-  f.sdk.storage.global.get = async key => { f.calls.push(['storage.get', key]); return key === 'profile.role.explorer' ? structuredClone(f.state.binding) : null; };
-  const response = await f.execute({ action: 'role_status', role: 'explorer' });
-  assert.equal(response.isError, undefined);
-  assert.deepEqual(response.details, { action: 'role_status', ok: true, result: { ok: true, roles: [{ role: 'explorer', agentId: id, instanceState: 'active', model: { provider: 'saved-provider', id: 'saved-model' }, source: 'saved-role' }] } });
-  assert.deepEqual(JSON.parse(response.content[0].text), response.details);
-  assert.doesNotMatch(JSON.stringify(response), /PRIVATE_|persona|identity|config|revision|apiKey|utility/);
-  assert.deepEqual(f.calls, [
-    ['agents.list', { lifecycle: 'all' }], ['storage.get', 'profile.role.explorer'], ['storage.get', 'profile.explorer.creation'],
-    ['agents.config', { agentId: id }],
-    ['agents.list', { lifecycle: 'all' }], ['storage.get', 'profile.role.explorer'], ['storage.get', 'profile.explorer.creation'],
-  ]);
 });
 
 test('unconfigured, missing, retired, foreign, ambiguous, model-less and denied saved profiles never call probe', async () => {

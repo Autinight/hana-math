@@ -12,7 +12,7 @@ const tooLarge = () => { throw Object.assign(new Error('Cannot deliver a complet
 const enc = parts => 'r1_' + Buffer.from(JSON.stringify(parts)).toString('base64url');
 const headers = ['ok', 'action', 'artifactId', 'canonicalArtifactId', 'artifact', 'permissions', 'authority', 'projectId',
   'referenceProjectId', 'readOnlyReference', 'warning', 'section', 'version', 'nextCursor',
-  'paperId', 'activeVersion', 'path', 'mode', 'view', 'exploreId', 'status', 'planId', 'branchId', 'taskId', 'level', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
+  'paperId', 'activeVersion', 'path', 'factId', 'mode', 'view', 'exploreId', 'status', 'planId', 'branchId', 'taskId', 'level', 'subgoalId', 'submissionId', 'partial', 'subgoalStatus', 'subgoalCounts'];
 
 function position(scope, args, list) {
   const { cursor, ...selection } = args;

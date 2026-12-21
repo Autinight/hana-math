@@ -554,7 +554,7 @@ export function createRefinementDecisions({
    * (and backed by physically revoked `_revoked/<fid>.md` files on disk) may update superseded branches.
    */
   async function markRevokedFactsImpact(
-    { projectId: rawProjectId, revokedFactIds = [], reason = '', actor = 'system' } = {},
+    { projectId: rawProjectId, revokedFactIds = [], affectedArtifacts = [], reason = '', actor = 'system' } = {},
     internalGrant = null,
   ) {
     assertOpen();
@@ -575,7 +575,8 @@ export function createRefinementDecisions({
       }
     }
     const revSet = new Set(revList);
-    if (revSet.size === 0) return { projectId, affectedBranches: [] };
+    const invalidPins = new Map(isAuthorizedFormalBroadcast ? affectedArtifacts.map(a => [a.artifactId, a.revokedProofs]) : []);
+    if (!revSet.size && !invalidPins.size) return { projectId, affectedBranches: [] };
     const cleanReason = cleanText(reason, 2048, 'REFINEMENT_INVALID_INPUT') || 'Referenced fact was revoked';
     const cleanActor = cleanText(actor, 128, 'REFINEMENT_INVALID_INPUT', { singleLine: true }) || 'system';
 
@@ -586,7 +587,8 @@ export function createRefinementDecisions({
       const nowIso = new Date().toISOString();
       for (const bid of Object.keys(idx.branches)) {
         const b = await store.readBranch(projectId, bid);
-        const hit = computeBranchAllowedFactIds(b).filter((fid) => revSet.has(fid));
+        const revokedProofs = invalidPins.get(b.baseArtifactId);
+        const hit = computeBranchAllowedFactIds(b).filter(fid => revSet.has(fid) || revokedProofs?.[fid]);
         if (hit.length > 0) {
           b.errorFreeze = {
             ...(b.errorFreeze || { suspectFactIds: hit, reportedBy: cleanActor, reportedAt: nowIso }),
@@ -599,12 +601,14 @@ export function createRefinementDecisions({
               reason: cleanReason,
               actor: cleanActor,
               revokedFactIds: [...revSet],
+              ...(revokedProofs && { revokedProofs }),
               resolvedAt: nowIso,
             },
           };
           await store.saveBranch(projectId, b);
           idx.branches[bid] = summarizeBranch(b);
-          affectedBranches.push({ branchId: bid, status: b.status, revokedFactIds: hit });
+          affectedBranches.push({ branchId: bid, status: b.status, revokedFactIds: hit.filter(fid => revSet.has(fid)),
+            ...(revokedProofs && { revokedProofs }) });
         }
       }
       if (affectedBranches.length > 0) {

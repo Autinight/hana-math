@@ -2,9 +2,8 @@ import { factSections } from '../fact-sections.mjs';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { loadProofArtifactIndex, loadRefinementIndex, normalizeProjectLineage } from '../data-compat.mjs';
+import { loadProofArtifactIndex, loadRefinementIndex, isObjectiveProject, normalizeProjectLineage } from '../data-compat.mjs';
 import { validateLineageRecord } from '../project-lineage-service.mjs';
-import { MAX_SUBPROJECT_DEPTH } from '../subproject-helpers.mjs';
 import { liveChannels } from '../ui/dashboard/live-protocol.mjs';
 import { isAuthor } from './actors.mjs';
 
@@ -32,7 +31,7 @@ function reader(root) {
     }
     return dir;
   }
-  async function read(parts, optional = false) {
+  async function read(parts, optional = false, retryReplacement = true) {
     let file, before;
     try {
       file = path.join(await directory(parts.slice(0, -1)), parts.at(-1));
@@ -41,11 +40,19 @@ function reader(root) {
       if (optional && error.code === 'ENOENT') return null;
       throw error;
     }
+    // An atomic project save can unlink the old inode during lstat itself or
+    // between lstat and open. Revalidate the replacement from its ancestors once.
+    function replaced() {
+      if (retryReplacement && parts.at(-1) === 'project.json') return read(parts, optional, false);
+      fail('UNAVAILABLE');
+    }
+    if (before.nlink === 0n) return replaced();
     if (!before.isFile() || before.nlink !== 1n || before.size > Math.min(2 * MiB, remaining)) fail('UNAVAILABLE');
     const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const current = await handle.stat({ bigint: true });
-      if (before.dev !== current.dev || before.ino !== current.ino || before.size !== current.size || current.nlink !== 1n) fail('UNAVAILABLE');
+      if (before.dev !== current.dev || before.ino !== current.ino || current.nlink === 0n) return replaced();
+      if (before.size !== current.size || current.nlink !== 1n) fail('UNAVAILABLE');
       // Recheck ancestors after opening: O_NOFOLLOW only protects the final component.
       await directory(parts.slice(0, -1));
       const size = Number(current.size), buffer = Buffer.alloc(size + 1);
@@ -86,21 +93,21 @@ async function discover(store, scan, guard) {
   return ids.sort();
 }
 
-async function location(store, projectId, depth = 0) {
-  const raw = await store.json(['research', 'projects', projectId, 'project.json']);
+async function objective(store, projectId) {
+  if (!project(projectId)) return null;
+  const raw = await store.json(['research', 'projects', projectId, 'project.json'], true);
+  return raw?.projectId === projectId && isObjectiveProject(raw) && raw.lifecycle !== 'staging' ? raw : null;
+}
+
+export async function horizonProject(dataDir, projectId) {
+  return !!await objective(reader(dataDir), projectId);
+}
+
+async function location(store, projectId) {
+  const raw = await objective(store, projectId);
+  if (!raw) return null;
   const meta = normalizeProjectLineage(raw, { projectId });
-  if (meta.lifecycle === 'staging') return null;
   const result = { projectId, workspaceGeneration: meta.workspaceGeneration, lifecycle: meta.lifecycle };
-  if (meta.projectKind === 'subproject') {
-    const parent = raw.parentProjectId;
-    if (!project(parent) || depth >= MAX_SUBPROJECT_DEPTH) return null;
-    const lineage = await location(store, parent, depth + 1);
-    if (!lineage) return null;
-    result.parentProjectId = parent;
-    result.workspaceGeneration = lineage.workspaceGeneration;
-    if (lineage.activeProjectId) result.activeProjectId = lineage.activeProjectId;
-    return result;
-  }
   // Same record validation as ProjectLineageService.read, without following links,
   // reconciling metadata or treating the current pointer as the source identity.
   const pointer = await store.json(['research', 'lineages', `${meta.goalLineageId}.json`], true);
@@ -115,7 +122,9 @@ async function location(store, projectId, depth = 0) {
   if (generation.status === 'rolled_back') result.lifecycle = 'archived';
   else if (generation.status === 'superseded') result.lifecycle = 'superseded';
   else if (meta.lifecycle === 'superseded') result.lifecycle = 'active';
-  result.activeProjectId = record.activeProjectId;
+  if (record.activeProjectId === projectId || await objective(store, record.activeProjectId)) {
+    result.activeProjectId = record.activeProjectId;
+  }
   return result;
 }
 

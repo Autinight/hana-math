@@ -27,7 +27,7 @@ from . import subproject as _subproject
 ARTIFACT_KINDS = frozenset(('goal_proof', 'independent_result'))
 MAX_ROOT_FACTS = 64
 MAX_CLOSURE_FACTS = 512
-MAX_TARGET_STATEMENT_BYTES = 32 * 1024
+MAX_TARGET_STATEMENT_BYTES = 256 * 1024
 
 _FID_RE = re.compile(r'[0-9a-f]{16}')
 _SHA_RE = re.compile(r'[0-9a-f]{64}')
@@ -70,7 +70,7 @@ def _default_read_bytes(path: Path) -> bytes:
 def _parse_fact(raw: str) -> Dict[str, Any]:
     """Parse canonical fact markdown; permits non-ASCII author names while enforcing structure."""
     _require(isinstance(raw, str) and '\x00' not in raw, 'invalid_fact', 'invalid fact markdown')
-    lines = raw.splitlines()
+    lines = raw.replace('\r\n', '\n').split('\n')
     _require(len(lines) >= 3 and lines[0].strip() == '---', 'invalid_fact', 'missing frontmatter start')
     close_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
     _require(close_idx is not None, 'invalid_fact', 'missing frontmatter close')
@@ -79,6 +79,12 @@ def _parse_fact(raw: str) -> Dict[str, Any]:
     problem_id = None
     author = None
     for line in lines[1:close_idx]:
+        if line.startswith('proof_id:'):
+            from .objective_graph import validate_proof
+            try:
+                return {**validate_proof(raw), 'glossary_introduces': {}, 'rawMarkdown': raw}
+            except ValueError as error:
+                raise ProofArtifactError('fact_tampered', 'Objective proof identity mismatch') from error
         if line.startswith('fact_id:'):
             fact_id = line[len('fact_id:'):].strip()
         elif line.startswith('problem_id:'):
@@ -254,11 +260,49 @@ def _dedupe_external_refs(facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
     return [item for _, item in ordered]
 
 
+def _proof_revoked(graph: Path, fid: str, proof_id: str) -> bool:
+    return (graph / '_revoked_proofs' / fid / f'{proof_id}.json').exists()
+
+
+def _check_selected_copy(graph: Path, fid: str, proof_id: str, raw: bytes,
+                         reader: Callable[[Path], bytes]) -> None:
+    archived = graph / 'proofs' / fid / f'{proof_id}.md'
+    _require(archived.exists(), 'fact_missing', f'proof {proof_id} of {fid} not found')
+    _require(reader(archived) == raw, 'fact_tampered', f'proof {proof_id} of {fid} differs from archive')
+
+
+def _pinned_proof(graph: Path, fid: str, live: bytes, digest: Optional[str],
+                  reader: Callable[[Path], bytes]) -> Optional[str]:
+    """Resolve the existing digest-only IPC pin, never treating arbitrary drift as a switch."""
+    selected = _parse_fact(live.decode('utf-8'))
+    _require(selected['fact_id'] == fid, 'fact_tampered', 'fact identity mismatch')
+    proof_id = selected.get('proof_id')
+    if proof_id:
+        _check_selected_copy(graph, fid, proof_id, live, reader)
+    if digest is None or _sha256_bytes(live) == digest:
+        return proof_id
+    if proof_id:
+        # Only a verified alternative of this very statement can justify a digest change.
+        for path in (graph / 'proofs' / fid).glob('*.md'):
+            if not _FID_RE.fullmatch(path.stem) or path.stem == proof_id:
+                continue
+            raw = reader(path)
+            if _sha256_bytes(raw) != digest:
+                continue
+            pinned = _parse_fact(raw.decode('utf-8'))
+            _require(pinned['fact_id'] == fid and pinned.get('proof_id') == path.stem
+                     and pinned['statement'] == selected['statement'] and pinned['title'] == selected['title'],
+                     'fact_tampered', 'proof identity mismatch')
+            return path.stem
+    raise ProofArtifactError('fact_tampered', f'fact {fid} digest mismatch')
+
+
 def _read_verified_closure(
     shared_root: Path,
     roots: Sequence[str],
     reader: Callable[[Path], bytes],
     *,
+    project_id: str,
     for_evidence: bool,
 ) -> Dict[str, Dict[str, Any]]:
     """Verify every reachable fact; only evidence reads can follow archived facts."""
@@ -314,6 +358,8 @@ def _read_verified_closure(
 
         if fid in seed_hashes:
             _require(sha == seed_hashes[fid], 'fact_tampered', f'mounted seed fact {fid} digest mismatch')
+        elif parsed.get('proof_id'):
+            _require(parsed['problem_id'] == project_id, 'invalid_fact', f'proof of {fid} belongs to another project')
         else:
             expected_id = compute_fact_id(
                 problem_id=parsed['problem_id'],
@@ -325,6 +371,10 @@ def _read_verified_closure(
             _require(expected_id == fid, 'fact_tampered',
                      f'fact {fid} content hash mismatch (expected {expected_id})')
 
+        if proof_id := parsed.get('proof_id'):
+            _require(not _proof_revoked(graph, fid, proof_id), 'fact_revoked',
+                     f'proof {proof_id} of fact {fid} has been revoked')
+            _check_selected_copy(graph, fid, proof_id, raw_bytes, reader)
         parsed['sha256'] = sha
         parsed['pruned'] = not active
         parsed_by_id[fid] = parsed
@@ -396,7 +446,7 @@ def proof_fact_evidence(
     _require(isinstance(fact_id, str) and _FID_RE.fullmatch(fact_id) is not None,
              'invalid_request', 'invalid factId')
     facts = _read_verified_closure(shared_root, [fact_id], read_file_bytes or _default_read_bytes,
-                                   for_evidence=True)
+                                   project_id=project_id, for_evidence=True)
     order, _, _ = _order_closure(facts)
     root = facts[fact_id]
     return {
@@ -443,13 +493,12 @@ def extract_closure(
         seen_roots.add(fid)
         roots.append(fid)
 
-    parsed_by_id = _read_verified_closure(shared_root, roots, reader, for_evidence=False)
-    if target_statement is None and artifact_kind == 'goal_proof' and len(roots) == 1:
-        target_statement = parsed_by_id[roots[0]]['statement']
+    # The App resolves the original problem. A single root is not evidence of its target.
     _require(isinstance(target_statement, str) and bool(target_statement.strip())
              and len(target_statement.encode('utf-8')) <= MAX_TARGET_STATEMENT_BYTES
              and '\x00' not in target_statement,
-             'invalid_request', 'targetStatement must be non-empty UTF-8 within 32 KiB')
+             'invalid_request', 'targetStatement must be non-empty UTF-8 within 256 KiB')
+    parsed_by_id = _read_verified_closure(shared_root, roots, reader, project_id=project_id, for_evidence=False)
 
     topo_order, edges, depth_by_id = _order_closure(parsed_by_id)
     # Collect definitions introduced by facts in the closure (preferring closure fact declarations,
@@ -469,6 +518,9 @@ def extract_closure(
         p = parsed_by_id[fid]
         facts_out.append({
             'factId': fid,
+            **({'proofId': p['proof_id'], 'rawMarkdown': p['rawMarkdown'], 'title': p['title'],
+                'objectiveId': p.get('objective_id'), 'workerId': p.get('worker_id')}
+               if p.get('proof_id') else {}),
             'problemId': p['problem_id'],
             'author': p['author'],
             'predecessors': list(p['predecessors']),
@@ -532,13 +584,16 @@ def extract_closure(
             'reason': None,
         },
     }
+    proof_ids = {item['factId']: item['proofId'] for item in facts_out if 'proofId' in item}
+    if proof_ids:
+        result['proofManifest']['proofIds'] = proof_ids
     # Guard Core 1 MiB IPC ceiling: contentHash is already computed over full proof bodies;
     # for very large closures, omit inline proof/intuition text so App hydrates via fact_get.
     encoded_size = len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
     if encoded_size > 768 * 1024:
         result['bodiesOmitted'] = True
         result['facts'] = [
-            {k: v for k, v in item.items() if k not in ('proof', 'intuition')}
+            {k: v for k, v in item.items() if k not in ('proof', 'intuition', 'rawMarkdown')}
             for item in facts_out
         ]
     return result
@@ -580,6 +635,7 @@ def check_validity(
     revoked_dir = shared_root / 'fact_graph' / '_revoked'
     invalidated_seeds = _load_invalidated_seeds(shared_root, reader)
     revoked_ids: List[str] = []
+    revoked_proofs: Dict[str, str] = {}
     missing_ids: List[str] = []
     tampered_ids: List[str] = []
     invalidated_seed_ids: List[str] = []
@@ -593,15 +649,27 @@ def check_validity(
             revoked_ids.append(fid)
             continue
         live_path = fact_path if fact_path.exists() else (pruned_path if pruned_path.exists() else None)
-        if live_path is None:
-            missing_ids.append(fid)
-            continue
+        # A lost last proof still has an immutable pin. Resolve it for the
+        # invalidation report only; this projection can never establish validity.
+        unproved = live_path is None
+        if unproved:
+            live_path = facts_dir.parent / '_unproved' / f'{fid}.md'
+            if not live_path.exists():
+                missing_ids.append(fid)
+                continue
         if fid in invalidated_seeds:
             invalidated_seed_ids.append(fid)
             invalidation_reasons[fid] = invalidated_seeds[fid]
-        if fid in digests:
-            live_sha = _sha256_bytes(reader(live_path))
-            if live_sha != digests[fid]:
+        try:
+            proof_id = _pinned_proof(facts_dir.parent, fid, reader(live_path), digests.get(fid), reader)
+            if proof_id and _proof_revoked(facts_dir.parent, fid, proof_id):
+                revoked_proofs[fid] = proof_id
+            elif unproved:
+                tampered_ids.append(fid)
+        except (ProofArtifactError, ValueError) as error:
+            if isinstance(error, ProofArtifactError) and error.code == 'fact_missing':
+                missing_ids.append(fid)
+            else:
                 tampered_ids.append(fid)
 
     revocation_reasons: Dict[str, str] = {}
@@ -611,10 +679,12 @@ def check_validity(
             if fid in all_reasons:
                 revocation_reasons[fid] = all_reasons[fid]
 
-    valid = not revoked_ids and not missing_ids and not tampered_ids and not invalidated_seed_ids
+    valid = not revoked_ids and not revoked_proofs and not missing_ids and not tampered_ids and not invalidated_seed_ids
     reason_parts: List[str] = []
     if revoked_ids:
         reason_parts.append(f'revoked dependency ({len(revoked_ids)}): {", ".join(revoked_ids)}')
+    if revoked_proofs:
+        reason_parts.append(f'revoked proof(s): {", ".join(revoked_proofs.values())}')
     if invalidated_seed_ids:
         reason_parts.append(f'invalidated seed dependency ({len(invalidated_seed_ids)}): {", ".join(invalidated_seed_ids)}')
     if missing_ids:
@@ -626,6 +696,8 @@ def check_validity(
         'status': 'valid' if valid else 'invalid',
         'checkedAt': utc_now(),
         'revokedFactIds': revoked_ids,
+        'revokedProofIds': list(revoked_proofs.values()),
+        'revokedProofs': revoked_proofs,
         'invalidatedSeedFactIds': invalidated_seed_ids,
         'missingFactIds': missing_ids,
         'tamperedFactIds': tampered_ids,

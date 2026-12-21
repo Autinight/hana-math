@@ -18,6 +18,9 @@ import { createResearchSessions } from '../packages/hana-math/research-sessions.
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
+import { objectiveToolNames } from '../packages/hana-math/objective-tools.mjs';
+import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { packagedProofCore } from './helpers/proof-runtime-fixture.mjs';
 import { seedFacts } from './helpers/proof-core-fixture.mjs';
@@ -40,7 +43,7 @@ async function snapshotDir(dirPath) {
   return out;
 }
 
-async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) {
+async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefinerSend } = {}) {
   const { dataDir, packageRoot, runtime } = await packagedProofCore(t);
 
   const model = { provider: 'fixture', id: 'scripted' };
@@ -95,6 +98,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   const sdk = {
     dataDir,
     models: { async listAvailable() { return { ok: true, models: [model] }; } },
+    resources: {},
     agents: { async list() { return { agents: structuredClone(allAgents) }; } },
     capabilities: {
       async get() {
@@ -110,13 +114,11 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     tools: {
       async list() {
         return [
-          'gm_add', 'gm_search', 'gm_recent', 'gm_get',
-          'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors',
-          'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
-          'math_subgoal', 'math_subgoal_read', 'math_reference_read', 'math_explore', 'search_arxiv_theorems',
-          'math_coverage_report', 'math_timed_assign', 'math_timed_subgoal', 'math_timed_memory', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors',
-          'math_assign', 'math_material_read', 'math_local_memory', 'math_worker_context', 'math_worker_handoff', 'math_verification_report',
-          'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement', 'math_refiner', 'math_team_refinement', 'submit_refinement_review',
+          ...objectiveToolNames('main'), 'math_horizons_dialogue',
+          'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors',
+          'math_coverage_report', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors',
+          'math_material_read', 'math_reference_read', 'math_worker_handoff', 'math_verification_report',
+          'math_proof_refinement', 'math_team_refinement', 'submit_refinement_review',
         ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },
@@ -179,13 +181,14 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
         }
         if (row.agentId === refinerAgent.id) {
           refinerSessionSends.push(req);
+          onRefinerSend?.(req);
           return { accepted: true, ok: true, sessionId: row.sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
         }
         setImmediate(async () => {
           const ctx = { sessionPath: row.path, callToken: `tok-${row.sessionId}` };
           emitBus({ type: 'agent_start', sessionId: row.sessionId }, row.path);
           try {
-            if (row.agentId === workerAgent.id && onWorkerSend) {
+            if (privateSdk.configs.has(row.agentId) && onWorkerSend) {
               await onWorkerSend({ row, req, ctx, researchSvc, projectSvc });
             } else if (row.agentId === verifierAgent.id && onVerifierSend) {
               await onVerifierSend({ row, req, ctx, researchSvc, projectSvc });
@@ -302,6 +305,11 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     },
   };
 
+  const privateSdk = installResearcherFixture(sdk, allAgents);
+  const pool = createPrivatePool(sdk);
+  const { profileId } = await pool.saveProfile({ expectedRevision: 0, changes: {
+    romanName: 'Iris', displayName: 'Private Iris', cost: 1, model,
+  } }, { actor: 'operator', guard() {} });
   const contexts = createContextService(sdk);
   const profiles = {
     async getRoleModel(role) {
@@ -335,7 +343,11 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     createCore,
     literature: { async search() { return { results: [] }; } },
   });
-  projectSvc = await createProjectService(sdk, { pool: null,
+  projectSvc = await createProjectService(sdk, {
+    directorAccess: { withStaffingDirector(ctx, run) {
+      assert.equal(ctx, creatorOrigin);
+      return run({ agentId: 'director', revision: 1 }, async () => true);
+    } },
     contexts,
     profiles,
     research: researchSvc,
@@ -351,8 +363,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   async function createReadyProject({ problem, state = 'paused', completionFactsFn = null, specs = [] }) {
     const queued = await projectSvc.create({
       problem,
-      startGoal: false,
-      workerPolicy: { maxRounds: 4, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 2 },
+      researchers: ['Iris'], capacity: 1,
     }, creatorOrigin);
     const setupSched = [...schedStore.values()].find((s) => s.handlerKey === 'math-project-setup' && s.payload?.projectId === queued.projectId);
     assert.ok(setupSched, 'setup schedule created');
@@ -365,7 +376,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     assert.equal(status.state, 'ready', JSON.stringify(status));
 
     const sharedRoot = path.join(dataDir, 'context', 'projects', queued.projectId, 'shared');
-    const ids = seedFacts(sharedRoot, queued.projectId, specs);
+    const ids = seedFacts(sharedRoot, queued.projectId, specs.map(spec => ({ ...spec, author: 'Iris' })));
 
     // Seed original project Global Memory through real Core
     const core = createCore();
@@ -379,20 +390,19 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
       await core.dispose();
     }
 
-    // Write explicit original Goal record on disk ('paused' or 'completed')
+    const main = [...sessionMap.values()].find(row => row.agentId === mainAgent.id);
+    const goal = state === 'completed'
+      ? await projectSvc.invokeObjective('goal', { action: 'complete', factIds: completionFactsFn(ids) },
+        { callToken: 'main-e2e-token', sessionId: main.sessionId, sessionPath: main.path })
+      : await projectSvc.goal('pause', { projectId: queued.projectId }, creatorOrigin);
+    assert.equal(goal.state, state);
     const goalPath = path.join(dataDir, 'research', 'main-controls', `${queued.projectId}.json`);
-    await fs.mkdir(path.dirname(goalPath), { recursive: true });
-    const completionFactIds = completionFactsFn ? completionFactsFn(ids) : [];
-    const goalObj = {
-      schemaVersion: 1,
-      projectId: queued.projectId,
-      goalId: `goal-${queued.projectId.slice(-8)}`,
-      state,
-      generation: 2,
-      ...(state === 'completed' ? { completion: { factIds: completionFactIds, at: 1700000000000 } } : {}),
-    };
-    await fs.writeFile(goalPath, JSON.stringify(goalObj, null, 2), 'utf8');
-    return { projectId: queued.projectId, ids, goalPath, status };
+    return { projectId: queued.projectId, ids, goalPath, mainTools: toolSelections.get(main.sessionId).toolNames };
+  }
+
+  async function refinerContext(projectId, branchId) {
+    const { branch: { leadSession } } = await projectSvc.proofRefinement.getBranch({ projectId, branchId });
+    return { callToken: 'refiner-e2e-token', sessionId: leadSession.sessionId, sessionPath: leadSession.sessionPath };
   }
 
   async function launchScheduledWorkerRun(runId) {
@@ -402,7 +412,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   }
 
   return {
-    dataDir, sdk, handlers, schedStore, researchSvc, projectSvc, creatorOrigin,
+    dataDir, sdk, handlers, schedStore, researchSvc, projectSvc, creatorOrigin, refinerContext, profileId,
     mainSessionSends, refinerSessionSends, toolSelections, createReadyProject, launchScheduledWorkerRun, createCore,
   };
 }
@@ -455,7 +465,7 @@ test('coverage: registered verifier report delivers a review without confirmatio
     };
   }
   const result = await f.projectSvc.refinement({ ...scope, action: 'prepare_review', factIds: [ids.newRoot] },
-    { callToken: 'refiner-e2e-token', sessionId: start.refinerSessionId, sessionPath: start.refinerSessionPath });
+    await f.refinerContext(projectId, scope.branchId));
   assert.equal(result.status, 'verifying_coverage');
   const receipt = await delivered.promise;
   assert.equal(receipt.taskId, result.coverageTaskId);
@@ -465,7 +475,8 @@ test('coverage: registered verifier report delivers a review without confirmatio
   assert.equal((await f.projectSvc.proofArtifacts.list({ projectId })).canonicalArtifactId, artifact.artifactId);
 });
 
-test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + ResearchService + Python Core full refinement flow & live scope sync', async (t) => {
+test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + ResearchService + Python Core full refinement flow & live scope sync', { timeout: 30000 }, async (t) => {
+  const handoffReceived = Promise.withResolvers();
   let workerRound = 0;
   let capturedProjectId = null;
   let capturedBranchId = null;
@@ -483,6 +494,9 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   let capturedWorkerTools = null;
 
   const f = await createFullStackFixture(t, {
+    onRefinerSend(req) {
+      if (req.text?.startsWith('Refinement handoff · branch ')) handoffReceived.resolve(req);
+    },
     async onWorkerSend({ row, ctx, researchSvc, projectSvc }) {
       workerRound += 1;
       if (workerRound === 1) {
@@ -538,7 +552,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       }
 
       if (workerRound === 3) {
-        // Round 3: Worker receives accepted feedback, reads its OWN newly accepted fact, and calls handoff!
+        // A new assignment reads the accepted branch fact and hands it off.
         const status = await researchSvc.projectWorkerStatus(capturedProjectId, capturedRunId);
         assert.equal(status.verifiedFactIds.length, 1, 'Blocker 2: Worker must settle with verifiedFactIds=[newFactId]');
         submittedFactId = status.verifiedFactIds[0];
@@ -572,7 +586,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     },
   });
 
-  const { projectId, ids, goalPath, status: readyStatus } = await f.createReadyProject({
+  const { projectId, ids, goalPath, mainTools } = await f.createReadyProject({
     problem: '# Synthetic E2E Rigidity\nProve Target Theorem cleanly without heavy spectral lemma.',
     state: 'paused',
     specs: [
@@ -586,14 +600,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   capturedProjectId = projectId;
   capturedIds = ids;
 
-  // Verify bound Main's active tool selection includes fact_prune/fact_unprune and does NOT include math_proof_refinement!
-  assert.ok(
-    Array.isArray(readyStatus.main?.toolSelection?.resolved)
-    && readyStatus.main.toolSelection.resolved.includes('fact_prune')
-    && readyStatus.main.toolSelection.resolved.includes('fact_unprune')
-    && !readyStatus.main.toolSelection.resolved.includes('math_proof_refinement'),
-    'Bound Main active tool selection must include fact_prune/fact_unprune and exclude math_proof_refinement',
-  );
+  assert.ok(mainTools.includes('objective_fact_prune') && mainTools.includes('team'));
+  assert.ok(!mainTools.includes('math_proof_refinement') && !mainTools.includes('math_team_refinement'));
 
   const gmDir = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
   const gmDiskBefore = await snapshotDir(gmDir);
@@ -650,11 +658,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   }, f.creatorOrigin);
   const { branch, task } = started;
   capturedBranchId = branch.branchId;
-  const refinerCtx = {
-    callToken: 'refiner-e2e-token',
-    sessionId: started.refinerSessionId,
-    sessionPath: started.refinerSessionPath,
-  };
+  const refinerCtx = await f.refinerContext(projectId, branch.branchId);
+  assert.doesNotMatch(JSON.stringify(started), /leadSession|refinerSession/);
   capturedRefinerCtx = refinerCtx;
   assert.equal(f.refinerSessionSends.length, 1, 'Refiner must receive kickoff turn');
 
@@ -696,23 +701,23 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     claim: 'PRIVATE_BRANCH_NOTE_E2E',
   }, refinerCtx);
 
-  const mainTaskPath = path.join(f.dataDir, 'context', 'projects', projectId, 'workers', 'worker-1', 'TASK.md');
-  const mainTask = await fs.readFile(mainTaskPath, 'utf8');
-  // 3. Launch REAL scoped Worker via ProjectService.refinement({ action: 'run_worker' }) as bound Refiner
   const launched = await f.projectSvc.refinement({
-    action: 'run_worker',
+    action: 'run_worker', researcher: 'Iris',
     projectId,
     branchId: branch.branchId,
     taskId: task.taskId,
     workerTask: 'Prove Target Theorem without Heavy Spectral Lemma.',
   }, refinerCtx);
+  assert.equal(launched.researcher, 'Iris');
+  assert.ok(launched.run, JSON.stringify(launched));
   const capturedRunId = launched.run.runId;
   assert.equal(launched.originalGoalUntouched, true);
-
-  // The run owns its L0/L1 brief. The reusable Main slot still owns its original assignment.
-  assert.equal(await fs.readFile(mainTaskPath, 'utf8'), mainTask);
-  const { workerTask: workerTaskMd } = JSON.parse(await fs.readFile(
-    path.join(f.dataDir, 'research', 'runs', capturedRunId, 'input.json'), 'utf8'));
+  const assignment = path.join(f.dataDir, 'context', 'projects', projectId, 'workers', f.profileId, 'TASK.md');
+  const { privateAssignment: lease } = JSON.parse(await fs.readFile(
+    path.join(f.dataDir, 'research', 'runs', capturedRunId, 'run.json'), 'utf8'));
+  const request = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/private-pool/requests', projectId, lease.id + '.json'), 'utf8'));
+  const workerTaskMd = await fs.readFile(assignment, 'utf8');
+  assert.equal(workerTaskMd, request.assignment.endsWith('\n') ? request.assignment : request.assignment + '\n');
   assert.doesNotMatch(workerTaskMd, /undefined/);
   assert.match(workerTaskMd, /bypass · Bypass Heavy Spectral Lemma\./);
   assert.doesNotMatch(workerTaskMd, /Heavy Spectral Lemma to bypass\./);
@@ -721,17 +726,28 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   assert.match(workerTaskMd, /Excluded methods: spectral-theory/);
   assert.match(workerTaskMd, /Target Theorem \(via Heavy Spectral Lemma\)\./);
 
-  // Execute the scheduled Worker run to completion (Rounds 1 -> live import -> Round 2 verify/readback -> Round 3 handoff!)
+  // Live import and submission share a run. An accepted Fact settles this private assignment.
   await f.launchScheduledWorkerRun(capturedRunId);
+  const finalRun = await t.waitFor(async () => {
+    const run = await f.researchSvc.projectWorkerStatus(projectId, capturedRunId);
+    assert.ok(!['queued', 'running'].includes(run.state));
+    return run;
+  }, { timeout: 25000 });
+  assert.equal(finalRun.state, 'finished', JSON.stringify(finalRun));
 
-  // Wait for worker run to settle AND setImmediate worker event observers (fact_accepted / worker_handoff) to flush
-  for (let i = 0; i < 80; i += 1) {
-    const runNow = await f.researchSvc.projectWorkerStatus(projectId, capturedRunId);
-    const bNow = await f.projectSvc.refinement({ action: 'branch_get', projectId, branchId: branch.branchId }, f.creatorOrigin);
-    const tNow = await f.projectSvc.refinement({ action: 'task_get', projectId, taskId: task.taskId }, f.creatorOrigin);
-    if (runNow.state === 'finished' && bNow.branch.newFactIds.length > 0 && tNow.task.lastWorkerHandoff) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await t.waitFor(async () => {
+    const { task: current } = await f.projectSvc.refinement({ action: 'task_get', projectId, taskId: task.taskId }, refinerCtx);
+    assert.equal(current.lastWorkerExit?.runId, capturedRunId);
+    assert.deepEqual(current.activeWorkerRuns, []);
+  });
+  const followUp = await f.projectSvc.refinement({
+    action: 'run_worker', researcher: 'Iris', projectId, branchId: branch.branchId, taskId: task.taskId,
+    workerTask: 'Read the accepted result and report it to the branch coordinator.',
+  }, refinerCtx);
+  assert.notEqual(followUp.run.runId, capturedRunId);
+  await f.launchScheduledWorkerRun(followUp.run.runId);
+  const wake = await handoffReceived.promise;
+  assert.ok(wake.text.includes(followUp.run.runId));
 
   // === ASSERT ALL FIXES ===
   // Narrowed refinement Worker tools: zero GM and zero subgoal tools exposed to Worker!
@@ -740,18 +756,13 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     assert.equal(capturedWorkerTools.includes(stripped), false, `Refinement worker must not receive ${stripped}`);
   }
   // Refiner received automatic wakeup after worker handoff/exit (while Main received ZERO wakeups)
-  assert.ok(
-    f.refinerSessionSends.some((s) => s.text?.startsWith('Refinement handoff · branch ') && s.text.endsWith(report)),
-    'Refiner session must be woken automatically on worker handoff',
-  );
+  assert.ok(wake.text.endsWith(report), 'Refiner must receive the complete worker handoff');
   // Major 1: Round 1 blocked ext1 -> live import synced -> Round 2 read & cited ext1 on SAME Worker!
   assert.equal(round1OutOfScopeError, 'fact_out_of_refinement_scope');
   assert.equal(liveImportDone, true);
   assert.equal(round2ImportedFactId, ids.ext1);
 
   // Blocker 2: Worker settled cleanly, verifiedFactIds matches Core & branch.newFactIds recorded EXACTLY ONCE!
-  const finalRun = await f.researchSvc.projectWorkerStatus(projectId, capturedRunId);
-  assert.equal(finalRun.state, 'finished', JSON.stringify(finalRun));
   assert.equal(finalRun.verifiedFactIds.length, 1);
   assert.equal(finalRun.verifiedFactIds[0], submittedFactId);
 
@@ -765,6 +776,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   const taskFinal = await f.projectSvc.refinement({ action: 'task_get', projectId, taskId: task.taskId }, f.creatorOrigin);
   assert.equal(taskFinal.task.lastWorkerHandoff?.status, 'completed');
   assert.deepEqual(taskFinal.task.lastWorkerHandoff?.factIds, [submittedFactId]);
+  assert.equal(taskFinal.task.lastWorkerHandoff.researcher, 'Iris');
+  assert.doesNotMatch(JSON.stringify([launched, branchFinal, taskFinal]), /person-|workerId|hmr-|leadSession|refinerSession/);
   assert.equal(taskFinal.task.metrics.newFactsAdded, 1);
   assert.equal(taskFinal.task.metrics.importedFactsCount, 2, 'importedFactsCount must track both ext0 and ext1');
 
@@ -848,14 +861,10 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
     taskType: 'rebuild',
   }, f.creatorOrigin);
   const { branch, task } = started2;
-  const refinerCtx2 = {
-    callToken: 'refiner-e2e-token-2',
-    sessionId: started2.refinerSessionId,
-    sessionPath: started2.refinerSessionPath,
-  };
+  const refinerCtx2 = await f.refinerContext(projectId, branch.branchId);
 
   const launched = await f.projectSvc.refinement({
-    action: 'run_worker',
+    action: 'run_worker', researcher: 'Iris',
     projectId,
     branchId: branch.branchId,
     taskId: task.taskId,

@@ -1,17 +1,14 @@
 # 开发与验证
 
-[文档索引](README.md) · [运行架构](architecture/runtime.md) · [路线图](roadmap.md)
+[开发交接](README.md) · [运行架构](architecture/runtime.md) · [实施路线](roadmap.md) · [新版验收](checklist.md)
 
 在仓库根目录工作。先读 [AGENTS.md](../AGENTS.md)，执行 `git status --short --branch`，核对当前分支和已有改动。下面的命令都从仓库根目录执行。只改文档时不需要 SDK、Python 或 Electron。
 
 ## 只改文档
 
-```sh
-node scripts/check-docs.mjs
-git diff --check -- docs scripts/check-docs.mjs
-```
+运行 `node scripts/check-docs.mjs` 和 `git diff --check -- docs scripts/check-docs.mjs`。
 
-把新文档加入[索引](README.md)和[检查清单](../scripts/check-docs.mjs)。改名或归档前先查链接，尤其是项目 Skill 中的固定入口。文档检查会校验相对路径和篇幅；改过标题还要检查跨文档的段落链接。历史材料的查法见[路线图](roadmap.md#查阅历史资料)。
+新文档同时加入[索引](README.md)和[检查清单](../scripts/check-docs.mjs)。检查脚本只校验文件、相对路径和篇幅；另查跨文档 `#` 锚点、未跟踪文件的行尾与终止换行。交付前对照 `git status`，特别确认新设计书已包含在提交或交接包中。历史见[归档](roadmap.md#查阅历史资料)。
 
 ## 首次准备开发环境
 
@@ -22,16 +19,19 @@ git diff --check -- docs scripts/check-docs.mjs
 | 运行 Core 单测或集成测试 | `python3.12` 在 `PATH` 上。引擎接口见[合同](../engine/CONTRACTS.md)。 |
 | 验证页面与打包 | `npm ci` 安装 Electron 测试依赖。匹配版本的 UI 资源、头像和目标平台 Python 运行时另行准备。 |
 
-干净检出不含 SDK。先从获准使用的 `hana-app-creator` 取得 `hana-app-sdk.tgz`，将 `SDK_ARCHIVE` 指向该文件。只在目标目录尚未装入 SDK 时执行：
+干净检出不含 SDK。将 `SDK_ARCHIVE` 指向 `hana-app-creator` 的 `hana-app-sdk.tgz`，同时准备后端与页面 SDK。已有 SDK 时另建隔离目录，不覆盖现有安装：
 
 ```sh
-mkdir -p packages/hana-math/sdk &&
-  tar -xf "$SDK_ARCHIVE" -C packages/hana-math/sdk --strip-components 2 package/dist
+app=packages/hana-math
+mkdir -p "$app/sdk" &&
+  tar -xf "$SDK_ARCHIVE" -C "$app/sdk" --strip-components 2 package/dist &&
+  cp "$app/sdk/ui.js" "$app/ui/assets/sdk.js" &&
+  cp "$app/sdk/app-ui.js" "$app/sdk/app-ui.css" "$app/ui/assets/"
 ```
 
 ## 重构与测试取舍
 
-**测试服从设计，设计服从实际需求。** 先说清调用者要完成什么、哪些错误绝不能发生、由谁保证，再决定复用哪些实现。职责不变、错误局限于一处，就在原处修正。若状态的归属或生命周期已变，就按新边界重构；旧抽象与目标冲突时，直接替换相应模块。
+**测试服从设计，设计服从实际需求。** 目标与基线差异见[实施路线](roadmap.md#现行边界)。本次普通持久研究不要求运行旧项目。状态归属或生命周期变化时，围绕新对象替换实现，保留仍有独立价值的保护和共用入口。
 
 旧测试失败时，先问：**没有这条断言，哪种错误会漏过？谁会受影响？** 对照新设计和仍须履行的兼容承诺，判断这项保证是否必要，能否用更简单的结构实现。如果允许操作明确失败，评估调用者会实际失去什么。
 
@@ -55,14 +55,14 @@ npm test
 (cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)
 ```
 
-以下 macOS [布局测试](../tests/dashboard-layout.cjs)用合成数据检查研究看板和论文工作室的宽窄窗口与明暗主题，不启动完整宿主。先建父目录 `dist/`，最后一级由脚本创建；重复运行时换一个尚不存在的输出目录。研究视野另见[布局和权限测试](architecture/horizons.md#本地验证)。
+新版跨模块与定向测试命令见[软件回归](checklist.md#软件回归)。用[提示词检查](prompts/checks.md#从工作树复查)中的注册器统计入口，单独验证实际会话的选择，不要把二者混为一谈。以下 macOS [布局测试](../tests/dashboard-layout.cjs)用合成数据检查研究看板和论文工作室的宽窄窗口与明暗主题，不启动完整宿主。先建父目录 `dist/`，最后一级由脚本创建；重复运行时换一个尚不存在的输出目录。研究视野另见[布局和权限测试](architecture/horizons.md#本地验证)。
 
 ```sh
 mkdir -p dist
 ./node_modules/.bin/electron tests/dashboard-layout.cjs packages/hana-math/ui dist/dashboard-layout-01
 ```
 
-发布前用匹配的官方校验器和隔离 Host 检查后端加载，以及研究看板、论文工作室、研究视野、快照预览、实时预览和设置六页的渲染及 SDK 握手。Hana Server 1.6.60-beta 的 `app-validation-smoke.mjs` 从 Server 目录启动 Electron。先在仓库根目录取得可执行文件的绝对路径，再在同一终端运行官方冒烟脚本：
+发布前用匹配的官方校验器和隔离 Host 检查后端加载，以及研究看板、论文工作室、研究视野、快照预览、实时预览和设置六页的渲染及 SDK 握手。本次验收使用 Hana Server 与官方 SDK `1.6.74-beta`。`app-validation-smoke.mjs` 从 Server 目录启动 Electron。先在仓库根目录取得可执行文件的绝对路径，再在同一终端运行官方冒烟脚本：
 
 ```sh
 export HANA_APP_ELECTRON="$(node -p 'require("electron")')"
@@ -73,11 +73,11 @@ test -x "$HANA_APP_ELECTRON"
 
 ## 限制的设计与验收
 
-**信任模型能理解工作契约，程序只强制必要的工程约束。** 说清目标、权限、已确认的结果和必要的下一步。数学判断、研究方法和表达交给研究员。除非下游接口要求固定格式，不规定措辞、句数或思考步骤。例如 [Worker 送审成功](prompts/tools/knowledge.md#t20-fact_submit)后，回执只需说明已送审并要求结束本轮；引擎负责防止重复登记和重复退点。不要为假想的误解叠加提醒、计数器或恢复分支。
+**信任模型能理解工作契约，程序只强制必要的工程约束。** 说清目标、权限、已确认的结果和必要的下一步。数学判断、研究方法和表达交给研究员。除非下游接口要求固定格式，不规定措辞、句数或思考步骤。例如 [Worker 送审](design/objective-tools.md#提交与核验)后，回执说明已送审并等待核验；程序负责防止重复登记和提前释放点数。不要为假想的误解叠加提醒、计数器或恢复分支。
 
 **允许明确失败，不强求自动恢复。** 过期的停止请求不得作用于下一份委托。启动回执丢失时先查原请求；仍无法确认就报告待核实，保留占用和对账依据，不重复启动或提前还点。只暂停依赖该结果的动作。新增、收紧或保留限制时，说明保护什么、风险依据、最少需要拦哪一步、正常任务如何继续。验收应确认合法操作取得完整结果，越界操作未产生副作用。见[审查方法与实例](design/research-tools.md#如何审查一项限制)。
 
-只用合成数据。工作树之外的研究数据、凭据和原始会话由 Hana 管理；不伪造 `ctx` 或 `callToken`，不放开 `UNSAFE_TOOLS`。候选仍经 `fact_submit` 和独立冷启动 Verifier 核验；TeX 编译保持隔离。汇报时区分软件夹具、真实 Core、隔离 Host 与实际会话。部署、发布和推送均需当次授权。
+只用合成数据。工作树之外的研究数据、凭据和原始会话由 Hana 管理；不伪造 `ctx` 或 `callToken`，不放开 `UNSAFE_TOOLS`。候选证明统一经 `fact_submit` 送审，每次由新开的 Verifier 独立核验；TeX 编译保持隔离。汇报时区分软件夹具、真实 Core、隔离 Host 与实际会话。部署、发布和推送均需当次授权。
 
 ## macOS：离线归档 Core IPC
 

@@ -83,6 +83,7 @@ const SAFE_PAPER_EXACT_CODES = new Set([
   'PAPER_ALREADY_EXISTS',
   'PAPER_META_INVALID',
   'PAPER_SOURCE_INVALID',
+  'PAPER_SOURCE_AMBIGUOUS',
   'PAPER_SOURCE_NOT_FOUND',
   'PAPER_ARTIFACT_INVALID',
   'PAPER_ARTIFACT_HASH_MISMATCH',
@@ -220,24 +221,22 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     properties: {
       cursor: readCursorSchema,
       projectId: { type: 'string' },
+      artifactId: { type: 'string' },
+      proofId: { type: 'string' },
       factId: { type: 'string' },
       factIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
       query: { type: 'string' },
       anchorId: { type: 'string' },
       depth: { type: 'integer', minimum: 1, maximum: 2 },
       limit: { type: 'integer', minimum: 1, maximum: 50 },
-      includeSolvedSubgoals: { type: 'boolean' },
-      includeFolded: { type: 'boolean' },
-      includeVerified: { type: 'boolean' },
-      expandEncapsulated: { type: 'boolean' },
     },
     actions: {
       skeleton: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'skeleton' } },
-      map: { optional: ['cursor', 'projectId', 'includeSolvedSubgoals'], sideEffects: false, example: { action: 'map', projectId: 'project-1' } },
-      get: { optional: ['cursor', 'projectId', 'factId', 'expandEncapsulated'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
-      batch_get: { optional: ['cursor', 'projectId', 'factIds', 'expandEncapsulated'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
+      map: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'map', projectId: 'project-1' } },
+      get: { optional: ['cursor', 'projectId', 'artifactId', 'factId', 'proofId'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
+      batch_get: { optional: ['cursor', 'projectId', 'artifactId', 'factIds'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
       search: { optional: ['cursor', 'projectId', 'query', 'limit'], sideEffects: false, example: { action: 'search', projectId: 'project-1', query: 'rigidity', limit: 10 } },
-      neighbors: { optional: ['cursor', 'projectId', 'anchorId', 'depth', 'includeFolded', 'includeVerified'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
+      neighbors: { optional: ['cursor', 'projectId', 'anchorId', 'depth'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
     },
   }),
   paper_source_memory: defineActionTool({
@@ -245,25 +244,9 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     properties: {
       cursor: readCursorSchema,
       projectId: { type: 'string' },
-      query: { type: 'string' },
-      id: { type: 'string' },
-      kinds: { type: 'array', items: { type: 'string' } },
-      author: { type: 'string' },
-      subgoal: { type: 'string' },
-      subgoalId: { type: 'string' },
-      status: { type: 'string' },
-      beforeId: { type: 'string' },
-      limit: { type: 'integer', minimum: 1, maximum: 50 },
-      limitPerKind: { type: 'integer', minimum: 1, maximum: 25 },
-      includeVerified: { type: 'boolean' },
-      includeFolded: { type: 'boolean' },
     },
     actions: {
-      gm_recent: { optional: ['cursor', 'projectId', 'kinds', 'author', 'subgoal', 'beforeId', 'limit', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_recent', projectId: 'project-1', limit: 10 } },
-      gm_search: { optional: ['cursor', 'projectId', 'query', 'kinds', 'limitPerKind', 'includeVerified', 'includeFolded'], sideEffects: false, example: { action: 'gm_search', projectId: 'project-1', query: 'curvature' } },
-      gm_get: { optional: ['cursor', 'projectId', 'id'], sideEffects: false, example: { action: 'gm_get', projectId: 'project-1', id: '0123456789abcdef' } },
       glossary: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'glossary', projectId: 'project-1' } },
-      subgoals: { optional: ['cursor', 'projectId', 'status', 'subgoalId'], sideEffects: false, example: { action: 'subgoals', projectId: 'project-1' } },
       project_docs: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'project_docs', projectId: 'project-1' } },
     },
   }),
@@ -341,7 +324,6 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     name: 'math_paper',
     properties: {
       projectId: { type: 'string' },
-      includeSubprojects: { type: 'boolean' },
       paperId: { type: 'string' },
       title: { type: 'string' },
       brief: { type: 'string' },
@@ -394,7 +376,7 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       confirmMicroEdit: { type: 'boolean' },
     },
     actions: {
-      list_sources: { optional: ['includeSubprojects', 'cursor'], sideEffects: false, example: { action: 'list_sources' } },
+      list_sources: { optional: ['cursor'], sideEffects: false, example: { action: 'list_sources' } },
       inspect_source: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'inspect_source', projectId: 'project-1' } },
       role_status: { optional: ['cursor'], sideEffects: false, example: { action: 'role_status' } },
       create: { optional: ['sources', 'title', 'brief', 'paperId', 'autoDraft', 'idempotencyKey'], sideEffects: true, example: { action: 'create', sources: [{ projectId: 'project-1' }], title: 'Main Theorem' } },
@@ -625,10 +607,9 @@ export function createPaperToolHandlers({
   async function scopedQueryFor(paperId) {
     const meta = await paperStore.readPaperMeta(paperId);
     const projectIds = meta.sources.map(s => s.projectId);
-    return {
-      meta,
-      query: readQuery.scope({ projectIds }),
-    };
+    const lookupPinnedFact = meta.sources.some(src => src.artifactId || src.proofPins)
+      ? sourceReader.pinnedFactLookup(meta.sources) : null;
+    return { meta, query: readQuery.scope({ projectIds, lookupPinnedFact }) };
   }
 
   async function resolveActiveVersion(binding) {
@@ -664,23 +645,23 @@ export function createPaperToolHandlers({
       const res = await query.factGraphMap({
         ...(args.cursor ? { cursor: args.cursor } : {}),
         projectId: args.projectId,
-        includeSolvedSubgoals: Boolean(args.includeSolvedSubgoals),
       });
       return { ok: true, ...res };
     }
     if (args.action === 'get') {
       const res = await query.factGet({
         projectId: args.projectId,
+        artifactId: args.artifactId,
         factId: args.factId,
-        expandEncapsulated: Boolean(args.expandEncapsulated),
+        proofId: args.proofId,
       });
       return { ok: true, ...res };
     }
     if (args.action === 'batch_get') {
       const res = await query.factBatchGet({
         projectId: args.projectId,
+        artifactId: args.artifactId,
         factIds: args.factIds,
-        expandEncapsulated: Boolean(args.expandEncapsulated),
       });
       return { ok: true, ...res };
     }
@@ -699,8 +680,6 @@ export function createPaperToolHandlers({
         projectId: args.projectId,
         anchorId: args.anchorId,
         depth: args.depth,
-        includeFolded: Boolean(args.includeFolded),
-        includeVerified: Boolean(args.includeVerified),
       });
       return { ok: true, ...res };
     }
@@ -713,33 +692,8 @@ export function createPaperToolHandlers({
 
   async function sourceMemory(args, query) {
     let result;
-    if (args.action === 'gm_recent') {
-      result = await query.gmRecent({
-        projectId: args.projectId,
-        limit: args.limit,
-        kinds: args.kinds,
-        author: args.author,
-        subgoal: args.subgoal,
-        beforeId: args.beforeId,
-        includeVerified: Boolean(args.includeVerified),
-        includeFolded: Boolean(args.includeFolded),
-      });
-    } else if (args.action === 'gm_search') {
-      result = await query.gmSearch({
-        ...(args.cursor ? { cursor: args.cursor } : {}),
-        projectId: args.projectId,
-        query: args.query,
-        kinds: args.kinds,
-        limitPerKind: args.limitPerKind,
-        includeVerified: Boolean(args.includeVerified),
-        includeFolded: Boolean(args.includeFolded),
-      });
-    } else if (args.action === 'gm_get') {
-      result = await query.gmGet({ projectId: args.projectId, id: args.id, ...(args.cursor ? { cursor: args.cursor } : {}) });
-    } else if (args.action === 'glossary') {
+    if (args.action === 'glossary') {
       result = await query.glossary({ projectId: args.projectId });
-    } else if (args.action === 'subgoals') {
-      result = await query.subgoals({ projectId: args.projectId, status: args.status, subgoalId: args.subgoalId });
     } else if (args.action === 'project_docs') {
       result = await query.projectDocs({ projectId: args.projectId });
     } else {

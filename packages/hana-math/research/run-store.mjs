@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { hasValidRunIdentity, runResearcherName } from '../project-workers.mjs';
+import { assignmentMatchesRun, hasValidRunIdentity, runResearcherName } from '../project-workers.mjs';
 import { readResearchExecutionPolicy } from '../worker-policy.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
 import { workerFailures } from './worker-failures.mjs';
+import { confirmInterruption, failedDraftOwner, interruptedObjective, uncertainObjective } from './objective-recovery.mjs';
 import { confirmResearchSessionStop, verifyResearchSessionIdle, researchSessionDiagnostics } from '../research-sessions.mjs';
 import { contextId } from '../context-service.mjs';
 import { assertResearchOwner } from '../research-bindings.mjs';
@@ -21,7 +22,6 @@ import {
   dashboardWriteNonce,
   ACTIVE,
   FID,
-  SUBGOAL_ID,
   copy,
   object,
   failure,
@@ -62,6 +62,36 @@ import {
   isRunFullySettled,
   inspectWorkerRunBlockers,
 } from './primitives.mjs';
+
+// A Host code can look like an internal control signal. Only promote known
+// session failures, never an arbitrary code from the SDK or a saved journal.
+const sessionFailures = {
+  'model-catalog': ['MODEL_CATALOG_INVALID', 'INVALID_MODEL_CATALOG', 'MODEL_NOT_AVAILABLE', 'INVALID_THINKING_LEVEL'],
+  'tool-catalog': ['TOOL_NOT_AVAILABLE'],
+  'session-create': ['SESSION_BINDING_MISMATCH', 'SESSION_MODEL_MISMATCH', 'SESSION_THINKING_LEVEL_MISMATCH', 'SESSION_KIND_MISMATCH'],
+  binding: ['BINDING_FAILED', 'BINDING_INVALID', 'BINDING_CONFLICT'],
+  'tool-selection': ['TOOL_SELECTION_UNCONFIRMED'],
+  subscribe: ['SUBSCRIPTION_INVALID'],
+  send: ['TOOL_SELECTION_UNCONFIRMED', 'POOL_INSTANCE_UNCONFIRMED', 'POOL_HOST_UNCONFIRMED', 'POOL_ASSIGNMENT_INVALID',
+    'POOL_ASSIGNMENT_STALE', 'SESSION_INFO_INVALID', 'OWNER_UNCONFIRMED', 'SEND_NOT_ACCEPTED', 'SESSION_SEND_COMPLETION_FAILED'],
+  'awaiting-agent-end': ['SESSION_SEND_COMPLETION_FAILED', 'FINAL_ASSISTANT_MISSING', 'MODEL_TURN_FAILED'],
+};
+const hostFailures = new Set(['APP_HOST_ERROR', 'HOST_OPERATION_FAILED', 'APP_CAPABILITY_DENIED', 'APP_SDK_HOST_UNSUPPORTED', 'RPC_TIMEOUT']);
+
+function objectiveSessionFailure(m, entry, snapshot = entry) {
+  if (!m.privateAssignment?.objectiveId || entry?.role !== 'worker' || snapshot.state !== 'failed'
+    || entry.kind !== `math-research:${m.runId}:${m.sessions.indexOf(entry)}` || entry.assignmentVersion !== m.assignmentVersion
+    || !entry.agentId || entry.agentId !== m.selections?.worker?.agentId) return null;
+  const { error: code, failurePhase, sendState, sessionInfoReason } = researchSessionDiagnostics(snapshot);
+  if (!sendState || !Object.hasOwn(sessionFailures, failurePhase)
+    || !(sessionFailures[failurePhase].includes(code) || hostFailures.has(code))) return null;
+  const binding = entry.binding;
+  if (binding) {
+    if (binding.runId !== m.runId || binding.objectiveId !== m.privateAssignment.objectiveId
+      || !['role', 'agentId', 'sessionId', 'sessionPath', 'assignmentVersion'].every(key => binding[key] === entry[key])) return null;
+  } else if (!['model-catalog', 'tool-catalog', 'session-create', 'binding'].includes(failurePhase)) return null;
+  return { code, failurePhase, sendState, ...(sessionInfoReason && { sessionInfoReason }) };
+}
 
 export function createResearchRunStore({
   sdk,
@@ -138,8 +168,7 @@ export function createResearchRunStore({
     for (const r of runs.values()) {
       const m = r.meta;
       if (r.recovered && m.mode === 'project-worker' && m.projectId === projectId
-        && (dashboardRecoveryUnsettled(r) || candidatePending(m) || m.indeterminate && !m.pendingMutations.length
-          || m.pendingMutations.some((marker) => marker?.operation !== 'local_memory_append'))) return null;
+        && (dashboardRecoveryUnsettled(r) || candidatePending(m) || m.indeterminate || m.pendingMutations.length)) return null;
     }
     return Object.freeze({ pending: (writes?.pending ?? 0) > 0, endedAt: writes?.endedAt ?? 0 });
   }
@@ -189,35 +218,20 @@ export function createResearchRunStore({
       r.workerSettlementNotified = true;
       notifyProject(workerSettlementObservers, m.projectId);
     }
-    if (!r.workerEventTerminalNotified && !workerBusy(r)) {
+    if (m.refinementScope && !r.workerEventTerminalNotified && !workerBusy(r)) {
+      const event = { projectId: m.projectId, workerId: m.workerId, runId: m.runId,
+        refinementBranchId: m.refinementScope.branchId, refinementTaskId: m.refinementScope.taskId };
       if (m.handoff) {
         r.workerEventTerminalNotified = true;
         notifyWorkerEvent({
-          kind: 'worker_handoff',
-          projectId: m.projectId,
-          workerId: m.workerId ?? 'worker-1',
-          ...(m.workerLabel ? { workerLabel: m.workerLabel } : {}),
-          ...(m.refinementScope ? { refinementBranchId: m.refinementScope.branchId, refinementTaskId: m.refinementScope.taskId ?? null } : {}),
-          runId: m.runId,
-          subgoalId: m.handoff.subgoalId ?? m.subgoalId ?? null,
-          status: m.handoff.status,
+          ...event, kind: 'worker_handoff', status: m.handoff.status,
           factIds: Array.isArray(m.handoff.factIds) ? [...m.handoff.factIds] : [],
           summary: m.handoff.summary,
           at: m.handoff.at ?? Date.now(),
         });
       } else if (!m.stopRequested && ['finished', 'failed'].includes(m.state)) {
         r.workerEventTerminalNotified = true;
-        notifyWorkerEvent({
-          kind: 'worker_exited',
-          projectId: m.projectId,
-          workerId: m.workerId ?? 'worker-1',
-          ...(m.workerLabel ? { workerLabel: m.workerLabel } : {}),
-          ...(m.refinementScope ? { refinementBranchId: m.refinementScope.branchId, refinementTaskId: m.refinementScope.taskId ?? null } : {}),
-          runId: m.runId,
-          subgoalId: m.subgoalId ?? null,
-          state: m.state,
-          at: Date.now(),
-        });
+        notifyWorkerEvent({ ...event, kind: 'worker_exited', state: m.state, at: Date.now() });
       }
     }
   }
@@ -271,7 +285,7 @@ export function createResearchRunStore({
     return copy({
       runId: r.meta.runId, projectId: r.meta.projectId, taskId: r.meta.taskId,
       ...(r.meta.privateAssignment && { researcher: runResearcherName(r.meta) }),
-      ...(r.meta.mode === 'project-worker' ? { mode: r.meta.mode, workerId: r.meta.workerId, executionBridge: r.meta.executionPolicy ? 'configured-mathematical-rounds-same-session-feedback' : r.meta.workerFeedbackMode === 'same-session' ? 'bounded-three-mathematical-rounds-same-session-feedback' : 'bounded-three-turns-one-pending-per-turn', recoveryUnsettled: workerSettlementPending(r) } : {}),
+      ...(r.meta.mode === 'project-worker' ? { mode: r.meta.mode, workerId: r.meta.workerId, executionBridge: r.meta.privateAssignment?.objectiveId ? 'continuous-objective' : 'configured-mathematical-rounds-same-session-feedback', recoveryUnsettled: recoveryPending(r) } : {}),
       ...(r.meta.executionPolicy ? { executionPolicy: r.meta.executionPolicy, roundDeadlineAt: r.meta.roundDeadlineAt,
         consecutiveFailures: r.meta.consecutiveFailures, lastRoundOutcome: r.meta.lastRoundOutcome,
         stopRequested: r.meta.stopRequested === true, stopping: r.meta.stopRequested === true && ACTIVE.has(r.meta.state) } : {}),
@@ -311,11 +325,21 @@ export function createResearchRunStore({
 
   async function unschedule(r, id, host = sdk) {
     if (!id) return;
+    // A control timeout does not cancel the Host request. Terminal cleanup must join it.
+    const removals = r.scheduleRemovals ??= new Map();
+    if (removals.has(id)) return bounded(removals.get(id));
     r.scheduleIds.add(id); r.meta.scheduleIds = [...r.scheduleIds];
-    try { ok(await bounded(Promise.resolve().then(() => host.tasks.unschedule(id)))); r.scheduleIds.delete(id); }
-    catch (e) { r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); }
-    r.meta.scheduleIds = [...r.scheduleIds];
-    await persist(r);
+    const removal = Promise.resolve().then(() => host.tasks.unschedule(id)).then(receipt => {
+      check(receipt?.ok === true && !receipt.error, 'HOST_OPERATION_FAILED');
+      r.scheduleIds.delete(id); r.meta.scheduleIds = [...r.scheduleIds];
+      return persist(r);
+    }).finally(() => removals.delete(id));
+    removals.set(id, removal);
+    try { await bounded(removal); }
+    catch (e) {
+      if (!r.scheduleIds.has(id)) throw e; // The Host confirmed removal; only the journal write failed.
+      r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); await persist(r);
+    }
   }
 
   async function delivery(r, host = sdk) {
@@ -563,6 +587,17 @@ export function createResearchRunStore({
     await attempt(() => store.write('research/recovery-errors.json', encoded({ errors: recoveryErrors.slice(-64), blocked: dataRootFailed }), true));
   }
 
+  // A retired slot or pre-Objective assignment is not a corrupt active run.
+  // Never infer retirement from a failed validation or an unreadable journal.
+  function retiredWorker(meta, id) {
+    if (meta?.mode !== 'project-worker' || meta.runId !== id || typeof meta.projectId !== 'string') return false;
+    if (meta.schemaVersion === 1) return /^worker-[1-7]$/.test(meta.workerId)
+      && !Object.hasOwn(meta, 'privateAssignment');
+    const assignment = meta.privateAssignment;
+    return meta.schemaVersion === 2 && assignmentMatchesRun(meta) && assignment.kind === 'goal'
+      && Object.hasOwn(assignment, 'subgoalId') && !Object.hasOwn(assignment, 'objectiveId');
+  }
+
   function validateRecoveryRecord(meta, id) {
     check(object(meta) && meta.runId === id && ['queued', 'running', 'finished', 'failed', 'stopped', 'interrupted'].includes(meta.state)
       && typeof meta.finalizing === 'boolean' && typeof meta.cleanupPending === 'boolean' && typeof meta.indeterminate === 'boolean'
@@ -578,9 +613,6 @@ export function createResearchRunStore({
           && /^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.submissionId)
           && entry.cwd === store.absolute(`context/projects/${meta.projectId}/research/${id}/verifiers/${entry.submissionId}`)
           && (!entry.binding || (!Object.hasOwn(entry.binding, 'workerId') && !Object.hasOwn(entry.binding, 'subgoalId'))))), 'RECOVERY_RECORD_INVALID');
-    }
-    if (Object.hasOwn(meta, 'subgoalId')) {
-      check(meta.mode === 'project-worker' && typeof meta.subgoalId === 'string' && SUBGOAL_ID.test(meta.subgoalId), 'RECOVERY_RECORD_INVALID');
     }
     if (Object.hasOwn(meta, 'refinementScope')) {
       const rs = meta.refinementScope;
@@ -627,6 +659,7 @@ export function createResearchRunStore({
       let recoveringWorker;
       try {
         contextId(id); const meta = await store.readJson(`${BASE}/${id}/run.json`);
+        if (retiredWorker(meta, id)) continue;
         if (meta?.mode === 'project-worker') recoveringWorker = workerKey(meta.projectId, meta.workerId);
         validateRecoveryRecord(meta, id);
         const recorded = workerSettlementRecorded(meta);
@@ -636,6 +669,14 @@ export function createResearchRunStore({
         // Preserve pending/malformed candidate evidence without replay or retrofitting legacy records.
         r.unsettledMutation = candidatePending(meta);
         r.recovered = true; closeRunBindings(id); nonces.delete(id);
+        if (interruptedObjective(meta)) {
+          // Do not kill a possibly live owner or release its points during the
+          // eager scan. Use the same project-scoped proof as deferred startup.
+          r.deferredHistory = true;
+          r.recoveryUnsettled = !recorded && !priorJournalSettled(meta);
+          if (!r.recoveryUnsettled) r.deferredHistoryReconciled = true;
+          continue;
+        }
         if (!ACTIVE.has(meta.state)) {
           // Only a validated, already-ended journal may prove that the blocker
           // was historical. Recovery converting active work to interrupted is
@@ -665,7 +706,7 @@ export function createResearchRunStore({
     if (ids.length === 0) reportProgress();
   }
 
-  async function readPriorRun(runId, authorize) {
+  async function readPriorRun(runId, authorize, { skipRetired = false } = {}) {
     contextId(runId);
     const current = runs.get(runId);
     if (current) { authorize(current.meta); return current; }
@@ -674,6 +715,10 @@ export function createResearchRunStore({
     let m;
     try { m = await store.readJson(`${BASE}/${runId}/run.json`); }
     catch (error) { if (error.code === 'ENOENT') throw failure('RUN_NOT_FOUND'); throw failure('RECOVERY_RECORD_INVALID'); }
+    if (retiredWorker(m, runId)) {
+      if (skipRetired) return null;
+      throw failure('RUN_NOT_FOUND');
+    }
     authorize(m); check(!isDisposed(), 'RESEARCH_DISPOSED');
     validateRecoveryRecord(m, runId);
     // No nonce, binding, controller admission or Host mutation is restored.
@@ -759,6 +804,25 @@ export function createResearchRunStore({
         guard(); batch.confirmed.set(r, receipts);
       } catch { guard(); } // Unproven resources stay fenced; never attempt cleanup.
     }
+  }
+
+  async function prepareObjectiveRecovery(lease, guard, verifyOwner) {
+    const { projectId, person, attempt } = lease;
+    const r = await readPriorRun(attempt, m => check(m?.projectId === projectId && m.workerId === person
+      && m.mode === 'project-worker', 'PROJECT_WORKER_MISMATCH'));
+    if (!r.recovered || !interruptedObjective(r.meta)) return null;
+    verifyOwner(r.meta);
+    check(!runs.has(attempt) || runs.get(attempt) === r, 'PROJECT_HISTORY_UNCONFIRMED');
+    check(!r.checkingInterruption, 'PROJECT_HISTORY_UNCONFIRMED');
+    runs.set(attempt, r);
+    r.checkingInterruption = true;
+    try {
+      await confirmInterruption(r, lease, { store, verifyTerminalWorkers, guard: () => {
+        check(!isDisposed() && !dataRootFailed && runs.get(attempt) === r, 'PROJECT_HISTORY_UNCONFIRMED');
+        assertWorkerAdmission(guard);
+      } });
+      return r;
+    } finally { delete r.checkingInterruption; }
   }
 
   async function prepareProjectHistory(projectId, expected, guard, { fresh = false, verifyTerminal = false } = {}) {
@@ -877,7 +941,9 @@ export function createResearchRunStore({
       try { ids = await store.list(BASE); }
       catch (error) { if (error.code !== 'ENOENT') throw error; ids = []; }
       for (const id of ids) {
-        const r = await readPriorRun(id, () => {}), m = r.meta;
+        const r = await readPriorRun(id, () => {}, { skipRetired: true });
+        if (!r) continue;
+        const m = r.meta;
         if (r.recovered) {
           check(priorJournalSettled(m), 'RECOVERY_BLOCKED');
           if (m.taskId) {
@@ -996,6 +1062,28 @@ export function createResearchRunStore({
     return { state: 'active' };
   }
 
+  function objectiveSettlementPending(r) {
+    const m = r.meta;
+    if (!m.privateAssignment?.objectiveId || !uncertainObjective(m)) return false;
+    if (!isRunFullySettled(r)) return true;
+    if (m.state === 'stopped' && (m.stopRequested || m.error?.code === 'EXPLICIT_STOP')) return false;
+    if (m.state !== 'failed') return true;
+    // A stopped worker need not receive feedback for an already settled submission.
+    if (!m.sendingInput) return !m.stopRequested;
+    const worker = m.sessions.findLast(s => s.role === 'worker');
+    // A busy preflight runs before sessions.send. The accepted receipt belongs
+    // to the running prompt, not the blocked input. Never infer this on a lost receipt.
+    const blockedSteer = m.error?.code === 'TOOL_SELECTION_UNCONFIRMED'
+      && worker?.state === 'stopped' && worker.sendState === 'accepted';
+    if (!blockedSteer && !['not-sent', 'rejected'].includes(worker?.sendState)) return true;
+    const { sendingInput, ...rest } = m;
+    return uncertainObjective(rest);
+  }
+
+  function recoveryPending(r) {
+    return workerSettlementPending(r) || !ACTIVE.has(r.meta.state) && objectiveSettlementPending(r);
+  }
+
   // Trusted backend only. Read the current generation's memory; never recover,
   // reconcile, authorize, or expose candidate/model/session contents here.
   function projectWorkerDiagnosticFromRun(projectId, runId, r) {
@@ -1010,6 +1098,10 @@ export function createResearchRunStore({
     const flag = (value) => (typeof value === 'boolean' ? value : 'unknown');
     const pendingMutationCount = Array.isArray(m.pendingMutations) ? m.pendingMutations.length : 'unknown';
     const warnings = recoveryErrors.filter((warning) => warning.runId === runId);
+    // A Worker can resume after a completed Verifier. Never look past a
+    // newer Worker or an unsuccessful Verifier (also SESSION_NOT_COMPLETED in 2.0.2).
+    const sessionFailure = m.state === 'failed'
+      && objectiveSessionFailure(m, m.sessions.findLast(s => s.role === 'worker' || s.state !== 'completed'));
     if (r.terminalTimedOut && deferredAdmissionUnreconciled(r)) warnings.push({ runId, error: { code: 'CONTROL_TIMEOUT' } });
     return {
       projectId, runId, workerId: m.workerId, mode: m.mode, state: m.state,
@@ -1017,6 +1109,14 @@ export function createResearchRunStore({
       ...(m.privateAssignment && { researcher: runResearcherName(m), assignmentVersion: m.assignmentVersion, handoffRecorded: !!m.handoff,
         firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
         verifying: m.phase === 'verifying' || candidatePending(m),
+        ...(m.privateAssignment.objectiveId && { objectiveId: m.privateAssignment.objectiveId,
+          objectiveRecoveryPending: interruptedObjective(m),
+          ...(sessionFailure && (m.error?.code === sessionFailure.code || m.error?.code === 'SESSION_NOT_COMPLETED') && { sessionFailure }),
+          ...(m.lastResponseFailure && { lastResponseFailure: {
+            source: ['worker', 'verifier', 'registration'].includes(m.lastResponseFailure.source) ? m.lastResponseFailure.source : 'unknown',
+            code: safeReason(m.lastResponseFailure), modelTurn: Number.isSafeInteger(m.lastResponseFailure.modelTurn) ? m.lastResponseFailure.modelTurn : null,
+          } }),
+          phase: m.phase, standby: !!m.standbyReason, standbyReason: m.standbyReason, queuedMessages: m.inbox.length }),
         factRegistered: Array.isArray(m.verifiedFactIds) && m.verifiedFactIds.length > 0 }),
       error: m.error ? { code: safeReason(m.error) } : null,
       cleanupPending: m.cleanupPending === true || m.runtimeCleanupPending === true ? true
@@ -1027,7 +1127,7 @@ export function createResearchRunStore({
       // Existing cleanWorkerTerminal legacy contract permits only this absence.
       taskSettlementPending: own(m, 'taskSettlementPending') === undefined ? false : flag(own(m, 'taskSettlementPending')),
       coreTaskCreatePending: flag(m.coreTaskCreatePending), coreTaskSettlementPending: flag(m.coreTaskSettlementPending),
-      coordinatorActive: coordinatorBusy(r), finalizing: flag(m.finalizing), recoveryUnsettled: workerSettlementPending(r),
+      coordinatorActive: coordinatorBusy(r), finalizing: flag(m.finalizing), recoveryUnsettled: recoveryPending(r),
       pendingMutationCount,
       unsettledMutation: r.unsettledMutation === true || candidatePending(m) || typeof pendingMutationCount === 'number' && pendingMutationCount > 0
         ? true : pendingMutationCount === 'unknown' ? 'unknown' : false,
@@ -1242,6 +1342,8 @@ export function createResearchRunStore({
       }
       check(r.meta.mode === 'project-worker' && r.meta.projectId === projectId && r.meta.workerId === workerId && r.meta.runId === runId, 'RECONCILE_RUN_MISMATCH');
       const blockersBefore = inspectWorkerRunBlockers(r);
+      const objectivePending = r.checkingInterruption || objectiveSettlementPending(r);
+      if (objectivePending) blockersBefore.push({ kind: 'run', code: 'OBJECTIVE_SETTLEMENT_PENDING' });
       const alreadySettled = isRunFullySettled(r) && blockersBefore.length === 0;
       if (mode === 'inspect') {
         results.push({
@@ -1267,6 +1369,8 @@ export function createResearchRunStore({
       }
       const deferredActive = r.deferredHistory === true && r.recovered === true && ACTIVE.has(r.meta.state);
       const hardBlockers = [];
+      const draftOwner = objectivePending && failedDraftOwner(r);
+      if (objectivePending && !draftOwner) hardBlockers.push({ kind: 'run', code: 'OBJECTIVE_SETTLEMENT_PENDING' });
       if (ACTIVE.has(r.meta.state) && !deferredActive) hardBlockers.push({ kind: 'run', code: 'RUN_ACTIVE', state: r.meta.state, phase: r.meta.phase });
       else if (!ACTIVE.has(r.meta.state) && !['finished', 'failed', 'stopped', 'interrupted'].includes(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_NOT_TERMINAL', state: r.meta.state });
       if (coordinatorBusy(r) || r.pending.size > 0 || r.operations.size > 0 || r.readCores.size > 0
@@ -1299,8 +1403,16 @@ export function createResearchRunStore({
       cleanup.recoveryReadOnly = true;
       if (r.deferredHistory) projectPreparations.delete(projectId);
       r.reconciling = true;
-      try { await reconcile(cleanup, host, { allowUnlistedKnownTasks: true }); }
-      finally { r.reconciling = false; }
+      try {
+        if (draftOwner) {
+          // Only the submission is unsettled. Observe the old owner; do not abort
+          // a session or fail a task to manufacture evidence for closing a draft.
+          const batch = { confirmed: new Map() };
+          await bounded(verifyTerminalWorkers([cleanup], callerGuard, batch));
+          cleanup.meta.recovery = batch.confirmed.has(cleanup)
+            ? { schedules: true, tasks: true, coreTasks: true, sessions: true } : null;
+        } else await reconcile(cleanup, host, { allowUnlistedKnownTasks: true });
+      } finally { r.reconciling = false; }
       callerGuard();
       const missingEvidence = [];
       if (cleanup.meta.recovery?.schedules !== true || cleanup.scheduleIds.size > 0) missingEvidence.push('HOST_SCHEDULES_UNCONFIRMED');
@@ -1390,6 +1502,10 @@ export function createResearchRunStore({
         keptSessions.push(dst);
       }
       m.sessions = keptSessions;
+      if (draftOwner) {
+        draftOwner.submitted = false;
+        clearedAudit.push('SUBMISSION_UNSETTLED');
+      }
       if (clearedAudit.length > 0) m.reconciledBlockers = clearedAudit;
       for (const sub of m.submissions) {
         if (['pending', 'verifying', 'submitting'].includes(sub.state)) {
@@ -1472,6 +1588,7 @@ export function createResearchRunStore({
     reconcile,
     recover,
     readPriorRun,
+    prepareObjectiveRecovery,
     prepareProjectHistory,
     confirmProjectAdmission,
     confirmGlobalResearchIdle,
@@ -1483,6 +1600,7 @@ export function createResearchRunStore({
     inGracefulRound,
     cleanGracefulStop,
     projectWorkerMonitor,
+    objectiveSessionFailure,
     projectWorkerDiagnostic,
     readProjectWorkerDiagnostic,
     recoveryCheck,

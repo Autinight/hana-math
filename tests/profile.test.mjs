@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { RESEARCH_ROLE_TOOLS, RESEARCH_IO_TOOLS } from '../packages/hana-math/research-bindings.mjs';
-import { readExplorerContract } from '../packages/hana-math/explorer-profile.mjs';
-const explorerCard = JSON.parse(readFileSync(new URL('../packages/hana-math/roles/explorer/card.json', import.meta.url)));
 import { createProfileService, editorResponse, registerEditors, validateAvatar } from '../packages/hana-math/profile-service.mjs';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
-import { loadPanel } from '../packages/hana-math/panel-service.mjs';
 import { createProjectMainSession } from '../packages/hana-math/project-main-session.mjs';
 
 const clone = (value) => structuredClone(value);
@@ -20,19 +14,14 @@ const draft = (editor, extra = {}) => ({ revision: editor.revision, name: editor
 // returns {content, version, metadata}; stat returns {exists, isDirectory, version};
 // mutation returns {changeType, version}, or {ok:false, conflict:true, version}.
 function fixture() {
-  const calls = []; const store = new Map(); const agents = new Map(); const configs = new Map(); const files = new Map(); const profiles = new Map();
+  const calls = []; const store = new Map(); const agents = new Map(); const configs = new Map(); const files = new Map();
   const hooks = {}; let clock = 0;
   const models = [{ provider: 'p', id: 'm', name: 'Model', apiKey: 'DO_NOT_LEAK' }, { provider: 'q', id: 'n', name: 'Other' }];
   const roles = new Map(['main', 'refiner', 'worker', 'verifier'].map((id) => [id, { roleId: id, appId: 'hana-math', agent: { name: id }, prompts: { identity: `${id} identity`, agents: `${id} agents`, publicAgents: 'not editable' } }]));
-  roles.set('explorer', { roleId: 'explorer', appId: 'hana-math', agent: explorerCard.agent,
-    prompts: { ...explorerCard.prompts, agents: explorerCard.prompts.agents.trim(), identity: explorerCard.prompts.identity.trim() } });
   const fileKey = (ref) => `${ref.name}/${ref.path}`;
   function putFile(id, path, text) { files.set(`${id}/${path}`, { content: text, version: { mtimeMs: ++clock, size: Buffer.byteLength(text) } }); }
   function add(agent) {
-    const { memoryPolicy = { enabled: true }, ...row } = agent;
-    agents.set(agent.id, clone(row));
-    profiles.set(agent.id, { id: agent.id, name: agent.name, yuan: agent.yuan || 'kong', ownerPluginId: agent.ownerPluginId, visibility: agent.visibility,
-      identity: `${agent.id} identity`, description: '', memoryPolicy: clone(memoryPolicy), experiencePolicy: { enabled: false }, toolPolicy: { disabled: [] }, models: {} });
+    agents.set(agent.id, clone(agent));
     configs.set(agent.id, { agent: { name: agent.name, latinName: 'Original', latinNameSource: 'user' }, models: { chat: { provider: 'p', id: 'm' }, utility: { provider: 'hidden', id: 'utility' } }, api: { api_key: 'MASKED_SECRET' }, unrelated: { keep: true } });
     putFile(agent.id, 'identity.md', `${agent.id} identity`); putFile(agent.id, 'AGENTS.md', `${agent.id} agents`);
   }
@@ -44,10 +33,6 @@ function fixture() {
     calls.push([verb, clone(input)]);
     if (hooks[verb]) { const result = await hooks[verb](input); if (result !== undefined) return result; }
     if (verb === 'agent:list') return { agents: [...agents.values()].filter((agent) => (input?.scope === 'all' || agent.ownerPluginId === 'hana-math') && (input?.lifecycle === 'all' || agent.state === 'active')).map(clone) };
-    if (verb === 'agent:profile') {
-      assert.deepEqual(input, { agentId: input.agentId, scope: 'own' });
-      return { profile: clone(profiles.get(input.agentId) ?? null) };
-    }
     if (verb === 'agent:config') return configs.has(input.agentId) ? { config: clone(configs.get(input.agentId)) } : { error: 'agent_not_found' };
     if (verb === 'role:get') return { role: clone(roles.get(input.roleId)) };
     if (verb === 'role:list') return { roles: clone([...roles.values()]) };
@@ -55,17 +40,13 @@ function fixture() {
     if (verb === 'agent:create-from-role') {
       assert.deepEqual(Object.keys(input), ['roleId', 'id', 'importMemory']); assert.equal(input.importMemory, false);
       if (agents.has(input.id)) throw new Error('Agent already exists');
-      add(ownAgent(input.id, input.roleId, { name: roles.get(input.roleId).agent.name, ...(input.roleId === 'explorer' ? { memoryPolicy: { enabled: true } } : {}) }));
+      add(ownAgent(input.id, input.roleId, { name: roles.get(input.roleId).agent.name }));
       configs.get(input.id).agent.latinName = '';
       putFile(input.id, 'identity.md', roles.get(input.roleId).prompts.identity);
       putFile(input.id, 'AGENTS.md', roles.get(input.roleId).prompts.agents);
       return { agent: { id: input.id, ownerPluginId: 'hana-math', visibility: 'plugin_private', roleId: input.roleId } };
     }
     if (verb === 'agent:update') {
-      if (input.memoryPolicy) {
-        assert.deepEqual(Object.keys(input), ['agentId', 'memoryPolicy']); assert.equal(agents.get(input.agentId).plugin.roleId, 'explorer');
-        profiles.get(input.agentId).memoryPolicy = clone(input.memoryPolicy); return { ok: true, agent: clone(profiles.get(input.agentId)) };
-      }
       assert.deepEqual(Object.keys(input).sort(), (input.scope ? ['agentId', 'scope', 'name'] : ['agentId', 'name']).sort());
       configs.get(input.agentId).agent.name = input.name; agents.get(input.agentId).name = input.name;
       return { agent: { id: input.agentId, name: input.name } };
@@ -124,174 +105,9 @@ function fixture() {
   const sdk = createAppSdk(context);
   const service = createProfileService(sdk);
   add(publicAgent('shiraha')); add(publicAgent('second'));
-  return { sdk, service, context, calls, store, agents, configs, files, profiles, models, roles, hooks, add, putFile };
+  return { sdk, service, context, calls, store, agents, configs, files, models, roles, hooks, add, putFile };
 }
-test('native explorer card enforces read-only boundaries without granting write business tools', async () => {
-  const contract = await readExplorerContract();
-  assert.match(contract.binding.adapterContractSha256, /^[a-f0-9]{64}$/);
-  assert.match(contract.binding.adapterIdentitySha256, /^[a-f0-9]{64}$/);
-  assert.equal(explorerCard.skills, undefined);
-  assert.deepEqual(Object.keys(RESEARCH_ROLE_TOOLS), ['main', 'worker', 'verifier']); assert.deepEqual(Object.keys(RESEARCH_IO_TOOLS), ['main', 'worker', 'verifier']);
-  assert.match(explorerCard.prompts.agents, /route-level judgment/);
-  const f = fixture(); f.add(ownAgent('hana-math-explorer', 'explorer', { memoryPolicy: { enabled: false } }));
-  f.store.set('profile.role.explorer', { agentId: 'hana-math-explorer' });
-  const status = await f.service.getRoleToolStatus('explorer'); assert.deepEqual(status.businessTools, []); assert.deepEqual(status.disabledTools, []);
-  await assert.rejects(f.service.getRoleToolStatus('explorer', { additionalAppTools: ['gm_add'] }), { code: 'INVALID_INPUT' });
-});
-test('explorer first creation durably binds a distinct owned memory-off instance using saved main model only', async () => {
-  const f = fixture();
-  assert.notEqual(f.roles.get('explorer').prompts, explorerCard.prompts);
-  assert.equal(f.roles.get('explorer').prompts.agents, explorerCard.prompts.agents.trim());
-  assert.match(explorerCard.prompts.agents, /\n$/);
-  assert.notEqual(f.roles.get('explorer').prompts.agents, explorerCard.prompts.agents);
-  assert.equal(f.roles.get('explorer').prompts.identity, explorerCard.prompts.identity.trim());
-  assert.equal(f.roles.get('explorer').prompts.identity, explorerCard.prompts.identity);
-  f.add(ownAgent('hana-math-main', 'main')); f.store.set('profile.role.main', { agentId: 'hana-math-main' });
-  f.configs.get('hana-math-main').models.chat = { provider: 'q', id: 'n' };
-  f.add(ownAgent('hana-math-worker', 'worker')); f.add(ownAgent('hana-math-verifier', 'verifier'));
-  const before = clone([...f.configs]);
-  const selections = await Promise.all([f.service.getExplorerSelection(), f.service.getExplorerSelection()]);
-  const e = selections[0]; assert.equal(e.state, 'available'); assert.notEqual(e.agentId, 'hana-math-main'); assert.deepEqual(e.model, { provider: 'q', id: 'n' });
-  assert.equal(e.actualChildModel, 'unknown'); assert.equal(e.nativeLaunchSupport, 'unverified');
-  const markerAt = f.calls.findIndex(c => c[0] === 'storage.set' && c[1] === 'profile.explorer.creation');
-  const createAt = f.calls.findIndex(c => c[0] === 'agent:create-from-role'); assert.ok(markerAt >= 0 && markerAt < createAt);
-  assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
-  assert.equal(f.profiles.get(e.agentId).memoryPolicy.enabled, false);
-  assert.equal(Object.hasOwn(f.agents.get(e.agentId), 'memoryPolicy'), false);
-  const bindAt = f.calls.findIndex(c => c[0] === 'storage.set' && c[1] === 'profile.role.explorer');
-  const reads = f.calls.slice(createAt, bindAt).filter(c => c[0] === 'agent:profile'); assert.equal(reads.length, 1);
-  for (const [, input] of reads) assert.deepEqual(input, { agentId: e.agentId, scope: 'own' }); assert.equal(f.agents.get(e.agentId).plugin.roleId, 'explorer');
-  for (const [id, config] of before) assert.deepEqual(f.configs.get(id), config);
-  const editor = await f.service.get('role', 'explorer');
-  await f.service.save('role', 'explorer', draft(editor, { model: { provider: 'p', id: 'm' }, agentsMd: editor.agentsMd + '\nExplicit user note.\n' }));
-  const writesBefore = writes(f).length, current = await f.service.getExplorerSelection();
-  assert.deepEqual(current.model, { provider: 'p', id: 'm' }); assert.notEqual(current.contract.configuredContractSha256, current.contract.adapterContractSha256);
-  assert.equal(writes(f).length, writesBefore); assert.equal(f.store.get('profile.explorer.creation').state, 'ready');
-});
-test('explorer empty prompt body is rejected before creation marker or binding writes', async () => {
-  for (const field of ['agents', 'identity']) {
-    const f = fixture(); f.add(ownAgent('hana-math-main', 'main')); f.store.set('profile.role.main', { agentId: 'hana-math-main' });
-    f.roles.get('explorer').prompts[field] = '   ';
-    await assert.rejects(f.service.getExplorerSelection(), { code: 'EXPLORER_CONTRACT_INVALID' });
-    assert.equal(f.calls.some(c => c[0] === 'agent:create-from-role'), false);
-    for (const key of ['profile.explorer.creation', 'profile.role.explorer']) {
-      assert.equal(f.store.has(key), false);
-      assert.equal(f.calls.some(c => c[0] === 'storage.set' && c[1] === key), false);
-    }
-  }
-});
-test('unknown explorer creation is never retried or duplicated, including after factory recreation', async () => {
-  const f = fixture(); f.add(ownAgent('hana-math-main', 'main')); f.store.set('profile.role.main', { agentId: 'hana-math-main' });
-  f.hooks['agent:create-from-role'] = input => { f.add(ownAgent(input.id, 'explorer', { memoryPolicy: { enabled: false } })); throw new Error('opaque lost creation receipt'); };
-  await assert.rejects(f.service.getExplorerSelection());
-  assert.equal(f.store.get('profile.explorer.creation').state, 'creating');
-  await assert.rejects(f.service.getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  await assert.rejects(createProfileService(f.sdk).getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
-});
-test('explorer editor creates its own selected model without a configured main; initialization failure never retries', async () => {
-  const f = fixture(), editor = await f.service.get('role', 'explorer');
-  const saved = await f.service.save('role', 'explorer', draft(editor, { model: { provider: 'q', id: 'n' } }));
-  assert.deepEqual(saved.model, { provider: 'q', id: 'n' }); assert.equal(f.profiles.get(saved.agentId).memoryPolicy.enabled, false);
-  assert.equal(f.store.has('profile.role.main'), false);
-  const g = fixture(); g.add(ownAgent('hana-math-main', 'main')); g.store.set('profile.role.main', { agentId: 'hana-math-main' });
-  g.hooks['agent:update-config'] = () => { throw new Error('opaque initialization uncertainty'); };
-  await assert.rejects(g.service.getExplorerSelection());
-  await assert.rejects(createProfileService(g.sdk).getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  assert.equal(g.calls.filter(c => c[0] === 'agent:create-from-role').length, 1); assert.equal(g.calls.filter(c => c[0] === 'agent:update-config').length, 1);
-});
-test('existing saved explorer is authoritative; missing retired bad model and unavailable main never trigger fallback', async () => {
-  for (const state of ['active', 'retired', 'missing', 'bad-model']) {
-    const f = fixture(), id = 'hana-math-explorer';
-    if (state !== 'missing') f.add(ownAgent(id, 'explorer', { state: state === 'retired' ? 'retired' : 'active', memoryPolicy: { enabled: false } }));
-    f.store.set('profile.role.explorer', { agentId: id });
-    if (state === 'bad-model') delete f.configs.get(id).models.chat;
-    if (state === 'active') { f.configs.get(id).models.chat = { provider: 'q', id: 'n' }; assert.deepEqual((await f.service.getExplorerSelection()).model, { provider: 'q', id: 'n' }); }
-    else await assert.rejects(f.service.getExplorerSelection());
-    assert.equal(writes(f).length, 0);
-  }
-  const f = fixture(); await assert.rejects(f.service.getExplorerSelection(), { code: 'ROLE_NOT_CONFIGURED' }); assert.equal(writes(f).length, 0);
-});
-function healthyBusinessRoles(f) {
-  for (const role of ['main', 'worker', 'verifier']) {
-    const id = `hana-math-${role}`; f.add(ownAgent(id, role)); f.store.set(`profile.role.${role}`, { agentId: id });
-  }
-}
-for (const markerState of ['creating', 'unknown']) test(`panel retains healthy three roles with ${markerState} explorer marker; editor and selection stay fenced`, async () => {
-  const f = fixture(); healthyBusinessRoles(f);
-  const priorEditor = await f.service.get('role', 'explorer');
-  f.store.set('profile.explorer.creation', { schemaVersion: 1, state: markerState, agentId: 'PRIVATE_PENDING_ID', error: 'PRIVATE_ERROR' });
-  const before = clone({ store: f.store, configs: f.configs, profiles: f.profiles });
-  const bindings = await f.service.roleBindings();
-  assert.deepEqual(bindings.explorer, { agent: null, state: 'unavailable', errorCode: 'EXPLORER_CREATION_UNCONFIRMED' });
-  const panel = await loadPanel(f.sdk); assert.equal(panel.roles.state, 'ready'); assert.equal(panel.roles.items.length, 5);
-  for (const role of ['main', 'worker', 'verifier']) {
-    const item = panel.roles.items.find(i => i.id === role); assert.equal(item.agentId, `hana-math-${role}`);
-    assert.equal((await f.service.get('role', role)).agentId, item.agentId);
-  }
-  const item = panel.roles.items.find(i => i.id === 'explorer'); assert.equal(item.agentId, null); assert.equal(item.state, 'unavailable'); assert.equal(item.errorCode, 'EXPLORER_CREATION_UNCONFIRMED');
-  assert.doesNotMatch(JSON.stringify(panel), /PRIVATE_PENDING_ID|PRIVATE_ERROR/);
-  await assert.rejects(f.service.get('role', 'explorer'), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  await assert.rejects(f.service.save('role', 'explorer', draft(priorEditor)), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  await assert.rejects(f.service.getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-  assert.equal(writes(f).length, 0); assert.deepEqual({ store: f.store, configs: f.configs, profiles: f.profiles }, before);
-});
-test('panel remains available during in-flight explorer initialization without replaying creation', async () => {
-  const f = fixture(); healthyBusinessRoles(f);
-  let entered, release; const started = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
-  f.hooks['agent:create-from-role'] = async () => { entered(); await gate; };
-  const selecting = f.service.getExplorerSelection();
-  try {
-    await started; const count = writes(f).length;
-    const panel = await loadPanel(f.sdk); assert.equal(panel.roles.state, 'ready');
-    assert.deepEqual(['main', 'worker', 'verifier'].map(r => panel.roles.items.find(i => i.id === r).agentId), ['hana-math-main', 'hana-math-worker', 'hana-math-verifier']);
-    const explorerItem = panel.roles.items.find(i => i.id === 'explorer');
-    assert.equal(explorerItem.state, 'unavailable'); assert.equal(explorerItem.agentId, null);
-    await assert.rejects(createProfileService(f.sdk).getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-    await assert.rejects(f.service.get('role', 'explorer'), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-    assert.equal(writes(f).length, count);
-  } finally { release(); }
-  const selected = await selecting; assert.equal(selected.state, 'available');
-  assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
-  const panel = await loadPanel(f.sdk); const explorerAfter = panel.roles.items.find(i => i.id === 'explorer'); assert.equal(explorerAfter.agentId, selected.agentId); assert.notEqual(explorerAfter.state, 'unavailable');
-});
-const invalidExplorerProfiles = [
-  ['missing', () => null],
-  ['wrong id', p => ({ ...p, id: 'another-explorer' })],
-  ['foreign owner', p => ({ ...p, ownerPluginId: 'another-app' })],
-  ['public', p => ({ ...p, visibility: 'public' })],
-  ['missing memory', p => { delete p.memoryPolicy; return p; }],
-  ['enabled memory', p => ({ ...p, memoryPolicy: { enabled: true } })],
-  ['nonboolean memory', p => ({ ...p, memoryPolicy: { enabled: 'false' } })],
-];
-for (const [label, invalid] of invalidExplorerProfiles) {
-  test(`saved explorer rejects ${label} own profile without changing any settings`, async () => {
-    const f = fixture(), id = 'hana-math-explorer'; f.add(ownAgent(id, 'explorer', { memoryPolicy: { enabled: false } }));
-    f.store.set('profile.role.explorer', { agentId: id });
-    const before = clone({ configs: f.configs, profiles: f.profiles, files: f.files, store: f.store });
-    f.hooks['agent:profile'] = input => { assert.deepEqual(input, { agentId: id, scope: 'own' }); return { profile: invalid(clone(f.profiles.get(id))) }; };
-    await assert.rejects(f.service.getExplorerSelection());
-    assert.equal(writes(f).length, 0); assert.deepEqual({ configs: f.configs, profiles: f.profiles, files: f.files, store: f.store }, before);
-    const list = await f.sdk.agents.list({ lifecycle: 'all' }); for (const row of list.agents) assert.equal(Object.hasOwn(row, 'memoryPolicy'), false);
-  });
-  test(`first explorer creation with ${label} profile cannot publish binding or ready marker`, async () => {
-    const f = fixture(); f.add(ownAgent('hana-math-main', 'main')); f.store.set('profile.role.main', { agentId: 'hana-math-main' });
-    f.hooks['agent:profile'] = input => ({ profile: invalid(clone(f.profiles.get(input.agentId))) });
-    await assert.rejects(f.service.getExplorerSelection());
-    assert.equal(f.store.has('profile.role.explorer'), false); assert.equal(f.store.get('profile.explorer.creation').state, 'creating');
-    await assert.rejects(createProfileService(f.sdk).getExplorerSelection(), { code: 'EXPLORER_CREATION_UNCONFIRMED' });
-    assert.equal(f.calls.filter(c => c[0] === 'agent:create-from-role').length, 1);
-  });
-}
-test('saved explorer checks memory profile once per selection without redundant double readback', async () => {
-  const f = fixture(), id = 'hana-math-explorer'; f.add(ownAgent(id, 'explorer', { memoryPolicy: { enabled: false } }));
-  f.store.set('profile.role.explorer', { agentId: id });
-  const selected = await f.service.getExplorerSelection();
-  assert.equal(selected.state, 'available');
-  assert.equal(f.calls.filter(c => c[0] === 'agent:profile').length, 1);
-  f.profiles.get(id).memoryPolicy.enabled = true;
-  await assert.rejects(f.service.getExplorerSelection());
-});
+
 const writes = (f) => f.calls.filter(([verb]) => ['agent:create-from-role', 'agent:update', 'agent:update-config', 'storage.set', 'resources.write', 'resources.writeExpectedVersion'].includes(verb));
 const expectCode = async (promise, code, status) => assert.rejects(promise, (error) => error.code === code && (!status || error.status === status));
 
@@ -312,9 +128,9 @@ test('tool status uses top-level mode and projects only fixed own App tool switc
     ...['minimal', 'light', 'standard', 'full'].map((mode) => [{ tool_call_mode: mode }, mode, 'explicit']), [{ tool_call_mode: 'PRIVATE_BAD' }, null, 'invalid']]) {
     delete config.tool_call_mode; delete config.lightweight_tools; Object.assign(config, patch);
     config.tools = { mode: 'full' };
-    config.extensions = { app: { 'hana-math': { enabled: true, tools: { gm_add: false, math_assign: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false, fact_search: 'false', privateSecret: false } } } };
+    config.extensions = { app: { 'hana-math': { enabled: true, tools: { gm_add: false, math_timed_assign: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false, fact_search: 'false', privateSecret: false } } } };
     const status = await f.service.getRoleToolStatus('main');
-    assert.equal(status.resolvedMode, expected); assert.equal(status.modeSource, source); assert.deepEqual(status.disabledTools, ['gm_add', 'math_assign']);
+    assert.equal(status.resolvedMode, expected); assert.equal(status.modeSource, source); assert.deepEqual(status.disabledTools, ['gm_add', 'math_timed_assign']);
     assert.equal(status.appEnabled, true); assert.doesNotMatch(JSON.stringify(status), /PRIVATE|SECRET|privateSecret|models|identity|config/);
   }
   config.extensions.app['hana-math'].enabled = false; assert.equal((await f.service.getRoleToolStatus('main')).appEnabled, false);
@@ -335,6 +151,15 @@ test('saved Worker fact_get uses Host default for an absent switch but preserves
   assert.deepEqual(config, before); assert.deepEqual(writes(f), []);
 });
 
+test('the refiner reads the team tool switch without changing the saved profile', async () => {
+  const f = fixture(), id = 'hana-math-refiner'; f.add(ownAgent(id, 'refiner'));
+  const tools = { math_team_refinement: false };
+  f.configs.get(id).extensions = { app: { 'hana-math': { tools } } };
+  const status = await f.service.getRoleToolStatus('refiner');
+  assert.deepEqual(status.disabledTools, ['math_team_refinement']);
+  assert.deepEqual(writes(f), []);
+});
+
 test('a renamed paper file tool inherits an explicit denial until the role has its own setting', async () => {
   const f = fixture(), id = 'hana-math-paper-referee';
   f.add(ownAgent(id, 'paper-referee'));
@@ -347,20 +172,20 @@ test('a renamed paper file tool inherits an explicit denial until the role has i
   assert.deepEqual(writes(f), []);
 });
 
-test('trusted extra App tools extend only the read projection; omitted options preserve every legacy role', async () => {
+test('trusted extra App tools extend only the read projection; omitted options preserve the timed role defaults', async () => {
   for (const role of ['main', 'worker', 'verifier']) {
     const f = fixture(), id = `hana-math-${role}`; f.add(ownAgent(id, role));
     const config = f.configs.get(id), existing = role === 'verifier' ? 'search_arxiv_theorems' : 'gm_add';
     config.tool_call_mode = 'full';
     config.extensions = { app: { 'hana-math': { tools: { [existing]: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false } } } };
     const before = clone({ configs: f.configs, store: f.store, files: f.files });
-    const legacy = await f.service.getRoleToolStatus(role);
-    assert.deepEqual(legacy.disabledTools, [existing]);
+    const defaults = await f.service.getRoleToolStatus(role);
+    assert.deepEqual(defaults.disabledTools, [existing]);
     for (const options of [{}, { additionalAppTools: [] }, { additionalAppTools: undefined }]) {
-      assert.deepEqual(await f.service.getRoleToolStatus(role, options), legacy);
+      assert.deepEqual(await f.service.getRoleToolStatus(role, options), defaults);
     }
     const extended = await f.service.getRoleToolStatus(role, { additionalAppTools: ['math_project', existing] });
-    assert.deepEqual(extended, { ...legacy, disabledTools: [existing, 'math_project'] });
+    assert.deepEqual(extended, { ...defaults, disabledTools: [existing, 'math_project'] });
     assert.deepEqual({ configs: f.configs, store: f.store, files: f.files }, before); assert.deepEqual(writes(f), []);
     for (const [verb, input] of f.calls) {
       assert.ok(['agent:list', 'agent:config', 'storage.get'].includes(verb));
@@ -369,13 +194,13 @@ test('trusted extra App tools extend only the read projection; omitted options p
   }
 });
 
-for (const goalTool of ['math_goal', 'math_goal_main']) test(`${goalTool} status reads actual switches without granting permissions or changing the saved role`, async () => {
+for (const goalTool of ['math_goal', 'goal']) test(`${goalTool} status reads actual switches without granting permissions or changing the saved role`, async () => {
   const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
   const config = f.configs.get(id); config.tool_call_mode = 'full';
   for (const enabled of [true, false]) for (const goalEnabled of [true, false]) {
     config.extensions = { app: { 'hana-math': { enabled, tools: { gm_add: false, math_project: false, [goalTool]: goalEnabled, unknown_app_tool: false } } } };
     const before = clone({ configs: f.configs, store: f.store, files: f.files });
-    const legacy = await f.service.getRoleToolStatus('main'); assert.deepEqual(legacy.disabledTools, ['gm_add']);
+    const defaults = await f.service.getRoleToolStatus('main'); assert.deepEqual(defaults.disabledTools, ['gm_add']);
     const extended = await f.service.getRoleToolStatus('main', { additionalAppTools: ['math_project', goalTool] });
     assert.equal(extended.agentId, id); assert.equal(extended.appEnabled, enabled); assert.equal(extended.resolvedMode, 'full');
     assert.deepEqual(extended.disabledTools, ['gm_add', 'math_project', ...(goalEnabled ? [] : [goalTool])]);
@@ -389,7 +214,7 @@ for (const goalTool of ['math_goal', 'math_goal_main']) test(`${goalTool} status
   }
 });
 
-for (const goalTool of ['math_goal', 'math_goal_main']) for (const verb of ['agent:list', 'agent:config']) test(`${goalTool} tool status still enforces ${verb} authorization`, async () => {
+for (const goalTool of ['math_goal', 'goal']) for (const verb of ['agent:list', 'agent:config']) test(`${goalTool} tool status still enforces ${verb} authorization`, async () => {
   const f = fixture(); f.add(ownAgent('hana-math-main', 'main'));
   const before = clone({ configs: f.configs, store: f.store, files: f.files });
   f.hooks[verb] = () => { throw Object.assign(new Error('PRIVATE permission denied'), { code: 'APP_CAPABILITY_DENIED' }); };
@@ -399,7 +224,7 @@ for (const goalTool of ['math_goal', 'math_goal_main']) for (const verb of ['age
   assert.deepEqual({ configs: f.configs, store: f.store, files: f.files }, before);
 });
 
-for (const goalTool of ['math_goal', 'math_goal_main']) test(`${goalTool} tool status refuses a saved binding belonging to another role`, async () => {
+for (const goalTool of ['math_goal', 'goal']) test(`${goalTool} tool status refuses a saved binding belonging to another role`, async () => {
   const f = fixture(); f.add(ownAgent('saved-other-role', 'worker')); f.store.set('profile.role.main', { agentId: 'saved-other-role' });
   await expectCode(f.service.getRoleToolStatus('main', { additionalAppTools: ['math_project', goalTool] }), 'FORBIDDEN', 403);
   assert.equal(f.calls.some(([verb]) => verb === 'agent:config'), false); assert.deepEqual(writes(f), []);
@@ -412,8 +237,8 @@ for (const [label, options] of [
   ['not an array', { additionalAppTools: 'math_project' }], ['null names', { additionalAppTools: null }],
   ['duplicates', { additionalAppTools: ['math_project', 'math_project'] }],
   ['duplicate Goal', { additionalAppTools: ['math_project', 'math_goal', 'math_goal'] }],
-  ['duplicate main Goal', { additionalAppTools: ['math_goal_main', 'math_goal_main'] }],
-  ['unknown alongside main Goal', { additionalAppTools: ['math_goal_main', 'unknown_app_tool'] }],
+  ['duplicate Objective Goal', { additionalAppTools: ['goal', 'goal'] }],
+  ['unknown alongside Objective Goal', { additionalAppTools: ['goal', 'unknown_app_tool'] }],
   ['unknown alongside Goal', { additionalAppTools: ['math_project', 'math_goal', 'unknown_app_tool'] }],
   ['too many', { additionalAppTools: Array(33).fill('math_project') }], ['sparse array', { additionalAppTools: Array(1) }],
   ...['read', 'web_search', 'web_fetch', 'wait_for_tasks', 'write', 'exec', 'exec_command', 'tool_call', 'other_app/tool', '../math_project', 'math_project\n',
@@ -433,13 +258,13 @@ test('additional names are snapshotted before asynchronous binding/config reads'
   assert.deepEqual(writes(f), []);
 });
 
-for (const [name, includeGoalTools] of [['math_project_main', false], ['math_project_main', true], ['math_goal_main', true]]) test(`project main (Goal=${includeGoalTools}) rejects disabled ${name} from the formal profile before creation`, async () => {
+for (const name of ['objective', 'team', 'goal']) test(`Objective Main rejects disabled ${name} from the formal profile before creation`, async () => {
   const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
   const config = f.configs.get(id); config.tool_call_mode = 'full';
   config.extensions = { app: { 'hana-math': { tools: { [name]: false } } } };
   const before = clone({ configs: f.configs, store: f.store, files: f.files });
   const states = [];
-  await assert.rejects(createProjectMainSession(f.sdk, { profiles: f.service, cwd: '/fixture/project/main', includeGoalTools,
+  await assert.rejects(createProjectMainSession(f.sdk, { profiles: f.service, cwd: '/fixture/project/main', privatePool: true,
     onState(state) { states.push(state); } }), (error) => error.code === 'ROLE_TOOLS_DISABLED'
       && error.state.createState === 'not-attempted' && error.state.sessionId === null && error.state.sessionModel === null);
   assert.equal(states.at(-1).state, 'failed'); assert.equal(states.some((state) => state.state === 'ready'), false);

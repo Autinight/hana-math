@@ -1,3 +1,4 @@
+import { objectiveProject } from './helpers/objective-project-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -24,44 +25,40 @@ test('Wave 5C A3: ordinary worker start records late failure runId, runOwnership
 
   const f = await projectFixture(t, {
     timeouts: { controlMs: 250, coreQueueWaitMs: 5000 },
-    onAdmission: () => entered(),
+    onStart: () => entered(),
     startGate,
     startError: true,
     startErrorCode: 'LATE_START_FAILED',
     knownRun: true,
   });
 
-  const created = await f.create({ problem: 'Wave 5C A3 late failure', title: 'A3', startGoal: false });
-  const mainCtx = created.context;
-  await f.service.assign({ task: 'Prove A3 lemma', idempotencyKey: 'a3-assign-1' }, mainCtx);
-
-  const startPromise = f.service.start({ projectId: created.projectId, idempotencyKey: 'a3-start-1' }, mainCtx);
-  await startEntered;
-  await assert.rejects(startPromise, (err) => err?.code === 'PROJECT_CONTROL_TIMEOUT');
-
-  // Request stop while late receipt has not arrived yet
-  await f.service.stop({ projectId: created.projectId }, projectOrigin).catch(() => {});
-
-  // Now the late failure receipt WITH runId ('run-1') arrives from ResearchService!
-  releaseGate();
-  await new Promise((resolve) => setTimeout(resolve, 60));
-
-  const saved = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research', 'projects', created.projectId, 'project.json'), 'utf8'));
-  const w = saved.worker;
-  assert.equal(w.lastRun, 'run-1', 'late failure runId must be recorded on worker.lastRun');
-  assert.ok(w.runs.includes('run-1'), 'late failure runId must be recorded in worker.runs');
-  assert.equal(w.start.runId, 'run-1', 'late failure runId must be recorded on worker.start.runId');
-  assert.equal(w.start.state, 'settled', 'delivering pending stop to late runId settles worker start state');
-  assert.equal(w.runOwnership?.['run-1']?.kind, 'goal');
-  assert.equal(w.runOwnership?.['run-1']?.idempotencyKey, 'a3-start-1');
-  assert.ok(f.calls.stops.some((s) => s.runId === 'run-1'), 'pending stop must be delivered to late failed runId');
+  const p = await objectiveProject(f, 'Prove A3 lemma');
+  const intent = f.service.invokeObjective('team', { action: 'assign', objectiveId: p.objectiveId, researchers: ['Iris'] }, p.context);
+  let runId;
+  try {
+    await startEntered;
+    [runId] = f.jobs.keys();
+    assert.deepEqual((await intent).researchers, [{ researcher: 'Iris', runId, state: 'started', code: 'PROJECT_CONTROL_TIMEOUT' }]);
+    await f.service.stop({ projectId: p.projectId, researcher: 'Iris' }, projectOrigin);
+    assert.equal(f.calls.stops.length, 0);
+  } finally { releaseGate(); }
+  await t.waitFor(async () => {
+    const saved = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'project.json')));
+    const w = saved.researchers.find(row => row.workerId === p.workerId);
+    assert.equal(w.lastRun, runId);
+    assert.deepEqual(w.runs, [runId]);
+    assert.equal(w.start.runId, runId);
+    assert.equal(w.start.state, 'settled');
+    assert.deepEqual(w.runOwnership[runId], { kind: 'goal', decision: w.assignment.decision, version: w.assignment.version });
+    assert.deepEqual(f.calls.stops.map(s => s.runId), [runId]);
+  });
 });
 
 // ============================================================================
 // Wave 5C (A4): Aligned Main handoff recovers from workerStop unknown when live settled
 // ============================================================================
 
-test('Wave 5C A4: aligned handoff allows resume after unknown workerStop when live workers are settled, but blocks when unsettled or send is unknown', async (t) => {
+test('Wave 5C A4: aligned handoff allows resume after unknown workerStop only once live researchers have settled', async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-wave5c-a4-')));
   let serviceToDispose = null;
   t.after(async () => {
@@ -75,24 +72,23 @@ test('Wave 5C A4: aligned handoff allows resume after unknown workerStop when li
     sessionId: 'sess-main-2',
     sessionPath: path.join(dir, 'main-2.jsonl'),
     cwd: path.join(dir, 'main'),
-    kind: `math-project:${PROJECT}`,
+    kind: `math-project:${PROJECT}:main`,
+    privatePool: true,
     identityConfirmed: true,
-    exploration: 'unavailable',
   };
   const creator = { sessionPath: path.join(dir, 'creator.jsonl'), callToken: 'tok-creator' };
 
   let readinessResult = { ready: true };
   let readinessCalls = 0;
-  let sendShouldFail = false;
 
+  const main = { ...BINDING, path: BINDING.sessionPath, lifecycle: 'active',
+    namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math' };
   const sdk = {
     dataDir: dir,
     sessions: {
-      send: async () => {
-        if (sendShouldFail) throw Object.assign(new Error('send failed'), { code: 'SESSION_SEND_ERROR' });
-        return { accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath };
-      },
-      get: async () => ({ session: { ...BINDING, lifecycle: 'active' } }),
+      send: async () => ({ accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath }),
+      get: async () => ({ session: main }),
+      list: async () => ({ sessions: [main] }),
     },
     bus: {
       subscribe: async () => () => {},
@@ -105,14 +101,12 @@ test('Wave 5C A4: aligned handoff allows resume after unknown workerStop when li
     },
   };
 
-  let stopWorkersThrows = true;
   const service = await createMainControlService(sdk, {
     authorize: () => 'creator',
     getMainBinding: () => BINDING,
     verifyCompletion: () => ({ verified: true }),
     stopWorkers: async () => {
-      if (stopWorkersThrows) throw Object.assign(new Error('transient stop failure'), { code: 'OPAQUE_STOP_ERROR' });
-      return { requested: true, cleanupPending: false };
+      throw Object.assign(new Error('transient stop failure'), { code: 'OPAQUE_STOP_ERROR' });
     },
     inspectMainHandoff: () => ({
       state: 'aligned',
@@ -129,11 +123,11 @@ test('Wave 5C A4: aligned handoff allows resume after unknown workerStop when li
 
   await service.start({ projectId: PROJECT, authorized: true }, creator);
   // Wait for initial send to settle cleanly
-  for (let i = 0; i < 40; i++) {
+  await t.waitFor(async () => {
     const st = await service.status({ projectId: PROJECT }, creator);
-    if (!st.sendInFlight && st.send?.state === 'accepted') break;
-    await new Promise((r) => setTimeout(r, 10));
-  }
+    assert.equal(st.sendInFlight, false);
+    assert.equal(st.send?.state, 'accepted', JSON.stringify(st));
+  });
 
   // Trigger a stop where stopWorkers throws -> workerStop.state becomes 'unknown'
   await service.stop({ projectId: PROJECT }, creator);

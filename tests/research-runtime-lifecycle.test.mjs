@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
 import { normalizeProjectCoreArguments } from '../packages/hana-math/project-core-access.mjs';
-import { RESEARCH_ROLE_TOOLS } from '../packages/hana-math/research-bindings.mjs';
+import { researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchRuntime, runtimeFailureInfo } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 const binding = { projectId: 'fixture', runId: 'fixture-run', role: 'main', author: 'fixture' };
@@ -178,7 +178,7 @@ test('trusted task ID is constructor-only, strictly bounded, with no per-call or
   assert.equal(f.calls.length, 0); await f.bridge.dispose();
 });
 
-for (const operation of RESEARCH_ROLE_TOOLS.main.filter(name => name.startsWith('fact_'))) {
+for (const operation of researchAppToolNames('main', { timed: true }).filter(name => name.startsWith('fact_'))) {
   test(`Main fact runtime registration: ${operation}`, async (t) => {
     const example = exampleForTool(operation);
     assert.ok(example, `Missing tool example for ${operation}`);
@@ -486,7 +486,7 @@ for (const code of hostRuntimeCodes) test(`verified Host diagnostic ${code} surv
 });
 
 for (const fields of [
-  ...['APP_TASK_SCOPE_INVALID', 'APP_CALL_TOKEN_INVALID'].flatMap((code) => ['runtime.start', 'tasks.resolveScope'].map((operation) =>
+  ...['APP_TASK_SCOPE_INVALID', 'APP_CALL_TOKEN_INVALID', 'app_resource_call_token_invalid'].flatMap((code) => ['runtime.start', 'tasks.resolveScope'].map((operation) =>
     ({ code, operation, kind: 'host', capability: null }))),
   ...['tasks.resolveScope', 'runtime.start'].map((operation) =>
     ({ code: 'APP_CAPABILITY_DENIED', operation, kind: 'permission', capability: 'app/tasks.manage' })),

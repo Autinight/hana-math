@@ -9,7 +9,7 @@ export async function reportReadoutTool(t, adapter, name = 'math_project') {
   let tool;
   const sdk = { dataDir: tmpdir(), tools: { async register(def) { if (def.name === name) tool = def; return () => {}; } } };
   const reg = await registerMathResearch(sdk, stubs('run status setupStatus setToolMode result stop invoke recordSubmissionInputRejection'), {
-    ...stubs('create list status assign start stop result invoke handles goal mainGoal'), ...adapter,
+    ...stubs('create list status stop result invoke invokeObjective handles goal'), ...adapter,
   });
   t.after(() => reg.dispose()); assert.ok(tool);
   return tool;

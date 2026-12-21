@@ -37,6 +37,7 @@ import uuid
 
 from . import graph_nav as _graph_nav
 from . import memory as _memory
+from . import objective_graph as _objective
 from . import proof_artifact as _proof_artifact
 from . import subgoal as _subgoal
 from . import subproject as _subproject
@@ -309,7 +310,7 @@ def safe_path(path, *, directory=False, create=False):
             info = current.lstat()
         except FileNotFoundError:
             if create and want_dir:
-                current.mkdir(mode=0o700)
+                current.mkdir(mode=0o700, exist_ok=True)
                 info = current.lstat()
             elif last and not directory:
                 return path
@@ -390,7 +391,7 @@ def _stage_snapshot_file(working, relative, data, created_dirs, *, _reason='othe
         handle.write(data)
 
 
-def inventory(root, *, _shared=False, _windows_before=None):
+def inventory(root, *, _shared=False, _windows_before=None, _directories=None):
     safe_path(root, directory=True)
     result = {}
     total = entries = 0
@@ -431,6 +432,8 @@ def inventory(root, *, _shared=False, _windows_before=None):
             count(1)
             require(path not in seen, 'unsafe_path', 'case-colliding filesystem entries')
             seen.add(path)
+            if directory and _directories is not None:
+                _directories.add(path.relative_to(root))
             if not directory:
                 collect(path)
     else:
@@ -448,6 +451,8 @@ def inventory(root, *, _shared=False, _windows_before=None):
                 require(not stat.S_ISLNK(mode), 'unsafe_path', 'symlink, hardlink or nonregular path')
                 if stat.S_ISDIR(mode):
                     subdirs.append((entry.path, rel_parent / entry.name))
+                    if _directories is not None:
+                        _directories.add(rel_parent / entry.name)
                 else:
                     require(stat.S_ISREG(mode) and info.st_nlink == 1,
                             'unsafe_path', 'symlink, hardlink or nonregular path')
@@ -489,10 +494,23 @@ def inherited_glossary(value):
 
 
 def candidate(args):
-    fields(args, CANDIDATE_FIELDS, {'statement', 'proof'})
-    for key in ('statement', 'proof'):
-        text(args[key], nonempty=True)
-    text(args.get('intuition') or '')
+    if 'objective_id' in args:
+        required = {'objective_id', 'proof'} | ({'fact_id'} if 'fact_id' in args else {'title', 'statement'})
+        fields(args, required | {'intuition', 'predecessors', 'external_refs'}, required)
+        require(matches(ID, args['objective_id']), message='invalid objective_id')
+        if 'fact_id' in args:
+            require(matches(FID, args['fact_id']), message='invalid fact_id')
+        else:
+            text(args['title'], MAX_SMALL_TEXT, True)
+        text(args.get('intuition', ''))
+        for key in ('predecessors', 'external_refs'):
+            require(args.get(key, []) is not None, message=f'{key} must be a list')
+    else:
+        fields(args, CANDIDATE_FIELDS, {'statement', 'proof'})
+        text(args.get('intuition') or '')
+    if 'statement' in args:
+        text(args['statement'], nonempty=True)
+    text(args['proof'], nonempty=True)
     for key in ('statement', 'proof', 'intuition'):
         require(not re.search(r'^[ \t]*## (statement|proof|intuition)[ \t]*\r?$', args.get(key) or '', re.M | re.I),
                 message=f'reserved section heading in {key}. Rename the internal heading.')
@@ -647,7 +665,17 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
     for path in visible.values():
         require(revoked_dir / path.name not in shared_files, 'revoked', 'fact is revoked')
     require(ids == sorted(visible), 'invalid_fact', 'fact index differs from project observation')
+    seeds = _objective_seeds(root, shared_files)
+    objectives = _objective.ObjectiveGraph(shared_files, project_id, seeds)
     hashes = []
+
+    def witness(fid, digest):
+        # The projection pins the selection, but adding/revoking an alternative
+        # changes the inspector too. Proof IDs bind validated canonical content.
+        row = [fid, digest]
+        if fid in objectives.active:
+            row.append(sorted(objectives.proofs[fid]))
+        hashes.append(row)
 
     if mode == 'fact':
         fid = args['factId']
@@ -665,13 +693,13 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
                 data = shared_files[path]
                 require(data.decode('utf-8').startswith(f'---\nfact_id: {item_id}\n'), 'invalid_fact', 'noncanonical fact')
                 digest = hashlib.sha256(data).hexdigest()
-            hashes.append([item_id, digest])
+            witness(item_id, digest)
         current_as_of = fact_index_as_of(project_id, hashes)
         if 'asOf' in args:
             require(current_as_of == args['asOf'], 'fact_page_changed', 'factgraph observation changed')
         require(value is not None, 'not_found', 'fact not found in current graph observation')
         try:
-            detail = build_factgraph_fact(value)
+            detail = build_factgraph_fact(value, objectives=objectives)
         except FactgraphSizeLimit as error:
             raise Rejected('size_limit', str(error)) from None
         except ValueError:
@@ -684,13 +712,13 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
             value, digest = fact(root, fid, _inventory=shared_files)
             edges += len(value['predecessors'])
             require(edges <= 32768, 'size_limit', 'dashboard fact index exceeds 32768 edges')
-            hashes.append([fid, digest])
+            witness(fid, digest)
             yield value
 
     subgoals = _subgoal.load_store(root, inventory=shared_files)['subgoals']
     from .dashboard_factgraph import build_provenance_overlay
     provenance = build_provenance_overlay(
-        _subproject.load_seeds(root, inventory=shared_files),
+        seeds,
         _subproject.load_imports(root, inventory=shared_files),
     )
     pruned_dir = Path('fact_graph/_pruned')
@@ -709,7 +737,7 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
             require(current_as_of == expected_as_of, 'fact_page_changed', 'factgraph observation changed')
         try:
             page = build_factgraph_index_page(
-                all_records,
+                all_records, objectives=objectives,
                 offset=args.get('offset', 0),
                 limit=args.get('limit', 512),
                 subgoals=subgoals,
@@ -723,7 +751,8 @@ def _dashboard_factgraph(root, project_id, shared_files, args=None):
         return {'projectId': project_id, 'asOf': current_as_of, 'page': page}
 
     try:
-        graph = build_factgraph(records(), subgoals=subgoals, provenance=provenance, pruned_count=pruned_count)
+        graph = build_factgraph(records(), objectives=objectives, subgoals=subgoals,
+                                provenance=provenance, pruned_count=pruned_count)
     except FactgraphSizeLimit as error:
         raise Rejected('size_limit', str(error)) from None
     except ValueError:
@@ -791,7 +820,66 @@ def report(value):
             'invalid_report', 'verdict/report contradiction')
 
 
+def _objective_arguments(op, args, role, project_worker):
+    require(role == 'main' or role == 'worker' and project_worker, 'forbidden', 'bound project role required')
+    if op in ('objective_fact_prune', 'objective_fact_revoke') or args.get('action') == 'switch_proof':
+        require(role == 'main', 'forbidden', 'project-main-only operation')
+    action = args.get('action')
+    if op == 'objective_fact_get':
+        fields(args, {'factId', 'proofId', 'section', 'cursor'}, {'factId'})
+        section = args.get('section', _objective.READ_DEFAULTS['section'])
+        require(section in ('statement', 'proof', 'intuition', 'proofs', 'full'))
+        require('proofId' not in args or section in ('proof', 'intuition', 'full'))
+    elif op == 'objective_memory_search':
+        fields(args, {'objectiveId', 'query', 'cursor'}, {'objectiveId', 'query'})
+        require(matches(ID, args['objectiveId']) and args['objectiveId'].startswith('obj-'))
+        text(args['query'], nonempty=True)
+    elif op == 'objective_fact_search' or op == 'objective_fact_prune' and action == 'search':
+        fields(args, {'query', 'limit', 'cursor'} | ({'action'} if op == 'objective_fact_prune' else set()), {'query'})
+        text(args['query'], MAX_SMALL_TEXT, True)
+        limit = args.get('limit', _objective.READ_DEFAULTS['limit'])
+        require(type(limit) is int and 1 <= limit <= MAX_ITEMS)
+    else:
+        actions = {
+            'objective_fact_graph': {'map': (), 'dependencies': ('factId',), 'dependents': ('factId',),
+                                     'closure': ('factIds',), 'frontier': (), 'diff': ('left', 'right'),
+                                     'switch_proof': ('factId', 'proofId')},
+            'objective_fact_prune': {'preview': ('factIds',), 'archive': ('factIds', 'reason'), 'restore': ('factIds',)},
+            'objective_fact_revoke': {'preview': ('factId',), 'revoke_proof': ('factId', 'proofId', 'reason'),
+                                      'revoke_fact': ('factId', 'reason')},
+        }[op]
+        require(isinstance(action, str) and action in actions, message='invalid action')
+        required = {'action', *actions[action]}
+        optional = set()
+        if op == 'objective_fact_graph' and action != 'switch_proof':
+            optional.update(('mode', 'cursor'))
+            require(args.get('mode', _objective.READ_DEFAULTS['mode']) in ('structure', 'full'))
+            if action in ('dependencies', 'dependents'):
+                optional.add('depth')
+                depth = args.get('depth', _objective.READ_DEFAULTS['depth'])
+                require(type(depth) is int and 1 <= depth <= MAX_SAFE_INTEGER)
+        if op == 'objective_fact_revoke' and action == 'preview':
+            optional.add('proofId')
+        fields(args, required | optional, required)
+    for key in ('factId', 'proofId'):
+        if key in args:
+            require(matches(FID, args[key]), message=f'invalid {key}')
+    for key in ('factIds', 'left', 'right'):
+        if key in args:
+            ids = args[key]
+            require(isinstance(ids, list) and ids and all(matches(FID, fid) for fid in ids),
+                    message=f'{key} must be a nonempty list of Fact IDs')
+            if action not in ('closure', 'diff'):
+                require(len(ids) == len(set(ids)), message=f'{key} must contain unique Fact IDs')
+    if 'reason' in args:
+        text(args['reason'], MAX_SMALL_TEXT, True)
+    if 'cursor' in args:
+        _pages.unpack(args['cursor'], 'p')
+
+
 def validate_operation(op, args, role, *, project_worker=False):
+    if op in _objective.OPERATIONS:
+        return _objective_arguments(op, args, role, project_worker)
     if op in _pages.GROUPS or op == 'local_memory_read':
         cursor = args.get('cursor')
         if cursor is not None:
@@ -855,6 +943,8 @@ def validate_operation(op, args, role, *, project_worker=False):
         require(op in CoreService(Path('/'), author='validation', role=role).available_tools,
                 'forbidden', 'operation not allowed for role')
     if op in ('prepare_submission', 'fact_submit'):
+        if 'objective_id' in args:
+            require(project_worker, 'forbidden', 'bound project Worker required')
         candidate(args)
     elif op == 'gm_add':
         fields(args, {'kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'}, {'kind', 'claim'})
@@ -907,8 +997,11 @@ def validate_operation(op, args, role, *, project_worker=False):
         fields(args, {'id'}, {'id'})
         require(matches(FID, args['id']), message='invalid global memory ID')
     elif op in ('fact_get', 'fact_revoke'):
-        fields(args, {'fact_id', 'reason'} if op == 'fact_revoke' else {'fact_id'},
+        fields(args, {'fact_id', 'reason'} if op == 'fact_revoke' else {'fact_id', 'proof_id'},
                {'fact_id', 'reason'} if op == 'fact_revoke' else {'fact_id'})
+        if 'proof_id' in args:
+            require(role == 'main' or project_worker, 'forbidden', 'bound project role required')
+            require(matches(FID, args['proof_id']), message='invalid proof ID')
         require(matches(FID, args['fact_id']))
         if op == 'fact_revoke':
             text(args['reason'], MAX_SMALL_TEXT, True)
@@ -1145,7 +1238,7 @@ def validate_operation(op, args, role, *, project_worker=False):
         raise Rejected('unsupported_operation', 'network retrieval belongs to Node')
 
 
-def check_control_capacity(control, operation):
+def check_control_capacity(control, operation, *, objective_write=False):
     """Under the project flock, stat only managed control files, never follow links.
 
     Reserve a full bounded working snapshot plus publication/journal temporaries
@@ -1177,8 +1270,8 @@ def check_control_capacity(control, operation):
                 diagnostic=refusal_diagnostic('control-entries', count, True, MAX_CONTROL_ENTRIES, 0) if count > MAX_CONTROL_ENTRIES
                 else refusal_diagnostic('control-bytes', total, True, MAX_CONTROL_BYTES, 0))
     reserve_bytes = reserve_entries = 0
-    if operation in MUTATIONS:
-        if operation.startswith('local_memory_') or operation in SUBGOAL_MUTATIONS:
+    if operation in MUTATIONS or objective_write:
+        if objective_write or operation.startswith('local_memory_') or operation in SUBGOAL_MUTATIONS:
             reserve_bytes, reserve_entries = 2 * MAX_JSON, 4
         else:
             reserve_bytes = CONTROL_SNAPSHOT_RESERVE_BYTES
@@ -1319,6 +1412,25 @@ def _fact_ids(root, observed):
     return sorted(p.stem for p in _ObservedPath(observed, Path('fact_graph/facts')).glob('*.md'))
 
 
+def _verify_envelope(verification, digest):
+    require(verification is not None, 'verification_required', 'trusted verification envelope required')
+    keys = {'candidateDigest', 'predecessorDigests', 'verifierSessionId', 'report'}
+    fields(verification, keys, keys)
+    require(matches(SHA, verification['candidateDigest']) and verification['candidateDigest'] == digest,
+            'digest_mismatch', 'candidate/context digest mismatch')
+    require(matches(AUTHOR, verification['verifierSessionId']), message='invalid verifier session ID')
+    require(isinstance(verification['predecessorDigests'], dict) and
+            all(matches(FID, k) and matches(SHA, v) for k, v in verification['predecessorDigests'].items()))
+    report(verification['report'])
+
+
+def _precheck(statement, proof, digest, predecessors):
+    check = run_prechecks(statement, proof)
+    return {'candidateDigest': digest, 'predecessorDigests': predecessors,
+            'precheck': {'passed': check is None, 'status': check[0] if check else None,
+                         'detail': check[1] if check else None}}
+
+
 def execute(root, private, request, *, _inventory=None):
     op, args, ctx = request['operation'], request['arguments'], request['context']
     verification = request.get('verification')
@@ -1348,15 +1460,7 @@ def execute(root, private, request, *, _inventory=None):
                 'revoked_candidate', 'candidate content ID is revoked; submit corrected content instead')
         digest = hashlib.sha256(encoded({'context': ctx, 'arguments': args})).hexdigest()
         if op == 'fact_submit':
-            require(verification is not None, 'verification_required', 'trusted verification envelope required')
-            fields(verification, {'candidateDigest', 'predecessorDigests', 'verifierSessionId', 'report'},
-                   {'candidateDigest', 'predecessorDigests', 'verifierSessionId', 'report'})
-            require(matches(SHA, verification['candidateDigest']) and verification['candidateDigest'] == digest,
-                    'digest_mismatch', 'candidate/context digest mismatch')
-            require(matches(AUTHOR, verification['verifierSessionId']), message='invalid verifier session ID')
-            require(isinstance(verification['predecessorDigests'], dict) and
-                    all(matches(FID, k) and matches(SHA, v) for k, v in verification['predecessorDigests'].items()))
-            report(verification['report'])
+            _verify_envelope(verification, digest)
         try:
             inv_info = _subproject.invalidated_seed_closure(root, inventory=_inventory, read_file_bytes=read_bytes)
         except _subproject.SubprojectError as error:
@@ -1375,12 +1479,10 @@ def execute(root, private, request, *, _inventory=None):
         if op == 'fact_submit':
             require(verification['predecessorDigests'] == predecessors,
                     'stale_verification', 'predecessor snapshot changed')
-        check = run_prechecks(args['statement'], args['proof'])
+        prepared = _precheck(args['statement'], args['proof'], digest, predecessors)
         if op == 'prepare_submission':
-            return {'candidateDigest': digest, 'predecessorDigests': predecessors,
-                    'precheck': {'passed': check is None, 'status': check[0] if check else None,
-                                 'detail': check[1] if check else None}}
-        require(check is None, 'precheck_rejected', check[1] if check else '')
+            return prepared
+        require(prepared['precheck']['passed'], 'precheck_rejected', prepared['precheck']['detail'])
         # Only the already validated trusted report is injected, never a default
         # accepting provider or a fallback on verifier failure.
         provider = lambda statement, proof: verification['report']
@@ -1815,6 +1917,109 @@ def _canonical_core_bytes(relative, data, before):
     return data
 
 
+def _objective_seeds(root, files):
+    try:
+        return _subproject.load_seeds(root, inventory=files)
+    except _subproject.SubprojectError as error:
+        raise Rejected(error.code, str(error)) from None
+
+
+def _objective_memory_search(data_dir, request):
+    """Rank this objective's entries only. The App reads the originals by ID."""
+    args = request['arguments']
+    root = data_dir / 'research' / 'projects' / request['context']['projectId'] / 'objectives' / args['objectiveId']
+    entries = {}
+    for path in safe_path(root, directory=True).iterdir():
+        if not path.name.endswith('.json'):
+            continue
+        key = path.stem
+        require(matches(ID, key), message='invalid memory ID')
+        entry = json.loads(read_bytes(path))
+        require(isinstance(entry, dict) and entry.get('id') == key and isinstance(entry.get('content'), str)
+                and type(entry.get('time')) is int, message='invalid memory entry')
+        entries[key] = entry
+    ids = sorted(entries, key=lambda key: (-entries[key]['time'], key))
+    ranked = _memory.bm25_rank(args['query'], ids, lambda key: entries[key]['content'])
+    return _objective.paginate(request, {'results': ranked})
+
+
+def _objective_result(graph, request):
+    op, args, ctx = request['operation'], request['arguments'], request['context']
+    if args.get('action') in _objective.WRITES:
+        targets = args.get('factIds', [args.get('factId')])
+        require(graph.seeds.keys().isdisjoint(targets), 'seed_readonly', 'cannot modify a mounted seed')
+    if op == 'fact_get':
+        return graph.markdown(args['fact_id'], args.get('proof_id'))
+    if op in ('prepare_submission', 'fact_submit'):
+        try:
+            p, predecessors = graph.candidate(args, ctx)
+        except _objective.GraphError as error:
+            if op == 'fact_submit' and error.code in ('not_found', 'revoked'):
+                raise Rejected('stale_verification', 'target or premise no longer active') from error
+            raise
+        resolved = {'statement': p['statement'], 'title': p['title']}
+        digest = _pages.digest({'context': ctx, 'arguments': {**resolved, **args}})
+        prepared = _precheck(p['statement'], p['proof'], digest, predecessors)
+        if op == 'prepare_submission':
+            return {**prepared, **resolved}
+        verification = request.get('verification')
+        _verify_envelope(verification, digest)
+        require(verification['predecessorDigests'] == predecessors,
+                'stale_verification', 'predecessor snapshot changed')
+        require(prepared['precheck']['passed'], 'precheck_rejected', prepared['precheck']['detail'])
+        return graph.register(p, request)
+    if op == 'objective_fact_get':
+        result = graph.get(args)
+    elif op == 'objective_fact_search':
+        result = graph.search(args)
+    elif op == 'objective_fact_graph':
+        result = graph.graph(args)
+    elif op == 'objective_fact_prune':
+        result = graph.prune(args, ctx['author'])
+    else:
+        result = graph.revoke(args, ctx['author'])
+    if args.get('action') == 'preview' or args.get('action') in _objective.WRITES:
+        return result
+    return _objective.paginate(request, result)
+
+
+def _check_objective_capacity(files, directories):
+    for path, data in files.items():
+        require(len(data) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
+                diagnostic=refusal_diagnostic(shared_file_reason(path), len(data), False, MAX_JSON, 0))
+        directories.update(path.parents)
+    directories.discard(Path('.'))
+    require(not directories.intersection(files), 'unsafe_path', 'file in place of a project directory')
+    for reason, observed, limit in (('shared-tree-files', len(files), MAX_TREE_FILES),
+                                    ('shared-tree-entries', len(files) + len(directories), MAX_TREE_ENTRIES),
+                                    ('shared-tree-bytes', sum(map(len, files.values())), MAX_TREE_BYTES)):
+        require(observed <= limit, 'size_limit', 'project storage limit',
+                diagnostic=refusal_diagnostic(reason, observed, False, limit, 0))
+
+
+def _publish_objective(root, before, after):
+    # The journal remains unsettled on I/O errors. Roll back even a replacement
+    # whose directory fsync failed; never reuse the legacy partial-write path.
+    changed = [path for path, data in after.items() if before.get(path) != data]
+    changed.extend(before.keys() - after.keys())
+
+    def publish(path, files):
+        target = root / path
+        if path in files:
+            atomic_write(target, files[path], _reason=shared_file_reason(path))
+        elif _win:
+            if _win.inspect(target, False, missing=True) is not None:
+                _win.unlink(target)
+        else:
+            safe_path(target).unlink(missing_ok=True)
+
+    with ExitStack() as rollback:
+        for path in changed:
+            rollback.callback(publish, path, before)
+            publish(path, after)
+        rollback.pop_all()
+
+
 def dispatch(data_dir, request):
     """Only exported dispatcher. Catch errors into a bounded protocol envelope."""
     rid = request.get('requestId') if isinstance(request, dict) else None
@@ -1856,6 +2061,11 @@ def dispatch(data_dir, request):
                 )
         validate_operation(op, request['arguments'], ctx['role'],
                            project_worker='workerId' in ctx and refinement_scope is None)
+        args = request['arguments']
+        objective = op in _objective.OPERATIONS or (op in ('prepare_submission', 'fact_submit') and 'objective_id' in args)
+        objective_write = objective and (op == 'fact_submit' or args.get('action') in _objective.WRITES)
+        if objective or op == 'fact_get' and 'proof_id' in args:
+            require(refinement_scope is None, 'forbidden', 'Objective operation outside refinement scope')
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
         digest_batch = op == 'fact_digest_batch'
         worker_context = op == 'worker_context'
@@ -1864,6 +2074,9 @@ def dispatch(data_dir, request):
             require(re.fullmatch(r'control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', ctx['runId']),
                     'forbidden', 'project control binding required')
         data_dir = safe_path(Path(data_dir), directory=True)
+        # Team exchanges are App records, independent of the shared Fact inventory and lock.
+        if op == 'objective_memory_search':
+            return {**base, 'ok': True, 'result': _objective_memory_search(data_dir, request)}
         create_project = not (dashboard or worker_context or op == 'proof_fact_evidence')
         project = safe_path(data_dir / 'context' / 'projects' / ctx['projectId'], directory=True, create=create_project)
         if op == 'proof_fact_evidence':
@@ -1894,7 +2107,7 @@ def dispatch(data_dir, request):
         if 'workerId' in ctx:
             private = project / 'workers' / ctx['workerId'] / 'local_memory'
         fingerprint = hashlib.sha256(encoded(request)).hexdigest()
-        if op in MUTATIONS:
+        if op in MUTATIONS or objective_write:
             journal = control / (rid + '.json')
             exists = _win.inspect(journal, False, missing=True) is not None if _win else journal.exists()
             if exists:
@@ -1903,8 +2116,30 @@ def dispatch(data_dir, request):
                 require(previous['state'] == 'ended', 'indeterminate', 'unsettled request; reconcile before retry')
                 return previous['response']
         if not worker_context:
-            check_control_capacity(control, op)
-            shared_files = inventory(root, _shared=True)
+            check_control_capacity(control, op, objective_write=objective_write)
+            if objective_write:
+                directories = set()
+                shared_files = inventory(root, _shared=True, _directories=directories)
+            else:
+                shared_files = inventory(root, _shared=True)
+            if op in ('fact_get', 'fact_list', 'fact_list_page', 'fact_revoke', 'fact_prune', 'fact_unprune'):
+                proof_facts = {path.parent.name for path in shared_files if path.parent.parent == _objective.PROOFS}
+                proof_facts.update(path.stem for path, raw in shared_files.items()
+                                   if path.parent == _objective.ROOT / 'facts' and _objective.is_projection(raw))
+                if proof_facts:
+                    require(op in ('fact_get', 'fact_list', 'fact_list_page'), 'forbidden', 'use proof-aware Objective operations')
+                    require(ctx['role'] != 'verifier', 'forbidden', 'Verifier cannot read Objective proofs')
+                if op == 'fact_get' and refinement_scope is None:
+                    objective = 'proof_id' in args or args['fact_id'] in proof_facts
+                    if objective:
+                        require(ctx['role'] == 'main' or 'workerId' in ctx, 'forbidden', 'bound project role required')
+            if objective:
+                graph = _objective.ObjectiveGraph(shared_files, ctx['projectId'], _objective_seeds(root, shared_files))
+                result = _objective_result(graph, request)
+                if objective_write:
+                    _check_objective_capacity(graph.files, directories)
+                    require(len(encoded({'state': 'ended', 'fingerprint': fingerprint, 'response': {
+                        **base, 'ok': True, 'result': result}})) <= MAX_JSON, 'size_limit', 'result exceeds journal limit')
         if op.startswith('local_memory_'):
             safe_path(private, directory=True, create=True)
             if _win:
@@ -1953,10 +2188,13 @@ def dispatch(data_dir, request):
             require(new_total <= MAX_TREE_BYTES, 'size_limit', 'project storage limit',
                     diagnostic=refusal_diagnostic('shared-tree-bytes', new_total, False, MAX_TREE_BYTES, 0))
             subgoal_payload = (next_bytes, subgoal_result)
-        if op in MUTATIONS:
+        if journal is not None:
             atomic_write(journal, encoded({'state': 'started', 'fingerprint': fingerprint}))
             started = True
-        if subgoal_payload is not None:
+        if objective:
+            if objective_write:
+                _publish_objective(root, shared_files, graph.files)
+        elif subgoal_payload is not None:
             atomic_write(root / _subgoal.SUBGOALS_RELPATH, subgoal_payload[0], _reason='shared-other-file-bytes')
             result = subgoal_payload[1]
         elif op in MUTATIONS and not op.startswith('local_memory_'):
@@ -2048,6 +2286,8 @@ def dispatch(data_dir, request):
         return response
     except Exception as error:
         context_read = isinstance(request, dict) and request.get('operation') == 'worker_context'
+        if isinstance(error, _objective.GraphError):
+            error = Rejected(error.code, str(error), details=error.details)
         if isinstance(error, _pages.InvalidPosition):
             error = Rejected('invalid_cursor', str(error))
         if _win and isinstance(error, _win.UnsafePath):
@@ -2064,6 +2304,8 @@ def dispatch(data_dir, request):
                 message = 'fact evidence read failed'
             elif isinstance(request, dict) and request.get('operation') == 'dashboard_memory':
                 message = 'shared dashboard observation failed'
+            elif isinstance(request, dict) and request.get('operation') == 'objective_memory_search':
+                message = 'objective memory read failed'
         error_payload = {'code': code, 'message': message}
         if isinstance(error, Rejected) and isinstance(error.details, dict):
             error_payload['details'] = error.details

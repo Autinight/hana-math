@@ -308,7 +308,7 @@ export function createProofArtifactsController({
       const isoBtn = el('button', `pa-btn${isIsolated ? ' is-active' : ''}`, isIsolated ? '返回全图' : '仅看闭包');
       isoBtn.type = 'button';
       isoBtn.dataset.action = 'isolate-closure';
-      isoBtn.title = '隐藏全部无关节点与子目标，仅对该闭包重新自适应布局';
+      isoBtn.title = '隐藏全部无关节点，仅对该闭包重新自适应布局';
       isoBtn.onclick = () => {
         if (isIsolated) clearHighlight();
         else setArtifactGraphView(a, 'isolate');

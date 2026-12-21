@@ -6,7 +6,8 @@
 // - Recovery arguments and diagnostic details are strictly allowlisted and regex-validated IDs/counts only.
 
 import lines from './lines.generated.mjs';
-import { DISPATCH_PAUSED, isWorkerRoster } from './project-workers.mjs';
+import { isResearcherId } from './project-workers.mjs';
+import { objectiveEvent, objectiveTools } from './objective-tools.mjs';
 
 export const ERROR_CATEGORIES = Object.freeze([
   'invalid_input',
@@ -35,7 +36,6 @@ const CALLER_INVALID_CODES = new Set([
   'INVALID_TEXT',
   'INVALID_THINKING_LEVEL',
   'INVALID_TIMEOUT',
-  'INVALID_WORKER_LABEL',
   'LEGACY_WORKER_POLICY_INVALID_TIMEOUT',
   'LINEAGE_INVALID_ID',
   'LINEAGE_INVALID_INPUT',
@@ -73,10 +73,41 @@ function safeId(value) {
   return typeof value === 'string' && SAFE_ID_RE.test(value) ? value : null;
 }
 
-function safeFidList(list) {
+const validFid = value => typeof value === 'string' && SAFE_FID_RE.test(value);
+function safeFidList(list, limit = 64) {
   if (!Array.isArray(list)) return null;
-  const out = list.filter((x) => typeof x === 'string' && SAFE_FID_RE.test(x)).slice(0, 64);
+  const out = list.filter(validFid).slice(0, limit);
   return out.length > 0 ? out : null;
+}
+
+function graphRefusal(cause, action) {
+  // Only the settled Core rejection for this project operation, not arbitrary Host details.
+  const runtime = cause?.runtime, primary = cause?.cause;
+  if (runtime?.indeterminate !== false || primary?.code !== 'RESEARCH_RUNTIME_REJECTED'
+    || primary.operation !== runtime.operation || primary.requestId !== runtime.requestId) return null;
+  const core = primary.coreError, source = core?.details;
+  if (!source) return null;
+  const details = { coreCode: core.code };
+  // A graph may contain more than 64 premises; bound recovery lists by the Core inventory limit.
+  const ids = list => safeFidList(list, 4096);
+  if (runtime.operation === 'objective_fact_prune' && action === 'restore' && core.code === 'missing_predecessor') {
+    details.missingFactIds = ids(source.missingFactIds);
+    if (!details.missingFactIds) return null;
+  } else if (runtime.operation === 'objective_fact_graph' && action === 'switch_proof'
+    && ['cycle', 'missing_predecessor', 'seed_invalidated', 'revoked', 'not_found'].includes(core.code)) {
+    details.proofIds = ids(source.proofIds) ?? [];
+    if (validFid(source.activeProofId)) details.activeProofId = source.activeProofId;
+    if (core.code === 'missing_predecessor') details.missingFactIds = ids(source.missingFactIds);
+  } else if (runtime.operation === 'objective_fact_revoke' && ['revoke_fact', 'revoke_proof'].includes(action)
+    && core.code === 'switch_required' && Array.isArray(source.alternatives)) {
+    details.alternatives = source.alternatives.filter(item => validFid(item?.factId) && validFid(item.proofId))
+      .slice(0, 4096).map(({ factId, proofId, restoreFactIds }) => {
+        const restore = ids(restoreFactIds);
+        return { factId, proofId, ...(restore && { restoreFactIds: restore }) };
+      });
+    details.proofIds = details.alternatives.map(item => item.proofId);
+  } else return null;
+  return { category: 'recoverable_state', retryable: false, message: core.code, details };
 }
 
 function safeDetails(cause) {
@@ -129,12 +160,10 @@ function safeDetails(cause) {
 
 const poolMessages = {
   POOL_ACCESS_DENIED: ['permission_denied', 'unauthorizedStaffing'],
-  POOL_LEGACY_DENIED: ['permission_denied', 'unconfirmedStaffing'],
-  POOL_ROSTER_REQUIRED: ['invalid_input', 'noRoster', 'childRequired'],
-  POOL_NAME_UNAVAILABLE: ['recoverable_state', 'unmatched', 'childDenied'],
+  POOL_ROSTER_REQUIRED: ['invalid_input', 'noRoster'],
+  POOL_NAME_UNAVAILABLE: ['recoverable_state', 'unmatched'],
   POOL_INVALID_CAPACITY: ['invalid_input', 'noCapacity'],
   POOL_CAPACITY_IN_USE: ['recoverable_state', 'inUse'],
-  POOL_CAPACITY_SHARED: ['invalid_input', 'shared'],
   POOL_INVALID_ROSTER: ['invalid_input', 'invalidList'],
   POOL_UNAVAILABLE: ['recoverable_state', 'poolUnavailable'],
   POOL_STOP_REQUESTED: ['recoverable_state', 'poolStopping'],
@@ -165,14 +194,14 @@ const researcherInputs = {
 const goalRecovery = Object.freeze({
   MAIN_CONTROL_WORKER_STOP_UNCONFIRMED: 'Check math_goal status and the original workerStopReconciliation targets. External operators can use math_project reconcile_runs in inspect mode on those runIds. Do not create a replacement Main to retry recovery.',
   PROJECT_MAIN_HANDOFF_PENDING: 'Project already committed a new Main. Check math_goal status and use resume without newMain to finish that handoff.',
-  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status and mainDelivery. If acceptance is unknown, do not replay or replace Main. Only an external operator may request newMain:true for a stopped, interrupted review marked new-main. Use plain resume for a committed handoff.',
-  MAIN_CONTROL_SEND_COMPLETION_FAILED: 'A Main session reported an execution error. Host acceptance is not review completion. Check math_goal status and pending reviews; do not replay the message.',
+  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status and mainDelivery. If acceptance is unknown, do not replay or replace Main. Use plain resume for a committed handoff.',
+  MAIN_CONTROL_SEND_COMPLETION_FAILED: 'A Main session reported an execution error. Check math_goal status. Do not replay the message.',
   MAIN_CONTROL_MAIN_NOT_IDLE: 'Main is busy, compacting, or has queued messages. Wait for the session to settle and check math_goal status before resuming.',
   MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED: 'The Host did not confirm Main activity and queue depth. Check the old session and math_goal status; missing evidence cannot authorize a replacement.',
-  MAIN_CONTROL_RECOVERY_NOT_READY: 'Inspect math_goal status and math_project doctor for the remaining recovery blockers before trying resume again.',
+  MAIN_CONTROL_RECOVERY_NOT_READY: 'Check status before resuming.',
   MAIN_CONTROL_BINDING_MISMATCH: 'The saved Main handoff does not match this Goal. Inspect math_project status and math_goal status before making changes.',
   PROJECT_MAIN_REBIND_UNCONFIRMED: 'Main creation is unconfirmed. Check the current binding and candidate before requesting another replacement.',
-  PROJECT_RECOVERY_UNSETTLED: 'Project work or cleanup remains unsettled. Check status and doctor before resuming.',
+  PROJECT_RECOVERY_UNSETTLED: 'Project work or cleanup remains unsettled. Check status before resuming.',
   PROJECT_RECOVERY_CHANGED: 'Project state changed during recovery. Read the current Goal and Main binding before continuing.',
 });
 
@@ -194,20 +223,22 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       message: action === 'check' ? lines.researcherReadFailed : lines.researcherUnknown };
   }
   if (Object.hasOwn(poolMessages, code)) {
-    const [category, key, child] = poolMessages[code];
+    const [category, key] = poolMessages[code];
     const message = code === 'POOL_DECISION_STALE' && action === 'stop' ? lines.staleStop
       : code === 'POOL_DECISION_STALE' && action === 'steer' ? lines.staleSteer
-      : lines[action === 'delegate' && child ? child : key];
+      : lines[key];
     return { category, message, retryable: false };
   }
-  const team = ['math_team_goal', 'math_team_main', 'math_team_explore', 'math_team_subgoal'].includes(toolName);
-  const legacyMain = ['math_project_main', 'math_goal_main', 'math_assign', 'math_subgoal'].includes(toolName);
+  if (code === 'RESEARCH_RUNTIME_REJECTED') {
+    const refusal = graphRefusal(cause, action);
+    if (refusal) return refusal;
+  }
+  const team = Object.hasOwn(objectiveTools, toolName);
   const paperRole = toolName?.startsWith('paper_');
   const submission = toolName === 'submit_refinement_review';
-  const refiner = submission || toolName === 'math_refiner' || toolName === 'math_team_refinement';
+  const refiner = submission || toolName === 'math_team_refinement';
   const refinementTool = refiner ? toolName : 'math_proof_refinement';
-  const mainGoal = team ? 'math_team_goal' : 'math_goal_main';
-  const mainProject = team ? 'math_team_main' : 'math_project_main';
+  const mainGoal = team ? 'goal' : 'math_goal';
   const projectId = safeId(args?.projectId) || safeId(args?.sourceProjectId);
   const branchId = safeId(args?.branchId) || safeId(args?.sourceBranchId);
   const artifactId = safeId(args?.artifactId) || safeId(args?.sourceArtifactId);
@@ -236,11 +267,11 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   }
   if (Object.hasOwn(goalRecovery, code)) {
     return {
-      category: 'recoverable_state', retryable: false, message: team || legacyMain
-        ? `Inspect ${mainGoal} status for the current Goal and outstanding reviews. Use ${mainProject} status to confirm any work still in progress.`
+      category: 'recoverable_state', retryable: false, message: team
+        ? 'Inspect goal status for the current Goal and team status for work in progress.'
         : goalRecovery[code],
       recovery: {
-        tool: team || legacyMain ? mainGoal : 'math_goal', action: 'status',
+        tool: mainGoal, action: 'status',
         arguments: projectId ? { projectId } : {}, requiresUserApproval: false,
       },
     };
@@ -249,8 +280,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   switch (code) {
     // --- Recoverable State Errors (machine-readable recovery path) ---
     case 'SUBMISSION_ALREADY_PENDING':
-    case 'HANDOFF_SUBMISSION_PENDING':
-      return { category: 'recoverable_state', retryable: false, message: lines.submissionTurnClosed };
+      return { category: 'recoverable_state', retryable: false, message: objectiveEvent('submitted') };
     case 'POOL_INSUFFICIENT_CAPACITY':
       return { category: 'recoverable_state', retryable: false,
         message: 'There are not enough available points. Nothing was queued. Wait for capacity or choose a lower-cost researcher.' };
@@ -281,24 +311,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         category: ambiguous ? 'invalid_input' : 'recoverable_state',
         retryable: false,
         message: ambiguous ? lines.chooseReference : lines.referenceChanged,
-        recovery: { tool: 'math_reference_read', action: 'list', arguments: {}, requiresUserApproval: false },
-      };
-    }
-    case 'PROJECT_WORKER_REQUIRED':
-    case 'PROJECT_WORKER_DISABLED': {
-      const required = code === 'PROJECT_WORKER_REQUIRED';
-      const category = required ? 'invalid_input' : 'recoverable_state';
-      if (toolName === 'math_team_refinement') return { category, retryable: false,
-        message: 'Check team.researchers with task_get and choose an available researcher by Roman name.' };
-      const ids = cause?.enabledWorkerIds;
-      const enabledWorkerIds = isWorkerRoster(ids) ? [...ids] : null;
-      const hint = enabledWorkerIds === null
-        ? (refiner ? 'Ask the project operator which worker slots are enabled.' : 'Check enabledWorkerIds in project status.')
-        : enabledWorkerIds.length ? `Choose from enabledWorkerIds: ${enabledWorkerIds.join(', ')}.` : DISPATCH_PAUSED;
-      return {
-        category, retryable: false,
-        message: (required ? 'Multiple slots require an explicit workerId. ' : 'This worker is disabled for new dispatch. ') + hint,
-        ...(enabledWorkerIds ? { details: { enabledWorkerIds } } : {}),
+        recovery: { tool: 'math_reference_read',
+          action: 'list', arguments: {}, requiresUserApproval: false },
       };
     }
     case 'PROJECT_HISTORY_UNCONFIRMED':
@@ -316,16 +330,16 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       const showRun = ['PROJECT_WORKER_UNSETTLED', 'PROJECT_RECOVERY_RUN_UNKNOWN'].includes(code);
       const workerId = safeId(cause?.workerId), runId = safeId(cause?.runId);
       const blocker = showRun
-        ? (/^worker-[1-7]$/.test(workerId) && /^run-[a-zA-Z0-9]/.test(runId) ? { workerId, runId } : null)
+        ? (isResearcherId(workerId) && /^run-[a-zA-Z0-9]/.test(runId) ? { workerId, runId } : null)
         : details;
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: code === 'PROJECT_WORKER_UNSETTLED'
+        message: team ? 'Check team status and wait for the pending runs to settle.' : code === 'PROJECT_WORKER_UNSETTLED'
           ? 'A worker run is still pending. Finished runs settle automatically with sufficient evidence. Check status or doctor if the blocker persists.'
           : 'Historical run evidence is incomplete. Recovery checks records as needed without changing them. Check status or doctor for the remaining blocker.',
         recovery: {
-          tool: team || legacyMain ? mainProject : 'math_project',
+          tool: team ? 'team' : 'math_project',
           action: 'status',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
@@ -342,18 +356,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
         recovery: {
           tool: mainGoal,
           action: 'resume',
-          arguments: { ...(projectId ? { projectId } : {}) },
-          requiresUserApproval: false,
-        },
-      };
-    case 'MAIN_CONTROL_DUE_UNACKNOWLEDGED':
-      return {
-        category: 'recoverable_state',
-        retryable: false,
-        message: 'Pending Goal review points must be acknowledged before waiting again.',
-        recovery: {
-          tool: mainGoal,
-          action: 'status',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
@@ -466,7 +468,7 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'permission_denied',
         retryable: false,
-        message: 'Only the bound refiner session can execute Proof Refinement tasks or dispatch refinement workers. Call start_refinement (or authorize a Paper Studio proposal) to summon refiner; Main trims dead-leaf facts directly via fact_prune/fact_unprune.',
+        message: 'Only the bound refiner session can execute Proof Refinement tasks or dispatch refinement workers. Call start_refinement or authorize a Paper Studio proposal to summon the refiner.',
         recovery: {
           tool: 'start_refinement',
           arguments: { ...(projectId ? { projectId } : {}) },
@@ -525,10 +527,9 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
     }
     case 'REFINEMENT_WORKER_BUDGET_BUSY': {
-      const pendingField = toolName === 'math_team_refinement' ? 'pendingResearchers' : 'pendingWorkerIds';
       return {
         category: 'recoverable_state', retryable: false,
-        message: `This task has reached budget.maxWorkers. Inspect activeWorkerRuns and ${pendingField} with task_get. Wait for a slot to clear.`,
+        message: 'This task has reached budget.maxWorkers. Inspect activeWorkerRuns and pendingResearchers with task_get. Wait for capacity.',
       };
     }
     case 'REFINEMENT_WORKER_RUN_ID_REQUIRED':
@@ -614,23 +615,11 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return { category: 'internal_error', retryable: false, message: lines.reviewIntegrity };
     case 'PROJECT_CONTROL_BUSY':
     case 'SUBMISSION_CORE_BUSY':
-    case 'EXPLORE_BUSY':
     case 'PROJECT_DOCTOR_CHANGED':
       return {
         category: 'recoverable_state',
         retryable: true,
         message: null,
-      };
-    case 'PROJECT_TASK_UNASSIGNED':
-      return {
-        category: 'recoverable_state',
-        retryable: false,
-        message: 'Worker has no assigned task yet. Assign a task via math_assign before starting the worker.',
-        recovery: {
-          tool: 'math_assign',
-          arguments: {},
-          requiresUserApproval: false,
-        },
       };
     case 'IDEMPOTENCY_IN_PROGRESS':
       return {
@@ -863,13 +852,12 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: 'One or more facts in the requested proof closure are pruned. Have the bound project Main run fact_unprune with the listed fact_ids and reason before retrying proof extraction.',
+        message: 'Have the project Main restore the archived Facts with fact_prune before retrying proof extraction.',
         recovery: {
-          tool: 'fact_unprune',
+          tool: 'fact_prune', action: 'restore',
           actor: 'project_main',
           arguments: {
-            ...(details?.prunedFactIds ? { fact_ids: details.prunedFactIds } : {}),
-            reason: 'Restore pruned facts required for proof artifact extraction',
+            ...(details?.prunedFactIds ? { factIds: details.prunedFactIds } : {}),
           },
           requiresUserApproval: false,
         },
@@ -899,8 +887,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
     case 'RESEARCH_TOOL_INPUT_LIMIT':
       return { category: 'invalid_input', retryable: false, message: 'Shorten the input, reduce nesting or send fewer items in one request.' };
-    case 'SUBPROJECT_REQUIRES_PERSISTENT_PROJECT':
-    case 'PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN':
     case 'FORK_BRANCH_FACT_OUT_OF_SCOPE':
     case 'PROJECT_ROLLBACK_INVALID':
     case 'SEED_NOT_FOUND':

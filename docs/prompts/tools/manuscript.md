@@ -22,7 +22,7 @@
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_paper` | `list_sources` | 可选 `includeSubprojects` | Find research projects that can supply results for a manuscript. |
+| `math_paper` | `list_sources` | 可选 `cursor` | Find research projects that can supply results for a manuscript. |
 | `math_paper` | `inspect_source` | `projectId` | Inspect one source’s completion record and possible headline results before choosing what to write. |
 | `math_paper` | `role_status` | 无 | Check which writing and review roles are ready. |
 | `math_paper` | `create` | `sources` | Create a workspace with the selected main results and their dependencies. Automatic drafting is on by default. |
@@ -42,7 +42,6 @@
 |---|---|---|---|---|
 | `math_paper` | `action` | 字符串 | 是 | Select the source, workspace, delivery or proposal operation. |
 | `math_paper` | `projectId` | 字符串 | 是·可空 | For inspect_source, give the intended source project ID. |
-| `math_paper` | `includeSubprojects` | 布尔 | 是·可空 | Include child projects in list_sources. Defaults to false. |
 | `math_paper` | `paperId` | 字符串 | 是·可空 | Select the existing paper for a workspace action or proposal decision. On list_proposals, null searches across papers. On create, null assigns a new ID. |
 | `math_paper` | `title` | 字符串 | 是·可空 | Optional title for a new paper. Defaults to a title derived from its sources. |
 | `math_paper` | `brief` | 字符串 | 是·可空 | Give the audience, scope, attribution and presentation requirements known for this paper. |
@@ -117,7 +116,7 @@
 
 ## T35 paper_source_graph
 
-`skeleton` 读全部来源，不把传入 `projectId` 当过滤条件。其余动作按挂载项目查现图，不能承诺返回历史固定版原文。首次建稿和交付仍要独立核对版本与有效性。沿用论文邻域的一至两跳，不能套入 [T24](graph.md#t24-graph_neighbors) 的新方向与半径。按[跨模块验收](../../design/worker-validation.md#正式数学文本的跨模块验收)核对完整命题，长记录按同版声明和[续读回执](../receipts.md#续读回执)处理。
+`skeleton` 读论文来源闭包。`get` 可用 `artifactId`、`factId` 和 `proofId` 指定来源，`batch_get` 可在固定成果内列出命题。查现图不能代替固定版本核对。按[跨模块验收](../../design/worker-validation.md#正式数学文本的跨模块验收)核对完整命题，长记录按同版声明和[续读回执](../receipts.md#续读回执)处理。
 
 固定稿件的结果按项目、固定版本、内容哈希与 Fact 对照。Editor、Writer、Citation 若只能查现图，不把同号、指针或骨架摘要当成固定证明正文；只在同版对应确有证据时使用该证明。无法核对则给下列缺证回执，向 Editor 报告或保留阻断，不虚构历史读取入口。
 
@@ -126,11 +125,11 @@
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
 | `paper_source_graph` | `skeleton` | 全部挂载 | Locate headline statements and premises across the mounted sources in dependency order. The skeleton does not supply full proofs. |
-| `paper_source_graph` | `map` | 多源需 `projectId` | Inspect one source project’s live dependency map and subgoals. |
+| `paper_source_graph` | `map` | 多源需 `projectId` | Inspect one source project’s live dependency map. |
 | `paper_source_graph` | `get` | `factId`，多源需 `projectId` | Read one verified source Fact with its statement, proof and direct premises. |
 | `paper_source_graph` | `batch_get` | `factIds`，多源需 `projectId` | Read selected source Facts together and identify any records that could not be read. |
 | `paper_source_graph` | `search` | `query`，多源需 `projectId` | Find candidate results in one project by mathematical terms. |
-| `paper_source_graph` | `neighbors` | `anchorId`，多源需 `projectId` | Inspect the local relationships of a source Fact or subgoal. |
+| `paper_source_graph` | `neighbors` | `anchorId`，多源需 `projectId` | Inspect the local relationships of a source Fact. |
 
 ### B2 参数
 
@@ -138,16 +137,14 @@
 |---|---|---|---|---|
 | `paper_source_graph` | `action` | 字符串 | 是 | Select the combined skeleton or a project-specific read. |
 | `paper_source_graph` | `projectId` | 字符串 | 是·可空 | Leave null for the combined skeleton. For other reads select one mounted project when there are several. A sole project is selected automatically. |
+| `paper_source_graph` | `artifactId` | 字符串 | 是·可空 | The full version ID from the pinned proof. |
+| `paper_source_graph` | `proofId` | 字符串 | 是·可空 | The proof to read. |
 | `paper_source_graph` | `factId` | 字符串 | 是·可空 | For get, the complete 16-character lowercase hexadecimal Fact ID. |
 | `paper_source_graph` | `factIds` | 字符串数组 | 是·可空 | For batch_get, supply 1–64 complete Fact IDs from a single project. Repeated IDs are read once. |
 | `paper_source_graph` | `query` | 字符串 | 是·可空 | Distinctive terms in the result or proof to search for. |
-| `paper_source_graph` | `anchorId` | 字符串 | 是·可空 | For neighbors, give a full Fact or subgoal ID from this project. |
+| `paper_source_graph` | `anchorId` | 字符串 | 是·可空 | For neighbors, give a full Fact ID from this project. |
 | `paper_source_graph` | `depth` | 整数 | 是·可空 | For neighbors, choose one or two hops. Defaults to one. |
 | `paper_source_graph` | `limit` | 整数 | 是·可空 | Return at most this many search matches, from 1 to 50. Defaults to 10. |
-| `paper_source_graph` | `includeSolvedSubgoals` | 布尔 | 是·可空 | Include solved subgoals in the project map. Defaults to false. |
-| `paper_source_graph` | `includeFolded` | 布尔 | 是·可空 | Include folded notes in the neighborhood. Defaults to false. |
-| `paper_source_graph` | `includeVerified` | 布尔 | 是·可空 | Include notes already marked verified in the neighborhood. Defaults to false. |
-| `paper_source_graph` | `expandEncapsulated` | 布尔 | 是·可空 | For get or batch_get, request available provenance and child records for an encapsulated import. Defaults to false. |
 | `paper_source_graph` | ＋`cursor` | 字符串 | 是·可空 | Continue the same source read from the returned position with the same selection. |
 
 ### C 情境回执
@@ -170,58 +167,33 @@
 | `paper_source_graph` | `neighbors` · 无邻接 | No visible neighbors were found within the requested distance. |
 | `paper_source_graph` | 多源不唯一 | Select one mounted projectId for this query. |
 | `paper_source_graph` | 固定材料可读但失效 | The stored skeleton can be read, but the pinned proof has failed validation. Review the affected claims. |
-| `paper_source_graph` | 未展开所有子记录 | Only {{returned}} of {{closureCount}} child records were returned. The encapsulated argument has not been fully retrieved. |
 | `paper_source_graph` | 原文只到部分 | This is a fragment of {{factId}}. {{continuation}} |
 
 ## T36 paper_source_memory
 
-仅查挂载项目。`authority` 与记录本身分开，命中 `verified` 标记也要以图中原证为准。`beforeId` 翻目录，新 `cursor` 只读未完的同版结果。不给盲读角色挂载或续读。旧版缺失或失败混回空值时只能说未获材料。
+读取挂载项目的词表、原题、操作者约定、项目笔记和结题说明。
 
 ### B1 动作与取值
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `paper_source_memory` | `gm_recent` | 多源需 `projectId` | Browse recent source notes by kind, author or subgoal. |
-| `paper_source_memory` | `gm_search` | `query`，多源需 `projectId` | Find source notes by terms in their text and return matching entries by kind. |
-| `paper_source_memory` | `gm_get` | `id`，多源需 `projectId` | Read the text and supporting material of one source note by ID. |
 | `paper_source_memory` | `glossary` | 多源需 `projectId` | Inspect the project’s recorded definitions and notation. |
-| `paper_source_memory` | `subgoals` | 多源需 `projectId`，可选 `subgoalId` 或 `status` | Inspect one subgoal or list the project’s subgoals in a selected state. |
 | `paper_source_memory` | `project_docs` | 多源需 `projectId` | Read available problem, operator, narrative, guidance and completion records for context. |
 
 ### B2 参数
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `paper_source_memory` | `action` | 字符串 | 是 | Choose a note directory, a particular note or background documents. |
+| `paper_source_memory` | `action` | 字符串 | 是 | Choose notation or background documents. |
 | `paper_source_memory` | `projectId` | 字符串 | 是·可空 | Select a mounted source project. Null selects the only project when there is just one. |
-| `paper_source_memory` | `query` | 字符串 | 是·可空 | For gm_search, give distinctive words or mathematical terms. |
-| `paper_source_memory` | `id` | 字符串 | 是·可空 | For gm_get, the full 16-character lowercase hexadecimal note ID. |
-| `paper_source_memory` | `kinds` | 字符串数组 | 是·可空 | Filter recent notes or search results by kind. Null or an empty list includes all visible kinds. |
-| `paper_source_memory` | `author` | 字符串 | 是·可空 | For gm_recent, filter by the author in the source records. |
-| `paper_source_memory` | `subgoal` | 字符串 | 是·可空 | For gm_recent, restrict notes to this linked subgoal. |
-| `paper_source_memory` | `subgoalId` | 字符串 | 是·可空 | For subgoals, select one record. Leave null for the list. |
-| `paper_source_memory` | `status` | 字符串 | 是·可空 | Filter a subgoal list by the recorded state. |
-| `paper_source_memory` | `beforeId` | 字符串 | 是·可空 | For older notes in gm_recent, copy the previous page’s next_before_id. |
-| `paper_source_memory` | `limit` | 整数 | 是·可空 | Maximum recent notes to return, from 1 to 50. Defaults to 20. |
-| `paper_source_memory` | `limitPerKind` | 整数 | 是·可空 | Maximum search matches per kind, from 1 to 25. Defaults to 10. |
-| `paper_source_memory` | `includeVerified` | 布尔 | 是·可空 | Include notes already marked verified after promotion. Defaults to false. |
-| `paper_source_memory` | `includeFolded` | 布尔 | 是·可空 | Include notes folded under solved or abandoned subgoals. Defaults to false. |
 | `paper_source_memory` | ＋`cursor` | 字符串 | 是·可空 | Continue the current note or document from the position returned for that same mounted source. |
 
 ### C 情境回执
 
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
-| `paper_source_memory` | `gm_recent` 成功 | Recent note previews follow. {{olderNotes}} |
-| `paper_source_memory` | `gm_recent` · 无记录 | No visible notes matched the selected filters. |
-| `paper_source_memory` | `gm_search` 成功 | Matching note previews follow with their IDs. {{continuation}} |
-| `paper_source_memory` | `gm_search` · 无命中 | No visible notes matched “{{query}}” in this search. |
-| `paper_source_memory` | `gm_get` 成功 | Note {{id}} follows. {{continuation}} |
-| `paper_source_memory` | `gm_get` · 读取失败 | The note could not be read from this mounted project. Check the selected source and full note ID. |
 | `paper_source_memory` | `glossary` 成功 | The available glossary follows. {{continuation}} |
 | `paper_source_memory` | `glossary` · 未取得 | No glossary entries were supplied for this project. |
-| `paper_source_memory` | `subgoals` 成功 | The requested source subgoals follow. {{continuation}} |
-| `paper_source_memory` | `subgoals` · 无匹配 | No visible subgoals matched the selection. |
 | `paper_source_memory` | `project_docs` 成功 | Available project documents follow. {{continuation}} |
 | `paper_source_memory` | `project_docs` · 部分缺失 | The following source materials could not be read. {{unavailableSections}} |
 | `paper_source_memory` | 笔记超长 | Note {{id}} continues. Keep the source and note ID fixed and use the returned position for the next part. |

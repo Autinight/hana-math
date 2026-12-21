@@ -4,7 +4,7 @@
 
 每个四反引号块是 `packages/hana-math/skills/` 下对应目录的目标 `SKILL.md` 全文。只在用户需要相应帮助时载入，不能作为 Main、Worker、Refiner 或论文子角色的常驻教程。各例为互相独立的合成输入，不授权实际写入。普通声明只给相关参数；严格工具只取同版、同角色可见的键，不用的可空键明确传 `null`。改变声明时同步更换示例。
 
-[外部管理者的 T33](tools/refinement.md) 示例按十个获准动作的字段并集裁剪，不含 Refiner 独占键。页末另存[旧宽声明兼容样本](#t33-旧宽声明兼容样本)，仅供复核[原夹具](../../tests/skill-contract.test.mjs)，不装入任何目标 Skill。
+[外部管理者的 T33](tools/refinement.md) 示例按十个获准动作的字段并集裁剪，不含 Refiner 独占键。
 
 ## research-studio
 
@@ -211,7 +211,7 @@ For a known branch, locate its tasks with `math_proof_refinement`.
   "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null,
   "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
   "status": null, "reason": null, "layer": null, "query": null, "fields": null,
-  "cursor": null, "searchKind": null, "workerId": null, "workerTask": null,
+  "cursor": null, "searchKind": null, "researcher": null, "workerTask": null,
   "runId": null, "force": null, "outcome": null, "confirmRevoke": null
 }
 ```
@@ -254,7 +254,7 @@ An illustrative readiness query uses `math_paper`. It starts no drafting.
 ```json
 {
   "action": "role_status",
-  "projectId": null, "includeSubprojects": null, "paperId": null, "title": null,
+  "projectId": null, "paperId": null, "title": null,
   "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null,
   "proposalId": null, "authorized": null, "baseArtifactId": null, "branchName": null,
   "reason": null, "theme": null, "revisionScope": null, "instructions": null,
@@ -284,24 +284,3 @@ Moving a citation to another theorem changes what it appears to support. A typog
 
 When reporting delivery, name the version and separate the build, source checks, citation evidence, mathematical review, exceptions and actual attachments. If a revision is still a draft, identify its blockers and which frozen version remains current. A reading diagnosis can guide the user’s next decision.
 ````
-
-## T33 旧宽声明兼容样本
-
-仅供对照旧版 `math_proof_refinement` 的 `task_list`。旧严格声明要求连 Refiner 独占键也传 `null`，这不授予相应操作。复查旧版时只替换同一示例，不把本节拼入上面的正文。
-
-```json
-{
-  "action": "task_list",
-  "projectId": "project-example-001",
-  "branchId": "rb-0123456789ab",
-  "limit": 5,
-  "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null,
-  "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
-  "factIds": null, "toStatus": null, "status": null, "reason": null, "handoff": null,
-  "layer": null, "query": null, "fields": null, "cursor": null, "searchKind": null,
-  "kind": null, "claim": null, "detail": null, "workerId": null, "workerTask": null,
-  "runId": null, "timeoutSeconds": null, "model": null, "thinkingLevel": null,
-  "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
-  "commentary": null, "outcome": null, "confirmRevoke": null, "idempotencyKey": null
-}
-```

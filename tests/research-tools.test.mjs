@@ -13,7 +13,7 @@ import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
 import { formatToolUiSummary } from '../packages/hana-math/tool-ui-summary.mjs';
-import { graphReads, graphWrites, projectResearchTools, standaloneResearchTools } from './helpers/research-tool-names.mjs';
+import { projectResearchTools, standaloneResearchTools } from './helpers/research-tool-names.mjs';
 
 const FID = '0123456789abcdef', PRED = 'fedcba9876543210';
 const RUN = 'run-fixture', PROJECT = 'project-fixture';
@@ -26,13 +26,10 @@ const valid = {
   math_material_read: { path: 'PROBLEM.md' },
   math_research: { action: 'run', problem: 'Software fixture only; no mathematics.' },
   gm_add: { kind: 'direction', claim: 'Fixture claim' }, gm_search: { query: '' }, gm_recent: {}, gm_get: { id: FID },
-  fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal_read: { action: 'list' }, math_subgoal: { action: 'list' }, math_reference_read: { action: 'list' }, math_explore: { action: 'list' },
+  fact_graph_map: {}, graph_neighbors: { anchorId: FID }, math_subgoal_read: { action: 'list' }, math_timed_subgoal: { action: 'list' }, math_reference_read: { action: 'list' },
   fact_submit: { statement: 'Fixture statement', proof: 'Fixture proof only' },
   fact_search: { query: '' }, fact_get: { fact_id: FID }, fact_revoke: { fact_id: FID, reason: 'Fixture reason' }, search_arxiv_theorems: { query: 'Software fixture only' },
-  fact_prune: { fact_ids: [FID], reason: 'Fixture prune', replaced_by: [PRED] }, fact_unprune: { fact_ids: [FID], reason: 'Fixture restore' },
-  fact_closure: { fact_ids: [FID] }, fact_diff: { left: [FID], right: [PRED] }, fact_prune_preview: { fact_ids: [FID] },
-  fact_frontier: { limit: 128 }, fact_pruned_search: { query: 'Fixture', limit: 50 },
-  math_assign: { task: 'Fixture assignment' }, math_local_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_worker_handoff: { status: 'blocked', summary: 'Fixture handoff' }, math_verification_report: correct,
+  math_timed_assign: { task: 'Fixture assignment' }, math_timed_memory: { action: 'read' }, math_worker_context: { section: 'assignment' }, math_worker_handoff: { status: 'blocked', summary: 'Fixture handoff' }, math_verification_report: correct,
 };
 const request = { action: 'result', runId: RUN, factId: FID };
 const markdown = (body = 'Fixture proof only.\r\nOriginal bytes remain unchanged.\n') => `---\nfact_id: ${FID}\nproblem_id: ${PROJECT}\nauthor: fixture-author\npredecessors: [${PRED}]\n---\n\n## statement\nFixture statement only.\n\n## proof\n${body}`;
@@ -84,8 +81,6 @@ async function fixture(t, { nativeProjects = false } = {}) {
     async create(input, ctx) { return record('project.create', input, ctx, { projectId: PROJECT, state: 'ready' }); },
     async list(ctx) { return record('project.list', {}, ctx, { projects: [] }); },
     async status(projectId, ctx) { return record('project.status', { projectId }, ctx, { projectId, state: 'ready' }); },
-    async assign(input, ctx) { return record('project.assign', input, ctx, { projectId: PROJECT, assigned: true }); },
-    async start(input, ctx) { return record('project.start', input, ctx, { projectId: PROJECT, state: 'running' }); },
     async stop(input, ctx) { return record('project.stop', input, ctx, { projectId: PROJECT, state: 'stopped' }); },
     async recheck(input, ctx) { return record('project.recheck', input, ctx, { ...input, state: 'unknown', code: 'RECHECK_NOT_NEEDED' }); },
     async result(input, ctx) { return record('project.result', input, ctx, input.factId ? projectValue : { projectId: PROJECT, ...fixtureFactPage([{ fact_id: FID, predecessors: [PRED] }], Object.fromEntries(['cursor', 'limit'].filter(k => Object.hasOwn(input, k)).map(k => [k, input[k]])), PROJECT) }); },
@@ -99,7 +94,7 @@ async function fixture(t, { nativeProjects = false } = {}) {
       source: 'host-session-entries', coverage: 'unavailable', coverageScope: 'returned-active-branch', verifierSessionId: null, predecessors: [], reasons: ['ENTRIES_UNSUPPORTED'], verdictTiming: 'not-established', currentGraphValidity: 'not-queried', hostMaterializationBounded: false }); },
     async invoke(name, input, ctx) { return record(`project.${name}`, input, ctx, { applied: true }); },
     async goal(action, input, ctx) { return record(`goal.${action}`, input, ctx, { projectId: PROJECT, managed: true, state: 'active' }); },
-    async mainGoal(action, input, ctx) { return record(`mainGoal.${action}`, input, ctx, { projectId: PROJECT, managed: true, state: 'active' }); },
+    async invokeObjective(name, input, ctx) { return record(`objective.${name}`, input, ctx, { applied: true }); },
   };
   const sdk = { dataDir,
     tools: { async register(tool) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); return () => { removed.push(tool.name); }; } },
@@ -155,10 +150,8 @@ function wireShape(schema) {
 }
 test('the registered role schema rejects excluded choices before dispatch and accepts optional nulls', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  f.projects.checkMainMode = async () => {};
   for (const [name, args, field, excluded] of [
     ['branch_graph_neighbors', { anchorId: FID }, 'view', 'notes'],
-    ['math_child_subgoal', { action: 'list' }, 'status', 'delegated'],
     ['math_timed_subgoal', { action: 'list' }, 'status', 'delegated'],
   ]) {
     const before = f.calls.length;
@@ -197,46 +190,50 @@ test('researcher failures direct the caller to the Director or to check an uncer
 
 test('Refiner recovery stays on the bound task and never sends the caller to project status', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  const run = { action: 'run_worker', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Check' };
-  for (const code of ['PROJECT_WORKER_UNSETTLED', 'PROJECT_HISTORY_UNCONFIRMED', 'PROJECT_WORKER_REQUIRED', 'PROJECT_WORKER_DISABLED']) {
+  const run = { action: 'run_worker', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Check', researcher: 'Iris' };
+  for (const code of ['PROJECT_WORKER_UNSETTLED', 'PROJECT_HISTORY_UNCONFIRMED']) {
     f.projects.refinement = async () => { throw Object.assign(new Error(code), { code }); };
-    const { error } = (await f.execute('math_refiner', run)).details;
+    const { error } = (await f.execute('math_team_refinement', run)).details;
     assert.equal(error.code, code);
     assert.doesNotMatch(error.message, /project status|doctor/i);
-    if (code === 'PROJECT_WORKER_REQUIRED' || code === 'PROJECT_WORKER_DISABLED') {
-      assert.match(error.message, /operator/i);
-      const team = (await f.execute('math_team_refinement', { ...run, researcher: 'Iris' })).details.error;
-      assert.equal(team.code, code);
-      assert.match(team.message, /task_get/);
-      assert.doesNotMatch(team.message, /workerId|slots/);
-    } else {
-      assert.equal(error.recovery.tool, 'math_refiner');
-      assert.equal(error.recovery.action, 'task_get');
-      assert.deepEqual(error.recovery.arguments, { taskId: run.taskId });
-    }
+    assert.equal(error.recovery.tool, 'math_team_refinement');
+    assert.equal(error.recovery.action, 'task_get');
+    assert.deepEqual(error.recovery.arguments, { taskId: run.taskId });
   }
 });
 
-test('child Main recovery follows the authorized project mode on the shared subgoal tool', async t => {
+test('Objective Main recovery uses the bound Goal and team without a caller project ID', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  for (const team of [true, false]) {
-    f.projects.checkMainMode = async () => team;
-    for (const [code, control] of [['MAIN_CONTROL_INACTIVE', 'goal'], ['PROJECT_WORKER_UNSETTLED', 'project']]) {
-      f.controls.serviceError = Object.assign(new Error(code), { code });
-      const { error } = (await f.execute('math_child_subgoal', { action: 'create', title: 'A' })).details;
-      const expected = team ? (control === 'goal' ? 'math_team_goal' : 'math_team_main') : 'math_' + control + '_main';
-      assert.equal(error.recovery.tool, expected);
-      assert.ok(f.tools.get(expected).parameters.properties.action.enum.includes(error.recovery.action));
-    }
+  for (const [code, control] of [['MAIN_CONTROL_INACTIVE', 'goal'], ['PROJECT_WORKER_UNSETTLED', 'team']]) {
+    f.controls.serviceError = Object.assign(new Error(code), { code });
+    const { error } = (await f.execute('objective', { action: 'create', title: 'A', statement: 'B' })).details;
+    assert.deepEqual(error.recovery.arguments, {});
+    assert.equal(error.recovery.tool, control);
+    assert.ok(f.tools.get(control).parameters.properties.action.enum.includes(error.recovery.action));
   }
+});
+
+test('recovery points to the matching reference reader and a usable Main restore request', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  for (const name of ['objective_reference_read', 'math_reference_read']) {
+    f.controls.serviceError = Object.assign(new Error(), { code: 'PROJECT_REFERENCE_NOT_MOUNTED' });
+    const { recovery } = (await f.execute(name, { action: 'list' })).details.error;
+    assert.equal(recovery.tool, name);
+    assert.equal(recovery.action, 'list');
+  }
+  f.controls.serviceError = Object.assign(new Error(), { code: 'PROOF_FACT_PRUNED', prunedFactIds: [FID, 'PRIVATE'] });
+  const { recovery } = (await f.execute('math_project', projectRequest)).details.error;
+  assert.equal(recovery.tool, 'objective_fact_prune');
+  assert.equal(recovery.action, 'restore');
+  assert.deepEqual(recovery.arguments, { factIds: [FID] });
+  delete f.controls.serviceError;
+  assert.equal((await f.execute(recovery.tool, { action: recovery.action, ...recovery.arguments })).isError, false);
 });
 
 test('team optionals accept the same nulls at registration and execution without dropping explicit rosters', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  f.projects.checkMainMode = async () => {};
   f.projects.staffing = async (action, args) => ({ action, ...args });
   for (const [name, input] of [
-    ['math_team_main', { action: 'status', projectId: PROJECT, researcher: null }],
     ['math_staffing', { action: 'read', projectId: PROJECT, capacity: null }],
     ['math_staffing', { action: 'authorize', projectId: PROJECT, researchers: [], expectedRevision: 1 }],
   ]) {
@@ -249,20 +246,15 @@ test('team optionals accept the same nulls at registration and execution without
   }
 });
 
-test('subgoal aliases use the same permissions and units as the named action', async t => {
+test('timed subgoal aliases preserve IDs and reject conflicting or out-of-scope fields', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  f.projects.checkMainMode = async () => {};
-  const args = { action: 'subproject_extend', subgoal_id: 'sg-original' };
-  for (const name of ['math_subgoal', 'math_team_subgoal']) {
-    assert.equal((await f.execute(name, { ...args, add_continues: '2' })).isError, false, name);
-    assert.deepEqual(f.calls.at(-1).args, { action: args.action, subgoalId: 'sg-original', addAutomaticContinues: 2 });
-    const before = f.calls.length;
-    for (const wrong of [{ add_max_rounds: 3 }, { add_continues: 1, addAutomaticContinues: 2 }])
-      assert.equal((await f.execute(name, { ...args, ...wrong })).isError, true);
-    assert.equal(f.calls.length, before);
+  const name = 'math_timed_subgoal', args = { action: 'solve', subgoal_id: 'sg-original', fact_ids: [FID] };
+  assert.equal((await f.execute(name, args)).isError, false);
+  assert.deepEqual(f.calls.at(-1).args, { action: 'solve', subgoalId: 'sg-original', factIds: [FID] });
+  for (const wrong of [{ subgoalId: 'sg-other' }, { factIds: [PRED] }, { researchers: ['Iris'] }, { add_continues: 1 }]) {
+    assert.equal((await f.execute(name, { ...args, ...wrong })).isError, true);
   }
-  for (const name of ['math_child_subgoal', 'math_timed_subgoal'])
-    assert.equal((await f.execute(name, { ...args, add_continues: 1 })).isError, true);
+  assert.equal(f.calls.length, 1);
 });
 
 test('registers the exact formal tool surface with strict schemas and one-argument execution, without visibility-based authorization', async (t) => {
@@ -286,12 +278,7 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.deepEqual(f.tools.get('gm_get').sessionPermission, { readOnly: true });
   assert.deepEqual(f.tools.get('fact_graph_map').sessionPermission, { readOnly: true });
   assert.deepEqual(f.tools.get('graph_neighbors').sessionPermission, { readOnly: true });
-  for (const name of graphReads) assert.deepEqual(f.tools.get(name).sessionPermission, { readOnly: true }, name);
-  for (const name of graphWrites) {
-    assert.equal(Object.hasOwn(f.tools.get(name), 'sessionPermission'), false, name);
-    assert.deepEqual(f.tools.get(name).parameters.required, ['fact_ids', 'reason'], name);
-  }
-  assert.equal(Object.hasOwn(f.tools.get('math_subgoal'), 'sessionPermission'), false);
+  assert.equal(Object.hasOwn(f.tools.get('math_timed_subgoal'), 'sessionPermission'), false);
   const lookup = f.tools.get('fact_get');
   const cursor = lookup.parameters.properties.cursor;
   assert.deepEqual(wireShape(lookup.parameters), { type: 'object', additionalProperties: false, properties: {
@@ -306,8 +293,9 @@ test('registers the exact formal tool surface with strict schemas and one-argume
   assert.match(study.description, /authorized, time-limited/);
   assert.match(study.parameters.properties.action.description, /up to three Worker turns/);
   assert.equal(study.parameters.properties.timeoutSeconds.maximum, 900);
-  const memory = f.tools.get('math_local_memory').description;
-  assert.match(memory, /private working notes.*persistent project.*across runs/);
+  const memory = f.tools.get('math_timed_memory').description;
+  assert.match(memory, /private notes.*bounded run/);
+  assert.match(f.tools.get('math_branch_memory').description, /private working notes.*refinement assignment/);
   const submission = f.tools.get('fact_submit');
   assert.match(submission.description, /independent review.*If pending is true, end this turn\. Cite the new Fact only after registration is confirmed\./);
   assert.match(submission.parameters.properties.source_id.description, /shared note ID.*arXiv/);
@@ -450,12 +438,12 @@ test('forwards every API with original field names, nulls and original text; the
     gm_search: { query: '  original  ', kinds: null, limit_per_kind: 128 },
     fact_graph_map: { include_solved_subgoals: true },
     graph_neighbors: { anchorId: 'sg-demo', depth: 2, include_folded: true, include_verified: false },
-    math_subgoal: { action: 'create', title: 'Fixture subgoal', description: 'Fixture desc' },
+    math_timed_subgoal: { action: 'create', title: 'Fixture subgoal', description: 'Fixture desc' },
     fact_submit: { statement: '  Original statement  ', proof: 'Original\r\nproof\n', predecessors: null, glossary_introduces: null, intuition: '', source_id: null,
       external_refs: [{ authors: ['fixture'], year: 2020, custom: { unrecognized: [null, true] }, author: 'bibliography field' }] },
     fact_search: { query: '', limit: 1 }, fact_get: valid.fact_get, fact_revoke: valid.fact_revoke,
-    search_arxiv_theorems: { query: '  fixture query  ', num_results: 100 }, math_assign: valid.math_assign,
-    math_local_memory: { action: 'append', text: '  Original note\r\n' }, math_verification_report: correct,
+    search_arxiv_theorems: { query: '  fixture query  ', num_results: 100 }, math_timed_assign: valid.math_timed_assign,
+    math_timed_memory: { action: 'append', text: '  Original note\r\n' }, math_verification_report: correct,
   };
   for (const [name, input] of Object.entries(originals)) {
     const reply = await f.execute(name, input); assert.equal(reply.isError, false);
@@ -515,7 +503,7 @@ test('the host stamps context last; absent context or old two-argument execute c
   assert.equal((await tool.execute({ ...valid.fact_search, context: null })).isError, true);
   assert.equal(f.calls.length, 1);
   f.controls.serviceError = Object.assign(new Error('private host token should not leak'), { code: 'ROLE_DENIED' });
-  const denied = await f.execute('math_assign', valid.math_assign, other);
+  const denied = await f.execute('math_timed_assign', valid.math_timed_assign, other);
   assert.equal(denied.isError, true); assert.equal(denied.details.error.code, 'ROLE_DENIED'); assert.strictEqual(f.calls.at(-1).context, other);
   assert.doesNotMatch(denied.content[0].text, /private host token/);
 });
@@ -615,7 +603,7 @@ test('failed invocation cannot manufacture an attributable rejection, even when 
 test('other tool validation and post-disposal rejection do not call the submission hook', async (t) => {
   const f = await fixture(t); f.controls.rejectionAuthorized = true;
   assert.equal((await f.execute('gm_add', { kind: 'bad-kind', claim: 'PRIVATE' })).isError, true);
-  assert.equal((await f.execute('math_assign', { task: '' })).isError, true);
+  assert.equal((await f.execute('math_timed_assign', { task: '' })).isError, true);
   assert.equal((await f.execute('math_verification_report', { ...correct, verdict: 'wrong' })).isError, true);
   await f.registration.dispose();
   assert.equal((await f.execute('fact_submit', { statement: 'PRIVATE_STATEMENT' })).details.error.code, 'RESEARCH_TOOLS_DISPOSED');
@@ -655,7 +643,7 @@ test('nullable/default fields accept null cleanly on optional fields while rejec
     ['fact_submit', { ...valid.fact_submit, external_refs: ['citation'] }],
     ['fact_submit', { ...valid.fact_submit, predecessors: [PRED.toUpperCase()] }],
     ['search_arxiv_theorems', { query: 'fixture', num_results: 0 }],
-    ['math_local_memory', { action: 'append' }], ['math_local_memory', { action: 'read', text: '' }],
+    ['math_timed_memory', { action: 'append' }], ['math_timed_memory', { action: 'read', text: '' }],
   ]) assert.equal((await f.execute(name, input)).isError, true, `${name}: ${JSON.stringify(input)}`);
   assert.equal(f.calls.length, 0);
   // Optional fields accept null cleanly, duplicate predecessors deduplicate, and read accepts null placeholders
@@ -664,7 +652,7 @@ test('nullable/default fields accept null cleanly on optional fields while rejec
     ['gm_search', { query: '', limit_per_kind: null }],
     ['fact_submit', { ...valid.fact_submit, intuition: null, predecessors: [PRED, PRED] }],
     ['search_arxiv_theorems', { query: 'fixture', num_results: null }],
-    ['math_local_memory', { action: 'read', text: null }],
+    ['math_timed_memory', { action: 'read', text: null }],
   ]) assert.equal((await f.execute(name, input)).isError, false, `${name}: ${JSON.stringify(input)}`);
   for (const kind of f.tools.get('gm_add').parameters.properties.kind.enum) assert.equal((await f.execute('gm_add', { kind, claim: 'fixture', evidence: 'fixture evidence' })).isError, false);
   assert.equal((await f.execute('gm_add', { kind: 'conclusion', claim: 'fixture', verifiable: false })).isError, false);
@@ -715,7 +703,7 @@ test('UTF-8, small text, per-tool limits, item counts, depth and total JSON byte
   assert.match(badSubgoalLink.content[0].text, /links\.subgoal must be a valid sg-\*/);
   assert.equal((await f.execute('gm_add', { kind: 'direction', claim: 'x', links: { subgoal: 'sg-0001' } })).isError, false);
   assert.equal((await f.execute('gm_add', { kind: 'direction', claim: 'x', links: { subgoal: null } })).isError, false);
-  for (const [name, key, maximum, base] of [['gm_search', 'query', 4096, {}], ['search_arxiv_theorems', 'query', 16384, {}], ['math_assign', 'task', 128 * 1024, {}], ['math_research', 'problem', 128 * 1024, { action: 'run' }]]) {
+  for (const [name, key, maximum, base] of [['gm_search', 'query', 4096, {}], ['search_arxiv_theorems', 'query', 16384, {}], ['math_timed_assign', 'task', 128 * 1024, {}], ['math_research', 'problem', 128 * 1024, { action: 'run' }]]) {
     assert.equal((await f.execute(name, { ...base, [key]: 'x'.repeat(maximum) })).isError, false);
     assert.equal((await f.execute(name, { ...base, [key]: 'x'.repeat(maximum + 1) })).isError, true);
   }
@@ -784,7 +772,7 @@ test('worker input validation errors return actionable static hints without leak
     ['fact_submit', { ...valid.fact_submit, external_refs: ['arXiv:2301.00001'] }, /array of plain JSON objects/i],
     ['fact_get', { fact_id: 'bad' }, /16-character lowercase hex/i],
     ['math_worker_context', { section: 'glossary', symbol: ' ' }, /math_worker_context/i],
-    ['math_local_memory', { action: 'read', workerId: 'unexpected' }, /read.*cursor.*search.*append/i],
+    ['math_timed_memory', { action: 'read', text: 'unexpected' }, /read.*cursor.*search.*append/i],
   ];
   for (const [tool, input, pattern] of cases) {
     const reply = await f.execute(tool, input);
@@ -987,15 +975,15 @@ test('proof export works with Node filesystem grants limited to the module files
   const appRoot = new URL('../packages/hana-math/', import.meta.url);
   const moduleUrl = new URL('research-tools.mjs', appRoot);
   const modules = [
-    'action-registry', 'context-service', 'data-compat', 'error-catalog', 'explorer-service',
-    'fact-page', 'idempotency-store', 'lines.generated', 'material-read', 'messages.generated', 'messages',
-    'native-literature', 'operator-interview', 'paper-studio/project-read-query', 'prepared-tool-selection',
+    'action-registry', 'context-service', 'data-compat', 'error-catalog',
+    'fact-page', 'fact-sections', 'idempotency-store', 'lines.generated', 'material-read', 'messages.generated', 'messages',
+    'native-literature', 'objective-tools', 'objective-prompts.generated', 'operator-interview', 'paper-studio/project-read-query', 'prepared-tool-selection',
     'project-core-access', 'project-graph', 'project-references', 'project-workers', 'read-pages',
     'refinement/primitives', 'refiner-session', 'research-bindings', 'research-session-info', 'research-tools',
     'runtime/managed-read-owner', 'runtime/owned-core-exchange', 'runtime/python-launch',
     'runtime/research-runtime', 'runtime/settled-read-delivery', 'session-naming', 'team-tools', 'tool-contracts',
-    'tool-normalizer', 'tool-text.generated', 'tool-text', 'ui/dashboard/graph-provenance',
-    'verification-report', 'worker-context', 'worker-policy', 'worker-selection',
+    'tool-normalizer', 'tool-text.generated', 'tool-text', 'ui/dashboard/graph-provenance', 'ui/dashboard/snapshot',
+    'verification-report', 'worker-context', 'worker-policy',
   ];
   const source = `import {registerMathResearch} from ${JSON.stringify(moduleUrl.href)};
     import * as fs from 'node:fs/promises';
@@ -1037,34 +1025,24 @@ test('SUBMISSION_CORE_BUSY projects static explicit-retry guidance and only safe
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|coreError|callToken/); assert.equal(f.calls.length, 1);
 });
 
-test('math_goal_main forwards the original context without routing, allows resume, and cannot start or replenish budgets', async t => {
-  const f = await fixture(t, { nativeProjects: true }), identity = { projectId: PROJECT, goalId: 'goal-fixture', generation: 1 };
-  for (const request of [{ action: 'status', projectId: PROJECT }, { action: 'resume', projectId: PROJECT },
-    { action: 'acknowledge', ...identity, controlAt: 0 },
-    ...['wait', 'continue_work'].map(action => ({ action, ...identity })), { action: 'pause', projectId: PROJECT },
-    { action: 'stop', projectId: PROJECT, force: true }, { action: 'complete', ...identity, factIds: [FID] }]) {
-    assert.equal((await f.execute('math_goal_main', request)).isError, false);
-    const { action, ...args } = request; assert.deepEqual(f.calls.at(-1).args, args);
-    assert.equal(f.calls.at(-1).method, `mainGoal.${action}`); assert.equal(f.calls.at(-1).context, context);
-  }
-  assert.equal(f.calls.some(call => call.method === 'project.handles'), false);
-  const full = { ...identity, controlAt: 10, auditAt: 20, force: true, factIds: [FID], narrative: 'fixture' };
-  for (const [action, args] of Object.entries({ status: { projectId: PROJECT }, resume: { projectId: PROJECT }, pause: { projectId: PROJECT },
-    stop: { projectId: PROJECT, force: true }, acknowledge: { ...identity, controlAt: 10, auditAt: 20 }, wait: identity,
-    continue_work: identity, complete: { ...identity, factIds: [FID], narrative: 'fixture' } })) {
-    assert.equal((await f.execute('math_goal_main', { action, ...full })).isError, false, action);
-    assert.deepEqual(f.calls.at(-1).args, args);
-  }
-  const before = f.calls.length;
-  for (const request of [{ action: 'start', projectId: PROJECT, authorized: true }, { action: 'resume', projectId: PROJECT, maxAutomaticContinues: 5 },
-    { action: 'acknowledge', ...identity }, { action: 'wait', ...identity, generation: 0 }, { action: 'complete', ...identity, factIds: [] },
-    ...['actor', 'sessionId', 'authorized', 'maxAutomaticContinues'].map(key => ({ action: 'status', projectId: PROJECT, [key]: true }))]) {
-    assert.equal((await f.execute('math_goal_main', request)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-  }
-  assert.equal(f.calls.length, before);
+test('Main goal receives the original Host context without caller-selected identity, budgets or review points', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const goal = f.tools.get('goal');
+  assert.deepEqual(goal.parameters.properties.action.enum, ['status', 'stop', 'resume', 'complete']);
+  assert.equal(goal.sessionPermission.auto, 'allow');
   assert.equal(Object.hasOwn(f.tools.get('math_goal'), 'sessionPermission'), false);
-  assert.equal(f.tools.get('math_goal_main').sessionPermission.auto, 'allow');
-  assert.equal((await fixture(t)).tools.has('math_goal_main'), false);
+  for (const request of [{ action: 'status' }, { action: 'resume' }, { action: 'stop', force: true },
+    { action: 'complete', factIds: [FID], narrative: 'Original result' }]) {
+    assert.equal((await f.execute('goal', { force: false, narrative: '', factIds: [], ...request })).isError, false);
+    assert.deepEqual(f.calls.at(-1), { method: 'objective.goal', args: request, context });
+    assert.strictEqual(f.calls.at(-1).context, context);
+  }
+  for (const request of [...['start', 'acknowledge', 'wait', 'continue_work', 'pause'].map(action => ({ action })),
+    { action: 'complete', factIds: [] }, { action: 'resume', maxAutomaticContinues: 5 },
+    ...['actor', 'sessionId', 'projectId', 'goalId', 'generation', 'controlAt', 'auditAt', 'authorized'].map(key => ({ action: 'status', [key]: null }))]) {
+    assert.equal((await f.execute('goal', request)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  }
+  assert.equal(f.calls.length, 4);
 });
 
 test('math_goal registers strict action shapes and forwards the genuine context without legacy routing', async t => {
@@ -1111,7 +1089,7 @@ test('math_goal registers strict action shapes and forwards the genuine context 
 test('D04 only creator Goal start accepts a strict restart authorization in schema and dispatch', async t => {
   const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_goal').parameters;
   assert.deepEqual(wireShape(schema.properties.restartAuthorization), { type: 'object', properties: { resume: { type: 'string', enum: ['none', 'preserve-budget'] } }, required: ['resume'], additionalProperties: false });
-  assert.equal(Object.hasOwn(f.tools.get('math_goal_main').parameters.properties, 'restartAuthorization'), false);
+  assert.equal(Object.hasOwn(f.tools.get('goal').parameters.properties, 'restartAuthorization'), false);
   for (const resume of ['none', 'preserve-budget']) {
     assert.equal((await f.execute('math_goal', { action: 'start', projectId: PROJECT, authorized: true, restartAuthorization: { resume } })).isError, false);
     assert.deepEqual(f.calls.at(-1).args.restartAuthorization, { resume });
@@ -1121,73 +1099,21 @@ test('D04 only creator Goal start accepts a strict restart authorization in sche
     assert.equal((await f.execute('math_goal', { action: 'start', projectId: PROJECT, authorized: true, restartAuthorization })).isError, true);
   }
   for (const action of ['resume', 'status']) assert.equal((await f.execute('math_goal', { action, projectId: PROJECT, restartAuthorization: { resume: 'preserve-budget' } })).isError, true);
-  assert.equal((await f.execute('math_goal_main', { action: 'status', projectId: PROJECT, restartAuthorization: { resume: 'preserve-budget' } })).isError, true);
+  assert.equal((await f.execute('goal', { action: 'status', restartAuthorization: { resume: 'preserve-budget' } })).isError, true);
   assert.equal(f.calls.length, before);
 });
 
-test('only math_goal_main wait projects a validated same-epoch pending review and fixed corrective guidance', async t => {
-  const f = await fixture(t, { nativeProjects: true }), identity = { projectId: PROJECT, goalId: 'goal-fixture', generation: 1 };
-  for (const points of [{ controlAt: 0, auditAt: 1 }, { controlAt: 0, auditAt: null }, { controlAt: null, auditAt: Number.MAX_SAFE_INTEGER }]) {
-    const pending = { ...identity, ...points }, cause = Object.assign(new Error('PRIVATE_MESSAGE'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED', pendingReview: pending });
-    for (const key of ['runtime', 'resultCleanup', 'context', 'toJSON']) Object.defineProperty(cause, key, { get() { assert.fail('Private error field read: ' + key); } });
-    f.controls.serviceError = cause;
-    const response = await f.execute('math_goal_main', { action: 'wait', ...identity });
-    assert.equal(response.isError, true); assert.deepEqual(response.details.error.pendingReview, pending);
-    assert.deepEqual(Object.keys(response.details.error).sort(), ['category', 'code', 'message', 'pendingReview', 'recovery', 'retryable']);
-    assert.equal(response.details.error.category, 'recoverable_state');
-    assert.deepEqual(response.details.error.recovery, { tool: 'math_goal_main', action: 'status', arguments: { projectId: PROJECT }, requiresUserApproval: false });
-    assert.match(response.details.error.message, /substantive.*acknowledge/); assert.doesNotMatch(JSON.stringify(response), /PRIVATE|host-token|origin-a|context|stack/);
-    assert.deepEqual(resultText(response), response.details);
-  }
-  f.controls.serviceError = Object.assign(new Error('PRIVATE_MESSAGE'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED', pendingReview: { ...identity, controlAt: 0, auditAt: null } });
-  for (const request of [{ action: 'status', projectId: PROJECT }, { action: 'acknowledge', ...identity, controlAt: 0 }]) {
-    assert.equal(Object.hasOwn((await f.execute('math_goal_main', request)).details.error, 'pendingReview'), false);
-  }
-  assert.equal(Object.hasOwn((await f.execute('gm_add', valid.gm_add)).details.error, 'pendingReview'), false);
-  const before = f.calls.length;
-  assert.equal(Object.hasOwn((await f.execute('math_goal_main', { action: 'wait', ...identity, generation: 0 })).details.error, 'pendingReview'), false);
-  assert.equal(f.calls.length, before);
-  const mainFields = f.tools.get('math_goal_main').parameters.properties;
-  assert.match(mainFields.action.description, /acknowledge .*after doing the work[\s\S]*wait .*no review remains due/);
-  assert.match(mainFields.goalId.description, /exact Goal ID/);
-});
-
-test('pending-review projection rejects malformed values, identity mismatch, accessors and proxies without touching private data', async t => {
-  const f = await fixture(t, { nativeProjects: true }), identity = { projectId: PROJECT, goalId: 'goal-fixture', generation: 1 };
-  const validPending = { ...identity, controlAt: 0, auditAt: null };
-  const getter = { ...validPending }; Object.defineProperty(getter, 'controlAt', { enumerable: true, get() { assert.fail('Untrusted point getter'); } });
-  const proxy = new Proxy(validPending, { get() { assert.fail('Untrusted point proxy'); }, getOwnPropertyDescriptor() { assert.fail('Untrusted point descriptor'); } });
-  for (const pending of [null, [], {}, { ...validPending, projectId: 'project-other' }, { ...validPending, goalId: 'goal-other' },
-    { ...validPending, generation: 2 }, { ...validPending, generation: Number.MAX_SAFE_INTEGER + 1 },
-    { ...validPending, controlAt: -1 }, { ...validPending, controlAt: 0.5 }, { ...validPending, controlAt: Number.MAX_SAFE_INTEGER + 1 },
-    { ...validPending, controlAt: null }, { ...validPending, auditAt: undefined }, { ...validPending, context }, getter, proxy]) {
-    const cause = Object.assign(new Error('PRIVATE_ERROR'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED', pendingReview: pending });
-    Object.defineProperty(cause, 'resultCleanup', { get() { assert.fail('Do not read arbitrary error metadata'); } });
-    f.controls.serviceError = cause;
-    const response = await f.execute('math_goal_main', { action: 'wait', ...identity });
-    assert.equal(response.isError, true); assert.equal(response.details.error.code, 'MAIN_CONTROL_DUE_UNACKNOWLEDGED');
-    assert.equal(Object.hasOwn(response.details.error, 'pendingReview'), false); assert.doesNotMatch(JSON.stringify(response), /PRIVATE|host-token|origin-a/);
-  }
-  const cause = Object.assign(new Error('PRIVATE_ERROR'), { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED' });
-  Object.defineProperty(cause, 'pendingReview', { get() { assert.fail('Do not execute an error payload getter'); } }); f.controls.serviceError = cause;
-  assert.equal(Object.hasOwn((await f.execute('math_goal_main', { action: 'wait', ...identity })).details.error, 'pendingReview'), false);
-});
-
-test('project policy and force schemas opt in explicitly without changing legacy controls', async t => {
+test('project policy and force schemas opt in explicitly without changing timed controls', async t => {
   const f = await fixture(t, { nativeProjects: true }), schema = f.tools.get('math_project').parameters;
-  assert.equal(schema.required.includes('workerPolicy'), false); assert.deepEqual(schema.properties.workerPolicy.required, []);
-  assert.equal(schema.properties.workerPolicy.additionalProperties, false);
-  assert.deepEqual(Object.keys(schema.properties.workerPolicy.properties), ['maxRounds', 'roundTimeoutSeconds', 'roundDelaySeconds', 'maxConsecutiveFailures']);
+  assert.equal('workerPolicy' in schema.properties, false);
   assert.equal(schema.properties.force.type, 'boolean');
   assert.equal(Object.hasOwn(f.tools.get('math_research').parameters.properties, 'workerPolicy'), false);
   assert.equal(Object.hasOwn(f.tools.get('math_research').parameters.properties, 'force'), false);
-  for (const workerPolicy of [{}, { maxRounds: 2 }, { maxRounds: 0, roundTimeoutSeconds: 14400, roundDelaySeconds: 0.5, maxConsecutiveFailures: 0 }]) {
-    const input = { action: 'create', problem: '  opaque original\r\n', operatorProfile: 'opaque operator\t', workerPolicy };
-    assert.equal((await f.execute('math_project', input)).isError, false);
-    const { action, ...args } = input; assert.deepEqual(f.calls.at(-1).args, args); assert.equal(f.calls.at(-1).context, context);
-  }
-  await f.execute('math_project', { action: 'create', problem: 'opaque legacy' });
-  assert.equal(Object.hasOwn(f.calls.at(-1).args, 'workerPolicy'), false);
+  const input = { action: 'create', problem: '  opaque original\r\n', operatorProfile: 'opaque operator\t' };
+  assert.equal((await f.execute('math_project', input)).isError, false);
+  const { action, ...args } = input;
+  assert.deepEqual(f.calls.at(-1).args, args);
+  assert.equal(f.calls.at(-1).context, context);
   for (const force of [true, false]) {
     assert.equal((await f.execute('math_project', { action: 'stop', projectId: PROJECT, force })).isError, false);
     assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT, force }); assert.equal(f.calls.at(-1).context, context);
@@ -1198,8 +1124,6 @@ test('project policy and force schemas opt in explicitly without changing legacy
   assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque idle', startGoal: false })).isError, false);
   assert.deepEqual(f.calls.at(-1).args, { problem: 'opaque idle', startGoal: false });
   assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque bad', startGoal: 'false' })).isError, true);
-  assert.match(f.tools.get('math_project_main').parameters.properties.timeoutSeconds.description, /total uncapped/);
-  assert.match(schema.properties.force.description, /round boundary/);
 });
 
 test('invalid project policies and per-start overrides are rejected before any service call', async t => {
@@ -1213,11 +1137,10 @@ test('invalid project policies and per-start overrides are rejected before any s
     { action: 'create', problem: 'opaque', force: true }, { action: 'create', problem: 'opaque', timeoutSeconds: 14400 }]) {
     assert.equal((await f.execute('math_project', input)).isError, true);
   }
-  assert.equal((await f.execute('math_project_main', { action: 'start', projectId: PROJECT, workerPolicy: {} })).isError, true);
   assert.equal(f.calls.length, 0);
 });
 
-test('operator addresses a researcher by name, with numbered slots isolated to older projects', async t => {
+test('operator addresses a researcher by name, and cannot restore numbered slots', async t => {
   const f = await fixture(t, { nativeProjects: true });
   const project = f.tools.get('math_project').parameters.properties;
   for (const key of ['workers', 'workerLabels', 'enabledWorkerIds', 'workerId', 'model', 'thinkingLevel', 'timeoutSeconds', 'offset']) {
@@ -1228,99 +1151,43 @@ test('operator addresses a researcher by name, with numbered slots isolated to o
   }
   assert.equal((await f.execute('math_project', { action: 'create', problem: 'opaque', workers: 2 })).isError, true);
   assert.equal((await f.execute('math_project', { action: 'stop', projectId: PROJECT, workerId: 'worker-1' })).isError, true);
-  assert.equal((await f.execute('math_legacy_workers', { action: 'stop', projectId: PROJECT })).isError, true);
   assert.equal(f.calls.length, 0);
   for (const action of ['stop', 'recheck']) {
     const args = { projectId: PROJECT, researcher: 'Iris', ...(action === 'recheck' && { runId: RUN }) };
     assert.equal((await f.execute('math_project', { action, ...args })).isError, false);
     assert.deepEqual(f.calls.at(-1).args, args);
   }
-  assert.match(f.tools.get('math_project_main').parameters.properties.workerId.description, /start when multiple slots/);
-  assert.match(f.tools.get('math_assign').parameters.properties.workerId.description, /Required.*multiple slots/);
 });
 
-test('project worker selectors advertise exact IDs and reject malformed ones before routing', async t => {
-  const f = await fixture(t, { nativeProjects: true }), project = f.tools.get('math_legacy_workers').parameters;
-  const assignment = f.tools.get('math_assign').parameters.properties.workerId;
-  const accepted = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`);
-  assert.deepEqual(wireShape(assignment), { anyOf: [{ type: 'string', enum: accepted }, { type: 'null' }] });
-  assert.deepEqual(wireShape(project.properties.workerId), { type: 'string', enum: accepted });
-  const requests = [['math_assign', { task: 'opaque' }]];
-  for (const action of ['start', 'stop', 'recheck']) {
-    requests.push([action === 'start' ? 'math_project_main' : 'math_legacy_workers', { action, projectId: PROJECT, ...(action === 'recheck' ? { runId: RUN } : {}) }]);
-  }
-  for (const [tool, input] of requests) {
-    for (const workerId of ['worker-0', 'worker-8', 'worker-07', 'prefix-worker-7', 'worker-7-extra', 'worker-7\n', ['worker-7']]) {
-      const reply = await f.execute(tool, { ...input, workerId });
-      assert.equal(reply.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT', JSON.stringify({ tool, input, workerId }));
-    }
-  }
-  assert.equal(f.calls.length, 0);
-  for (const [tool, input] of requests) {
-    assert.equal((await f.execute(tool, { ...input, workerId: 'worker-7' })).isError, false);
-    assert.equal(f.calls.at(-1).args.workerId, 'worker-7');
-  }
-});
-
-test('optional projects register English strict tools without changing the legacy schema', async (t) => {
+test('optional projects register English strict tools without changing the timed schemas', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
   assert.deepEqual([...f.tools.keys()], projectResearchTools);
   const project = f.tools.get('math_project');
   assert.equal(project.execute.length, 1); assert.equal(project.parameters.additionalProperties, false);
-  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_max_rounds', 'set_research_mode', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
+  assert.deepEqual(project.parameters.properties.action.enum, ['operator_read', 'operator_save', 'ipc_usage', 'set_research_mode', 'attach_reference', 'detach_reference', 'create', 'resume_setup', 'list', 'status', 'stop', 'result', 'graph', 'dashboard_snapshot', 'dashboard_overview', 'dashboard_follow', 'dashboard_unfollow', 'doctor', 'recheck', 'reconcile_runs', 'verification_reads', 'finalize', 'summary', 'summary_status', 'summary_result', 'summary_stop']);
   assert.deepEqual(project.parameters.required, ['action']);
-  assert.deepEqual(f.tools.get('math_project_main').parameters.properties.action.enum, ['status', 'start', 'stop', 'worker_models', 'doctor', 'result', 'horizons_search', 'horizons_nominate', 'horizons_reviews', 'horizons_reply']);
   assert.equal(project.parameters.properties.problem.type, 'string'); assert.equal(project.parameters.properties.projectId.type, 'string');
   for (const [name, tool] of f.tools) assert.equal(Object.hasOwn(tool.parameters, 'oneOf'), false, name);
-  assert.deepEqual(f.tools.get('math_assign').parameters.required, ['task']);
-  assert.ok(f.tools.get('math_assign').parameters.properties.workerId);
   for (const tool of f.tools.values()) assert.doesNotMatch(JSON.stringify({ description: tool.description, parameters: tool.parameters }), /\p{Script=Han}/u);
-  const legacy = await fixture(t);
-  assert.deepEqual(f.tools.get('math_research').parameters, legacy.tools.get('math_research').parameters);
-  assert.deepEqual(legacy.tools.get('math_assign').parameters.required, ['task']);
-  assert.equal(Object.hasOwn(legacy.tools.get('math_assign').parameters.properties, 'workerId'), false);
-  assert.equal((await legacy.execute('math_assign', { task: 'fixture', workerId: 'worker-fixture' })).isError, true);
+  const timed = await fixture(t);
+  for (const name of standaloneResearchTools) assert.deepEqual(f.tools.get(name).parameters, timed.tools.get(name).parameters, name);
+  assert.deepEqual(Object.keys(f.tools.get('math_timed_assign').parameters.properties), ['task']);
+  for (const key of ['workerId', 'worker_id', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey']) {
+    for (const source of [f, timed]) {
+      assert.equal((await source.execute('math_timed_assign', { task: 'fixture', [key]: null })).isError, true, key);
+      assert.equal(source.calls.length, 0);
+    }
+  }
   await f.registration.dispose(); assert.deepEqual(f.removed, projectResearchTools);
-});
-
-test('Main declares the Horizons key limit and review list paging', async t => {
-  const { tools } = await fixture(t, { nativeProjects: true });
-  const main = tools.get('math_project_main');
-  const { idempotencyKey, offset, limit } = main.parameters.properties;
-  const key = idempotencyKey.anyOf.find(field => field.type === 'string');
-  assert.match('a'.repeat(128), new RegExp(key.pattern));
-  assert.doesNotMatch('a'.repeat(129), new RegExp(key.pattern));
-  assert.match(main.parameters.properties.action.description, /horizons_reviews .*retrospective/);
-  for (const field of [offset, limit]) assert.match(field.description, /reviews/);
-  assert.match(limit.description, /20 for reviews/);
-});
-
-test('Main distinguishes a transferable discovery from the project conclusion, with the action on its tool', async t => {
-  const card = JSON.parse(await fs.readFile(new URL('../packages/hana-math/roles/main/card.json', import.meta.url), 'utf8'));
-  assert.doesNotMatch(card.prompts.agents, /idempotencyKey|horizons_nominate/);
-  const main = (await fixture(t, { nativeProjects: true })).tools.get('math_project_main');
-  assert.ok(main.parameters.properties.action.enum.includes('horizons_nominate'));
-  assert.match(main.parameters.properties.action.description, /horizons_nominate — .*carries over beyond this project and under which assumptions/);
-  assert.ok(main.parameters.properties.idempotencyKey);
-});
-
-test('project worker root labels: math_assign advertises an optional project-only displayTitle', async t => {
-  const project = (await fixture(t, { nativeProjects: true })).tools.get('math_assign').parameters;
-  const legacyFixture = await fixture(t), legacy = legacyFixture.tools.get('math_assign').parameters;
-  assert.deepEqual(project.required, ['task']); assert.equal(project.additionalProperties, false);
-  assert.ok(project.properties.displayTitle?.anyOf?.some(opt => opt.type === 'string'));
-  assert.deepEqual(legacy.required, ['task']); assert.equal(Object.hasOwn(legacy.properties, 'displayTitle'), false);
-  assert.equal((await legacyFixture.execute('math_assign', { task: 'Opaque instruction', displayTitle: 'Public title' })).isError, true);
-  assert.deepEqual(legacyFixture.calls, []);
 });
 
 test('Goal resume reports the blocked Worker and run without leaking Host context or requesting a new Main', async t => {
   const f = await fixture(t, { nativeProjects: true });
   const resume = () => f.execute('math_goal', { action: 'resume', projectId: PROJECT });
   for (const code of ['PROJECT_WORKER_UNSETTLED', 'PROJECT_RECOVERY_RUN_UNKNOWN']) {
-    f.controls.serviceError = Object.assign(new Error('PRIVATE'), { code, workerId: 'worker-2', runId: RUN, callToken: 'PRIVATE' });
+    f.controls.serviceError = Object.assign(new Error('PRIVATE'), { code, workerId: 'person-' + 'a'.repeat(32), runId: RUN, callToken: 'PRIVATE' });
     const { error } = (await resume()).details;
-    assert.deepEqual(error.details, { workerId: 'worker-2', runId: RUN });
+    assert.deepEqual(error.details, { workerId: 'person-' + 'a'.repeat(32), runId: RUN });
     assert.equal(error.recovery.action, 'status');
     assert.doesNotMatch(JSON.stringify(error), /PRIVATE/);
     f.controls.serviceError.runId = '/PRIVATE';
@@ -1353,35 +1220,35 @@ test('Main delivery recovery explains receipt, interrupted execution and missing
 test('Main run blockers point to read-only project diagnostics, not manual recovery', async t => {
   const f = await fixture(t, { nativeProjects: true });
   for (const code of ['PROJECT_HISTORY_UNCONFIRMED', 'PROJECT_RUN_HISTORY_UNCONFIRMED', 'PROJECT_WORKER_UNSETTLED', 'PROJECT_CORE_UNSETTLED']) {
-    f.projects.mainGoal = f.projects.start = async () => { throw Object.assign(new Error(code), { code }); };
-    for (const [tool, action] of [['math_project_main', 'start'], ['math_goal_main', 'resume']]) {
-      const reply = await f.execute(tool, { action, projectId: PROJECT });
+    f.controls.serviceError = Object.assign(new Error(code), { code });
+    for (const [tool, args] of [['team', { action: 'withdraw', researcher: 'Iris' }], ['goal', { action: 'resume' }]]) {
+      const reply = await f.execute(tool, args);
       const { error } = reply.details;
       assert.equal(error.code, code);
       assert.match(error.message, /status|doctor/i);
       assert.doesNotMatch(JSON.stringify(error), /recheck|reconcil|apply/i);
       if (code !== 'PROJECT_CORE_UNSETTLED') assert.deepEqual(error.recovery, {
-        tool: 'math_project_main', action: 'status', arguments: { projectId: PROJECT }, requiresUserApproval: false,
+        tool: 'team', action: 'status', arguments: {}, requiresUserApproval: false,
       });
     }
   }
 });
 
-test('recheck strictly requires three explicit IDs, declares Host mutations and forwards the genuine context', async t => {
-  const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, workerId: 'worker-1', runId: RUN };
-  const tool = f.tools.get('math_legacy_workers');
+test('recheck strictly requires an explicit project, researcher and run, declares Host mutations and forwards the genuine context', async t => {
+  const f = await fixture(t, { nativeProjects: true }), args = { projectId: PROJECT, researcher: 'Iris', runId: RUN };
+  const tool = f.tools.get('math_project');
   for (const key of Object.keys(args)) assert.equal(tool.parameters.properties[key].type, 'string');
   assert.match(tool.parameters.properties.action.description, /recheck .*authorized repair.*cancel schedules, abort sessions or mark tasks failed/);
   assert.equal(tool.autoAllow, undefined);
   for (const key of Object.keys(args)) {
     const input = { action: 'recheck', ...args }; delete input[key];
-    assert.equal((await f.execute('math_legacy_workers', input)).isError, true);
-    for (const value of [null, 1, '', '../escape']) assert.equal((await f.execute('math_legacy_workers', { action: 'recheck', ...args, [key]: value })).isError, true);
+    assert.equal((await f.execute('math_project', input)).isError, true);
+    for (const value of [null, 1, '', ...(key === 'researcher' ? [' '.repeat(3), 'A'.repeat(65)] : ['../escape'])]) assert.equal((await f.execute('math_project', { action: 'recheck', ...args, [key]: value })).isError, true);
   }
-  for (const key of ['all', 'force', 'timeoutSeconds', 'sessionPath', 'callToken', 'guard', 'role', 'readOnly', 'worker'])
-    assert.equal((await f.execute('math_legacy_workers', { action: 'recheck', ...args, [key]: true })).isError, true);
+  for (const key of ['all', 'force', 'timeoutSeconds', 'sessionPath', 'callToken', 'guard', 'role', 'readOnly', 'worker', 'workerId'])
+    assert.equal((await f.execute('math_project', { action: 'recheck', ...args, [key]: true })).isError, true);
   assert.equal(f.calls.length, 0);
-  const reply = await f.execute('math_legacy_workers', { action: 'recheck', ...args });
+  const reply = await f.execute('math_project', { action: 'recheck', ...args });
   assert.equal(reply.isError, false); assert.equal(reply.details.code, 'RECHECK_NOT_NEEDED');
   assert.deepEqual(f.calls, [{ method: 'project.recheck', args, context }]); assert.equal(f.stages.length, 0);
 });
@@ -1413,10 +1280,6 @@ test('project actions forward original bytes and the exact Host context without 
     const call = f.calls.at(-1), { action, ...args } = input;
     assert.equal(call.method, `project.${action}`); assert.deepEqual(call.args, args); assert.equal(call.context, context);
   }
-  for (const action of ['start', 'stop']) {
-    assert.equal((await f.execute('math_project_main', { action, projectId: PROJECT, offset: 0 })).isError, false);
-    assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT });
-  }
   assert.equal(f.calls.some((call) => call.method === 'project.handles'), false);
   assert.equal(f.stages.length, 0);
 });
@@ -1437,62 +1300,25 @@ test('M04 doctor registers a readonly action and keeps coded diagnostic failures
   assert.equal(calls.length, 1);
 });
 
-test('G14 Main and operator can read complete run diagnostics in order', async t => {
+test('G14 the operator can read complete run diagnostics in order', async t => {
   const f = await fixture(t, { nativeProjects: true });
   const runs = Array.from({ length: 450 }, (_, i) => ({
-    workerId: 'worker-1', runId: 'run-history-' + i, state: 'completed', cleanupPending: false,
+    researcher: 'Iris', runId: 'run-history-' + i, state: 'completed', cleanupPending: false,
   }));
   f.projects.doctor = async args => {
     assert.deepEqual(args, { projectId: PROJECT });
     return { projectId: PROJECT, runs };
   };
-  for (const name of ['math_project', 'math_project_main']) {
-    const records = [];
-    let cursor;
-    do {
-      const response = await f.execute(name, { action: 'doctor', projectId: PROJECT, ...(cursor && { cursor }) });
-      assert.equal(response.isError, false);
-      assert.ok(Buffer.byteLength(response.content[0].text) <= 32768);
-      records.push(...resultText(response).runs);
-      cursor = response.details.nextCursor;
-    } while (cursor);
-    assert.deepEqual(records, runs);
-  }
-});
-
-test('worker_models is paged only for legacy Main and rejects invalid bounds', async t => {
-  const f = await fixture(t, { nativeProjects: true });
-  const { properties } = f.tools.get('math_project_main').parameters;
-  assert.equal(properties.offset.anyOf[0].minimum, 0); assert.equal(properties.limit.anyOf[0].maximum, 64);
-  assert.equal((await f.execute('math_project_main', { action: 'worker_models', projectId: PROJECT })).isError, true);
-  f.projects.workerModels = async (args, ctx) => { f.calls.push({ method: 'project.worker_models', args, context: ctx }); return { projectId: args.projectId, models: [], catalogTiming: 'current-read' }; };
-  assert.equal((await f.execute('math_project_main', { action: 'worker_models', projectId: PROJECT, offset: 32, limit: 64 })).isError, false);
-  assert.deepEqual(f.calls.at(-1), { method: 'project.worker_models', args: { projectId: PROJECT, offset: 32, limit: 64 }, context });
-  for (const input of [{ action: 'worker_models', projectId: PROJECT, offset: -1 }, { action: 'worker_models', projectId: PROJECT, offset: 0.5 },
-    { action: 'worker_models', projectId: PROJECT, limit: 65 }, { action: 'worker_models', offset: 0 }]) {
-    const count = f.calls.length; assert.equal((await f.execute('math_project_main', input)).isError, true); assert.equal(f.calls.length, count);
-  }
-});
-
-test('project dispatch is exposed only to start and bound project assignment; legacy stays task-only', async t => {
-  const f = await fixture(t, { nativeProjects: true }), model = { provider: 'p', id: 'one' };
-  assert.equal((await f.execute('math_project_main', { action: 'start', projectId: PROJECT, model, thinkingLevel: 'high' })).isError, false);
-  assert.deepEqual(f.calls.at(-1).args, { projectId: PROJECT, model, thinkingLevel: 'high' });
-  assert.equal((await f.execute('math_assign', { task: 'dispatch', model, thinkingLevel: 'high' })).isError, false);
-  assert.deepEqual(f.calls.at(-1).args, { task: 'dispatch', model, thinkingLevel: 'high' });
-  for (const input of [{ action: 'status', projectId: PROJECT, model }, { action: 'create', problem: 'bad', thinkingLevel: 'high' },
-    { action: 'start', projectId: PROJECT, model, verifierModel: model },
-    { action: 'start', projectId: PROJECT, thinkingLevel: 123 }]) {
-    const before = f.calls.length;
-    assert.equal((await f.execute(input.action === 'start' ? 'math_project_main' : 'math_project', input)).isError, true);
-    assert.equal(f.calls.length, before);
-  }
-  f.controls.handled = false;
-  assert.equal((await f.execute('math_assign', { task: 'legacy', model })).isError, true);
-  assert.equal(f.calls.at(-1).method, 'project.handles');
-  const legacy = await fixture(t);
-  assert.equal((await legacy.execute('math_assign', { task: 'legacy', thinkingLevel: 'high' })).isError, true);
-  assert.equal(legacy.calls.length, 0);
+  const records = [];
+  let cursor;
+  do {
+    const response = await f.execute('math_project', { action: 'doctor', projectId: PROJECT, ...(cursor && { cursor }) });
+    assert.equal(response.isError, false);
+    assert.ok(Buffer.byteLength(response.content[0].text) <= 32768);
+    records.push(...resultText(response).runs);
+    cursor = response.details.nextCursor;
+  } while (cursor);
+  assert.deepEqual(records, runs);
 });
 
 test('project controls reject unknown, identity and cross-action fields before routing', async (t) => {
@@ -1511,56 +1337,80 @@ test('project controls reject unknown, identity and cross-action fields before r
     { action: ['list'] }, { action: '__proto__' }, { action: 'finalize' },
     ...['start', 'stop', 'result'].map((action) => ({ action })),
     { action: 'create', problem: 'x'.repeat(128 * 1024 + 1) },
-  ]) assert.equal((await f.execute(input.action === 'start' ? 'math_project_main' : 'math_project', input)).isError, true);
+  ]) assert.equal((await f.execute('math_project', input)).isError, true);
   assert.equal(f.calls.length, 0);
-  assert.equal((await f.execute('math_project_main', { action: 'start', projectId: PROJECT, timeoutSeconds: 900 })).isError, false);
 });
 
-test('async handles routes assignment and Main tools, including graph reads and writes; every business call is forwarded', async (t) => {
-  const f = await fixture(t, { nativeProjects: true }), gate = deferred(); t.after(() => gate.resolve());
+test('only arXiv probes the Main route; shared research reads use Refiner or research bindings', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  const name = 'search_arxiv_theorems', gate = deferred();
   f.controls.routeGate = gate.promise;
-  const assignment = { task: '  Original assignment\r\n', workerId: 'worker-7' };
-  const pending = f.execute('math_assign', assignment);
-  await until(() => f.calls.length === 1); assert.equal(f.calls[0].method, 'project.handles');
-  gate.resolve(); assert.equal((await pending).isError, false);
-  assert.equal(f.calls[1].method, 'project.assign'); assert.deepEqual(f.calls[1].args, assignment); assert.equal(f.calls[1].context, context);
-  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_get', 'fact_revoke', ...graphWrites, ...graphReads, 'search_arxiv_theorems']) {
-    const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
-    assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', `project.${name}`]);
-    assert.deepEqual(f.calls.at(-1).args, valid[name]); assert.equal(f.calls.at(-1).context, context);
+  const pending = f.execute(name, valid[name]);
+  await until(() => f.calls.length === 1);
+  assert.deepEqual(f.calls, [{ method: 'project.handles', args: {}, context }]);
+  gate.resolve();
+  assert.equal((await pending).isError, false);
+  assert.deepEqual(f.calls.at(-1), { method: 'project.' + name, args: valid[name], context });
+  f.controls.handled = false;
+  assert.equal((await f.execute(name, valid[name])).isError, false);
+  assert.deepEqual(f.calls.slice(-2).map(c => c.method), ['project.handles', name]);
+  f.controls.handled = true;
+  for (const tool of Object.keys(valid).filter(key => !['math_research', name].includes(key))) {
+    const before = f.calls.length;
+    assert.equal((await f.execute(tool, valid[tool])).isError, false, tool);
+    assert.deepEqual(f.calls.slice(before).map(c => c.method), [tool]);
   }
-  for (const name of ['fact_submit', 'math_local_memory', 'math_worker_context', 'math_verification_report']) {
-    const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
-    assert.deepEqual(f.calls.slice(before).map((call) => call.method), [name]);
-  }
-});
-
-test('an unhandled context retains legacy invocation, but cannot inject native workerId into it', async (t) => {
-  const f = await fixture(t, { nativeProjects: true }); f.controls.handled = false;
-  for (const name of ['math_assign', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'fact_search', 'fact_get', 'fact_revoke', 'search_arxiv_theorems']) {
-    const before = f.calls.length; assert.equal((await f.execute(name, valid[name])).isError, false);
-    assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', name]);
+  f.projects.handlesRefiner = async () => true;
+  f.projects.invokeRefiner = async (tool, args, ctx) => { f.calls.push({ method: 'refiner.' + tool, args, context: ctx }); return {}; };
+  for (const tool of ['fact_get', 'fact_search', 'gm_recent', 'fact_graph_map', name]) {
+    const before = f.calls.length;
+    assert.equal((await f.execute(tool, valid[tool])).isError, false);
+    assert.deepEqual(f.calls.slice(before), [{ method: 'refiner.' + tool, args: valid[tool], context }]);
   }
   const before = f.calls.length;
-  assert.equal((await f.execute('math_assign', { task: 'fixture', workerId: 'worker-7' })).isError, true);
-  assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles']);
+  assert.equal((await f.execute('fact_revoke', valid.fact_revoke)).details.error.code, 'REFINER_TOOL_DENIED');
+  f.projects.handlesRefiner = async () => null;
+  assert.equal((await f.execute('fact_get', valid.fact_get)).details.error.code, 'REFINER_ROUTE_INVALID');
+  assert.equal(f.calls.length, before);
 });
 
-test('unknown route and native authorization failures never fall back to legacy', async (t) => {
+test('Objective shared reads use the research binding or Main directly, never the arXiv route', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  f.service.handlesSession = path => path === other.sessionPath;
+  for (const [name, args] of [['objective_fact_get', { factId: FID }], ['objective_fact_search', { query: 'Q' }],
+    ['objective_reference_read', { action: 'list' }]]) {
+    for (const ctx of [context, other]) {
+      const before = f.calls.length;
+      assert.equal((await f.execute(name, args, ctx)).isError, false);
+      assert.deepEqual(f.calls.slice(before), [{ method: ctx === context ? 'objective.' + name : name, args, context: ctx }]);
+    }
+  }
+  const name = 'search_arxiv_theorems';
+  const before = f.calls.length;
+  assert.equal((await f.execute(name, valid[name], other)).isError, false);
+  assert.deepEqual(f.calls.slice(before), [{ method: name, args: valid[name], context: other }]);
+});
+
+test('unknown route and native authorization failures never fall back to another authority', async (t) => {
   const f = await fixture(t, { nativeProjects: true });
   for (const handled of [null, undefined, {}, 'true', 1]) {
     f.controls.handled = handled; const before = f.calls.length;
-    const response = await f.execute('fact_search', valid.fact_search);
+    const response = await f.execute('search_arxiv_theorems', valid.search_arxiv_theorems);
     assert.equal(response.details.error.code, 'PROJECT_ROUTE_INVALID');
     assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles']);
   }
   f.controls.handled = true; f.controls.routeError = Object.assign(new Error('fixture route failure'), { code: 'PROJECT_AUTHORITY_UNAVAILABLE' });
-  assert.equal((await f.execute('fact_search', valid.fact_search)).details.error.code, 'PROJECT_AUTHORITY_UNAVAILABLE');
+  assert.equal((await f.execute('search_arxiv_theorems', valid.search_arxiv_theorems)).details.error.code, 'PROJECT_AUTHORITY_UNAVAILABLE');
   delete f.controls.routeError; f.controls.serviceError = Object.assign(new Error('fixture denial'), { code: 'PROJECT_AUTHORITY_DENIED' });
-  for (const name of ['math_assign', 'fact_search']) {
-    const before = f.calls.length; const response = await f.execute(name, valid[name]);
+  for (const [name, args, methods] of [
+    ['search_arxiv_theorems', valid.search_arxiv_theorems, ['project.handles', 'project.search_arxiv_theorems']],
+    ['team', { action: 'assign', objectiveId: 'obj-1', researchers: ['Iris'] }, ['objective.team']],
+    ['objective_fact_search', { query: 'Q' }, ['objective.objective_fact_search']],
+    ['fact_search', valid.fact_search, ['fact_search']],
+  ]) {
+    const before = f.calls.length; const response = await f.execute(name, args);
     assert.equal(response.details.error.code, 'PROJECT_AUTHORITY_DENIED');
-    assert.deepEqual(f.calls.slice(before).map((call) => call.method), ['project.handles', name === 'math_assign' ? 'project.assign' : 'project.fact_search']);
+    assert.deepEqual(f.calls.slice(before).map(call => call.method), methods);
   }
 });
 
@@ -1666,7 +1516,7 @@ test('summary is an explicit creator dispatch with projectId and optional langua
 test('research mode is optional at creation and only math_project can route an explicit change', async t => {
   const f = await fixture(t, { nativeProjects: true });
   const action = 'set_research_mode', projectId = PROJECT;
-  const project = f.tools.get('math_project'), main = f.tools.get('math_project_main');
+  const project = f.tools.get('math_project'), main = f.tools.get('team');
   assert.deepEqual(project.parameters.properties.researchMode.enum, ['default', 'focused']);
   assert.doesNotMatch(project.description + project.parameters.properties.researchMode.description, /original (?:creator )?chat|creator-only/i);
   assert.match(project.parameters.properties.action.description, /resume_setup .*original task and workspace/);
@@ -1692,51 +1542,41 @@ test('research mode is optional at creation and only math_project can route an e
     { action: 'create', problem: 'test', researchMode: false }, { ...validChange, action: 'status' }]) {
     assert.equal((await f.execute('math_project', input)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
-  assert.equal((await f.execute('math_project_main', validChange)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  assert.equal((await f.execute('team', validChange)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.equal(f.calls.length, before);
   assert.match(formatToolUiSummary('math_project', validChange, {}, false), /设置研究模式：钻研攻坚/);
 });
 
-test('Main can discover tip-first pruning and dependency-safe restoration from tool descriptions', async t => {
-  const { tools } = await fixture(t, { nativeProjects: true });
-  assert.match(tools.get('fact_frontier').description, /active Facts.*uses directly.*statements.*closure size/);
-  assert.doesNotMatch(tools.get('fact_frontier').description, /obsolete/i);
-  assert.match(tools.get('fact_prune_preview').description, /premises are shared.*subgoals may change.*makes no changes/);
-  assert.match(formatToolUiSummary('fact_prune_preview', {}, { count: 65, blocked_by_dependents: [{}], blocked_seeds: [FID], requires_batching: true, truncated: true }),
-    /65 条可折叠.*1 条仍被引用.*1 条只读基座.*需分批.*部分提示已省略/);
-  assert.match(tools.get('fact_prune').parameters.properties.fact_ids.description, /64 active non-seed Facts.*Include every active dependent.*start at the tips/);
-  assert.match(tools.get('fact_unprune').parameters.properties.fact_ids.description, /required archived premises.*restore those premises first/);
+test('Main graph queries and archival actions dispatch through Objective tools only', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  for (const [name, args] of [
+    ['fact_graph', { action: 'frontier' }], ['fact_graph', { action: 'closure', factIds: [FID] }],
+    ['fact_graph', { action: 'diff', left: [FID], right: [PRED] }],
+    ['objective_fact_prune', { action: 'preview', factIds: [FID] }],
+    ['objective_fact_prune', { action: 'archive', factIds: [FID], reason: 'Superseded' }],
+    ['objective_fact_prune', { action: 'restore', factIds: [FID] }],
+    ['objective_fact_prune', { action: 'search', query: 'Lemma' }],
+  ]) {
+    const before = f.calls.length;
+    assert.equal((await f.execute(name, args)).isError, false);
+    assert.deepEqual(f.calls.slice(before), [{ method: 'objective.' + name, args, context }]);
+  }
+  for (const [name, args] of [['worker_fact_graph', { action: 'switch_proof', factId: FID, proofId: 'p' }],
+    ['objective_fact_prune', { action: 'archive', factIds: [FID] }]]) {
+    assert.equal((await f.execute(name, args)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  }
+  assert.equal(f.calls.length, 7);
 });
 
-test('set_max_rounds validates projectId and nonnegative integer maxRounds before forwarding creator context', async t => {
-  const f = await fixture(t, { nativeProjects: true }), tool = f.tools.get('math_project');
-  assert.equal(tool.parameters.properties.projectId.type, 'string');
-  assert.deepEqual(wireShape(tool.parameters.properties.maxRounds), { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
-  assert.match(tool.parameters.properties.action.description, /set_max_rounds .*subsequent Worker starts/);
-  f.projects.setMaxRounds = async (args, ctx) => {
-    f.calls.push({ method: 'project.setMaxRounds', args, context: ctx });
-    return { projectId: args.projectId, previousMaxRounds: 0, workerPolicy: { maxRounds: args.maxRounds, roundTimeoutSeconds: 14400, roundDelaySeconds: 5, maxConsecutiveFailures: 5 }, workerBridge: 'configured-research-rounds', appliesTo: 'subsequent-worker-starts' };
-  };
-  for (const maxRounds of [0, 1, 12, Number.MAX_SAFE_INTEGER]) {
-    const reply = await f.execute('math_project', { action: 'set_max_rounds', projectId: PROJECT, maxRounds });
-    assert.equal(reply.isError, false, JSON.stringify(reply.details));
-    assert.deepEqual(f.calls.at(-1), { method: 'project.setMaxRounds', args: { projectId: PROJECT, maxRounds }, context });
-  }
-  const before = f.calls.length;
+test('persistent collaboration has no round policy or round-limit control', async t => {
+  const f = await fixture(t, { nativeProjects: true });
+  assert.equal('maxRounds' in f.tools.get('math_project').parameters.properties, false);
   for (const input of [
-    { action: 'set_max_rounds', projectId: PROJECT },
-    { action: 'set_max_rounds', maxRounds: 5 },
-    { action: 'set_max_rounds', projectId: '../bad', maxRounds: 5 },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: -1 },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 1.5 },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 'bad' },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: null },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: Number.MAX_SAFE_INTEGER + 1 },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 5, workerPolicy: {} },
-    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 5, workerId: 'worker-1' },
-    { action: 'start', projectId: PROJECT, maxRounds: 5 },
-  ]) assert.equal((await f.execute('math_project', input)).isError, true, JSON.stringify(input));
-  assert.equal(f.calls.length, before);
+    { action: 'set_max_rounds', projectId: PROJECT, maxRounds: 5 },
+    { action: 'create', problem: 'opaque', workerPolicy: { maxRounds: 1 } },
+    { action: 'create', problem: 'opaque', maxRounds: 5 },
+  ]) assert.equal((await f.execute('math_project', input)).isError, true);
+  assert.equal(f.calls.length, 0);
 });
 
 test('reconcile_runs validates projectId, mode, and optional unique runIds before forwarding creator context', async t => {
@@ -1786,19 +1626,17 @@ test('direct APP_HOST_ERROR exposes allowlisted hostOperation and hostKind witho
 
 test('MAIN_CONTROL_WORK_DENIED and MAIN_CONTROL_INACTIVE return actionable resume guidance', async t => {
   const f = await fixture(t, { nativeProjects: true });
-  f.controls.handled = true;
-  f.controls.serviceError = Object.assign(new Error('opaque'), { code: 'MAIN_CONTROL_WORK_DENIED' });
-  const denied = await f.execute('math_assign', { task: 'test work' });
-  assert.equal(denied.isError, true);
-  assert.equal(denied.details.error.code, 'MAIN_CONTROL_WORK_DENIED');
-  assert.match(denied.details.error.message, /math_goal_main\(\{action:"status"/);
-  assert.match(denied.details.error.message, /math_goal_main\(\{action:"resume"/);
-
-  f.projects.mainGoal = async () => { throw Object.assign(new Error('opaque'), { code: 'MAIN_CONTROL_INACTIVE' }); };
-  const inactive = await f.execute('math_goal_main', { action: 'continue_work', projectId: PROJECT, goalId: 'goal-1', generation: 1 });
-  assert.equal(inactive.isError, true);
-  assert.equal(inactive.details.error.code, 'MAIN_CONTROL_INACTIVE');
-  assert.match(inactive.details.error.message, /math_goal_main\(\{action:"resume"/);
+  for (const [code, tool, args] of [
+    ['MAIN_CONTROL_WORK_DENIED', 'team', { action: 'assign', researchers: ['Iris'], objectiveId: 'obj-1' }],
+    ['MAIN_CONTROL_INACTIVE', 'goal', { action: 'complete', factIds: [FID] }],
+  ]) {
+    f.controls.serviceError = Object.assign(new Error('opaque'), { code });
+    const denied = await f.execute(tool, args);
+    assert.equal(denied.isError, true);
+    assert.equal(denied.details.error.code, code);
+    assert.ok(denied.details.error.message.includes('goal({action:"status"})'));
+    assert.deepEqual(denied.details.error.recovery, { tool: 'goal', action: 'resume', arguments: {}, requiresUserApproval: false });
+  }
 });
 
 test('G16 search_arxiv_theorems delivers every index ID and exact theorem with a stable query', async t => {

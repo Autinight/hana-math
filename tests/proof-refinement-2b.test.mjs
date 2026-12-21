@@ -24,7 +24,7 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
   ]);
 
   const mainBinding = { projectId, runId: 'control-ref2b-main', role: 'main', author: 'main-agent' };
-  const workerBinding = { projectId, runId: 'run-ref2b-w1', role: 'worker', author: 'worker-1', workerId: 'worker-1' };
+  const workerBinding = { projectId, runId: 'run-ref2b-w1', role: 'worker', author: 'Iris', workerId: 'person-' + 'a'.repeat(32) };
 
   const callCore = async (pid, op, args) => bridge.call({ ...mainBinding, projectId: pid }, op, args);
   const resolveProjectState = async () => ({

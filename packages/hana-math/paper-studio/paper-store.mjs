@@ -150,10 +150,19 @@ export function normalizeSources(sources) {
       }
       headlineFactIds = [...new Set(src.headlineFactIds)];
     }
+    if (src.proofPins !== undefined) {
+      check(!artifactId && isPlainObject(src.proofPins) && headlineFactIds.length > 0
+        && headlineFactIds.every(id => Object.hasOwn(src.proofPins, id))
+        && Object.entries(src.proofPins).every(([id, pin]) => FACT_ID_RE.test(id) && isPlainObject(pin)
+          && typeof pin.sha256 === 'string' && SHA256_HEX_RE.test(pin.sha256)
+          && (pin.proofId === undefined || (typeof pin.proofId === 'string' && FACT_ID_RE.test(pin.proofId)))),
+      'PAPER_INVALID_INPUT', 'Invalid project proof pins');
+    }
     return {
       projectId,
       label,
       headlineFactIds,
+      ...(src.proofPins ? { proofPins: src.proofPins } : {}),
       ...(artifactId ? {
         artifactId,
         ...(artifactFamilyId ? { artifactFamilyId } : {}),

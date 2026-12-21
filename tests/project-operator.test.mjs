@@ -1,3 +1,4 @@
+import { addResearcher, authorizeTeam } from './helpers/objective-project-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
@@ -7,14 +8,14 @@ import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { fixture, origin, defer, APP } from './helpers/project-service-fixture.mjs';
 
 const other = { callToken: 'fixture-second-caller', sessionPath: '/fixture/other.jsonl' };
-const fields = ['name', 'language', 'timezone', 'notifications', 'spendWarningUsd', 'workerRoster'];
+const fields = ['name', 'language', 'timezone', 'notifications', 'spendWarningUsd'];
 const problem = 'Synthetic independent problem.\r\n';
 const fallback = 'No project preferences were supplied.';
 const profilePath = 'research/operator-profile.json';
 const sideEffects = ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'factories', 'core', 'literature'];
 
 async function app(t) {
-  const f = await fixture(t, { multiWorker: true });
+  const f = await fixture(t);
   f.host.set(other.sessionPath, { ...f.host.get(origin.sessionPath), path: other.sessionPath, sessionId: 'other-stable' });
   const create = f.sdk.tasks.create;
   const unexpected = [];
@@ -70,7 +71,7 @@ async function app(t) {
   }
   const read = ctx => ok({ action: 'operator_read' }, ctx);
   const save = (answers, ctx) => ok({ action: 'operator_save', answers }, ctx);
-  const createInput = { action: 'create', problem };
+  const createInput = { action: 'create', problem, startGoal: false };
   const queue = (input, ctx) => ok({ ...createInput, ...input }, ctx);
   async function dispatch(projectId, ctx = origin) {
     const done = defer();
@@ -87,7 +88,7 @@ async function app(t) {
   return { f, tool: () => tool, refused, read, save, queue, dispatch, createInput, reopen, counts, assertQuiet, profile };
 }
 
-async function assertFiles(dataDir, projectId, expected, roles = ['main', 'workers/worker-1']) {
+async function assertFiles(dataDir, projectId, expected, roles = ['main']) {
   for (const role of roles) {
     const dir = path.join(dataDir, 'context/projects', projectId, role);
     assert.deepEqual(await fs.readFile(path.join(dir, 'OPERATOR.md')), Buffer.from(expected), role);
@@ -146,7 +147,7 @@ test('operator publishes read/save and rejects invalid patches; A and B share th
     { action: 'operator_read', callToken: other.callToken }, { action: 'operator_read', answers: { name: 'not a read argument' } },
     { action: 'operator_save' }, { action: 'operator_save', answers: { name: 'not saved' }, owner: 'other' },
     ...[{}, null, [], { owner: 'other' }, { language: 'bad\x00nul' }, { timezone: ' ' },
-      { notifications: true }, { spendWarningUsd: -1 }, { spendWarningUsd: '1' }].map(answers => ({ action: 'operator_save', answers })),
+      { notifications: true }, { workerRoster: 'Ask later' }, { spendWarningUsd: -1 }, { spendWarningUsd: '1' }].map(answers => ({ action: 'operator_save', answers })),
   ]) await a.refused(input, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.deepEqual(await fs.readFile(a.profile), bytes);
   assert.equal((await fs.stat(a.profile)).mode & 0o777, 0o600);
@@ -194,7 +195,7 @@ test('operator read and save require trusted tool context and reject App-owned s
 test('concurrent cross-conversation patches do not lose fields or escape their App data directory', async t => {
   const a = await app(t), isolated = await app(t);
   const before = a.counts(), isolatedBefore = isolated.counts();
-  const expected = { name: 'Synthetic operator', language: '中文', timezone: 'UTC', notifications: 'quiet', spendWarningUsd: 12, workerRoster: 'Ask later' };
+  const expected = { name: 'Synthetic operator', language: '中文', timezone: 'UTC', notifications: 'quiet', spendWarningUsd: 12 };
   const writes = Object.entries(expected).map(([key, value], i) => a.save({ [key]: value }, i % 2 ? other : origin));
   await Promise.all([...writes, isolated.save({ name: 'Isolated profile' }, other)]);
   assert.deepEqual((await a.read(other)).answers, expected);
@@ -224,18 +225,26 @@ test('create inherits the App profile after existing admission, snapshots at enq
   const explicitText = '  Opaque explicit\r\n';
   const explicit = await a.queue({ operatorProfile: explicitText }, other);
   await a.dispatch(newer.projectId, other);
-  await f.service.configureWorkers({ projectId: newer.projectId, workers: 2 }, other);
+  const people = ['Iris', 'Rowan'];
+  const workers = [];
+  for (const name of people) workers.push(await addResearcher(f.sdk, name));
+  await authorizeTeam(f.service, newer.projectId, people);
+  await f.service.goal('start', { projectId: newer.projectId, authorized: true }, other);
+  const main = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', newer.projectId, 'project.json'))).main;
+  const ctx = { sessionPath: main.sessionPath, callToken: 'fixture-main' };
+  const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Bounds', statement: problem }, ctx);
+  await f.service.invokeObjective('team', { action: 'assign', objectiveId, researchers: people }, ctx);
   await a.dispatch(newest.projectId, origin);
   await a.dispatch(explicit.projectId, other);
-  await assertFiles(f.dataDir, newer.projectId, v1.operatorProfile, ['main', 'workers/worker-1', 'workers/worker-2']);
+  await assertFiles(f.dataDir, newer.projectId, v1.operatorProfile, ['main', ...workers.map(id => 'workers/' + id)]);
   await assertFiles(f.dataDir, newest.projectId, v2.operatorProfile);
   await assertFiles(f.dataDir, explicit.projectId, explicitText);
   await assertFiles(f.dataDir, old.projectId, fallback);
   await assertLegacyUnchanged();
-  assert.equal(f.calls.sends.length, 4, 'only original synthetic create/setup sends');
+  assert.equal(f.calls.sends.length, 1, 'only explicitly started Goal sends');
   assert.equal(f.calls.tasks.length, 4);
   assert.ok(f.calls.tasks.every(row => row.scope === 'session' && row.delivery === 'next-step' && row.handlerKey === 'math-project-setup'));
-  assert.deepEqual(f.calls.starts, []);
+  assert.deepEqual(f.calls.starts.map(r => r.input.workerId).sort(), workers.sort());
 });
 
 test('a mismatched Host create receipt cannot enqueue setup even with a saved or explicit profile', async t => {

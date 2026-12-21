@@ -93,7 +93,7 @@ test('checkPaperFileAccess enforces per-role read/write isolation', () => {
 });
 
 test('panel-service exposes paperRoles group alongside research roles when all 5 cards are listed', async () => {
-  const allIds = ['main', 'refiner', 'worker', 'verifier', 'explorer', ...PAPER_ROLE_IDS];
+  const allIds = ['main', 'refiner', 'worker', 'verifier', ...PAPER_ROLE_IDS];
   const roleRows = allIds.map(id => {
     const card = JSON.parse(fs.readFileSync(path.join(appRoot, 'roles', id, 'card.json'), 'utf8'));
     return { roleId: id, appId: 'hana-math', agent: card.agent, prompts: card.prompts };
@@ -108,7 +108,7 @@ test('panel-service exposes paperRoles group alongside research roles when all 5
   };
   const data = await loadPanel(sdk);
   assert.equal(data.roles.state, 'ready');
-  assert.deepEqual(data.roles.items.map(r => r.id), ['main', 'refiner', 'worker', 'verifier', 'explorer']);
+  assert.deepEqual(data.roles.items.map(r => r.id), ['main', 'refiner', 'worker', 'verifier']);
   assert.equal(data.paperRoles.state, 'ready');
   assert.deepEqual(data.paperRoles.items.map(r => r.id), PAPER_ROLE_IDS);
 });

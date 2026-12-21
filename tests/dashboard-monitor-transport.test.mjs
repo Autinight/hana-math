@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { directorAccess } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { CORE_CALLS_MAX_BYTES, createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createWorkspaceDashboard, createWorkspaceMonitorTransport, workspaceProjectBusy } from '../packages/hana-math/dashboard-monitor-transport.mjs';
@@ -40,7 +41,7 @@ async function projectFixture(t) {
     await fs.writeFile(target, contents, { mode: 0o700 });
   }
   let appCore, heldStart;
-  const f = await fixture(t, { createCore: options => appCore.createCore(options) });
+  const f = await fixture(t, { directorAccess, createCore: options => appCore.createCore(options) });
   appCore = createAppResearchCore(f.sdk, { packageRoot: root });
   t.after(async () => { await appCore.dispose(); await fs.rm(root, { recursive: true, force: true }); });
   const starts = [], runtimeReceipts = new Map(), grants = new Map();
@@ -81,17 +82,8 @@ async function projectFixture(t) {
     async get(runtimeId) { return runtimeReceipts.get(runtimeId); },
     watch() { assert.fail('no watch with exited fixture'); }, stop() { assert.fail('no stop with exited fixture'); },
   };
-  f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
-    const row = f.jobs.get(runId); assert.equal(row.projectId, projectId); assert.equal(row.workerId, workerId);
-    return { state: row.monitorState ?? 'active' };
-  };
-  // This fixture drives worker lifecycle directly; an active Goal would keep B selected after its worker goes idle.
-  const input = { problem: 'Synthetic dashboard fixture', operatorProfile: 'Synthetic operator', startGoal: false };
+  const input = { problem: 'Synthetic dashboard fixture', researchers: [], capacity: 1 };
   const a = await f.create(input), b = await f.create(input);
-  for (const project of [a, b]) {
-    await f.service.assign({ task: 'Synthetic in-memory fixture; no model' }, project.context);
-    await f.service.start({ projectId: project.projectId }, project.context);
-  }
   await assert.rejects(f.service.authorizeDashboardView({ projectId: a.projectId }, a.context), { code: 'PROJECT_OWNER_DENIED' });
   async function grant(project) {
     const projectId = project.projectId;
@@ -258,20 +250,28 @@ test('real workspace-monitor controller traverses Project selection and creator 
   assert.equal(ui.visible.data.project, g.b.projectId);
   controller.select('graph'); await until(() => ui.visible?.tab === 'graph');
   assert.equal(ui.visible.data.nodes[0].proof, `Proof for ${g.b.projectId}`);
-  controller.select('memory','verification'); await until(() => ui.visible?.tab === 'memory');
-  assert.equal(ui.visible.entries[0].claim, `Shared verification for ${g.b.projectId}`);
+  const { objectiveId } = await g.f.service.invokeObjective('objective', {
+    action: 'create', title: 'Base step', statement: 'Prove the base case.',
+  }, g.b.context);
+  controller.select('memory'); await until(() => ui.visible?.tab === 'overview');
+  assert.deepEqual(ui.visible.data.collaboration.objectives.map(row => row.objectiveId), [objectiveId]);
+  const generation = (await g.current()).generation;
+  const channels = await (await g.fetch('/api/channels', generation)).json();
+  assert.deepEqual(channels.channels.map(c => c.kind), liveChannels);
+  const packet = await (await g.fetch('/api/channel/verification', generation)).json();
+  assert.equal(packet.entries[0].claim, `Shared verification for ${g.b.projectId}`);
   assert.deepEqual(g.starts.map(r => [r.operation, r.args]), [
-    ['dashboard_memory',{view:'overview'}], ['dashboard_factgraph',{}], ['dashboard_memory',{view:'channels'}], ['dashboard_memory',{view:'channel',kind:'verification'}],
+    ['dashboard_memory',{view:'overview'}], ['dashboard_factgraph',{}], ['dashboard_memory',{view:'overview'}],
+    ['dashboard_memory',{view:'channels'}], ['dashboard_memory',{view:'channel',kind:'verification'}],
   ]);
   assert.ok(g.starts.every(row => row.projectId === g.b.projectId));
   const completed = [...g.f.tasks.values()].filter(task => task.metadata?.operation?.startsWith('dashboard_'));
-  assert.equal(completed.length, 4);
+  assert.equal(completed.length, 5);
   assert.ok(completed.every(task => task.status === 'completed' && task.result?.coreOutcome === 'succeeded'));
-  const generation = (await g.current()).generation;
   for (const route of ['/api/overview?projectId=' + g.a.projectId, '/api/channel/_status', '/api/fact_get'])
     assert.equal((await g.fetch(route,generation)).status, 404);
   assert.equal((await g.transport.fetch(prefix + '/api/overview', { ...GET, projectId:g.a.projectId, headers:{[header]:generation} })).status, 400);
-  assert.equal(g.starts.length, 4);
+  assert.equal(g.starts.length, 5);
 });
 
 test('Project recycles managed dashboard tasks but cannot deliver after revocation during the RPC', managed, async t => {
@@ -319,7 +319,7 @@ test('FIFO revocation blocks launch; switching, abort and channel loss never del
   const refreshed = await g.current(); assert.notEqual(refreshed.generation, old.generation);
   const held = g.holdStart(), packet = g.fetch('/api/factgraph',refreshed.generation);
   await held.started.promise;
-  g.f.jobs.get('run-2').monitorState = 'idle';
+  await g.f.service.goal('pause', { projectId: g.b.projectId }, origin);
   const next = await g.current(); assert.equal(next.projectId,g.a.projectId);
   held.release.resolve();
   const switched = await packet; assert.equal(switched.status,403); assert.deepEqual(await switched.json(),expected);

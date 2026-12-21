@@ -1,5 +1,5 @@
 import { contextId } from './context-service.mjs';
-import { PROJECT_WORKER_IDS, isResearcherId, isProjectWorkerCount } from './project-workers.mjs';
+import { isResearcherId } from './project-workers.mjs';
 
 const MAX_HISTORY = 4096;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -17,22 +17,19 @@ export async function readPriorAdmissionScope(store, projectId, expected, guard)
   const supplied = new Map();
   for (const ref of expected) {
     requireProof(record(ref) && Object.keys(ref).length === 2 && Object.hasOwn(ref, 'workerId') && Object.hasOwn(ref, 'runId'));
-    contextId(ref.workerId); contextId(ref.runId);
+    requireProof(isResearcherId(ref.workerId)); contextId(ref.runId);
     requireProof(!supplied.has(ref.runId)); supplied.set(ref.runId, ref.workerId);
   }
   const location = `research/projects/${projectId}/project.json`;
   const project = await store.readJson(location); guard();
-  requireProof(project?.projectId === projectId);
-  const pool = project.schemaVersion === 2;
-  if (pool) requireProof(Array.isArray(project.researchers) && project.researchers.every(w => isResearcherId(w?.workerId))
+  requireProof(project?.projectId === projectId && project.schemaVersion === 2 && project.collaboration === 'objective'
+    && project.projectKind !== 'subproject' && !project.parentProjectId && !project.depth
+    && Array.isArray(project.researchers) && project.researchers.every(w => isResearcherId(w?.workerId))
     && new Set(project.researchers.map(w => w.workerId)).size === project.researchers.length);
-  else requireProof(project.schemaVersion === 1
-    && (project.extraWorkers === undefined || Array.isArray(project.extraWorkers) && isProjectWorkerCount(project.extraWorkers.length + 1)));
   const refs = new Map();
-  const workers = pool ? project.researchers : [project.worker, ...(project.extraWorkers ?? [])];
-  for (const [i, worker] of workers.entries()) {
-    const workerId = pool ? worker.workerId : PROJECT_WORKER_IDS[i];
-    requireProof(worker?.workerId === workerId && record(worker.start) && Array.isArray(worker.runs)
+  for (const worker of project.researchers) {
+    const { workerId } = worker;
+    requireProof(record(worker.start) && Array.isArray(worker.runs)
       && refs.size + worker.runs.length <= MAX_HISTORY);
     if (worker.runs.length === 0) {
       requireProof(worker.lastRun === null && worker.start.state === 'idle' && worker.start.runId == null);

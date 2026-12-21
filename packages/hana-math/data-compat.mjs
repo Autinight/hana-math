@@ -30,6 +30,9 @@ const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
 const LINEAGE_ID_RE = /^(?:lin|project)-[a-z0-9][a-z0-9-]{0,63}$/;
 const ARTIFACT_ID_RE = /^pa-[a-z0-9][a-z0-9-]{0,63}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+export const isObjectiveProject = meta => meta?.schemaVersion === 2 && meta.collaboration === 'objective'
+  && meta.projectKind !== 'subproject' && !meta.parentProjectId && !meta.depth;
+
 const VALID_PROJECT_KINDS = new Set(['primary', 'subproject']);
 const VALID_PRIMARY_LIFECYCLES = new Set(['staging', 'active', 'paused', 'completed', 'archived', 'superseded']);
 const VALID_SUBPROJECT_LIFECYCLES = new Set(['active', 'paused', 'completed', 'archived']);
@@ -372,7 +375,7 @@ export function loadPaperMeta(raw, { paperId = null } = {}) {
       return {
         ...structuredClone(src),
         headlineFactIds: optionalStringArray(src, 'headlineFactIds', 'PAPER_META_INVALID', 'source.headlineFactIds'),
-        bindingMode: typeof src.artifactId === 'string' && src.artifactId ? 'proof_artifact' : 'legacy_project',
+        bindingMode: src.artifactId ? 'proof_artifact' : src.proofPins ? 'project_proofs' : 'legacy_project',
       };
     })
     : [];

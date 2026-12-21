@@ -9,7 +9,7 @@
 | 错误码或分支 | 场合 | 英文回执或引用 |
 |---|---|---|
 | `MATH_BOOTSTRAP_PENDING`、`MATH_BOOTSTRAP_UNAVAILABLE` | 未就绪、切换中或停机 | 转[启动与通用错误](receipts.md#五类错误)，不能声称已启动业务 |
-| `CALLER_UNBOUND`、`ROLE_DENIED`、`PROJECT_OWNER_DENIED`、`PROJECT_MAIN_DENIED`、`PROJECT_WORKER_DENIED` | 无法确认身份或入口权 | 转[权限拒绝](receipts.md#五类错误)。旧槽位已获准时才给旧选择提示 |
+| `CALLER_UNBOUND`、`ROLE_DENIED`、`PROJECT_OWNER_DENIED`、`PROJECT_MAIN_DENIED`、`PROJECT_WORKER_DENIED` | 无法确认身份或入口权 | 转[权限拒绝](receipts.md#五类错误) |
 | `PAPER_TOOL_FORBIDDEN`、`PAPER_BINDING_UNAUTHORIZED`、`REFINER_TOOL_DENIED`、`REFINER_SESSION_DENIED`、`REFINER_SESSION_INACTIVE` | 错角色、错分支、非活动会话 | 转[权限拒绝](receipts.md#五类错误) |
 | `RESEARCH_TOOL_INVALID_INPUT`、`PROJECT_INVALID_INPUT`、`PAPER_INVALID_INPUT`、`PAPER_TOOL_INVALID_INPUT`、`REFINEMENT_INVALID_INPUT`、`PROOF_ARTIFACT_INVALID_INPUT`、`WORKFLOW_INVALID_INPUT`、`HORIZONS_INVALID_INPUT`、`MATH_CONTEXT_INVALID_INPUT`、`SETTINGS_INVALID_INPUT`、`DASHBOARD_VIEW_INVALID_INPUT` | 各工具和入口声明 | 转[输入修正](receipts.md#输入修正)，只给当前动作允许的字段 |
 | `ID_AMBIGUOUS`、`ID_INVALID_FORMAT`、`ID_NOT_FOUND` | 无精确选择 | 转[完整编号](receipts.md#输入修正)。若用户只给标题片段，先从获准目录消歧 |
@@ -48,13 +48,11 @@
 
 ## 启动、恢复与调度
 
-`resume_setup` 的各行仅给 [T01](tools/project.md#t01-math_project) 的外部操作者。保护原材料、原会话、原任务和开工次数。恢复时没有接收证据就不能再送一次。以下涉及旧项目的提示不得进入新模式。
+`resume_setup` 的各行仅给 [T01](tools/project.md#t01-math_project) 的外部操作者。保护原材料、原会话、原任务和开工次数。恢复时没有接收证据就不能再送一次。
 
 | 错误码或分支 | 场合 | 英文回执或引用 |
 |---|---|---|
 | `PROJECT_NOT_READY` | 初始化或旧材料未确认 | Project readiness has not been established. Check setup progress and the recorded workspace state. |
-| `POOL_GUIDANCE_PENDING`、`POOL_DECISION_STALE`、`POOL_STOP_REQUESTED` | Main 的后续指导明确未送达 | 转 [T02](tools/control.md#t02-math_project_main)「已有指导待发」「委托或决定已过期」或「已请求停止」 |
-| `POOL_STEER_UNDELIVERED` | 只确认未送达，缺少原因 | 转 [T02](tools/control.md#t02-math_project_main)「旧回执无投递原因」。投递结果未知时仍须核实 |
 | `PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED` | 已尝试 | Setup recovery or kickoff has already been attempted. No second opening message was sent. |
 | `PROJECT_RESUME_SETUP_NOT_ELIGIBLE` | 条件不符 | This recovery applies only to an isolated Main tool-selection failure before kickoff. |
 | `PROJECT_RESUME_SETUP_TASK_UNCONFIRMED` | 初始化任务未核实 | The original setup failure and its cleanup could not both be confirmed. |
@@ -66,10 +64,6 @@
 | `PROJECT_RESUME_SETUP_TOOLS_UNCONFIRMED` | 工具选择未确认 | The Host did not confirm the required tools for the original Main. No kickoff was sent. |
 | `PROJECT_RESUME_SETUP_DELIVERY_UNKNOWN` | 启动消息去向不明 | The opening message may already have arrived. Check the original delivery. Do not resend it. |
 | `PROJECT_RESUME_SETUP_CHANGED` | 恢复期间状态变化 | The project changed during setup recovery. Check its current state before taking further action. |
-| `PROJECT_WORKER_REQUIRED`、`PROJECT_WORKER_DISABLED` | 只给旧槽位 | Choose an enabled slot by its full workerId. {{eligibleSlots}} |
-| 同上，明确无人可接新任务 | 旧模式 | New assignments are suspended for this project. Existing runs keep their recorded status. |
-| `PROJECT_TASK_UNASSIGNED` | 旧绑定有派题权 | The selected slot has no confirmed assignment. Save its task before requesting a start. |
-| 旧动作误入新项目 | 仅给有新派工权的 Main | This project uses its authorized roster. Use spawn for a new assignment or steer for ongoing work. |
 | `PROJECT_CONTROL_BUSY`、`PROJECT_CORE_UNSETTLED` | 项目控制或 Core 尚未结束 | A prior operation is outstanding. Check its outcome before requesting another change. |
 | `PROJECT_DOCTOR_CHANGED` | 诊断快照变化 | The project changed during inspection. Refresh the diagnostic when the current operation settles. |
 | `PROJECT_HISTORY_UNCONFIRMED`、`PROJECT_RUN_HISTORY_UNCONFIRMED`、`PROJECT_RECOVERY_RUN_UNKNOWN` | 重启或历史不足 | Earlier work has not been reconciled. Inspect the affected runs and any missing evidence before starting new work. |
@@ -78,7 +72,6 @@
 | `RECHECK_NOT_NEEDED` | 无待修项目 | This run has no active recovery blocker. No repair is needed. |
 | `PROJECT_RECOVERY_CHANGED`、`MAIN_CONTROL_BINDING_MISMATCH` | 控制权变化 | Check the current Main binding and Goal generation. The earlier control record cannot authorize this action. |
 | `MAIN_CONTROL_WORK_DENIED`、`MAIN_CONTROL_INACTIVE` | 仅在本次动作确实被拒时 | The current Goal state prevents this action. Check its status and outstanding work. |
-| `MAIN_CONTROL_DUE_UNACKNOWLEDGED` | 仅有旧等待动作的 Main | Review the outstanding items before waiting. Acknowledge only the points you completed, using the current Goal, generation and exact due times. |
 | `MAIN_CONTROL_WORKER_STOP_UNCONFIRMED` | 核对原停止对象 | Check the original stop targets and their settlement in Goal status. Later assignments cannot settle those runs. |
 | `MAIN_CONTROL_RECOVERY_NOT_READY` | 受阻 | Inspect the remaining recovery blockers in the Goal and project diagnostics. |
 | `PROJECT_MAIN_HANDOFF_PENDING` | 已提交换任，外部操作者 | The new Main is already bound. Use ordinary resume to finish this handoff without replacing Main again. |
@@ -86,51 +79,33 @@
 | `MAIN_CONTROL_SEND_UNSETTLED` | 无可信受理证据 | The prior delivery remains unresolved. Check mainDelivery. Do not resend or replace Main while acceptance is unknown. |
 | `MAIN_CONTROL_SEND_UNSETTLED` | 停止、审查中断且 `recovery` 明示 `new-main`，仅外部操作者 | The interrupted review is eligible for a separately authorized replacement. Confirm the old Main is idle and the original work has settled. |
 | `MAIN_CONTROL_SEND_COMPLETION_FAILED` | 宿主已接收但审查失败 | The message was accepted, but review completion failed. Check the outstanding review points without replaying the message. |
-| `MAIN_CONTROL_MAIN_NOT_IDLE` | 旧 Main 忙 | The current Main still has work or queued messages. Check again after that activity settles. |
+| `MAIN_CONTROL_MAIN_NOT_IDLE` | 当前 Main 忙 | The current Main still has work or queued messages. Check again after that activity settles. |
 | `MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED` | 缺空闲证据 | The session and queue state could not be confirmed. A replacement cannot be authorized from this evidence. |
 
-## 读写、核验、下钻与探索
+## 读写与核验
 
 | 错误码或分支 | 场合 | 英文回执或引用 |
 |---|---|---|
 | `SUBMISSION_CORE_BUSY` | 已明确预检未进 Core 且无候选 | No candidate was registered or sent for review. If this assignment is still active, you may submit the proof once the service is available. |
-| `WORKER_REVIEW_UNAVAILABLE` | 本委托无可读的驳回报告，见 [T07](tools/study.md#t07-math_worker_context) | Full reviews are available only for a wrong verdict on this assignment. Wait for feedback on pending work or use the registered Fact after acceptance. |
-| `WORKER_REVIEW_INTEGRITY` | 已写入的报告缺失、损坏或与摘要不符 | The saved review could not be verified. Stop reading it and report the problem to Main. |
-| `HANDOFF_SUBMISSION_PENDING` | 同一 Worker | 转 [T20](tools/knowledge.md#t20-fact_submit) 统一拒绝，不能在待审时改报遇阻来结束 |
-| `HANDOFF_UNVERIFIED_FACTS` | 同一 Worker | 转 [T09](tools/study.md#t09-math_worker_handoff) 对应拒绝 |
+| `WORKER_REVIEW_UNAVAILABLE` | 本委托无可读的驳回报告，见 [受限材料读取](roster.md#受限材料读取) | Full reviews are available only for a wrong verdict on this assignment. Wait for feedback on pending work or use the registered Fact after acceptance. |
+| `WORKER_REVIEW_INTEGRITY` | 已写入的报告缺失、损坏或与摘要不符 | The saved review could not be verified. |
 | `REPORT_CONTRADICTION` | 审核报告与判定不符 | 转 [T10](tools/study.md#t10-math_verification_report) 的拒绝或唯一机会耗尽回执，不再追加通用重试建议。`reason` 缺省或 `null` 本身不是矛盾 |
 | 已确认退稿，反馈过长或详情缺失 | 仅原作答 Worker | 转 [V3](research.md#v3-反馈) 的未完与完整读回、缺档或不可读分支；不重发判词，不以分类代替问题 |
 | `FACT_NOT_FOUND` | 可告知当前域查询结果 | No active Fact with that full ID was found in this project. |
 | `FACT_REVOKED`、`FACT_GET_CURSOR_INVALID` | 只给当前读取权内的结论 | 转 [T21](tools/knowledge.md#t21-fact_get)。旧位置失效且仍可读才提示重读。参考项目换用 T13 的挂载范围 |
-| `FACT_GET_TEXT_LIMIT` | 仅旧版整篇请求未交付正文且可分页 | 转 [T21](tools/knowledge.md#t21-fact_get) 的显式起页。新版正常长文首调走未完回执，不报超限 |
 | `FACT_GET_TEXT_LIMIT` | 实际无法取得一页 | 转 [T21](tools/knowledge.md#t21-fact_get) 的交付失败，不循环提示 `start`；挂载材料按 T13 的真实读回能力处理 |
 | `GM_NOT_FOUND` | 仅查询自身可见材料 | No visible shared note matched that ID. |
-| `GM_GET_TEXT_LIMIT`、`SUBGOAL_TEXT_LIMIT` | 旧路径不能继续 | 转[超限无合法续读入口](receipts.md#续读回执)。接好续读后给实际首段和位置 |
+| `GM_GET_TEXT_LIMIT`、`SUBGOAL_TEXT_LIMIT` | 无法续读 | 转[超限无合法续读入口](receipts.md#续读回执)。接好续读后给实际首段和位置 |
 | `GRAPH_ANCHOR_NOT_FOUND` | 当前可见视图 | No visible starting point matches that ID. Check the project and the kind of record. |
 | `SUBGOAL_NOT_FOUND`、`SUBGOAL_NOT_ACTIVE` | 明确编号不可用、已非活动 | Check the subgoal record. Only an active objective can receive a new assignment. |
 | `SUBGOAL_CONFLICT` | 同号冲突 | This subgoal ID is already in use. Check the existing objective before creating another. |
 | `SUBGOAL_CYCLE_DETECTED` | 成环 | The proposed dependencies introduce a cycle. Check which objectives actually require one another. |
 | `SUBGOAL_INVALID_STATE` | 不能转换 | This change is unavailable in the current subgoal state. Check the recorded state and prerequisites. |
-| `SUBGOAL_NOT_DELEGATED` | 无对应下钻 | This operation requires an existing delegation to a child project. |
-| `SUBPROJECT_REQUIRES_PERSISTENT_PROJECT`、`SUBPROJECT_DEPTH_EXCEEDED` | 限时或子项目 | Further delegation is unavailable here. Work within the current project’s mathematical scope. |
-| `SUBPROJECT_PARENT_GOAL_INACTIVE` | 派生或延长 | The parent Goal must be active for this request. Check its present state. |
-| `SUBPROJECT_ACTIVE_LIMIT` | 可告知父项目占用 | All three delegation places are occupied, including children in setup or paused work. Check the existing delegations. |
-| `SUBPROJECT_SEED_READONLY` | 子项目 | The parent result is mounted read-only. Report any mathematical concern to the parent project. |
-| `SUBPROJECT_SEED_REVOKED`、`SUBPROJECT_SEED_NOT_FOUND`、`SUBPROJECT_SEED_DRIFT` | 合并前提失效 | A required parent premise is {{confirmedCondition}}. The child argument cannot be merged on the recorded basis. |
-| `SUBPROJECT_SEED_TAMPERED`、`SUBPROJECT_DIGEST_MISMATCH`、`SUBPROJECT_FACT_INTEGRITY_FAILED`、`SUBPROJECT_BUNDLE_MISMATCH` | 内容不合 | The child records failed an integrity check. Inspect the original delegation and recorded content before reuse. |
-| `SUBPROJECT_GLOSSARY_CONFLICT` | 定义冲突 | The projects use incompatible definitions for {{symbols}}. Resolve the convention before combining the arguments. |
-| `SUBPROJECT_INCOMPLETE_CLOSURE` | 缺依赖 | The selected results lack a complete chain of verified premises. Check the submitted roots and missing dependencies. |
-| `SUBPROJECT_CORE_INVALID_REQUEST`、`SUBPROJECT_INVALID_FACT`、`SUBPROJECT_INVALID_GLOSSARY`、`SUBPROJECT_INVALID_SEEDS` | 记录或输入不合 | Validation failed for {{recordKind}}. Check the original project, authorship and supplied material. |
-| `SUBPROJECT_SIZE_LIMIT` | 数据容量 | This operation reached a storage or transfer limit for {{resourceKind}}. Changing the number of active delegations will not resolve it. |
 | `PROJECT_REFERENCE_NONE` | 未挂载 | No reference projects are mounted here. |
 | `PROJECT_REFERENCE_NOT_MOUNTED`、`PROJECT_REFERENCE_NOT_FOUND` | 请求的跨项目材料不可读 | The requested source is unavailable through these mounts. |
 | `PROJECT_REFERENCE_AMBIGUOUS` | 多挂载或同名 | 转 [T13](tools/planning.md#t13-math_reference_read) 的完整编号消歧 |
 | `PROJECT_REFERENCE_LIMIT_EXCEEDED` | 有管理权限的外部助手 | A project can have up to eight read-only mounts. Check the existing selection before adding another. |
-| `EXPLORER_UNAVAILABLE` | 不得改用其他身份 | 转 [R3](research.md#r3-可用资料) 的不可用行 |
-| `EXPLORE_BUSY`、`EXPLORE_SESSION_CLOSED`、`EXPLORE_NOT_FOUND` | 追问或查结果 | 转 [T14](tools/planning.md#t14-math_explore)，只用原探索号 |
-| `EXPLORE_CONCURRENCY_LIMIT` | 达到探索上限 | All consultation places are in use. Check the active consultations if another question is needed. |
 | `HORIZONS_DIALOGUE_DENIED` | Main 无权回信 | This request is unavailable to the current Main. Do not forward its reply to another project or session. |
-| `HORIZONS_NOMINATION_UNCONFIRMED` | 未确认提名 | 转 [T02](tools/control.md#t02-math_project_main) 的提名回执 |
 
 ## 精炼、版本与换代
 
@@ -162,7 +137,6 @@
 | `PROJECT_SUCCESSION_CONFIRMATION_REQUIRED` | 同题换代 | Check the explicit decision to freeze the previous research workspace before continuing this problem in a new generation. |
 | `PROJECT_SUCCESSION_GOAL_ACTIVE`、`PROJECT_ROLLBACK_GOAL_ACTIVE` | 主线活跃 | This change of workspace requires an inactive source Goal. Check its state before requesting a change. |
 | `PROJECT_SUCCESSION_BUSY`、`PROJECT_ROLLBACK_BUSY` | 有在途工作 | The source still has outstanding work. Inspect the Worker, refinement and settlement records. |
-| `PROJECT_SUCCESSION_SUBPROJECT_FORBIDDEN` | 子题 | Select a main project for a change of workspace generation. |
 | `PROJECT_ALREADY_SUPERSEDED`、`PROJECT_SUPERSEDED_READONLY`、`PROJECT_LINEAGE_CONFLICT` | 旧代、代际已变 | Check the current workspace in this lineage. Existing source references retain their original project IDs. |
 | `PROJECT_ROLLBACK_INVALID`、`PROJECT_ROLLBACK_HAS_NEW_FACTS` | 只有后台确实回传才用，不增加公开动作 | This generation is ineligible for rollback. Preserve its recorded work and inspect the current lineage. |
 | `FORK_ARTIFACT_INVALID`、`FORK_ARTIFACT_SOURCE_UNAVAILABLE`、`FORK_BRANCH_FACT_OUT_OF_SCOPE` | 派生前提 | The selected basis could not be established. Check the exact proof version or the permitted roots of the selected branch. |

@@ -11,6 +11,8 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { factSections } from './fact-sections.mjs';
+import { MAX_TARGET_STATEMENT_BYTES } from './tool-contracts.mjs';
+import { assertProofPin, selectedProofId } from './proof-artifact-pins.mjs';
 import { createContextStore, contextId } from './context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
 import {
@@ -35,7 +37,6 @@ const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const DISPLAY_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const MAX_ROOT_FACTS = 64;
 const MAX_CLOSURE_FACTS = 512;
-const MAX_TARGET_STATEMENT_BYTES = 32 * 1024;
 const MAX_TITLE_BYTES = 200;
 const MAX_DESCRIPTION_BYTES = 8 * 1024;
 const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
@@ -131,12 +132,33 @@ export async function readClosureFacts(projectId, extracted, invokeCore) {
   const facts = [];
   for (const item of extracted.facts) {
     const { factId } = item;
-    const { markdown } = await invokeCore(projectId, 'fact_get', { fact_id: factId });
+    const { markdown } = await invokeCore(projectId, 'fact_get', {
+      fact_id: factId, ...(item.proofId ? { proof_id: item.proofId } : {}),
+    });
     check(typeof markdown === 'string' && sha256Hex(markdown) === extracted.proofManifest.factDigests[factId],
       'PROOF_FACT_TAMPERED', `Fact ${factId} changed since closure extraction`);
-    facts.push({ ...item, ...factSections(markdown, factId) });
+    facts.push({ ...item, ...factSections(markdown, factId), ...(item.proofId ? { rawMarkdown: markdown } : {}) });
   }
   return facts;
+}
+
+export function completionTarget(problem, factIds, factStatements) {
+  const goal = normalizeStatement(problem);
+  const concludingFactId = goal && factIds.find(id => normalizeStatement(factStatements[id]) === goal);
+  if (concludingFactId) return { artifactKind: 'goal_proof', targetStatement: problem, concludingFactId };
+  const statements = factIds.map(id => factStatements[id]).join('\n\n');
+  // The full propositions always live in artifact.facts, even for an oversized collection.
+  return { artifactKind: 'independent_result', targetStatement: Buffer.byteLength(statements) <= MAX_TARGET_STATEMENT_BYTES
+    ? statements : factIds.join(', ') };
+}
+
+function goalTarget(projectInfo, requestedTarget) {
+  const problem = projectInfo.problemText;
+  const normalized = normalizeStatement(problem);
+  check(typeof problem === 'string' && normalized
+    && (requestedTarget === null || normalizeStatement(requestedTarget) === normalized),
+  'PROOF_TARGET_COVERAGE_UNVERIFIED', 'The target must match the full original problem');
+  return cleanText(problem, MAX_TARGET_STATEMENT_BYTES, 'PROOF_TARGET_COVERAGE_UNVERIFIED', { required: true });
 }
 
 /** Deterministic normalization for exact mathematical statement identity checks (no heuristic equivalence). */
@@ -298,6 +320,9 @@ function summarizeArtifact(artifact) {
     maxDepth: artifact.proofManifest.maxDepth,
     externalRefCount: Array.isArray(artifact.externalRefs) ? artifact.externalRefs.length : 0,
     contentHash: artifact.contentHash,
+    // Keep the mathematical contentHash protocol unchanged. Bind the exact versioned
+    // record (including attribution and raw Markdown) separately at the commit point.
+    ...(artifact.proofManifest.proofIds ? { recordHash: sha256Hex(JSON.stringify(artifact)) } : {}),
     validationSnapshot: structuredClone(artifact.validationSnapshot),
     ...(isPlainObject(artifact.refinementMetadata?.decisionIdentity)
       ? { refinementDecisionIdentity: structuredClone(artifact.refinementMetadata.decisionIdentity) }
@@ -368,8 +393,8 @@ function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
         ? coreDetails.prunedFactIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id))
         : [];
       return Object.assign(
-        fail('PROOF_FACT_PRUNED', msg, { prunedFactIds, recoveryAction: 'fact_unprune' }),
-        { prunedFactIds, recoveryAction: 'fact_unprune' },
+        fail('PROOF_FACT_PRUNED', msg, { prunedFactIds, recoveryAction: 'objective_fact_prune.restore' }),
+        { prunedFactIds, recoveryAction: 'objective_fact_prune.restore' },
       );
     }
     case 'fact_missing':
@@ -428,7 +453,9 @@ export function createProofArtifactService({
    * Eliminates the revoke-vs-publish race even when a concurrent fact_revoke completed
    * after the last Core RPC returned and before pointer flip!
    */
-  async function assertClosureLiveOnDisk(projectId, closureFactIds, factDigests = {}, { revokedCode = 'PROOF_FACT_REVOKED', allowPruned = false } = {}) {
+  async function assertClosureLiveOnDisk(projectId, closureFactIds, factDigests = {}, {
+    revokedCode = 'PROOF_FACT_REVOKED', restoring = false, proofIds = {},
+  } = {}) {
     const fgRoot = path.join(rootDir, 'context', 'projects', projectId, 'shared', 'fact_graph');
     const factsDir = path.join(fgRoot, 'facts');
     const prunedDir = path.join(fgRoot, '_pruned');
@@ -445,7 +472,10 @@ export function createProofArtifactService({
         // continue
       }
     }
-    if (!hasFactGraphDir) return { prunedFactIds: [] };
+    if (!hasFactGraphDir) {
+      check(!Object.keys(proofIds).length, revokedCode, 'Source proof graph unavailable before atomic commit');
+      return { prunedFactIds: [] };
+    }
 
     const seedsStore = await readSeedsStore(rootDir, projectId);
     const localInvalidatedSeeds = seedsStore && seedsStore.version === 2 && isPlainObject(seedsStore.invalidated)
@@ -454,6 +484,7 @@ export function createProofArtifactService({
 
     const prunedFactIds = [];
     for (const fid of closureFactIds || []) {
+      check(typeof fid === 'string' && FACT_ID_RE.test(fid), 'PROOF_FACT_TAMPERED', 'Invalid closure fact ID');
       if (localInvalidatedSeeds && Object.hasOwn(localInvalidatedSeeds, fid)) {
         throw fail(revokedCode, `Seed fact ${fid} is locally invalidated; atomic artifact commit blocked.`, { invalidatedSeedFactId: fid });
       }
@@ -464,8 +495,8 @@ export function createProofArtifactService({
       try {
         await fs.access(revokedPath);
         isRevoked = true;
-      } catch {
-        isRevoked = false;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
       }
       if (isRevoked) {
         throw fail(revokedCode, `Fact ${fid} was revoked before atomic artifact commit; publish blocked.`, { revokedFactId: fid });
@@ -482,14 +513,14 @@ export function createProofArtifactService({
             if (pErr?.code !== 'ENOENT') throw pErr;
           }
           if (prunedBytes !== null) {
-            if (!allowPruned) {
+            if (!restoring) {
               throw Object.assign(
-                fail('PROOF_FACT_PRUNED', `Fact ${fid} is pruned; have the project Main run fact_unprune with reason to restore it before extracting a new proof.`, {
+                fail('PROOF_FACT_PRUNED', `Fact ${fid} is pruned; have the project Main call objective_fact_prune.restore with factIds to restore it before extracting a new proof.`, {
                   prunedFactIds: [fid],
                   missingFactId: fid,
-                  recoveryAction: 'fact_unprune',
+                  recoveryAction: 'objective_fact_prune.restore',
                 }),
-                { prunedFactIds: [fid], recoveryAction: 'fact_unprune' },
+                { prunedFactIds: [fid], recoveryAction: 'objective_fact_prune.restore' },
               );
             }
             rawBytes = prunedBytes;
@@ -501,13 +532,9 @@ export function createProofArtifactService({
           throw err;
         }
       }
-      const expectedSha = factDigests?.[fid];
-      if (typeof expectedSha === 'string' && expectedSha.length === 64) {
-        const actualSha = sha256Hex(rawBytes);
-        if (actualSha !== expectedSha) {
-          throw fail('PROOF_FACT_TAMPERED', `Fact ${fid} digest changed before atomic artifact commit`, { factId: fid });
-        }
-      }
+      await assertProofPin(ctxStore, projectId, fid, rawBytes, {
+        proofId: proofIds[fid], sha256: factDigests?.[fid], historical: restoring, revokedCode,
+      });
     }
 
     const upstream = await evaluateUpstreamSeedProvenance(rootDir, projectId, closureFactIds || []);
@@ -567,11 +594,16 @@ export function createProofArtifactService({
     await atomicWriteJson(indexPath(projectId), rootDir, idx);
   }
 
-  async function readArtifactRecord(projectId, artifactId) {
+  async function readArtifactRecord(projectId, artifactId, summary = null) {
     check(typeof artifactId === 'string' && ARTIFACT_ID_RE.test(artifactId),
       'PROOF_ARTIFACT_INVALID_INPUT', 'Invalid artifactId');
     try {
       const rec = await safeReadJson(artifactPath(projectId, artifactId), rootDir);
+      if (rec?.proofManifest?.proofIds || summary?.recordHash) {
+        const committed = summary ?? (await readIndex(projectId)).artifacts[artifactId];
+        check(committed?.recordHash === sha256Hex(JSON.stringify(rec)) && committed.contentHash === rec.contentHash,
+          'PROOF_ARTIFACT_INTEGRITY', 'Pinned proof artifact differs from its committed record');
+      }
       return loadProofArtifact(rec, { projectId, artifactId });
     } catch (err) {
       if (err?.code === 'ENOENT') throw fail('PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
@@ -738,6 +770,8 @@ export function createProofArtifactService({
         checkedAt: res.checkedAt || checkedAt,
         sourceAvailable,
         revokedFactIds: Array.isArray(res.revokedFactIds) ? res.revokedFactIds : [],
+        revokedProofIds: Array.isArray(res.revokedProofIds) ? res.revokedProofIds : [],
+        revokedProofs: isPlainObject(res.revokedProofs) ? res.revokedProofs : {},
         invalidatedSeedFactIds,
         missingFactIds: Array.isArray(res.missingFactIds) ? res.missingFactIds : [],
         tamperedFactIds: Array.isArray(res.tamperedFactIds) ? res.tamperedFactIds : [],
@@ -804,7 +838,7 @@ export function createProofArtifactService({
     check(projectInfo.state === 'completed', 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
       `Cannot establish goal_proof while project state is "${projectInfo.state || 'unknown'}". Only completed projects can establish a goal_proof (coversOriginalGoal: true); extract an independent_result instead.`);
 
-    const normTarget = normalizeStatement(targetStatement || '');
+    const normTarget = normalizeStatement(targetStatement);
     const targetStatementSha256 = sha256Hex(Buffer.from(normTarget, 'utf8'));
 
     // Resolve concludingFactId strictly without fuzzy similarity:
@@ -972,7 +1006,7 @@ export function createProofArtifactService({
       };
     }
     const evaluated = evaluateGoalCoveragePreflightSync({
-      targetStatement: targetStatement || parentRec.targetStatement,
+      targetStatement: goalTarget(projectInfo, targetStatement || parentRec.targetStatement),
       rootFactIds,
       closureFactIds,
       facts,
@@ -1065,7 +1099,8 @@ export function createProofArtifactService({
           const art = existing?.artifact;
           check(!idx.canonicalArtifactId && art?.createdBy === 'refinement-auto' && art.artifactKind === 'goal_proof'
             && art.projectId === projectId && art.goalId === projectInfo.goalId && art.coversOriginalGoal === true
-            && art.rootFactIds.length === 1 && art.rootFactIds[0] === rootFactIds[0],
+            && art.rootFactIds.length === 1 && art.rootFactIds[0] === rootFactIds[0]
+            && normalizeStatement(art.targetStatement) === normalizeStatement(goalTarget(projectInfo, requestedTarget)),
           'REFINEMENT_NO_CANONICAL_ARTIFACT', 'Select a baseline explicitly or retry after the artifact list changed.');
           return existing;
         }
@@ -1095,11 +1130,12 @@ export function createProofArtifactService({
           'Root facts do not directly cover targetStatement. Re-select target/roots or verify a concluding synthesis fact via Verifier before initializing goal_proof.');
       }
 
+      const targetStatement = artifactKind === 'goal_proof' ? goalTarget(projectInfo, requestedTarget) : requestedTarget;
       // --- Deterministic Closure Extraction via Python Core ---
       const extracted = await invokeCore(projectId, 'proof_artifact_extract', {
         rootFactIds,
         artifactKind,
-        targetStatement: requestedTarget,
+        targetStatement,
       });
       check(isPlainObject(extracted) && isPlainObject(extracted.proofManifest)
         && Array.isArray(extracted.facts) && typeof extracted.contentHash === 'string',
@@ -1138,9 +1174,14 @@ export function createProofArtifactService({
           },
         );
       }
-      const targetStatement = requestedTarget ?? cleanText(extracted.targetStatement, MAX_TARGET_STATEMENT_BYTES,
-        'PROOF_ARTIFACT_CORE_INVALID', { required: true });
       const facts = await readClosureFacts(projectId, extracted, invokeCore);
+      for (const fact of facts) {
+        const id = extracted.proofManifest.proofIds?.[fact.factId];
+        if (!id && !fact.proofId) continue;
+        check(id === fact.proofId && selectedProofId(fact.rawMarkdown) === id
+          && sha256Hex(fact.rawMarkdown) === extracted.proofManifest.factDigests[fact.factId],
+        'PROOF_FACT_TAMPERED', `Inconsistent pinned proof of fact ${fact.factId}`);
+      }
 
       // --- Substantive Goal-Coverage Evidence Verification (shared with prepareCandidateReview; NEVER weakened!) ---
       if (artifactKind === 'goal_proof') {
@@ -1176,7 +1217,7 @@ export function createProofArtifactService({
           projectId,
           extracted.proofManifest.closureFactIds,
           extracted.proofManifest.factDigests,
-          { revokedCode: input.revokedErrorCode || 'PROOF_FACT_REVOKED' },
+          { revokedCode: input.revokedErrorCode || 'PROOF_FACT_REVOKED', proofIds: extracted.proofManifest.proofIds },
         );
 
         const idx = await readIndex(projectId);
@@ -1374,7 +1415,7 @@ export function createProofArtifactService({
       let currentValidity = null;
       if (refreshValidity) {
         try {
-          const full = await readArtifactRecord(projectId, summary.artifactId);
+          const full = await readArtifactRecord(projectId, summary.artifactId, summary);
           currentValidity = await evaluateCurrentValidity(projectId, full);
         } catch (err) {
           currentValidity = {
@@ -1429,7 +1470,7 @@ export function createProofArtifactService({
       ? await Promise.all([getProjectInfo(projectId), readIndex(projectId)])
       : [await evidenceProjectInfo(projectId), await readIndex(projectId)];
     check(Object.hasOwn(idx.artifacts, artifactId), 'PROOF_ARTIFACT_NOT_FOUND', `Proof artifact ${artifactId} not found`);
-    const record = await readArtifactRecord(projectId, artifactId);
+    const record = await readArtifactRecord(projectId, artifactId, idx.artifacts[artifactId]);
     if (policy?.requireProvenance) {
       check(intactArtifact(record) && record.contentHash === idx.artifacts[artifactId].contentHash,
         'PROOF_ARTIFACT_INTEGRITY', 'Proof artifact integrity check failed');
@@ -1470,7 +1511,7 @@ export function createProofArtifactService({
       assertOpen();
       const idx = await readIndex(projectId);
       check(Object.hasOwn(idx.artifacts, artifactId), 'PROOF_ARTIFACT_NOT_FOUND', `Artifact ${artifactId} not found`);
-      const record = await readArtifactRecord(projectId, artifactId);
+      const record = await readArtifactRecord(projectId, artifactId, idx.artifacts[artifactId]);
       const projectInfo = await getProjectInfo(projectId);
 
       // Re-verify live validity inside the project lock right before pointer flip!
@@ -1501,7 +1542,7 @@ export function createProofArtifactService({
             && record.proofManifest?.factDigests?.[ev.concludingFactId] === ev.concludingFactSha256,
           'PROOF_TARGET_COVERAGE_UNVERIFIED',
           'goal_proof coverageEvidence concludingFactSha256 no longer matches manifest digest');
-          const expectedTargetSha = sha256Hex(Buffer.from(normalizeStatement(record.targetStatement), 'utf8'));
+          const expectedTargetSha = sha256Hex(normalizeStatement(goalTarget(projectInfo, record.targetStatement)));
           check(ev.targetStatementSha256 === expectedTargetSha, 'PROOF_TARGET_COVERAGE_UNVERIFIED',
             'goal_proof coverageEvidence targetStatementSha256 mismatch');
           if (projectInfo.goalId && ev.goalId) {
@@ -1533,7 +1574,7 @@ export function createProofArtifactService({
             projectId,
             record.proofManifest?.closureFactIds || [],
             record.proofManifest?.factDigests || {},
-            { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID', allowPruned: true },
+            { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID', restoring: true, proofIds: record.proofManifest.proofIds },
           );
           idx.canonicalArtifactId = artifactId;
           if (idx.families[record.artifactFamilyId]) {
@@ -1575,7 +1616,7 @@ export function createProofArtifactService({
           projectId,
           record.proofManifest?.closureFactIds || [],
           record.proofManifest?.factDigests || {},
-          { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID', allowPruned: true },
+          { revokedCode: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID', restoring: true, proofIds: record.proofManifest.proofIds },
         );
         idx.families[record.artifactFamilyId].currentArtifactId = artifactId;
         idx.families[record.artifactFamilyId].updatedAt = now;
@@ -1638,6 +1679,7 @@ export function createProofArtifactService({
         addedFactIds,
         removedFactIds,
         retainedFactIds,
+        changedProofFactIds: retainedFactIds.filter(id => base.proofManifest.proofIds?.[id] !== cand.proofManifest.proofIds?.[id]),
         addedRootIds,
         removedRootIds,
       },

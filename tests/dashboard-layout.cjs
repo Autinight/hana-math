@@ -125,6 +125,27 @@ $$\int_{\Sigma}|A|^2\varphi^2\,d\mu = ${estimate}.$$`;
   select('overview');
 }
 
+async function mountObjectives(projectId) {
+  const { mountDashboardShell } = await import('./shell.mjs');
+  const { mountDashboard } = await import('./app.js');
+  mountDashboardShell('preview');
+  const title = '局部稳定性估计', objectiveId = 'o1';
+  const members = ['Iris', 'Rose'].map((romanName, i) => ({ romanName, objectiveId, displayName: ['鸢尾', '蔷薇'][i],
+    leader: !i, cost: i + 1, status: i ? 'verifying' : 'standby', accepting: true }));
+  const overview = { project: projectId, updated_at: 1770000000, facts: 2, facts_with_predecessors: 1,
+    facts_by_author: { Iris: 1, Rose: 1 }, verdicts: { correct: 3 }, team: { capacity: 4, remaining: 1, members },
+    collaboration: { projectNotes: '先研究曲率界。', objectives: [{ title, objectiveId, statement: '估计曲率 $|A|$。',
+      leader: 'Iris', members: ['Iris', 'Rose'], notes: '局部化到半径 $r$ 的球。',
+      memory: [{ id: 'm1', author: 'Rose', time: 1770000000000, content: '改用截断函数。' }] }] } };
+  const a = 'a'.repeat(16), b = 'b'.repeat(16);
+  const proofs = members.map(({ romanName: author }, i) => ({ author, objectiveId, proofId: String(i).repeat(16),
+    proof: i ? '直接证明，无需引理。' : '应用引理。', predecessors: i ? [] : [a], intuition: '', externalRefs: [] }));
+  const graph = { nodes: [{ id: a, title: '稳定性引理', statement: '稳定。', depth: 0, ...proofs[1] },
+    { id: b, title, statement: '有局部曲率界。', depth: 1, ...proofs[0], activeProofId: proofs[0].proofId, proofs }],
+    max_depth: 1, edges: [{ source: a, target: b }], completion_fact_ids: [b] };
+  mountDashboard({ request: async path => Response.json({ '/api/overview': overview, '/api/factgraph': graph }[path]) });
+}
+
 async function mountPapers(projectId) {
   const { mountPapersView } = await import('./papers-view.mjs');
   const papers = ['稳定极小曲面的曲率估计与边界紧性定理', '自由边界问题旧稿', '局部面积增长'].map((title, i) => ({
@@ -341,6 +362,16 @@ async function check(isolated, width, height, theme) {
   await click('.header-nav > .nav-link[data-tab="memory"]');
   assert.match(await capture('memory', 'memory', '#mem-list .katex-display'), /局部估计/);
   await checkEquation('#mem-list');
+  await load('dashboard', mountObjectives);
+  const team = await capture('team', 'overview', '#ov-workers .note-link');
+  assert.match(team, /待机[\s\S]*Leader[\s\S]*核验中/);
+  await click('#ov-workers .note-link');
+  assert.match(await capture('notes', 'memory', '#mem-list .katex'), /改用截断函数/);
+  await click('.header-nav > .nav-link[data-tab="graph"]');
+  await click('.completion-pill');
+  assert.match(await capture('adopted', 'graph', '.proof-choices'), /稳定性引理/);
+  await click('.proof-choices button:last-child');
+  assert.match(await capture('alternative', 'graph', '.proof-choices'), /直接证明，无需引理/);
   await load('paper-studio', mountPapers);
   const papers = await capture('papers', null, '.paper-list-item');
   assert.match(papers, /自由边界问题旧稿/);

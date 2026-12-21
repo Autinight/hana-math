@@ -27,6 +27,7 @@ from hana_math_engine.core.factgraph import FactGraph, fact_sections, parse_fron
 from hana_math_engine.core.schema import AUTHOR_ID, Fact, clean_external_refs, compute_fact_id, is_fact_author
 
 from . import memory as _memory
+from . import objective_graph as _objective
 from . import subgoal as _subgoal
 
 SEEDS_RELPATH = Path('fact_graph') / 'seeds.json'
@@ -1095,12 +1096,17 @@ def read_provenance(
 def _parse_closure_seed_item(item: Dict[str, Any], default_problem_id: str) -> Dict[str, Any]:
     """Validate and normalize one full-DAG seed input item (markdown or structured fields)."""
     _require(isinstance(item, dict), 'invalid_request', 'each closure seed must be an object')
-    allowed = {
-        'factId', 'sourceContentSha256', 'markdown',
-        'problemId', 'author', 'predecessors', 'statement', 'proof',
-        'intuition', 'glossaryIntroduces', 'externalRefs',
+    structured = {
+        'factId', 'sourceContentSha256', 'problemId', 'author', 'predecessors',
+        'statement', 'proof', 'intuition', 'glossaryIntroduces', 'externalRefs',
     }
-    _require(set(item.keys()).issubset(allowed), 'invalid_request', 'unexpected field in closure seed item')
+    objective = 'proofId' in item
+    if objective:
+        required = structured | {'proofId', 'title', 'objectiveId', 'workerId'}
+        _require(item.keys() == required and item['glossaryIntroduces'] == {},
+                 'invalid_request', 'invalid Objective closure seed fields')
+    else:
+        _require(item.keys() <= structured | {'markdown'}, 'invalid_request', 'unexpected field in closure seed item')
     fid = item.get('factId')
     src_sha = item.get('sourceContentSha256')
     _require(isinstance(fid, str) and _FID_RE.fullmatch(fid) is not None,
@@ -1115,6 +1121,7 @@ def _parse_closure_seed_item(item: Dict[str, Any], default_problem_id: str) -> D
         raw_bytes = markdown.encode('utf-8')
         _require(_sha256_bytes(raw_bytes) == src_sha, 'digest_mismatch',
                  f'closure seed {fid} markdown SHA-256 does not match sourceContentSha256')
+        _require(not _objective.is_projection(raw_bytes), 'invalid_request', 'Objective seeds require a proof pin')
         parsed = parse_fact_markdown(markdown)
         _require(parsed['fact_id'] == fid, 'invalid_fact', f'closure seed frontmatter fact_id mismatch for {fid}')
         return {
@@ -1130,7 +1137,7 @@ def _parse_closure_seed_item(item: Dict[str, Any], default_problem_id: str) -> D
             'externalRefs': list(parsed['external_refs']),
         }
 
-    # Structured fields mode: enforce compute_fact_id content binding so forged math facts cannot enter.
+    # Structured seeds bind either the canonical Objective proof or the complete generic fact.
     problem_id = item.get('problemId', default_problem_id)
     author = item.get('author')
     preds = item.get('predecessors')
@@ -1157,6 +1164,15 @@ def _parse_closure_seed_item(item: Dict[str, Any], default_problem_id: str) -> D
              'invalid_request', f'invalid glossaryIntroduces for closure seed {fid}')
     _require(refs is None or (isinstance(refs, list) and all(isinstance(r, dict) for r in refs)),
              'invalid_request', f'invalid externalRefs for closure seed {fid}')
+    if objective:
+        try:
+            raw_bytes = _objective.seed_proof_bytes(item)
+        except (TypeError, ValueError) as error:
+            raise SubprojectError('fact_tampered', f'closure seed {fid} proof identity mismatch') from error
+        _require(_sha256_bytes(raw_bytes) == src_sha, 'digest_mismatch',
+                 f'closure seed {fid} proof does not match sourceContentSha256')
+        return {**item, 'proofBytes': raw_bytes}
+
     cleaned_refs = clean_external_refs(refs or [])
     expected_id = compute_fact_id(
         problem_id=problem_id,
@@ -1230,6 +1246,8 @@ def mount_closure_seeds(
             _require(pred != fid, 'dependency_cycle', f'self-dependency detected at {fid}')
             _require(pred in parsed_by_id, 'dangling_predecessor',
                      f'closure seed {fid} depends on missing predecessor {pred}')
+            _require('proofId' not in entry or 'proofId' in parsed_by_id[pred],
+                     'invalid_fact', f'Objective seed {fid} has an unpinned premise {pred}')
 
     color: Dict[str, int] = {}
     reachable: Set[str] = set()
@@ -1258,25 +1276,31 @@ def mount_closure_seeds(
         for key, val in glossary.items():
             merged_glossary[str(key)] = str(val)
 
-    pending_writes: List[Tuple[str, bytes]] = []
+    pending_writes: List[Tuple[Path, bytes]] = []
     mounted_map: Dict[str, Dict[str, Any]] = {}
     edge_count = 0
     for fid in sorted(parsed_by_id.keys()):
         entry = parsed_by_id[fid]
         fact_path = facts_dir / f'{fid}.md'
         _require(not fact_path.exists(), 'conflict', f'seed fact already exists in project: {fid}')
-        mounted_fact = Fact(
-            fact_id=fid,
-            problem_id=entry['problemId'],
-            author=entry['author'],
-            predecessors=entry['predecessors'],
-            statement=entry['statement'],
-            proof=entry['proof'],
-            glossary_introduces=entry['glossaryIntroduces'],
-            intuition=entry['intuition'],
-            external_refs=entry['externalRefs'],
-        )
-        mounted_bytes = serialize_fact(mounted_fact).replace('\r\n', '\n').encode('utf-8')
+        if 'proofId' in entry:
+            proof_dir = root / _objective.PROOFS / fid
+            _require(not proof_dir.exists(), 'conflict', f'seed proofs already exist in project: {fid}')
+            mounted_bytes = entry['proofBytes']
+            pending_writes.append((proof_dir / (entry['proofId'] + '.md'), mounted_bytes))
+        else:
+            mounted_fact = Fact(
+                fact_id=fid,
+                problem_id=entry['problemId'],
+                author=entry['author'],
+                predecessors=entry['predecessors'],
+                statement=entry['statement'],
+                proof=entry['proof'],
+                glossary_introduces=entry['glossaryIntroduces'],
+                intuition=entry['intuition'],
+                external_refs=entry['externalRefs'],
+            )
+            mounted_bytes = serialize_fact(mounted_fact).replace('\r\n', '\n').encode('utf-8')
         for sym, defn in entry['glossaryIntroduces'].items():
             merged_glossary.setdefault(sym, defn)
         edge_count += len(entry['predecessors'])
@@ -1295,12 +1319,12 @@ def mount_closure_seeds(
                 'sourceContentSha256': entry['sourceContentSha256'],
             },
         }
-        pending_writes.append((fid, mounted_bytes))
+        pending_writes.append((fact_path, mounted_bytes))
 
     # All validation passed — write files into working snapshot.
-    facts_dir.mkdir(parents=True, exist_ok=True)
-    for fid, mounted_bytes in pending_writes:
-        (facts_dir / f'{fid}.md').write_bytes(mounted_bytes)
+    for path, mounted_bytes in pending_writes:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(mounted_bytes)
 
     mounted_at = utc_now()
     _save_seeds(root, {

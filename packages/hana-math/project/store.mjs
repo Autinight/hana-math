@@ -2,18 +2,18 @@ import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
 import { submissionProjection } from '../submission-diagnostics.mjs';
-import { normalizeWorkerDispatch, workerDisplayTitle } from '../worker-selection.mjs';
-import { PROJECT_WORKER_IDS, isResearcherId, isProjectWorkerCount, isProjectWorkerId, workerRoster } from '../project-workers.mjs';
-import { normalizeProjectLineage } from '../data-compat.mjs';
+import { workerDisplayTitle } from '../worker-selection.mjs';
+import { isResearcherId } from '../project-workers.mjs';
+import { isObjectiveProject, normalizeProjectLineage } from '../data-compat.mjs';
 import { workspaceFollowBinding } from '../workspace-follow-consent.mjs';
-import { MAX_SUBPROJECT_DEPTH } from '../subproject-helpers.mjs';
 import { extractSnippet } from '../session-naming.mjs';
 import {
-  APP, BASE, WORKER, SUBGOAL_ID, DASHBOARD_MAIN_IDENTITY, PAPER_ID,
+  APP, BASE, DASHBOARD_MAIN_IDENTITY, PAPER_ID,
   object, copy, check, json, code, targetRecordValid, workersOf,
-  isProjectSuperseded, workerRecordValid, validResearchMode, projectWorkerPolicy,
+  isProjectSuperseded, workerRecordValid, validResearchMode,
   mathematicalUnsettled, coreUnsettled, hasRecord,
 } from './primitives.mjs';
+
 
 export function createProjectStore({ store, dataDir, deferHistoricalWork = false, lineages, peekGoalState = () => null }) {
   const projects = new Map();
@@ -21,7 +21,6 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
   const freshProjects = new WeakSet();
 
   const location = (p, name = 'project.json') => `${BASE}/${p.meta.projectId}/${name}`;
-  const subprojectsOf = parentId => [...projects.values()].filter(c => c.meta.parentProjectId === parentId);
 
   const wrap = meta => ({
     meta,
@@ -136,41 +135,13 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     check(!p.detailsDeferred && !p.coreBlocked && !hasRecord(p.records, mathematicalUnsettled) && !p.core?.snapshot().pending, 'PROJECT_CORE_UNSETTLED');
   }
 
-  function assignmentProjection(value) {
-    const unavailable = history => ({ available: false, history, coverage: history, recordingComplete: false });
-    if (value === undefined) return unavailable('unknown');
-    const uint = n => Number.isSafeInteger(n) && n >= 0;
-    try {
-      check(object(value) && value.available === true && ['complete', 'since-instrumentation'].includes(value.coverage)
-        && (!Object.hasOwn(value, 'recordingComplete') || typeof value.recordingComplete === 'boolean')
-        && uint(value.total) && uint(value.omitted) && Array.isArray(value.assignments)
-        && value.assignments.length === Math.min(128, value.total) && value.omitted === value.total - value.assignments.length, 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
-      const assignments = value.assignments.map(a => {
-        check(object(a) && typeof a.sha256 === 'string' && /^[a-f0-9]{64}$/.test(a.sha256) && uint(a.at)
-          && (a.lastRun === null || typeof a.lastRun === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(a.lastRun)), 'PROJECT_ASSIGNMENT_HISTORY_INVALID');
-        return {
-          sha256: a.sha256,
-          at: a.at,
-          lastRun: a.lastRun,
-          ...(isProjectWorkerId(a.workerId) ? { workerId: a.workerId } : {}),
-          ...(Object.hasOwn(a, 'dispatch') ? { dispatch: normalizeWorkerDispatch(a.dispatch) } : {}),
-          ...(typeof a.subgoalId === 'string' && SUBGOAL_ID.test(a.subgoalId) ? { subgoalId: a.subgoalId } : {}),
-        };
-      });
-      return { available: true, coverage: value.coverage, total: value.total, omitted: value.omitted, assignments, recordingComplete: value.recordingComplete !== false };
-    } catch { return unavailable('invalid'); }
-  }
-
   function view(p) {
-    const policy = projectWorkerPolicy(p.meta);
-    const assignmentHistory = assignmentProjection(p.meta.assignmentHistory);
-    if (p.persistenceFailed) assignmentHistory.recordingComplete = false;
     const project = w => {
       const worker = { ...w };
       if (object(worker.status)) worker.status = { ...worker.status, submissionDiagnostics: submissionProjection(worker.status.submissionDiagnostics, worker.status.executionPolicy) };
       return worker;
     };
-    const workers = workersOf(p.meta).map(project), worker = workers[0];
+    const workers = workersOf(p.meta).map(project);
     const goalState = peekGoalState(p.meta.projectId)?.state ?? null;
     const lineage = normalizeProjectLineage(p.meta, { projectId: p.meta.projectId, goalState });
     return copy({
@@ -182,9 +153,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
       researchMode: p.meta.researchMode ?? 'default',
       main: p.meta.main,
       startup: p.meta.startup,
-      worker,
       workers,
-      ...workerRoster(workers),
       persistenceFailed: p.persistenceFailed,
       ...(p.meta.setupRecovery ? {
         setupRecovery: {
@@ -200,7 +169,6 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
         error: p.meta.scheduleCleanup.error ? code({ code: p.meta.scheduleCleanup.error }) : null,
         removed: p.meta.scheduleCleanup.removed === true,
       } : null,
-      assignmentHistory,
       targets: [...p.targets.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, target]) => target),
       coreUnsettled: !!p.detailsDeferred || p.coreBlocked || hasRecord(p.records, coreUnsettled) || !!p.core?.snapshot().pending,
       coreOperations: [...p.records.values()].map(r => ({
@@ -212,28 +180,18 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
         indeterminate: mathematicalUnsettled(r) || r.outcome?.failure?.runtime?.indeterminate === true,
         mathematicalUnsettled: mathematicalUnsettled(r),
       })),
-      ...(policy ? { workerPolicy: policy } : {}),
-      workerBridge: policy ? 'configured-research-rounds' : 'bounded-three-mathematical-rounds',
       theoremEstablished: false,
       ...(Array.isArray(p.meta.referenceProjects) && p.meta.referenceProjects.length ? { referenceProjects: p.meta.referenceProjects } : {}),
-      ...(lineage.projectKind === 'subproject' ? { parentProjectId: p.meta.parentProjectId ?? null, parentSubgoalId: p.meta.parentSubgoalId ?? null, depth: p.meta.depth ?? 1 } : {}),
-      ...(subprojectsOf(p.meta.projectId).length ? {
-        subprojects: subprojectsOf(p.meta.projectId).map(c => ({
-          childProjectId: c.meta.projectId,
-          subgoalId: c.meta.parentSubgoalId ?? null,
-          state: c.meta.state,
-          goalState: peekGoalState(c.meta.projectId)?.state ?? 'unmanaged',
-        })),
-      } : {}),
     });
   }
 
   async function resolveProofProjectState(projectId) {
-    const loaded = projects.get(projectId);
-    let meta = loaded?.meta ?? null;
+    let meta = projects.get(projectId)?.meta;
     if (!meta) {
+      // Evidence can be published by a different App instance. Only read a current source.
       try { meta = await store.readJson(`${BASE}/${projectId}/project.json`); }
-      catch { meta = null; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (meta?.projectId !== projectId || !isObjectiveProject(meta)) return { exists: false };
     }
     const liveGoal = peekGoalState(projectId);
     let goalState = liveGoal?.state ?? null;
@@ -266,7 +224,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
       catch { problemText = null; }
     }
     return {
-      exists: Boolean(meta),
+      exists: true,
       state: goalState || 'unmanaged',
       goalId,
       completionFactIds,
@@ -276,20 +234,6 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
       isSuperseded: isProjectSuperseded(meta),
       problemText,
     };
-  }
-
-  async function assertReferenceProjectsExist(refs) {
-    for (const ref of refs) {
-      if (projects.has(ref.projectId)) continue;
-      let exists = false;
-      try {
-        await store.readJson(`${BASE}/${ref.projectId}/project.json`);
-        exists = true;
-      } catch {
-        exists = false;
-      }
-      check(exists, 'PROJECT_REFERENCE_NOT_FOUND');
-    }
   }
 
   // Load a project's Core journal and paper targets only when an authorized
@@ -352,18 +296,13 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     for (const projectId of await store.list(BASE)) {
       try {
         contextId(projectId); const meta = await store.readJson(`${BASE}/${projectId}/project.json`);
-        check(meta?.projectId === projectId && Number.isSafeInteger(meta.revision), 'PROJECT_RECORD_INVALID');
-        if (meta.schemaVersion === 2) {
-          check(!Object.hasOwn(meta, 'worker') && !Object.hasOwn(meta, 'extraWorkers') && Array.isArray(meta.researchers)
-            && meta.researchers.every(w => isResearcherId(w?.workerId) && workerRecordValid(w, w.workerId))
-            && new Set(meta.researchers.map(w => w.workerId)).size === meta.researchers.length, 'PROJECT_RECORD_INVALID');
-        } else check(meta.schemaVersion === 1 && !Object.hasOwn(meta, 'researchers') && workerRecordValid(meta.worker, WORKER)
-          && (!Object.hasOwn(meta, 'extraWorkers') || Array.isArray(meta.extraWorkers) && meta.extraWorkers.length >= 1 && isProjectWorkerCount(meta.extraWorkers.length + 1)
-            && meta.extraWorkers.every((w, i) => workerRecordValid(w, PROJECT_WORKER_IDS[i + 1]))), 'PROJECT_RECORD_INVALID');
+        if (!isObjectiveProject(meta)) continue;
+        check(meta.projectId === projectId && Number.isSafeInteger(meta.revision), 'PROJECT_RECORD_INVALID');
+        check(Array.isArray(meta.researchers)
+          && meta.researchers.every(w => isResearcherId(w?.workerId) && workerRecordValid(w, w.workerId))
+          && new Set(meta.researchers.map(w => w.workerId)).size === meta.researchers.length, 'PROJECT_RECORD_INVALID');
         check(!Object.hasOwn(meta, 'researchMode') || validResearchMode(meta.researchMode), 'PROJECT_RECORD_INVALID');
-        projectWorkerPolicy(meta); // Persisted opt-in policy must be complete; never default damaged history.
         for (const { assignment } of workersOf(meta)) {
-          if (Object.hasOwn(assignment, 'dispatch')) normalizeWorkerDispatch(assignment.dispatch);
           // Optional display metadata must neither invalidate a project nor restore an unconfirmed title.
           if (Object.hasOwn(assignment, 'displayTitle')) {
             const displayTitle = assignment.state === 'assigned' ? workerDisplayTitle(assignment.displayTitle) : undefined;
@@ -377,15 +316,8 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
             else assignment.taskPreview = preview;
           }
         }
-        check(!Object.hasOwn(meta, 'workerPlan'), 'PROJECT_RECORD_INVALID'); // Unreleased named-tier records cannot enter the per-run selection path.
         // Single load boundary validation for project classification & lineage (read-only; never mutates meta on disk).
         normalizeProjectLineage(meta, { projectId });
-        if (Object.hasOwn(meta, 'depth') && meta.depth !== undefined && meta.depth !== null) {
-          check(Number.isInteger(meta.depth) && meta.depth >= 1 && meta.depth <= MAX_SUBPROJECT_DEPTH, 'PROJECT_RECORD_INVALID');
-        }
-        if (Object.hasOwn(meta, 'parentSubgoalId') && meta.parentSubgoalId !== undefined && meta.parentSubgoalId !== null) {
-          check(typeof meta.parentSubgoalId === 'string' && SUBGOAL_ID.test(meta.parentSubgoalId), 'PROJECT_RECORD_INVALID');
-        }
         if (meta.state === 'ready') check(meta.main?.state === 'ready' && meta.main.identityConfirmed === true
           && meta.main.namespace === 'home' && meta.main.visibility === 'public' && meta.main.ownerPluginId === APP
           && meta.main.cwd === store.absolute(`context/projects/${projectId}/main`) && meta.main.kind === `math-project:${projectId}:main`
@@ -455,7 +387,7 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
       },
       cleanupStagingProject: async ({ projectId }) => {
         const staged = projects.get(projectId);
-        if (staged && staged.meta?.lifecycle !== 'staging') return;
+        if (staged?.meta.lifecycle !== 'staging') return;
         projects.delete(projectId);
         await fsPromises.rm(path.join(dataDir, 'research', 'projects', projectId), { recursive: true, force: true }).catch(() => {});
         await fsPromises.rm(path.join(dataDir, 'context', 'projects', projectId), { recursive: true, force: true }).catch(() => {});
@@ -468,7 +400,6 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     damaged,
     freshProjects,
     location,
-    subprojectsOf,
     wrap,
     save,
     migrateMainSessionPath,
@@ -477,10 +408,8 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
     targetExclusive,
     get,
     coreGate,
-    assignmentProjection,
     view,
     resolveProofProjectState,
-    assertReferenceProjectsExist,
     ensureProjectDetails,
     loadAll,
   });

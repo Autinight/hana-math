@@ -44,26 +44,23 @@ async function ownedProfile(sdk, agentId) {
   return profile;
 }
 
-async function persona(sdk, agentId, key, expected, initialize, guard) {
+async function initializePersona(sdk, agentId, key, value, digest, guard) {
   const ref = { kind: 'agent', name: agentId, path: fields[key] };
   const saved = ok(await sdk.resources.read(ref));
-  const digest = sha(resourceBytes(saved.content));
-  if (digest === expected.digest) return;
-  check(initialize && saved.version && typeof saved.version === 'object' && Object.keys(saved.version).length,
-    'POOL_PERSONA_UNCONFIRMED');
+  if (sha(resourceBytes(saved.content)) === digest) return;
+  check(saved.version && typeof saved.version === 'object' && Object.keys(saved.version).length, 'POOL_PERSONA_UNCONFIRMED');
   guard();
-  const update = ok(await sdk.resources.writeExpectedVersion(ref, expected.value, saved.version));
-  check(update.version && sha(resourceBytes(ok(await sdk.resources.read(ref)).content)) === expected.digest, 'POOL_PERSONA_UNCONFIRMED');
+  const update = ok(await sdk.resources.writeExpectedVersion(ref, value, saved.version));
+  check(update.version && sha(resourceBytes(ok(await sdk.resources.read(ref)).content)) === digest, 'POOL_PERSONA_UNCONFIRMED');
 }
 
-async function inspectResearcher(sdk, selection, { refinement = false }) {
-  const { agentId, model, prompts } = selection;
-  check(/^hmr-[a-f0-9]{40}$/.test(agentId) && prompts, 'POOL_INSTANCE_UNCONFIRMED');
+async function inspectResearcher(sdk, selection, { refinement = false, leader = false }) {
+  const { agentId, model } = selection;
+  check(/^hmr-[a-f0-9]{40}$/.test(agentId), 'POOL_INSTANCE_UNCONFIRMED');
   await byId(sdk, agentId);
   const [profile, config] = await Promise.all([
     ownedProfile(sdk, agentId),
     sdk.agents.config({ agentId, scope: 'own' }).then(v => ok(v).config),
-    ...Object.keys(fields).map(key => persona(sdk, agentId, key, { digest: prompts[key] }, false)),
   ]);
   check(profile.memoryPolicy?.enabled === false
     && (!Object.hasOwn(profile, 'experiencePolicy') || profile.experiencePolicy === undefined || profile.experiencePolicy?.enabled === false)
@@ -72,7 +69,7 @@ async function inspectResearcher(sdk, selection, { refinement = false }) {
   await byId(sdk, agentId);
   const enabled = config.extensions?.app?.[app];
   const status = { role: 'worker', agentId, appEnabled: enabled?.enabled !== false,
-    resolvedMode: config.tool_call_mode, disabledTools: researchAppToolNames('worker', { refinement, privatePool: true })
+    resolvedMode: config.tool_call_mode, disabledTools: researchAppToolNames('worker', { refinement, objective: !refinement, leader })
       .filter(name => (enabled?.tools?.[name] ?? enabled?.tools?.[researchOperations[name]]) === false) };
   return { status, config };
 }
@@ -92,13 +89,13 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
   const thinkingLevel = profile.thinkingLevel ?? null;
   const names = { name: profile.displayName.trim(), latinName: romanName, latinNameSource: 'user' };
   validateWorkerSelection({ model, ...(thinkingLevel !== null ? { thinkingLevel } : {}) }, ok(await sdk.models.listAvailable()).models);
-  const body = researcherPrompts(profile);
+  const body = researcherPrompts(profile, { refinement });
   const prompts = Object.fromEntries(Object.entries(body).map(([key, value]) => [key, sha(value)]));
   const hash = sha(JSON.stringify([profileId, romanName, model.provider, model.id, thinkingLevel, prompts]));
   const agentId = 'hmr-' + hash.slice(0, 40);
   const path = `${POOL_ROOT}/instances/${agentId}.json`;
   const marker = { schemaVersion: 2, profileId, agentId, hash };
-  const selection = { role: 'worker', source: 'private-pool', instanceState: 'active', agentId, model, romanName, prompts,
+  const selection = { role: 'worker', source: 'private-pool', instanceState: 'active', agentId, model, romanName,
     ...(thinkingLevel && { thinkingLevel }) };
   return serialized(store.absolute(path), async () => {
     assertAdmission();
@@ -145,7 +142,7 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
       ok(await sdk.agents.updateConfig({ agentId, partial: { agent: agentPatch, tool_call_mode: 'full',
         models: { chat: model, ...(thinkingLevel && { chat_thinking_level: thinkingLevel }) } } }));
       for (const [key, value] of Object.entries(body)) {
-        await persona(sdk, agentId, key, { digest: prompts[key], value }, true, assertAdmission);
+        await initializePersona(sdk, agentId, key, value, prompts[key], assertAdmission);
       }
     }
     const { status, config } = await inspectResearcher(sdk, selection, { refinement });

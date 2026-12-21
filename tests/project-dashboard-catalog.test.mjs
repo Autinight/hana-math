@@ -4,23 +4,21 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import {
   DASHBOARD_CATALOG_LIMIT,
   buildDashboardCatalog,
-  buildDashboardFamily,
   buildDashboardProjectEntry,
   isHistoricalOrDerivedCandidateViewable,
   selectDefaultFallbackRootId,
   selectDefaultSelectRootId,
 } from '../packages/hana-math/project/dashboard-catalog.mjs';
-import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
-import { defer, fixture, origin } from './helpers/project-service-fixture.mjs';
+import { directorAccess, proofCore, completeDashboardGoal } from './helpers/dashboard-objective.mjs';
+import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const unavailable = { state: 'unavailable' };
 const OVERVIEW_SELECTION = dashboardSelection('/api/overview');
@@ -115,14 +113,12 @@ async function createOverviewFrameCore(t, sdk, dataDir) {
   return options => appCore.createCore(options);
 }
 
-async function waitGoalKickoff(service, projectId) {
-  let goal;
-  for (let i = 0; i < 100; i++) {
-    goal = await service.goal('status', { projectId }, origin);
-    if (!goal.sendInFlight && goal.send?.state === 'accepted') return goal;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  return goal;
+async function waitGoalKickoff(t, service, projectId) {
+  await t.waitFor(async () => {
+    const goal = await service.goal('status', { projectId }, origin);
+    assert.equal(goal.sendInFlight, false);
+    assert.equal(goal.lastSend?.state, 'accepted');
+  }, { interval: 5 });
 }
 
 function apiFor(service) {
@@ -158,10 +154,9 @@ test('project access when the unfiltered session list exceeds the RPC limit', as
   });
 
   let coreFactory;
-  const f = await fixture(t, { createCore: opts => coreFactory(opts) });
+  const f = await fixture(t, { directorAccess, createCore: opts => coreFactory(opts) });
   coreFactory = await createOverviewFrameCore(t, f.sdk, f.dataDir);
-  const { projectId } = await f.create({ problem: 'Existing dashboard project', startGoal: true });
-  await waitGoalKickoff(f.service, projectId);
+  const { projectId } = await f.create({ problem: 'Existing dashboard project', researchers: [], capacity: 1 });
   limitSessionList(f.sdk);
 
   await t.test('another external assistant can list the project', async () => {
@@ -193,7 +188,7 @@ test('project access when the unfiltered session list exceeds the RPC limit', as
 });
 
 test('current preserves sync vs async timing and canonical group ordering with saved-follow fallback', async t => {
-  const f = await fixture(t), guard = () => true;
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
 
   // 1. Empty workspace: synchronous idle return (not a Promise).
   const emptyCur = f.service.workspaceDashboard.current(guard, 'sync-surface');
@@ -201,8 +196,7 @@ test('current preserves sync vs async timing and canonical group ordering with s
   assert.equal(emptyCur.state, 'idle');
 
   // 2. Single active project: after initial discovery, single-root current() returns synchronously.
-  const activeProj = await f.create({ problem: 'Active group project', title: 'Alpha Active', startGoal: true });
-  await waitGoalKickoff(f.service, activeProj.projectId);
+  const activeProj = await f.create({ problem: 'Active group project', title: 'Alpha Active', researchers: [], capacity: 1 });
   const singleCur = f.service.workspaceDashboard.current(guard, 'sync-surface');
   assert.equal(typeof singleCur?.then, 'undefined', 'single active root without deferred work must return synchronously');
   assert.equal(singleCur.state, 'active');
@@ -210,17 +204,10 @@ test('current preserves sync vs async timing and canonical group ordering with s
   assert.equal(singleCur.projects, undefined, 'single catalog item omits projects array');
 
   // 3. Build all 4 groups: active, paused, completed, and an unmanaged next-gen (idleForked) project.
-  const completedProj = await f.create({ problem: 'Completed group project', title: 'Delta Done', startGoal: true });
-  const completedGoal = await waitGoalKickoff(f.service, completedProj.projectId);
-  await f.service.mainGoal('complete', {
-    projectId: completedProj.projectId,
-    goalId: completedGoal.goalId,
-    generation: completedGoal.generation,
-    factIds: ['aaaaaaaaaaaaaaaa'],
-  }, completedProj.context);
+  const completedProj = await f.create({ problem: 'Completed group project', title: 'Delta Done', researchers: [], capacity: 1 });
+  await completeDashboardGoal(f, completedProj);
 
-  const pausedProj = await f.create({ problem: 'Paused group project', title: 'Beta Paused', startGoal: true });
-  await waitGoalKickoff(f.service, pausedProj.projectId);
+  const pausedProj = await f.create({ problem: 'Paused group project', title: 'Beta Paused', researchers: [], capacity: 1 });
   await f.service.goal('pause', { projectId: pausedProj.projectId }, origin);
 
   const forkedIdle = await f.create({ problem: 'Forked idle project', title: 'Gamma Fork', startGoal: false });
@@ -247,7 +234,7 @@ test('current preserves sync vs async timing and canonical group ordering with s
 
   // Re-activate activeProj so group 1 (active) is populated alongside paused, idleForked, completed.
   await reopened.goal('resume', { projectId: activeProj.projectId }, origin);
-  await waitGoalKickoff(reopened, activeProj.projectId);
+  await waitGoalKickoff(t, reopened, activeProj.projectId);
 
   // First call with multiple projects refreshes Host snapshot asynchronously (returns Promise).
   const multiAsync = reopened.workspaceDashboard.current(guard, 'surface-order');
@@ -304,10 +291,9 @@ test('current preserves sync vs async timing and canonical group ordering with s
 
 test('dashboard routes read a paused project with an archived Main and retired agent, then switch back to live', async t => {
   let coreFactory;
-  const f = await fixture(t, { createCore: opts => coreFactory(opts) });
+  const f = await fixture(t, { directorAccess, createCore: opts => coreFactory(opts) });
   coreFactory = await createOverviewFrameCore(t, f.sdk, f.dataDir);
-  const { projectId, context } = await f.create({ problem: 'Historical project', startGoal: true });
-  await waitGoalKickoff(f.service, projectId);
+  const { projectId, context } = await f.create({ problem: 'Historical project', researchers: [], capacity: 1 });
   await f.service.goal('pause', { projectId }, origin);
   await f.service.dispose();
 
@@ -321,8 +307,7 @@ test('dashboard routes read a paused project with an archived Main and retired a
   session.lifecycle = 'archived';
   await fs.writeFile(file, JSON.stringify(meta) + '\n');
   await f.open();
-  const live = await f.create({ problem: 'Live project', startGoal: true });
-  await waitGoalKickoff(f.service, live.projectId);
+  const live = await f.create({ problem: 'Live project', researchers: [], capacity: 1 });
 
   const api = apiFor(f.service);
   const current = await api();
@@ -355,14 +340,11 @@ test('dashboard routes read a paused project with an archived Main and retired a
 
 test('select distinguishes forbidden vs unavailable, isolates surfaces, and read rechecks auth, disk, live flip, and generation', async t => {
   let coreFactory = null;
-  const f = await fixture(t, { createCore: opts => coreFactory(opts) }), guard = () => true;
+  const f = await fixture(t, { directorAccess, createCore: opts => coreFactory(opts) }), guard = () => true;
   coreFactory = await createOverviewFrameCore(t, f.sdk, f.dataDir);
-  const projA = await f.create({ problem: 'Surface isolation A', title: 'Root A', startGoal: true });
-  await waitGoalKickoff(f.service, projA.projectId);
-  const projB = await f.create({ problem: 'Surface isolation B', title: 'Root B', startGoal: true });
-  await waitGoalKickoff(f.service, projB.projectId);
-  const projC = await f.create({ problem: 'Host session gone C', title: 'Root C', startGoal: true });
-  await waitGoalKickoff(f.service, projC.projectId);
+  const projA = await f.create({ problem: 'Surface isolation A', title: 'Root A', researchers: [], capacity: 1 });
+  const projB = await f.create({ problem: 'Surface isolation B', title: 'Root B', researchers: [], capacity: 1 });
+  const projC = await f.create({ problem: 'Host session gone C', title: 'Root C', researchers: [], capacity: 1 });
   await f.service.goal('pause', { projectId: projC.projectId }, origin);
 
   // Select projA on surface-a and projC on surface-c while surface-b remains on default projB.
@@ -470,16 +452,11 @@ test('select distinguishes forbidden vs unavailable, isolates surfaces, and read
   assert.equal((await f.service.workspaceDashboard.current(guard, 'surface-b')).projectId, projB.projectId);
 });
 
-test('select supports out-of-catalog subprojects, historical lineage, cross-lineage derivation, and parent vs child follow auth difference', async t => {
-  const f = await fixture(t), guard = () => true;
-  const root1 = await f.create({ problem: 'Parent root 1', title: 'Parent One', startGoal: true });
-  await waitGoalKickoff(f.service, root1.projectId);
-  const root2 = await f.create({ problem: 'Parent root 2', title: 'Parent Two', startGoal: true });
-  await waitGoalKickoff(f.service, root2.projectId);
+test('select allows historical and derived sources but rejects unrelated superseded projects', async t => {
+  const f = await fixture(t, { directorAccess }), guard = () => true;
+  const root1 = await f.create({ problem: 'Parent root 1', title: 'Parent One', researchers: [], capacity: 1 });
+  const root2 = await f.create({ problem: 'Parent root 2', title: 'Parent Two', researchers: [], capacity: 1 });
 
-  // Create a synthetic subproject under root1, a superseded historical gen of root2,
-  // a cross-lineage derived source of hist, and an unrelated superseded project.
-  const child = await f.create({ problem: 'Subproject child', title: 'Child Work', startGoal: false });
   const hist = await f.create({ problem: 'Superseded gen1', title: 'Gen One', startGoal: false });
   const crossDerivedSrc = await f.create({ problem: 'Cross-lineage source', title: 'Origin Seed', startGoal: false });
   const unrelatedSuperseded = await f.create({ problem: 'Unrelated superseded', title: 'Other Sup', startGoal: false });
@@ -491,12 +468,6 @@ test('select supports out-of-catalog subprojects, historical lineage, cross-line
     mutate(meta);
     await fs.writeFile(file, JSON.stringify(meta) + '\n');
   };
-  await patchMeta(child.projectId, m => {
-    m.parentProjectId = root1.projectId;
-    m.parentSubgoalId = 'sg-01';
-    m.projectKind = 'subproject';
-    m.subprojectMeta = { subgoalTitle: 'Lemma Subgoal', createdAt: 1000 };
-  });
   const lineageId = 'lin-parity-test';
   await patchMeta(root2.projectId, m => {
     m.goalLineageId = lineageId;
@@ -555,25 +526,13 @@ test('select supports out-of-catalog subprojects, historical lineage, cross-line
   });
   t.after(() => svc.dispose());
 
-  // Resume root2 so root2 is default active; root1 is paused, so child is NOT expanded in default catalog!
   await svc.goal('resume', { projectId: root2.projectId }, origin);
-  await waitGoalKickoff(svc, root2.projectId);
+  await waitGoalKickoff(t, svc, root2.projectId);
   await svc.goal('pause', { projectId: root1.projectId }, origin);
 
   const cur = await svc.workspaceDashboard.current(guard, 'surface-lin');
   assert.equal(cur.projectId, root2.projectId);
-  assert.equal(cur.projects.some(p => p.projectId === child.projectId), false, 'child of non-primary non-selected root is out of catalog');
   assert.equal(cur.projects.some(p => p.projectId === hist.projectId), false, 'superseded gen is excluded from primary catalog');
-
-  // Out-of-catalog subproject of catalog root1 IS selectable via select() and readable via read().
-  const selChild = await svc.workspaceDashboard.select(child.projectId, guard, 'surface-lin');
-  assert.equal(selChild.projectId, child.projectId);
-  assert.equal(selChild.state, 'saved');
-  assert.ok(selChild.projects.some(p => p.projectId === child.projectId && p.role === 'subproject' && p.label === 'Lemma Subgoal'));
-  assert.equal(
-    (await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selChild.generation, guard, 'surface-lin')).project,
-    child.projectId,
-  );
 
   // getProjectLineage on root2 exposes historical generation & derived source as selectable.
   await svc.workspaceDashboard.select(root2.projectId, guard, 'surface-lin');
@@ -606,215 +565,19 @@ test('select supports out-of-catalog subprojects, historical lineage, cross-line
     { state: 'forbidden' },
   );
 
-  // Parent vs child follow authorization difference on both select() and read():
-  // Select child on surface-child-auth and root1 on surface-parent-auth; both positive reads succeed.
-  const selChildAuth = await svc.workspaceDashboard.select(child.projectId, guard, 'surface-child-auth');
-  const selRoot1 = await svc.workspaceDashboard.select(root1.projectId, guard, 'surface-parent-auth');
-  assert.equal(selChildAuth.projectId, child.projectId);
-  assert.equal(selRoot1.projectId, root1.projectId);
-  assert.equal(
-    (await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selChildAuth.generation, guard, 'surface-child-auth')).project,
-    child.projectId,
-  );
-  assert.equal(
-    (await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selRoot1.generation, guard, 'surface-parent-auth')).project,
-    root1.projectId,
-  );
-
-  // Revoking follow on child invalidates child read() and rejects selecting child (falling back to default root2),
-  // while root1 remains readable and still lists child in its family.
-  await svc.dashboardUnfollow({ projectId: child.projectId }, origin);
-  assert.deepEqual(
-    await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selChildAuth.generation, guard, 'surface-child-auth'),
-    unavailable,
-    'read() must reject unfollowed child even when parent root1 stays followed',
-  );
-  assert.equal(
-    (await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selRoot1.generation, guard, 'surface-parent-auth')).project,
-    root1.projectId,
-    'parent read() stays valid when only child follow is revoked',
-  );
-  const selRoot1After = await svc.workspaceDashboard.select(root1.projectId, guard, 'surface-parent-auth');
-  assert.ok(selRoot1After.projects.some(p => p.projectId === child.projectId), 'dashboardFamilyFor includes reliable+available child even when child follow is revoked');
-  const tryChild = await svc.workspaceDashboard.select(child.projectId, guard, 'surface-child-auth');
-  assert.equal(tryChild.state, 'active');
-  assert.equal(tryChild.projectId, root2.projectId, 'select() falls back to default active root when target child follow is revoked');
-
-  // Reverse direction: re-follow child and unfollow parent root1 -> root1 read() invalidates while child stays selectable?
-  // Because root1 drops from primary catalog, child is no longer under an authorized catalog root -> forbidden.
-  await svc.dashboardFollow({ projectId: child.projectId }, origin);
-  await svc.dashboardUnfollow({ projectId: root1.projectId }, origin);
-  assert.deepEqual(
-    await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selRoot1After.generation, guard, 'surface-parent-auth'),
-    unavailable,
-    'parent read() must reject when parent follow is revoked',
-  );
-  assert.deepEqual(
-    await svc.workspaceDashboard.select(child.projectId, guard, 'surface-child-auth'),
-    { state: 'forbidden' },
-    'child whose parent lost primary catalog authorization is no longer selectable',
-  );
-});
-
-test('deferred history (startGoal:false) covers unnominated silence, fresh Host owner gate, cancellation retry, and fixed ticket snapshot', async t => {
-  async function setupDeferred(t, { followed = true, archived = false } = {}) {
-    const f = await fixture(t);
-    const a = await f.create({ problem: 'Deferred history A', startGoal: false });
-    const b = await f.create({ problem: 'Deferred history B', startGoal: false });
-    async function startWorker(service, p) {
-      await service.assign({ task: 'opaque' }, p.context);
-      return service.start({ projectId: p.projectId }, p.context);
-    }
-    const aRun = await startWorker(f.service, a);
-    await startWorker(f.service, b);
-    for (const p of [a, b]) {
-      await f.service.stop({ projectId: p.projectId, force: true }, p.context);
-      await fs.mkdir(path.join(f.dataDir, 'research/projects', p.projectId, 'core'), { recursive: true });
-    }
-    const monitor = (id, worker, runId) => {
-      const job = f.jobs.get(runId);
-      assert.equal(job.projectId, id);
-      assert.equal(job.workerId, worker);
-      return { state: job.state === 'running' ? 'active' : 'idle' };
-    };
-    f.research.projectWorkerMonitor = monitor;
-    f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
-    f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
-    if (followed) await f.service.dashboardFollow({ projectId: a.projectId }, origin);
-    const prior = (await apiFor(f.service)()).body;
-    if (followed) assert.equal(prior.state, 'saved');
-    await f.service.dispose();
-
-    let endedAt;
-    if (archived) {
-      const meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', a.projectId, 'project.json'), 'utf8'));
-      const { projectId, taskId, creator, main, worker } = meta;
-      const identity = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId',
-        'state', 'identityConfirmed', 'role', 'phase'].map(k => main[k]);
-      const scopeSeal = createHash('sha256').update(JSON.stringify(['workspace-publication-v1', projectId, taskId,
-        creator.sessionId, creator.sessionPath, identity, [[worker.workerId, worker.lastRun, worker.runs]], [], 'a'.repeat(64), null])).digest('hex');
-      endedAt = Date.now() - 1;
-      const roles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
-      const panels = {
-        '/api/overview': { project: projectId, facts: 1, facts_with_predecessors: 0, facts_by_author: { fixture: 1 },
-          verdicts: {}, updated_at: endedAt / 1000, channel_counts: Object.fromEntries(liveChannels.map(kind => [kind, 0])) },
-        '/api/factgraph': { nodes: [{ id: 'a'.repeat(16), author: 'fixture', problem_id: 'problem', statement: 'Claim',
-          proof: 'archived A proof', intuition: '', predecessors: [], depth: 0 }], edges: [], max_depth: 0 },
-        '/api/channels': { channels: liveChannels.map((kind, i) => ({ kind, role: roles[i], count: 0 })) },
-        ...Object.fromEntries(liveChannels.map(kind => [`/api/channel/${kind}`, { kind, count: 0, entries: [] }])),
-      };
-      await createWorkspaceSnapshotArchive(createContextStore(f.dataDir)).publish({ projectId, endedAt, scopeSeal, panels }, () => true);
-    }
-
-    const prepared = new Set(), attempts = [], host = [];
-    const controls = { owner: true, seal: true, prepare: async () => {} };
-    f.research.projectWorkerMonitor = (id, worker, runId) => prepared.has(id) ? monitor(id, worker, runId) : { state: 'unknown' };
-    f.research.projectDashboardHistorySeal = (id, exact) => {
-      assert.equal(id, a.projectId);
-      assert.deepEqual(exact, [aRun.runId]);
-      return prepared.has(id) && controls.seal ? 'a'.repeat(64) : null;
-    };
-    f.research.projectDashboardWriteState = id => prepared.has(id) ? { pending: false, endedAt: 0 } : null;
-    f.research.prepareProjectHistory = async (id, expected, guard, options) => {
-      attempts.push(id);
-      assert.equal(id, a.projectId);
-      assert.deepEqual(expected, [{ runId: aRun.runId, workerId: aRun.workerId }]);
-      assert.deepEqual(options, { fresh: false });
-      guard();
-      await controls.prepare(guard);
-      guard();
-      prepared.add(id);
-    };
-    const service = await createProjectService(f.sdk, {
-      contexts: f.contexts,
-      profiles: f.profiles,
-      research: f.research,
-      createCore() { assert.fail('discovery must not create a Core'); },
-      literature: { search() { assert.fail('unexpected literature'); } },
-      deferHistoricalWork: true,
-    });
-    t.after(() => service.dispose());
-    const origGet = f.sdk.tasks.get;
-    f.sdk.tasks.get = async id => {
-      host.push(id);
-      assert.notEqual(id, b.queued.taskId);
-      const result = await origGet(id);
-      return !controls.owner && id === a.queued.taskId ? undefined : result;
-    };
-    return { a, prior, endedAt, attempts, host, controls, api: apiFor(service) };
-  }
-
-  await t.test('unnominated current stays unavailable without probing Host or Research', async t => {
-    const { api, attempts, host } = await setupDeferred(t, { followed: false });
-    assert.deepEqual(await api(), { status: 200, body: unavailable });
-    assert.deepEqual({ attempts, host }, { attempts: [], host: [] });
-  });
-
-  await t.test('deferred saved scope enforces fresh Host owner, joins concurrent calls, and rejects stale generation', async t => {
-    const { a, prior, api, attempts, controls, host } = await setupDeferred(t, { followed: true });
-    assert.deepEqual(await api('/api/overview', { generation: prior.generation }), { status: 409, body: unavailable });
-    controls.owner = false;
-    assert.deepEqual(await api(), { status: 200, body: unavailable });
-    assert.deepEqual(attempts, []);
-    assert.deepEqual(host, [a.queued.taskId]);
-    controls.owner = true;
-    const entered = defer(), release = defer();
-    controls.prepare = async () => { entered.resolve(); await release.promise; };
-    const first = api();
-    await entered.promise;
-    const second = api();
-    release.resolve();
-    const res1 = await first;
-    assert.equal(res1.status, 200);
-    assert.equal(res1.body.state, 'saved');
-    assert.equal(res1.body.projectId, a.projectId);
-    assert.notEqual(res1.body.generation, prior.generation);
-    assert.deepEqual(await second, res1);
-    assert.deepEqual(attempts, [a.projectId]);
-  });
-
-  await t.test('cancellation during scoped preparation discloses no generation and permits immediate retry', async t => {
-    const { a, api, attempts, controls } = await setupDeferred(t, { followed: true });
-    const entered = defer(), release = defer(), page = new AbortController();
-    controls.prepare = async () => { entered.resolve(); await release.promise; };
-    const closed = api('/current', { signal: page.signal });
-    await entered.promise;
-    page.abort();
-    release.resolve();
-    assert.deepEqual(await closed, { status: 403, body: unavailable });
-    controls.prepare = async () => { throw new Error('unconfirmed A'); };
-    assert.deepEqual(await api(), { status: 200, body: unavailable });
-    assert.deepEqual(await api(), { status: 200, body: unavailable });
-    assert.deepEqual(attempts, [a.projectId, a.projectId]);
-  });
-
-  await t.test('valid fixed archive ticket nominates only its own project without separate follow', async t => {
-    const { a, api, attempts, endedAt } = await setupDeferred(t, { followed: false, archived: true });
-    assert.deepEqual(await api('/api/factgraph', { generation: 'stale-generation' }), { status: 409, body: unavailable });
-    const res = await api();
-    assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { state: 'snapshot', projectId: a.projectId, endedAt, generation: res.body.generation });
-    const graph = await api('/api/factgraph', { generation: res.body.generation });
-    assert.equal(graph.status, 200);
-    assert.equal(graph.body.nodes[0].proof, 'archived A proof');
-    assert.deepEqual(attempts, [a.projectId]);
-  });
+  await svc.dashboardUnfollow({ projectId: crossDerivedSrc.projectId }, origin);
+  assert.deepEqual(await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selCross.generation, guard, 'surface-lin'), unavailable);
+  assert.deepEqual(await svc.workspaceDashboard.select(unrelatedSuperseded.projectId, guard, 'surface-lin'), { state: 'forbidden' });
 });
 
 function makeItem(projectId, overrides = {}) {
   return {
     projectId,
     title: null,
-    isSubproject: false,
-    parentProjectId: null,
-    parentSubgoalId: null,
-    subgoalTitle: null,
-    subprojectCreatedAt: 0,
     hiddenFromPrimary: false,
     superseded: false,
     staging: false,
     rootEligible: true,
-    childEligible: true,
     live: false,
     goalState: 'unmanaged',
     goalActivationOrder: 0,
@@ -827,7 +590,7 @@ function makeItem(projectId, overrides = {}) {
   };
 }
 
-test('pure dashboard-catalog enforces group order, intra-group tie-breakers, parent-child expansion, dedup, 31/32/33 cap, and labels', () => {
+test('pure dashboard-catalog enforces group order, intra-group tie-breakers, dedup, 31/32/33 cap, and labels', () => {
   // 1. Group order + intra-group tie-breakers
   const items = [
     makeItem('project-act-low', { title: 'Act Low', live: true, goalState: 'active', goalActivationOrder: 1, updatedAt: 500 }),
@@ -843,23 +606,15 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, par
     makeItem('project-done-new', { title: 'Done New', goalState: 'completed', goalCompletedAt: 200 }),
     makeItem('project-superseded', { title: 'Old Gen', hiddenFromPrimary: true, superseded: true }),
     makeItem('project-staging', { title: 'Staging', hiddenFromPrimary: true, staging: true }),
-    // Children under project-act-primary (expanded as primary) and project-blocked-new (expanded when selected) and project-done-new (not expanded)
-    makeItem('project-child-b', { isSubproject: true, hiddenFromPrimary: true, parentProjectId: 'project-act-primary', parentSubgoalId: 'sg-02', subgoalTitle: 'Second Child', subprojectCreatedAt: 200 }),
-    makeItem('project-child-a', { isSubproject: true, hiddenFromPrimary: true, parentProjectId: 'project-act-primary', parentSubgoalId: 'sg-01', subgoalTitle: 'First Child', subprojectCreatedAt: 100 }),
-    makeItem('project-child-sel', { isSubproject: true, hiddenFromPrimary: true, parentProjectId: 'project-blocked-new', parentSubgoalId: 'sg-03', subprojectCreatedAt: 50 }),
-    makeItem('project-child-unexpanded', { isSubproject: true, hiddenFromPrimary: true, parentProjectId: 'project-done-new', parentSubgoalId: 'sg-04', subprojectCreatedAt: 50 }),
   ];
 
-  const res = buildDashboardCatalog(items, 'project-act-primary', 'project-child-sel');
+  const res = buildDashboardCatalog(items, 'project-act-primary', 'project-blocked-new');
   assert.deepEqual(res.projectIds, [
     'project-act-primary',
-    'project-child-a',
-    'project-child-b',
     'project-act-tie-a',
     'project-act-tie-b',
     'project-act-low',
     'project-blocked-new',
-    'project-child-sel',
     'project-stopped-mid',
     'project-paused-old',
     'project-fork-new',
@@ -871,7 +626,6 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, par
   // Deduplication when primaryRootId === selectedProjectId produces identical list with zero duplicates
   const deduped = buildDashboardCatalog(items, 'project-act-primary', 'project-act-primary');
   assert.equal(new Set(deduped.projectIds).size, deduped.projectIds.length);
-  assert.equal(deduped.projectIds.includes('project-child-sel'), false);
 
   // Fallback selection helpers
   assert.equal(selectDefaultSelectRootId(items), 'project-blocked-new');
@@ -886,19 +640,7 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, par
     assert.equal(cat.projectIds.length, Math.min(count, DASHBOARD_CATALOG_LIMIT));
     assert.equal(cat.entries.length, Math.min(count, DASHBOARD_CATALOG_LIMIT));
   }
-  // Family straddling 32-item boundary truncates cleanly at 32
-  const straddleRoots = Array.from({ length: 31 }, (_, idx) =>
-    makeItem(`project-r${String(idx).padStart(2, '0')}`, { goalState: 'paused', goalUpdatedAt: 100 - idx }));
-  straddleRoots.push(
-    makeItem('project-c1', { isSubproject: true, hiddenFromPrimary: true, parentProjectId: 'project-r30', subprojectCreatedAt: 1 }),
-    makeItem('project-c2', { isSubproject: true, hiddenFromPrimary: true, parentProjectId: 'project-r30', subprojectCreatedAt: 2 }),
-  );
-  const straddled = buildDashboardCatalog(straddleRoots, 'project-r30', null);
-  assert.equal(straddled.projectIds.length, 32);
-  assert.equal(straddled.projectIds[30], 'project-r30');
-  assert.equal(straddled.projectIds[31], 'project-c1');
-
-  // 3. Single-root vs multi-root labels + subproject labels + UTF-8 64-byte truncation
+  // 3. Single-root vs multi-root labels + UTF-8 64-byte truncation
   const untitled = makeItem('project-abcd1234', { goalState: 'paused' });
   const titled = makeItem('project-ef567890', { title: 'Curvature Bound', live: true, goalState: 'active' });
   const longTitled = makeItem('project-11223344', { title: '测'.repeat(30), goalState: 'completed' });
@@ -908,12 +650,6 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, par
   assert.equal(buildDashboardProjectEntry(titled, true).label, '#ef56 Curvature Bound');
   const truncatedLabel = buildDashboardProjectEntry(longTitled, false).label;
   assert.equal(truncatedLabel, '测'.repeat(21) + '…');
-  const sub1 = makeItem('project-sub1', { isSubproject: true, parentProjectId: 'project-ef567890', parentSubgoalId: 'sg-09', subgoalTitle: 'Key Lemma' });
-  const sub2 = makeItem('project-sub2', { isSubproject: true, parentProjectId: 'project-ef567890', parentSubgoalId: 'sg-10' });
-  const sub3 = makeItem('project-sub3', { isSubproject: true, parentProjectId: 'project-ef567890' });
-  assert.deepEqual(buildDashboardProjectEntry(sub1, true), { projectId: 'project-sub1', role: 'subproject', label: 'Key Lemma', state: 'idle', subgoalId: 'sg-09' });
-  assert.equal(buildDashboardProjectEntry(sub2, true).label, 'sg-10');
-  assert.equal(buildDashboardProjectEntry(sub3, true).label, 'project-sub3');
 
   // 4. Intra-group tie-breakers (updatedAt/createdAt and projectId asc) and non-live fallback appending
   const tieItems = [
@@ -942,17 +678,12 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, par
     'project-idle-selected',
   ]);
 
-  // 5. buildDashboardFamily parent-vs-child eligibility (child does not require rootEligible)
-  const famParent = makeItem('project-p1', { rootEligible: true, childEligible: true });
-  const famChild = makeItem('project-c9', { isSubproject: true, parentProjectId: 'project-p1', rootEligible: false, childEligible: true });
-  assert.deepEqual(buildDashboardFamily([famParent, famChild], 'project-p1').map(x => x.projectId), ['project-p1', 'project-c9']);
-
-  // 6. Historical / derived viewability check (including selectedItem 3rd parameter for chained hops)
-  const activeGen2 = { projectId: 'project-g2', isSubproject: false, staging: false, historyEligible: true, goalLineageId: 'lin-1', derivedSourceProjectId: 'project-src' };
-  const histGen1 = { projectId: 'project-g1', isSubproject: false, staging: false, historyEligible: true, goalLineageId: 'lin-1', derivedSourceProjectId: 'project-grandparent' };
-  const derivedSrc = { projectId: 'project-src', isSubproject: false, staging: false, historyEligible: true, goalLineageId: 'lin-other', derivedSourceProjectId: null };
-  const grandparent = { projectId: 'project-grandparent', isSubproject: false, staging: false, historyEligible: true, goalLineageId: 'lin-grand', derivedSourceProjectId: null };
-  const foreign = { projectId: 'project-foreign', isSubproject: false, staging: false, historyEligible: true, goalLineageId: 'lin-z', derivedSourceProjectId: null };
+  // 5. Historical / derived viewability check (including selectedItem 3rd parameter for chained hops)
+  const activeGen2 = { projectId: 'project-g2', staging: false, historyEligible: true, goalLineageId: 'lin-1', derivedSourceProjectId: 'project-src' };
+  const histGen1 = { projectId: 'project-g1', staging: false, historyEligible: true, goalLineageId: 'lin-1', derivedSourceProjectId: 'project-grandparent' };
+  const derivedSrc = { projectId: 'project-src', staging: false, historyEligible: true, goalLineageId: 'lin-other', derivedSourceProjectId: null };
+  const grandparent = { projectId: 'project-grandparent', staging: false, historyEligible: true, goalLineageId: 'lin-grand', derivedSourceProjectId: null };
+  const foreign = { projectId: 'project-foreign', staging: false, historyEligible: true, goalLineageId: 'lin-z', derivedSourceProjectId: null };
   assert.equal(isHistoricalOrDerivedCandidateViewable(histGen1, [activeGen2]), true);
   assert.equal(isHistoricalOrDerivedCandidateViewable(derivedSrc, [activeGen2]), true);
   assert.equal(isHistoricalOrDerivedCandidateViewable(grandparent, [activeGen2]), false);

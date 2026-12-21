@@ -56,7 +56,7 @@ test('one fact (including duplicates of it) still uses detail read, and Main or 
   const { f, p, target, input } = await setup(t);
   const before = f.calls.tasks.length;
   await assert.rejects(f.service.finalize(input, p.context), { code: 'PROJECT_FINALIZE_DENIED' });
-  await assert.rejects(f.service.invoke(op, { fact_ids: ids }, p.context), { code: 'PROJECT_TOOL_DENIED' });
+  await assert.rejects(f.service.invokeObjective(op, { fact_ids: ids }, p.context), { code: 'ROLE_DENIED' });
   await assert.rejects(f.service.result({ projectId: p.projectId, fact_ids: ids }, origin), { code: 'PROJECT_INVALID_INPUT' });
   assert.throws(() => normalizeProjectCoreArguments(op, { fact_ids: ids }), { code: 'PROJECT_CORE_FORBIDDEN_OPERATION' });
   await absent(target); assert.equal(f.calls.tasks.length, before);
@@ -120,8 +120,9 @@ for (const [factIds, status] of [[ids, 'canceled'], [[ids[0]], 'canceled'], [ids
     const before = await fs.readFile(target), request = { ...input, factIds };
     await assert.rejects(f.service.finalize(request, origin), { code: 'PROJECT_CORE_SETTLEMENT_FAILED' });
     assert.deepEqual(await fs.readFile(target), before);
-    const view = await f.service.status(input.projectId, origin);
-    assert.deepEqual(view.targets, [{ ...first, valid: true }]); assert.equal(view.coreUnsettled, false);
+    assert.deepEqual(await readJson(target), first);
+    const view = await f.service.doctor({ projectId: input.projectId }, origin);
+    assert.equal(view.ready, true, JSON.stringify(view));
     const operation = factIds.length === 1 ? 'fact_get' : op;
     const record = await audit(f.calls.core[1].binding.runId);
     assert.partialDeepStrictEqual(record, { operation, phase: 'finished', pending: false, taskStatus: status,

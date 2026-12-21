@@ -389,11 +389,10 @@ export function mountMathPanel(root, { request }) {
     group.items.forEach((item, index) => {
       const member = node('li', 'stack-member'); member.style.setProperty('--member-z', String(group.items.length - index));
       const button = node('button', 'avatar-button'); button.type = 'button'; button.dataset.memberId = item.id;
-      const unavailable = item.id === 'explorer' && item.state === 'unavailable';
-      button.setAttribute('aria-label', `选择${item.name}${unavailable ? '，暂不可用，初始化或配置未确认' : !item.agentId ? '，角色预设' : ''}`);
+      button.setAttribute('aria-label', `选择${item.name}${!item.agentId ? '，角色预设' : ''}`);
       const image = portrait(item, () => { if (alive && group.version === version) group.status.textContent = '头像图片不可用，已显示通用人像'; });
       const dot = node('span', 'selection-dot'); dot.setAttribute('aria-hidden', 'true');
-      const name = node('span', 'member-name', `${item.name}${unavailable ? '（暂不可用）' : ''}`);
+      const name = node('span', 'member-name', item.name);
       button.append(image, dot, name); member.appendChild(button); group.list.appendChild(member);
       button.addEventListener('click', () => { group.selected = item.id; updateSelection(); });
       button.addEventListener('keydown', (event) => {
@@ -755,7 +754,7 @@ export function mountMathPanel(root, { request }) {
       renderModelPicker(); renderThinkingPicker();
       inputField(upper, 'name', worker ? '显示名' : '名字', 'TextInput', { autoFocus: true, placeholder: worker ? '自己看的名字' : undefined });
       inputField(upper, 'latinName', worker ? '罗马名' : '罗马字名', 'TextInput', worker ? { placeholder: '团队称呼，如 Iris' } : {});
-      if (worker) inputField(upper, 'cost', '每次运行点数', 'TextInput', { type: 'number', min: 1, step: 1 });
+      if (worker) inputField(upper, 'cost', '占用并发点数', 'TextInput', { type: 'number', min: 1, step: 1 });
       content.appendChild(node('hr', 'editor-divider'));
       const personaStack = node('div', 'editor-persona');
       content.appendChild(personaStack);

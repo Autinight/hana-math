@@ -4,15 +4,15 @@ import { createMainControlService } from '../packages/hana-math/main-control-ser
 import { createWorkspaceMonitorSelection, createWorkspaceDashboardSelection, observeProjectLifecycle, observeProjectSnapshot } from '../packages/hana-math/dashboard-monitor-selection.mjs';
 
 // No installed Host, actual schedule, or model. All receipts and records are in memory.
-test('Goal monitor stamps only confirmed start/resume; waiting remains selected and exit revokes the ticket', async t => {
+test('Goal monitor stamps only confirmed start/resume; a moved Main resubscribes and exit revokes the ticket', async t => {
   const projectId = 'project-monitor-fixture', project = {};
   const creator = { callToken:'creator-fixture', sessionPath:'/fixture/creator' };
   const main = { callToken:'main-fixture', sessionPath:'/fixture/main' };
-  const binding = { identityConfirmed:true, sessionId:'fixture-main', sessionPath:main.sessionPath,
+  const binding = { privatePool:true, identityConfirmed:true, sessionId:'fixture-main', sessionPath:main.sessionPath,
     agentId:'fixture-agent', cwd:'/fixture/cwd', kind:'fixture-kind' };
   let sequence = 0, scheduled = 0, reads = 0, writes = 0, io = 0;
   const stopEntered = Promise.withResolvers(), stopRelease = Promise.withResolvers();
-  const files = new Map(), schedules = new Map();
+  const files = new Map(), schedules = new Map(), subscriptions = new Set();
   const store = {
     async mkdir() {}, async list() { reads++; return []; },
     async write(name, bytes) { writes++; files.set(name, JSON.parse(bytes)); },
@@ -24,7 +24,9 @@ test('Goal monitor stamps only confirmed start/resume; waiting remains selected 
       async list() { io++; return { sessions:[session] }; },
       async send() { io++; return { accepted:true, sessionId:binding.sessionId, sessionPath:binding.sessionPath }; },
     },
-    bus: { async subscribe() { io++; return () => {}; } },
+    bus: { async subscribe(_listener, { sessionPath }) {
+      io++; subscriptions.add(sessionPath); return () => subscriptions.delete(sessionPath);
+    } },
     tasks: {
       async registerHandler() { return () => {}; },
       async schedule(input) { io++; const row = { ...input, scheduleId:`schedule-${++scheduled}`, pluginId:'hana-math', intervalMs:null };
@@ -38,7 +40,8 @@ test('Goal monitor stamps only confirmed start/resume; waiting remains selected 
   const goals = await createMainControlService(sdk, { store, clock:scheduler, nextMonitorActivation:() => ++sequence,
     authorize:async ctx => ctx === creator ? 'creator' : ctx === main ? 'main' : null,
     getMainBinding:async () => binding,
-    verifyCompletion:async (_ctx, args) => ({ ...args, verified:true }),
+    verifyCompletion:async (_ctx, args) => ({ ...args, verified:true, pin:args }),
+    pinCompletion:async () => ({ artifactId:'pa-123456789abc', coversOriginalGoal:false }),
     stopWorkers:async () => { stopEntered.resolve(); await stopRelease.promise; return { requested:true, cleanupPending:false }; },
   });
   t.after(() => goals.dispose());
@@ -54,15 +57,17 @@ test('Goal monitor stamps only confirmed start/resume; waiting remains selected 
   const counters = [reads,writes,io];
   assert.equal(monitor.read(first.selection,first.generation,()=>true).source,'goal');
   assert.deepEqual([reads,writes,io],counters);
-  await goals.acknowledge({ ...mainArgs(started), controlAt:started.due.control.at, auditAt:started.due.audit.at },main);
-  await goals.wait(mainArgs(started),main);
+  assert.deepEqual([...subscriptions], [main.sessionPath]);
+  assert.equal((await goals.status({projectId},main)).send.state, 'accepted');
   assert.equal(monitor.current().generation,first.generation);
   assert.equal(sequence,1);
   await goals.pause({projectId},creator);
   assert.equal(observe().lifecycle,'paused');
   assert.deepEqual(monitor.current(),{status:'idle'});
+  main.sessionPath = binding.sessionPath = session.path = session.sessionPath = '/fixture/moved';
   const resumed = await goals.resume({projectId},creator);
   await new Promise(setImmediate);
+  assert.deepEqual([...subscriptions], [main.sessionPath]);
   const second = monitor.current();
   assert.equal(sequence,2);
   assert.notEqual(second.generation,first.generation);

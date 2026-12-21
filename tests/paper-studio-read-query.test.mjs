@@ -15,7 +15,6 @@ import { createMainControlService } from '../packages/hana-math/main-control-ser
 
 const F1 = '1111111111111111';
 const F2 = '2222222222222222';
-const C1 = 'aaaaaaaaaaaaaaaa';
 const GM1 = 'bbbbbbbbbbbbbbbb';
 
 function makeFact(id, statement, predecessors = []) {
@@ -49,7 +48,6 @@ test('project-read-query supports single-project default, multi-project isolatio
   const coreCalls = [];
   const factsByProject = {
     'project-alpha': { [F1]: makeFact(F1, 'Base lemma'), [F2]: makeFact(F2, 'Main theorem', [F1]) },
-    'project-sub': { [C1]: makeFact(C1, 'Internal subproject helper') },
   };
   const readCore = async (projectId, op, args) => {
     coreCalls.push({ projectId, op, args });
@@ -58,22 +56,6 @@ test('project-read-query supports single-project default, multi-project isolatio
       const f = factsByProject[projectId]?.[args.fact_id];
       if (!f) throw Object.assign(new Error('not_found'), { code: 'FACT_NOT_FOUND' });
       return f;
-    }
-    if (op === 'subproject_provenance') {
-      return {
-        parentProjectId: null,
-        seedFactIds: [],
-        imports: projectId === 'project-alpha' ? [{
-          importId: 'imp-1',
-          subgoalId: 'sg-helper',
-          childProjectId: 'project-sub',
-          mode: 'encapsulated',
-          importedParentFactIds: [F2],
-          seedFactIds: [F1],
-          closureCount: 1,
-          closure: [C1],
-        }] : [],
-      };
     }
     if (op === 'gm_recent') {
       return { entries: [{ id: GM1, kind: 'obstacle', claim_preview: 'Obstacle note' }] };
@@ -99,12 +81,16 @@ test('project-read-query supports single-project default, multi-project isolatio
     assert.equal(map.projectId, 'project-alpha');
     assert.equal(map.nodes.length, 2);
 
-    // Encapsulated subproject drill-down
-    const expanded = await query.factGet({ factId: F2, expandEncapsulated: true });
-    assert.equal(expanded.authority, CANONICAL_GRAPH_AUTHORITY);
-    assert.equal(expanded.encapsulatedProvenance.childProjectId, 'project-sub');
-    assert.equal(expanded.encapsulatedProvenance.closureFacts.length, 1);
-    assert.equal(expanded.encapsulatedProvenance.closureFacts[0].fact_id, C1);
+    const scoped = query.scope({ projectIds: ['project-alpha'] });
+    const result = await scoped.factGet({ factId: F2 });
+    assert.equal(result.authority, CANONICAL_GRAPH_AUTHORITY);
+    assert.deepEqual(result.fact.predecessors, [F1]);
+    const batch = await scoped.factBatchGet({ factIds: [F2, F1, GM1] });
+    assert.deepEqual(batch.facts.map(f => f.fact_id), [F2, F1]);
+    assert.deepEqual(batch.missing, [{ factId: GM1, code: 'FACT_NOT_FOUND' }]);
+    await assert.rejects(scoped.factGet({ projectId: 'project-beta', factId: F2 }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
+    assert.throws(() => scoped.scope({ projectIds: ['project-beta'] }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
+    assert.ok(coreCalls.every(call => call.projectId === 'project-alpha'));
 
     // Global memory explicitly marked non-canonical-memory
     const recent = await query.gmRecent({ kinds: ['obstacle'] });
@@ -137,6 +123,33 @@ test('project-read-query supports single-project default, multi-project isolatio
     assert.equal(alphaOnly.projectId, 'project-alpha');
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('source listing requires a ready Objective record and propagates storage failures', async () => {
+  const ready = { schemaVersion: 2, collaboration: 'objective', researchers: [], state: 'ready' };
+  const records = {
+    'project-ready': ready,
+    'project-staging': { ...ready, lifecycle: 'staging' },
+    'project-unready': { ...ready, state: 'creating' },
+    'project-retired': { state: 'ready' },
+    'project-invalid': { ...ready, workspaceGeneration: 2 },
+  };
+  const listing = failing => createProjectReadQuery({ store: {
+    list: async () => [...Object.keys(records), 'project-missing', 'project-null', 'project-truncated'],
+    read: async () => Buffer.from('Problem'),
+    readJson: async file => {
+      if (file === failing) throw Object.assign(new Error('Storage failure'), { code: 'EIO' });
+      const projectId = file.split('/')[2];
+      if (projectId === 'project-null') return null;
+      if (projectId === 'project-truncated') throw new SyntaxError('Truncated record');
+      if (records[projectId]) return { projectId, ...records[projectId] };
+      throw Object.assign(new Error('Missing'), { code: 'ENOENT' });
+    },
+  } }).listProjects();
+  assert.deepEqual((await listing()).projects.map(p => p.projectId), ['project-ready']);
+  for (const file of ['research/projects/project-ready/project.json', 'research/main-controls/project-ready.json']) {
+    await assert.rejects(listing(file), { code: 'EIO' });
   }
 });
 
@@ -217,14 +230,18 @@ test('main-control-service complete invokes onComplete with validated narrative 
         cwd: dataDir,
         kind: 'math-project:project-demo:main',
         identityConfirmed: true,
-        exploration: 'unavailable',
+        privatePool: true,
       }),
       verifyCompletion: async (_ctx, { projectId, factIds }) => ({
         verified: true,
         projectId,
         factIds,
-        factStatements: { [F2]: 'Main theorem statement' },
+        pin: { projectId, factIds }, factStatements: { [F2]: 'Main theorem statement' },
       }),
+      pinCompletion: async pin => {
+        assert.deepEqual(pin, { projectId: 'project-demo', factIds: [F2] });
+        return { artifactId: 'pa-123456789abc', coversOriginalGoal: false };
+      },
       stopWorkers: async () => ({ requested: true, cleanupPending: false }),
       onComplete: async payload => {
         captured = payload;

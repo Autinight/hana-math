@@ -3,7 +3,7 @@
 //       explicit confirmSupersede gate, active-Goal verbatim recovery, branch snapshot wrapper,
 //       idempotency, index.js delegate Proxy, error catalog & Host redaction) + official Skill contract.
 //   4B: Clean read-centric Research Dashboard classification (primary list excludes `superseded` & `staging`,
-//       preserves subprojects under parent), local-gated `GET /workspace-monitor/api/project-lineage`,
+//       keeps Objectives inside the project), local-gated `GET /workspace-monitor/api/project-lineage`,
 //       read-only historical generations drawer (`Gen N · 历史 M 代`), compact `衍生自` provenance badge,
 //       concise top seed-review alert banner, and ZERO embedded heavy text forms.
 import test from 'node:test';
@@ -22,6 +22,7 @@ import { createProofRefinementController } from '../packages/hana-math/ui/dashbo
 import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 import { LIVE_APP } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { branchRefiner, forkMain, startGoal } from './helpers/objective-proof-project.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -173,6 +174,7 @@ async function setupSeededProject(f, svc, { title = 'Index-4 Rigidity Gen 1', pr
   });
   return {
     projectId: pid,
+    mainCtx: created.context,
     fidA,
     fidB,
     fidC,
@@ -394,7 +396,7 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(Object.keys(unconfirmed.details.error.recovery.arguments).length, 11);
 
     // 5. supersede_goal while source Goal is active -> recoverable_state with verbatim executable recovery!
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     const activeBlocked = await forkTool.execute({
       sourceProjectId: gen1.projectId,
       mode: 'supersede_goal',
@@ -547,13 +549,13 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
   }
 });
 
-test('4B: Dashboard classification excludes superseded from main list, preserves subprojects under parent, serves local-gated /api/project-lineage, and renders clean read-only drawer, derived badge & alert banner with ZERO forms', async (t) => {
+test('4B: Dashboard classification excludes superseded from main list, keeps Objectives inside the project, serves local-gated /api/project-lineage, and renders clean read-only drawer, derived badge & alert banner with ZERO forms', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
     // 1. Create Gen 1 -> pause -> supersede -> Gen 2 (with startGoal: false, then pause so both are catalog-ready)
     const gen1 = await setupSeededProject(f, svc, { title: 'Index-4 Rigidity' });
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
     const gen2 = await svc.forkFromProof({
@@ -565,10 +567,10 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
       startGoal: false,
       idempotencyKey: 'p4b-gen2',
     }, origin);
-    await svc.goal('start', { projectId: gen2.projectId, authorized: true }, origin);
+    await startGoal(f, gen2.projectId);
     await svc.goal('pause', { projectId: gen2.projectId }, origin);
 
-    // 2. Create independent derived project D1 from superseded Gen 1 + a delegated subproject under D1
+    // 2. Create independent derived project D1 from superseded Gen 1 and add an Objective inside D1
     const d1 = await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
       sourceArtifactId: gen1.artifactId,
@@ -578,25 +580,16 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
       startGoal: false,
       idempotencyKey: 'p4b-d1',
     }, origin);
-    await svc.goal('start', { projectId: d1.projectId, authorized: true }, origin);
-    const d1Status = await svc.status(d1.projectId, origin);
-    const d1MainCtx = { callToken: `main-tok-${d1.projectId}`, sessionPath: d1Status.main.sessionPath };
-    const sg = await svc.invoke('math_subgoal', {
-      action: 'create',
-      title: 'Boundary Regularity Subgoal',
-      description: 'Verify boundary regularity along triple junctions.',
+    await startGoal(f, d1.projectId);
+    const d1MainCtx = await forkMain(f, d1.projectId);
+    const { objectiveId } = await svc.invokeObjective('objective', {
+      action: 'create', title: 'Boundary Regularity', statement: 'Verify boundary regularity along triple junctions.',
     }, d1MainCtx);
-    const delegated = await svc.invoke('math_subgoal', {
-      action: 'delegate',
-      subgoalId: sg.subgoal.subgoalId,
-      brief: 'Solve boundary regularity locally.',
-    }, d1MainCtx);
-    const subId = delegated.childProjectId;
     await svc.goal('pause', { projectId: d1.projectId }, origin);
 
     // 3. Also create an ordinary standalone Gen 1 project (no history, no derivedFrom, no alerts)
     const plainProj = await setupSeededProject(f, svc, { title: 'Standalone Project' });
-    await svc.goal('start', { projectId: plainProj.projectId, authorized: true }, origin);
+    await startGoal(f, plainProj.projectId);
     await svc.goal('pause', { projectId: plainProj.projectId }, origin);
 
     // Register real Workspace Dashboard routes
@@ -613,7 +606,7 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
     const queryResp = await app.request('GET', '/workspace-monitor/api/project-lineage?foo=1', { stamp: LOCAL_STAMP });
     assert.equal(queryResp.status, 400);
 
-    // --- Primary list classification check (ZERO superseded duplicates; subproject stays under parent D1!) ---
+    // --- Primary list classification check (ZERO superseded duplicates; no extra project for the Objective) ---
     const curResp = await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP });
     assert.equal(curResp.status, 200);
     const curBody = await curResp.json();
@@ -624,7 +617,7 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
     assert.equal(listedIds.includes(d1.projectId), true, 'Independent derived D1 must appear in primary dashboard list');
     assert.equal(listedIds.includes(plainProj.projectId), true, 'Standalone project must appear in primary dashboard list');
 
-    // Select D1 -> subproject expands under D1 with role === 'subproject'
+    // Selecting D1 does not turn its Objective into a separate project.
     const selD1 = await app.request('POST', '/workspace-monitor/select', {
       stamp: LOCAL_STAMP,
       body: { projectId: d1.projectId },
@@ -632,9 +625,9 @@ test('4B: Dashboard classification excludes superseded from main list, preserves
     assert.equal(selD1.status, 200);
     const selD1Body = await selD1.json();
     assert.equal(selD1Body.projectId, d1.projectId);
-    const subRow = selD1Body.projects.find((p) => p.projectId === subId);
-    assert.ok(subRow, 'Historical/delegated subproject must remain nested under parent D1');
-    assert.equal(subRow.role, 'subproject');
+    assert.deepEqual(new Set(selD1Body.projects.map(p => p.projectId)), new Set([gen2.projectId, d1.projectId, plainProj.projectId]));
+    const { objectives } = await svc.invokeObjective('objective', { action: 'list' }, d1MainCtx);
+    assert.deepEqual(objectives.map(row => row.objectiveId), [objectiveId]);
     assert.equal(selD1Body.projects.some((p) => p.projectId === gen1.projectId), false, 'Superseded Gen 1 still excluded');
 
     // --- File a downstream seed-invalidation alert from D1 targeting Gen 1 ---
@@ -760,7 +753,7 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
   try {
     // Gen 1 starts & pauses (so baseWorkspaceDashboard has a saved publication for Gen 1)
     const gen1 = await setupSeededProject(f, svc, { title: 'P4-1 Gen 1' });
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
     // 1. supersede_goal with DEFAULT startGoal=false (NEVER start Gen 2's Goal!)
@@ -844,7 +837,7 @@ test('P4-2 & P4-4: Same-project polling dynamically syncs seed alerts (0 -> 1 ->
   const svc = f.service;
   try {
     const gen1 = await setupSeededProject(f, svc, { title: 'P4-2 Source Gen 1' });
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
     const d1 = await svc.forkFromProof({
@@ -1030,7 +1023,7 @@ test('P4-3: Superseded project refinement panel displays read-only superseded st
   const prevDoc = globalThis.document;
   try {
     const gen1 = await setupSeededProject(f, svc, { title: 'P4-3 Gen 1' });
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
     const sup = await svc.forkFromProof({
@@ -1094,7 +1087,7 @@ test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys
   const svc = f.service;
   try {
     const gen1 = await setupSeededProject(f, svc, { title: 'P4-5 Strict Parity' });
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
     const registered = new Map();
@@ -1119,7 +1112,7 @@ test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys
       detail: null,
     };
 
-    const beforeCount = (await svc.list(origin, { includeSubprojects: true })).projects.length;
+    const beforeCount = (await svc.list(origin)).projects.length;
 
     // 1. Delete `detail` -> BOTH Strict Schema AND direct execute() MUST reject, creating ZERO projects!
     const missingDetail = { ...basePayload };
@@ -1129,7 +1122,7 @@ test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys
     const resMissingDetail = await forkTool.execute(missingDetail, origin);
     assert.equal(resMissingDetail.isError, true, 'Direct execute() must reject payload missing `detail`');
     assert.equal(resMissingDetail.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
-    assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount, 'Rejected call must create ZERO projects');
+    assert.equal((await svc.list(origin)).projects.length, beforeCount, 'Rejected call must create ZERO projects');
 
     // 2. Delete another optional key (`sourceBranchId`) -> also rejected with ZERO projects created!
     const missingBranchId = { ...basePayload, idempotencyKey: 'p4-5-key-2' };
@@ -1139,13 +1132,13 @@ test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys
     const resMissingBranch = await forkTool.execute(missingBranchId, origin);
     assert.equal(resMissingBranch.isError, true);
     assert.equal(resMissingBranch.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
-    assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount);
+    assert.equal((await svc.list(origin)).projects.length, beforeCount);
 
     // 3. Positive control: full strict payload with `detail: null` succeeds cleanly!
     assert.equal(validateStrictJsonSchemaValue(basePayload, forkTool.parameters, 'fork_project_from_proof').ok, true);
     const resOk = await forkTool.execute(basePayload, origin);
     assert.notEqual(resOk.isError, true);
-    assert.equal((await svc.list(origin, { includeSubprojects: true })).projects.length, beforeCount + 1);
+    assert.equal((await svc.list(origin)).projects.length, beforeCount + 1);
   } finally {
     await svc.dispose();
   }
@@ -1156,11 +1149,10 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
   const svc = f.service;
   try {
     const gen1 = await setupSeededProject(f, svc, { title: 'Agent-First Proof Project' });
-    await svc.goal('start', { projectId: gen1.projectId, authorized: true }, origin);
+    await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
-    const status = await svc.status(gen1.projectId, origin);
-    const mainCtx = { callToken: 'opaque-main-token', sessionPath: status.main.sessionPath };
+    const { mainCtx } = gen1;
 
     const registered = new Map();
     await registerWorkflowTools(
@@ -1295,11 +1287,7 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       objective: 'Bypass Lemma B directly from Lemma A',
       taskType: 'bypass',
     }, origin);
-    const refinerCtx = {
-      callToken: 'refiner-p4-tok',
-      sessionId: started.refinerSessionId,
-      sessionPath: started.refinerSessionPath,
-    };
+    const refinerCtx = await branchRefiner(f, gen1.projectId, started.branchId);
     const directFact = await submitVerifiedFact(f.dataDir, gen1.projectId, {
       statement: 'Main Theorem C: Strict convexity from Lemma B implies uniqueness of minimizers.',
       proof: 'Direct variational proof straight from Base Lemma A without needing intermediate Lemma B.',
@@ -1318,7 +1306,7 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       taskId: started.taskId,
       factIds: [directFact],
       replacementMap: [{ oldFactId: gen1.fidC, newFactId: directFact, relation: 'exact' }],
-    }, refinerCtx);
+    }, refinerCtx, 'math_team_refinement');
     assert.equal(prep.task.status, 'review_ready');
 
     const decideBase = {
@@ -1470,7 +1458,7 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
     assert.doesNotMatch(JSON.stringify(rejectedNesting), /coreError/);
 
     // Atomic rollback check: source project still active/unmodified, zero lineage or disk leftovers
-    const srcAfterFail = await svc.status(srcId, origin);
+    const srcAfterFail = await svc.lineageInfo(srcId, origin);
     assert.notEqual(srcAfterFail.lifecycle, 'superseded');
     assert.equal(srcAfterFail.supersededByProjectId ?? null, null);
     assert.deepEqual((await fs.readdir(srcFactsDir)).sort(), srcFilesBefore);

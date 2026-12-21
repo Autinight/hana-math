@@ -93,7 +93,7 @@ async function fixture(t, options = {}) {
   const track = (_p, promise) => { p.jobs.add(promise); promise.finally(() => p.jobs.delete(promise)).catch(() => {}); return promise; };
   let service;
   async function open() {
-    service = await createProjectReportService({ sdk, store, summaryWriter: writer,
+    service = await createProjectReportService({ sdk, store, summaryWriter: writer, objectiveSnapshot: options.objectiveSnapshot,
       authorizeCreator: async (_p, ctx) => { assert.equal(_p, p); if (ctx.sessionPath !== owner.sessionPath) throw Object.assign(new Error('denied'), { code: 'PROJECT_SUMMARY_DENIED' }); },
       projects: () => [p], getProject: id => { assert.equal(id, p.meta.projectId); return p; }, assertLive: () => {},
       async gatherFacts(projectId, authority) { calls.reads.push(projectId); await authority.guard(); authority.assertActive();
@@ -210,6 +210,64 @@ test('summary returns queued before writer; saved result delivers Markdown first
   assert.equal(f.calls.writer.length, 1); assert.equal(f.calls.creates.length, 1); assert.equal(f.calls.completes.length, 1);
 });
 
+test('Objective report separates active mathematics, anonymous research judgments and operational issues', async t => {
+  const objectiveId = 'obj-12345678-abc', proofId = 'd'.repeat(16), person = `person-${'a'.repeat(32)}`;
+  const title = 'The "nested" $\\alpha$ bound';
+  const snapshot = { projectNotes: `Iris suggests a different route for ${objectiveId} using fact_id ${A}.`, objectives: [{ objectiveId,
+    title: 'Alternative route', statement: 'Does the bound extend?', leader: 'Iris', members: ['Iris', 'Rose'],
+    notes: 'Rose claims the extension is proved.', memory: [
+      { id: 'm-00000000-abc', author: 'Former', time: 100, content: 'Former suggests a test case.' },
+      { id: 'm-00000000-def', author: 'Rose', time: 101, content: `sessionPath: /private/diagnostic.jsonl` },
+    ], handoff: 'private handoff', rounds: 77 }],
+    researchers: [{ romanName: 'Iris', objectiveId, status: 'standby', reserved: 3, workerId: person },
+      { romanName: 'Rose', objectiveId, status: 'verifying', reserved: 2, error: 'private error' }],
+    gm: 'private global note', diagnostic: 'private log' };
+  const f = await fixture(t, { objectiveSnapshot: async id => { assert.equal(id, f.args.projectId); return snapshot; } });
+  f.p.unconfirmedResults = true;
+  f.setFacts([{ fact_id: A, predecessors: [], markdown: `---\nfact_id: ${A}\nproof_id: ${proofId}\ntitle: ${JSON.stringify(title)}\nobjective_id: ${objectiveId}\nworker_id: ${person}\nauthor: Iris\n---\n\n## statement\nVerified bound.\n\n## proof\nActive proof.\n` }]);
+  const q = await f.start(), run = f.dispatch(q);
+  await f.untilWriter(); await f.untilBound();
+  const { prompt } = f.calls.writer[0];
+  const verified = prompt.split('===== BEGIN VERIFIED_RESULTS')[1].split('===== END VERIFIED_RESULTS')[0];
+  assert.ok(verified.includes(title)); assert.match(verified, /Verified bound\.[\s\S]*Active proof\./);
+  assert.doesNotMatch(verified, /extension|test case|different route|unconfirmed/);
+  assert.match(prompt, /BEGIN RESEARCH_JUDGMENTS \(unverified\)[\s\S]*different route for Topic 1 using Result 1[\s\S]*extension is proved[\s\S]*test case/);
+  assert.match(prompt, /BEGIN OPERATIONS [\s\S]*"lead":true,"status":"on standby","points":3[\s\S]*awaiting verification[\s\S]*unconfirmed/);
+  assert.doesNotMatch(prompt, /private|Iris|Rose|Former|obj-123|m-000|person-|\b[0-9a-f]{16}\b|rounds|handoff|sessionPath/);
+  assert.doesNotMatch(JSON.stringify(await f.service.status(f.p, q, owner)), /writer-session|writer-agent/);
+  f.complete(q.reportId, reportText); await run;
+  const result = await f.service.result(f.p, q, owner);
+  savedMarkdown(f, result, reportText, 1);
+  assert.deepEqual(await f.store.read(`${f.root(q.reportId)}/report.md`), Buffer.from(reportText));
+});
+
+test('Objective without results cannot turn a note into evidence or deliver an internal locator', async t => {
+  const f = await fixture(t, { objectiveSnapshot: async () => ({ projectNotes: 'Claimed solution.', objectives: [] }) });
+  f.setFacts([]);
+  const q = await f.start(), run = f.dispatch(q); await f.untilWriter();
+  assert.match(f.calls.writer[0].prompt, /no verified results[\s\S]*END VERIFIED_RESULTS[\s\S]*Claimed solution/);
+  const locator = `person-${'a'.repeat(32)}`;
+  f.complete(q.reportId, `By ${locator}`); await run;
+  const result = await f.service.result(f.p, q, owner);
+  assert.equal(result.status, 'leak'); assert.equal(f.calls.stages.length, 0);
+  assert.ok(!JSON.stringify(result).includes(locator));
+  assert.equal((await f.store.read(`${f.root(q.reportId)}/report.leaky.md`)).toString(), `By ${locator}`);
+});
+
+test('Objective diagnostics in verbatim evidence block writing instead of rewriting the evidence', () => {
+  const input = { writerPrompt: 'Write.', problem: 'Question.', facts: [], snapshot: { projectNotes: '', objectives: [] } };
+  for (const change of [{ problem: 'sessionPath: /private/session.jsonl' }, { facts: [fact(A, [], 'worker_id: private')] }]) {
+    assert.throws(() => buildPrompt({ ...input, ...change }), { code: 'PROJECT_SUMMARY_UNRESOLVED_REFERENCE' });
+  }
+});
+
+test('Objective snapshot failures do not become empty progress or start the writer', async t => {
+  const f = await fixture(t, { objectiveSnapshot: async () => { throw Object.assign(new Error('private'), { code: 'OBJECTIVE_RECORD_INVALID' }); } });
+  const q = await f.start(); await f.dispatch(q);
+  assert.equal((await f.service.status(f.p, q, owner)).error, 'OBJECTIVE_RECORD_INVALID');
+  assert.equal(f.calls.writer.length, 0);
+});
+
 test('remote and relative Markdown images deliver only the unchanged Markdown', async t => {
   for (const [kind, image] of [['remote', 'https://example.invalid/opaque.png'], ['relative', './opaque.png']]) await t.test(kind, async t => {
     const f = await fixture(t), text = `${reportText}\r\n![Opaque figure](${image})\r\n`;
@@ -282,11 +340,13 @@ test('summary result preserves authorization, kind, missing record and invalid a
 });
 
 test('creator and exact task parent binding are checked before reads', async t => {
-  const f = await fixture(t); await assert.rejects(f.service.start(f.p, f.args, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
+  let snapshots = 0;
+  const f = await fixture(t, { objectiveSnapshot: async () => { snapshots++; return null; } });
+  await assert.rejects(f.service.start(f.p, f.args, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
   assert.equal(f.calls.creates.length, 0); const q = await f.start();
   await assert.rejects(f.service.status(f.p, q, { ...owner, sessionPath: '/main' }), { code: 'PROJECT_SUMMARY_DENIED' });
   f.tasks.get(q.taskId).parentSessionId = 'foreign'; await f.dispatch(q);
-  assert.equal(f.calls.reads.length, 0); assert.equal(f.calls.writer.length, 0);
+  assert.equal(f.calls.reads.length, 0); assert.equal(snapshots, 0); assert.equal(f.calls.writer.length, 0);
   assert.equal((await f.service.status(f.p, q, owner)).state, 'failed');
   await assert.rejects(f.service.result(f.p, q, owner), { code: 'PROJECT_REPORT_NOT_READY' });
   assert.deepEqual(names(f.calls), []);

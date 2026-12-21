@@ -1,3 +1,4 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
@@ -33,6 +34,7 @@ function source(overrides = {}) {
 
 async function fixture(t) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-reviews-'));
+  await objectiveProjects(dataDir, projectId, other);
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'horizons', 'reviews.json');
   const calls = [], rows = [source()];
@@ -94,7 +96,7 @@ test('historical DTOs split five categories; IDs follow semantic identities, not
 test('Main reads only its raw project snapshots, independent of Director decisions, retained rows or a corrupt ledger', async t => {
   const { read, list, decide, calls, file, rows, dataDir } = await fixture(t);
   const raw = await read(main, ref, guard), page = await list(main, { projectId }, guard);
-  assert.deepEqual(await fs.readdir(dataDir), []);
+  assert.deepEqual(await fs.readdir(dataDir), ['research']);
   assert.ok(raw.contributions.every(part => !('decision' in part)));
   rows.push(source({ reviewId: second }));
   await list(director, { projectId }, guard);
@@ -137,7 +139,7 @@ test('roles, project and dr-* IDs and decision payloads are checked before sourc
   await rejects(read(main, ref, () => false), 'DENIED');
   assert.deepEqual(calls, []);
   await rejects(decide(director, input, guard), 'INVALID_INPUT');
-  assert.deepEqual(await fs.readdir(dataDir), []);
+  assert.deepEqual(await fs.readdir(dataDir), ['research']);
 });
 
 test('concurrent instances serialize independent decisions with list and reconcile; retries replay only identical receipts', async t => {
@@ -220,7 +222,7 @@ test('restarts recover exported and omitted reviews and retain unreadable known 
 test('only observed IDs are retained; bad rows and project outages do not stop the next known source', async t => {
   const { file, dataDir, read, reconcile, rows, service, reopen } = await fixture(t);
   await rejects(read(director, { ...ref, reviewId: second }, guard), 'UNAVAILABLE');
-  assert.deepEqual(await fs.readdir(dataDir), []);
+  assert.deepEqual(await fs.readdir(dataDir), ['research']);
   rows[0].strengthenedResults = [{ oldFactId: old }];
   rows.push(source({ projectId: other }));
   const retained = [{ ...ref, status: 'needs_review' }];

@@ -3,12 +3,9 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
-import { createHash } from 'node:crypto';
-import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
-import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
-import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
+import { assignObjective, seedDashboardHistory, publishDashboardHistory } from './helpers/dashboard-objective.mjs';
 import { defer, fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const unavailable = { state: 'unavailable' };
@@ -20,13 +17,8 @@ async function setup(t, { followed = true, archived = false } = {}) {
   const f = await fixture(t);
   const idle = { problem: 'Deferred dashboard test', startGoal: false };
   const a = await f.create(idle), b = await f.create(idle);
-  async function start(service, p) {
-    await service.assign({ task: 'opaque' }, p.context);
-    return service.start({ projectId: p.projectId }, p.context);
-  }
-  const aRun = await start(f.service, a); await start(f.service, b);
+  const [aRun] = await seedDashboardHistory(f, { Iris: a, Sage: b });
   for (const p of [a, b]) {
-    await f.service.stop({ projectId: p.projectId, force: true }, p.context);
     await fs.mkdir(path.join(f.dataDir, 'research/projects', p.projectId, 'core'), { recursive: true });
   }
   const monitor = (id, worker, runId) => {
@@ -52,27 +44,7 @@ async function setup(t, { followed = true, archived = false } = {}) {
   const prior = (await apiFor(f.service)()).body;
   if (followed) assert.equal(prior.state, 'saved');
   await f.service.dispose();
-  let endedAt;
-  if (archived) {
-    const meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', a.projectId, 'project.json')));
-    const { projectId, taskId, creator, main, worker } = meta;
-    // v1 archive scope from the 0.36.6 layout, with the synthetic Research seal.
-    const identity = ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId',
-      'state', 'identityConfirmed', 'role', 'phase'].map(k => main[k]);
-    const scopeSeal = createHash('sha256').update(JSON.stringify(['workspace-publication-v1', projectId, taskId,
-      creator.sessionId, creator.sessionPath, identity, [[worker.workerId, worker.lastRun, worker.runs]], [], 'a'.repeat(64), null])).digest('hex');
-    endedAt = Date.now() - 1;
-    const roles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
-    const panels = {
-      '/api/overview': { project: projectId, facts: 1, facts_with_predecessors: 0, facts_by_author: { fixture: 1 },
-        verdicts: {}, updated_at: endedAt / 1000, channel_counts: Object.fromEntries(liveChannels.map(kind => [kind, 0])) },
-      '/api/factgraph': { nodes: [{ id: 'a'.repeat(16), author: 'fixture', problem_id: 'problem', statement: 'Claim',
-        proof: 'archived A proof', intuition: '', predecessors: [], depth: 0 }], edges: [], max_depth: 0 },
-      '/api/channels': { channels: liveChannels.map((kind, i) => ({ kind, role: roles[i], count: 0 })) },
-      ...Object.fromEntries(liveChannels.map(kind => [`/api/channel/${kind}`, { kind, count: 0, entries: [] }])),
-    };
-    await createWorkspaceSnapshotArchive(createContextStore(f.dataDir)).publish({ projectId, endedAt, scopeSeal, panels }, () => true);
-  }
+  const endedAt = archived ? await publishDashboardHistory(f, a) : undefined;
   const prepared = new Set(), attempts = [], host = [], disk = [];
   const controls = { owner: true, seal: true, prepare: async () => {} };
   f.research.projectWorkerMonitor = (id, worker, runId) => prepared.has(id) ? monitor(id, worker, runId) : { state: 'unknown' };
@@ -108,7 +80,7 @@ async function setup(t, { followed = true, archived = false } = {}) {
   fs.open = (name, ...args) => { note('open', name); return open(name, ...args); };
   syncBuiltinESMExports();
   t.after(() => { fs.readdir = read; fs.open = open; syncBuiltinESMExports(); });
-  return { f, a, controls, host, disk, attempts, prior, endedAt, service, start, api: apiFor(service) };
+  return { f, a, controls, host, disk, attempts, prior, endedAt, service, api: apiFor(service) };
 }
 
 test('deferred saved scope requires the real surface and a fresh Host owner before joining A only', { timeout: 10000 }, async t => {
@@ -144,11 +116,12 @@ test('deferred saved scope requires the real surface and a fresh Host owner befo
 });
 
 test('an authorized current worker takes precedence over restored saved history', { timeout: 10000 }, async t => {
-  const { f, a, api, attempts, service, start } = await setup(t);
+  const { f, a, api, attempts, service } = await setup(t);
   const saved = (await api()).body;
   assert.equal(saved.state, 'saved');
   f.research.confirmProjectAdmission = async (id, _refs, guard) => { assert.equal(id, a.projectId); guard(); };
-  const run = await start(service, a);
+  await service.goal('start', { projectId: a.projectId, authorized: true }, origin);
+  const [run] = await assignObjective(service, a, ['Iris']);
   assert.equal(f.jobs.get(run.runId).state, 'running');
   const active = (await api()).body;
   assert.deepEqual(active, { state: 'active', projectId: a.projectId, generation: active.generation });

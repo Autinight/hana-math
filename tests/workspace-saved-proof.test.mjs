@@ -8,7 +8,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 const root = process.env.SIGMA_TEST_ROOT ? pathToFileURL(path.resolve(process.env.SIGMA_TEST_ROOT) + '/') : new URL('../', import.meta.url);
 const appFile = name => new URL(`packages/hana-math/${name}`, root);
 const { registerWorkspaceDashboardRoutes } = await import(appFile('workspace-dashboard-routes.mjs'));
-const { mountWorkspaceDashboard } = await import(appFile('ui/dashboard/app.js'));
+const { mountWorkspaceDashboard, mountDashboard } = await import(appFile('ui/dashboard/app.js'));
 const { createWorkspaceMonitor } = await import(appFile('ui/dashboard/workspace-monitor.mjs'));
 
 class Node {
@@ -30,6 +30,7 @@ class Node {
   replaceChildren(...children) { for (const child of [...this.children]) child.remove(); this.text = ''; this.append(...children); }
   remove() { const parent = this.parentNode; if (parent) parent.children.splice(parent.children.indexOf(this), 1); this.parentNode = null; }
   querySelector(selector) { return this.children.find(child => child.classList.contains(selector.slice(1))) ?? this.children.map(child => child.querySelector(selector)).find(Boolean); }
+  contains(node) { return node === this || this.children.some(child => child.contains(node)); }
   setAttribute() {}
 }
 
@@ -48,10 +49,100 @@ function dom() {
     return elements.get(selector);
   } });
   const prior = Object.fromEntries(['document', 'window', 'getComputedStyle', 'echarts'].map(key => [key, globalThis[key]]));
+  const chart = { setOption(opt) { this.series = opt.series[0]; }, resize() {}, on(event, handler) { this[event] = handler; }, off() {}, dispose() {} };
   Object.assign(globalThis, { document, window, getComputedStyle: () => ({ getPropertyValue: () => '#000' }),
-    echarts: { init: () => ({ setOption() {}, resize() {}, on() {}, off() {}, dispose() {} }) } });
-  return { document, window, restore: () => Object.assign(globalThis, prior) };
+    echarts: { init: () => chart } });
+  return { document, window, chart, restore: () => Object.assign(globalThis, prior) };
 }
+
+test('authorized objective notebooks refresh on the selected topic, including vacant teams and generation changes', async t => {
+  const { document, restore } = dom(), read = selector => document.querySelector(selector);
+  const scope = { state: 'active', projectId: 'project-fixture', generation: 'g1' };
+  const objective = { objectiveId: 'o1', title: 'Area', statement: 'Estimate $A$', leader: 'Iris', members: ['Iris', 'Dawn'],
+    notes: 'Sharp constant', memory: [{ id: 'm1', author: 'Dawn', time: 1740000000000, content: 'Try a cutoff' }] };
+  const team = { remaining: 0, capacity: 3, members: [
+    { romanName: 'Iris', cost: 2, state: 'active', status: 'standby', objectiveId: 'o1', leader: true },
+    { romanName: 'Dawn', cost: 1, state: 'active', status: 'verifying', objectiveId: 'o1', leader: false },
+    { romanName: 'Noon', cost: 1, status: 'idle' },
+  ] };
+  const collaboration = { projectNotes: 'Project plan', objectives: [objective, { ...objective, objectiveId: 'o2', title: 'Vacant', leader: null,
+    members: [], notes: 'Saved progress', memory: [] }] };
+  const overview = { facts: 0, facts_by_author: {}, verdicts: {}, team, collaboration, updated_at: 1 };
+  const calls = [];
+  const view = mountWorkspaceDashboard(tab => monitor.select(tab));
+  const monitor = createWorkspaceMonitor({ ready() {}, fetch(path) {
+    calls.push(path);
+    return Response.json(path.endsWith('/current') ? scope : overview);
+  } }, view);
+  t.after(() => { try { monitor.dispose(); view.dispose(); } finally { restore(); } });
+  await flush();
+  assert.match(read('#ov-workers').textContent, /0 \/ 3.*Area.*Iris.*占用 2 点.*待机Leader.*Dawn.*核验中.*Vacant.*暂无成员.*Noon.*空闲/);
+  assert.doesNotMatch(read('#ov-cards').textContent, /子目标|频道/);
+  read('#ov-workers').querySelector('.note-link').onclick(); await flush();
+  assert.match(read('#mem-list').textContent, /Estimate.*Sharp constant.*Dawn.*Try a cutoff/);
+  view.select('overview'); await flush();
+  objective.notes = 'Revised notes';
+  view.select('memory'); await flush();
+  assert.match(read('#mem-list').textContent, /Revised notes/);
+  read('#mem-subtabs').children[2].onclick();
+  assert.match(read('#mem-list').textContent, /Saved progress/);
+  read('#mem-subtabs').children[0].onclick();
+  assert.match(read('#mem-list').textContent, /Project plan/);
+  view.select('overview'); await flush();
+  scope.generation = 'g2'; overview.collaboration = null;
+  view.select('memory'); await flush();
+  assert.doesNotMatch(read('#mem-list').textContent, /Project plan/);
+  assert.match(read('#mem-list').textContent, /暂时无法/);
+  assert.ok(calls.every(p => p.endsWith('/current') || p.endsWith('/api/overview')));
+});
+
+test('workspace, live preview and offline snapshot distinguish browsing a proof from adopting it', async t => {
+  const { document, chart, restore } = dom(), read = selector => document.querySelector(selector);
+  const scope = { state: 'active', projectId: 'project-fixture', generation: 'g1' };
+  const [a, b, c] = ['a', 'b', 'c'].map(s => s.repeat(16));
+  const proofs = [a, b].map((id, i) => ({ proofId: 'p' + i, objectiveId: 'o' + i, author: 'Iris', predecessors: [id],
+    proof: 'Proof ' + i, intuition: 'Idea ' + i, externalRefs: [{ title: 'Ref ' + i }] }));
+  const graph = i => ({ max_depth: 1, nodes: [
+    ...[a, b].map(id => ({ id, title: 'Lemma ' + id[0], depth: 0, statement: id, predecessors: [], proof: 'Base' })),
+    { id: c, depth: 1, statement: '$A$', title: 'Bound', activeProofId: proofs[i].proofId, proofs, ...proofs[i] },
+  ], edges: [{ source: proofs[i].predecessors[0], target: c }] });
+  const detail = read('#fact-detail');
+  const pick = () => chart.click({ dataType: 'node', data: chart.series.data[2] });
+  const browse = () => {
+    pick();
+    assert.match(detail.textContent, /Bound.*当前采用.*Proof 0.*Idea 0.*Ref 0/);
+    assert.equal(detail.querySelector('.pred-link').textContent, 'Lemma a');
+    detail.querySelector('.proof-choices').children[1].onclick();
+    assert.match(detail.textContent, /备选.*Proof 1.*Idea 1.*Ref 1/);
+    assert.equal(detail.querySelector('.pred-link').textContent, 'Lemma b');
+    assert.doesNotMatch(detail.textContent, /Proof 0|Lemma a/);
+    assert.deepEqual(chart.series.links, [{ source: a, target: c }]);
+    detail.querySelector('.pred-link').onclick();
+    assert.equal(detail.querySelector('.fid').textContent, b);
+    pick();
+  };
+  const view = mountWorkspaceDashboard(() => {});
+  t.after(restore);
+  view.select('graph');
+  for (const i of [0, 1]) {
+    const data = graph(i);
+    view.render({ scope, tab: 'graph', data }); view.graphValidated(scope, data);
+    if (!i) browse();
+  }
+  assert.match(detail.textContent, /当前采用.*Proof 1/);
+  assert.deepEqual(chart.series.links, [{ source: b, target: c }]);
+  view.dispose();
+  const offline = mountDashboard({ snapshot: { projectId: scope.projectId, capturedAt: 1760000000000, graph: graph(0) } });
+  browse(); offline();
+  let liveGraph = graph(0);
+  const stop = mountDashboard({ request: async () => Response.json(liveGraph) });
+  try {
+    await flush(); browse();
+    liveGraph = graph(1);
+    document.querySelectorAll('.nav-link')[1].onclick(); await flush();
+    assert.match(detail.textContent, /当前采用.*Proof 1/);
+  } finally { stop(); }
+});
 
 test('saved verification click waits for recheck and opens the exact fact despite a shared prefix', async t => {
   const { document, window, restore } = dom(), read = selector => document.querySelector(selector);

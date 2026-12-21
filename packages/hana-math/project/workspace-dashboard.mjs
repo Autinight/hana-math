@@ -3,12 +3,10 @@ import { lstatSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
-import { balance, memberState } from '../private-pool.mjs';
-import { workerStopDelivery } from '../worker-stop-reconciliation.mjs';
 import { contextId } from '../context-service.mjs';
 import { takeDeliveredDashboardExchange } from '../project-core-access.mjs';
 import { offerReadDelivery } from '../runtime/settled-read-delivery.mjs';
-import { decodeSnapshot } from '../ui/dashboard/snapshot.mjs';
+import { decodeSnapshot, validCollaboration } from '../ui/dashboard/snapshot.mjs';
 import { liveStamp, sameLiveStamp } from '../ui/dashboard/live-protocol.mjs';
 import { acceptedSetupRecoveryMain } from '../project-setup-recovery.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
@@ -47,13 +45,14 @@ import {
 import {
   APP, BASE, HANDLER, TASK_ID, CORE_MUTATIONS, FACT_ID, DASHBOARD_MAIN_IDENTITY, SHA256,
   object, failure, check, fields, json,
-  workersOf, isProjectSuperseded, isHiddenFromPrimaryDashboard, isSubproject,
+  workersOf, isProjectSuperseded, isHiddenFromPrimaryDashboard,
   setupTaskSettled, startupSettled, invocation, coreUnsettled, snapshotPlanData,
 } from './primitives.mjs';
 
 export function createProjectWorkspaceDashboard({
   sdk,
   pool,
+  objectiveSnapshot,
   store,
   dataDir,
   research,
@@ -101,9 +100,8 @@ export function createProjectWorkspaceDashboard({
   const ownerVerificationCache = new WeakMap(), dashboardHistoryPreparations = new WeakMap();
   const dashboardReadCache = new WeakMap();
   const largeFactgraphProjects = new WeakSet();
-  const parkedDashboardRevisions = new WeakMap();
   const dashboardSurfaceSelections = new Map();
-  const dashboardSubprojectScopes = new Map();
+  const dashboardSurfaceReaders = new Map();
   const DASHBOARD_AVAILABILITY_TTL_MS = 10000;
   const dashboardDiskAvailability = new Map();
   let dashboardHostSnapshot = null;
@@ -118,8 +116,6 @@ export function createProjectWorkspaceDashboard({
 
   async function publicDashboardRefinement(projectId, raw) {
     const view = publicProofResult(raw);
-    const proj = projects.get(projectId);
-    if (proj?.meta.schemaVersion !== 2 || !pool) return view;
     const hasWorkerData = t => t && (t.activeWorkerRuns?.length || t.activeWorkerRun || t.lastWorkerHandoff || t.lastWorkerExit);
     if (!hasWorkerData(view.task) && !view.tasks?.some(hasWorkerData)) return view;
     const names = await pool.authorizedNames(projectId).catch(() => new Map());
@@ -140,8 +136,7 @@ export function createProjectWorkspaceDashboard({
       try { return await fsPromises.readdir(path.join(sharedRoot, rel)); }
       catch (e) { return e?.code === 'ENOENT' ? [] : null; }
     };
-    const [subgoals, seeds, imports, revLog, pruneLog, factsDir, revokedDir, prunedDir, gmDir, factsNames, prunedNames, gmNames] = await Promise.all([
-      statSig('subgoals.json'),
+    const [seeds, imports, revLog, pruneLog, factsDir, revokedDir, prunedDir, reviewsDir, gmDir, factsNames, prunedNames, gmNames] = await Promise.all([
       statSig('fact_graph/seeds.json'),
       statSig('fact_graph/imports.json'),
       statSig('fact_graph/revocation_log.jsonl'),
@@ -149,12 +144,14 @@ export function createProjectWorkspaceDashboard({
       statSig('fact_graph/facts'),
       statSig('fact_graph/_revoked'),
       statSig('fact_graph/_pruned'),
+      // Each review adds a request file, even if the selected proof did not change.
+      graph ? '-' : statSig('fact_graph/verification'),
       statSig('global_memory'),
       dirList('fact_graph/facts'),
       dirList('fact_graph/_pruned'),
       dirList('global_memory'),
     ]);
-    if ([subgoals, seeds, imports, revLog, pruneLog, factsDir, revokedDir, prunedDir, gmDir, factsNames, prunedNames, gmNames].some(v => v === null)) return null;
+    if ([seeds, imports, revLog, pruneLog, factsDir, revokedDir, prunedDir, reviewsDir, gmDir, factsNames, prunedNames, gmNames].some(v => v === null)) return null;
     const gmFiles = gmNames.filter(n => n.endsWith('.jsonl')).sort();
     const gmStats = await Promise.all(gmFiles.map(async (name) => {
       try {
@@ -171,10 +168,25 @@ export function createProjectWorkspaceDashboard({
     if (graph) {
       if (factCount > GRAPH_FACT_LIMIT) return null;
       const hash = createHash('sha256');
-      factFiles.sort();
-      for (let i = 0; i < factCount; i += 128) {
-        const batch = factFiles.slice(i, i + 128);
-        const stats = await Promise.all(batch.map(name => statSig(`fact_graph/facts/${name}`)));
+      const files = factFiles.map(name => `fact_graph/facts/${name}`);
+      // Adding or revoking an alternative does not touch the selected Markdown.
+      const list = rel => store.list(`context/projects/${projectId}/shared/${rel}`);
+      for (const dir of ['fact_graph/proofs', 'fact_graph/_revoked_proofs']) {
+        const ids = await list(dir).catch(e => e.code === 'ENOENT' ? [] : null);
+        if (!ids || ids.length > GRAPH_FACT_LIMIT || ids.some(id => !FACT_ID.test(id))) return null;
+        for (let i = 0; i < ids.length; i += 128) {
+          const paths = ids.slice(i, i + 128).map(id => `${dir}/${id}`);
+          const lists = await Promise.all(paths.map(rel => list(rel).catch(() => null)));
+          for (const [j, names] of lists.entries()) {
+            if (!names || files.length + names.length > GRAPH_FACT_LIMIT) return null;
+            for (const name of names) files.push(`${paths[j]}/${name}`);
+          }
+        }
+      }
+      files.sort();
+      for (let i = 0; i < files.length; i += 128) {
+        const batch = files.slice(i, i + 128);
+        const stats = await Promise.all(batch.map(statSig));
         if (stats.some(s => !s || s === '-')) return null;
         hash.update(JSON.stringify([batch, stats]));
       }
@@ -183,7 +195,7 @@ export function createProjectWorkspaceDashboard({
     const prunedCount = prunedNames.filter(n => n.endsWith('.md')).length;
     const gmBytes = gmStats.reduce((acc, item) => acc + item.size, 0n);
     const nonEmpty = factCount > 0 || prunedCount > 0 || gmBytes > 0n;
-    const key = [subgoals, seeds, imports, revLog, pruneLog, factsDir, `fc:${factCount}`, factStamp, revokedDir, prunedDir, `pc:${prunedCount}`, gmDir, ...gmStats.map(s => s.sig)].join('|');
+    const key = [seeds, imports, revLog, pruneLog, factsDir, `fc:${factCount}`, factStamp, revokedDir, prunedDir, `pc:${prunedCount}`, reviewsDir, gmDir, ...gmStats.map(s => s.sig)].join('|');
     return { key, nonEmpty };
   }
 
@@ -245,6 +257,14 @@ export function createProjectWorkspaceDashboard({
     return { guard, recheck };
   }
 
+  async function readCollaboration(meta, guard) {
+    guard();
+    const value = await objectiveSnapshot(meta.projectId);
+    guard();
+    check(validCollaboration(value), 'PROJECT_DASHBOARD_SNAPSHOT_INVALID');
+    return value;
+  }
+
   async function dashboardSnapshot(args, ctx) {
     const input = snapshotPlanData(args, 'PROJECT_INVALID_INPUT');
     fields(input, ['projectId']);
@@ -260,8 +280,11 @@ export function createProjectWorkspaceDashboard({
       : (ctx.sessionPath === p.meta.creator?.sessionPath ? p.meta.creator.sessionId : null);
     const admission = Object.freeze({ requiredActor: 'creator', guard });
     dashboardAdmissions.add(admission);
+    const collaboration = await readCollaboration(p.meta, guard);
     const observed = await queueCore(p, 'dashboard_factgraph', {}, ctx, false, null, admission);
     guard();
+    check(isDeepStrictEqual(collaboration, await readCollaboration(p.meta, guard)), 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED');
+    await checkDelivery();
     const { asOf, graph } = observed;
     check(observed.projectId === projectId && typeof asOf === 'string' && SHA256.test(asOf) && object(graph)
       && Array.isArray(graph.nodes) && graph.nodes.length <= GRAPH_FACT_LIMIT
@@ -271,6 +294,7 @@ export function createProjectWorkspaceDashboard({
     const capturedAt = Date.now();
     check(Number.isSafeInteger(capturedAt) && capturedAt >= 0, 'PROJECT_DASHBOARD_SNAPSHOT_INVALID');
     const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, kind: 'hana-math.factgraph-snapshot', projectId, asOf, capturedAt,
+      collaboration,
       graph: { nodes: graph.nodes, edges: graph.edges, max_depth: graph.max_depth } }), 'utf8');
     check(bytes.length <= (1 << 20), 'PROJECT_DASHBOARD_SNAPSHOT_TOO_LARGE');
     const snapshot = { bytes, sessionId, checkDelivery, summary: { projectId, asOf, capturedAt, nodeCount: graph.nodes.length, edgeCount: graph.edges.length } };
@@ -310,15 +334,20 @@ export function createProjectWorkspaceDashboard({
     dashboardMemoryAdmissions.add(admission);
     const observed = await queueCore(p, 'dashboard_memory', selection, ctx, false, null, admission);
     guard();
+    let data = observed.data;
+    if (selection.view === 'overview') {
+      data = await attachTeam(data, p.meta, guard);
+      await checkDelivery();
+    }
     const core = p.core, retire = offerOverview && takeDeliveredDashboardExchange(core, 'dashboard_memory', observed);
     if (retire) {
-      const expected = JSON.stringify(observed.data);
-      offerReadDelivery(observed.data, ctx, 'dashboard_overview', { retire,
+      const expected = JSON.stringify(data);
+      offerReadDelivery(data, ctx, 'dashboard_overview', { retire,
         matches: output => JSON.stringify(output) === expected,
         async reauthorize() { await checkDelivery(); return () => { guard(); return p.core === core && !p.coreBlocked && !p.persistenceFailed; }; },
       });
     }
-    return observed.data;
+    return data;
   }
 
   async function dashboardOverview(args, ctx) {
@@ -344,38 +373,26 @@ export function createProjectWorkspaceDashboard({
     return makeDashboardViewReader(p);
   }
 
-  function teamState(worker, lease) {
-    if (!lease) return worker?.lastRun ? 'settled' : 'idle';
-    const match = status => status?.runId === lease.attempt && status.workerId === lease.person && status.projectId === lease.projectId;
-    let run;
-    try { run = research.projectWorkerDiagnostic(lease.projectId, lease.attempt); }
-    catch { run = null; }
-    const current = match(run) ? run : null;
-    const stop = workerStopDelivery(worker, lease, current);
-    if (stop) return stop;
-    if (!current) return ['reserved', 'dispatching'].includes(lease.state) ? 'accepted' : 'unknown';
-    if (current.verifying) return 'verifying';
-    if (current.state === 'queued' || current.state === 'running' && current.firstRequest === false) return 'accepted';
-    return current.state === 'running' ? 'active' : 'cleanup';
+  async function attachTeam(overview, meta, guard) {
+    guard();
+    const { team, ...collaboration } = await objectiveSnapshot(meta.projectId, { dashboard: true });
+    guard();
+    check(validCollaboration(collaboration), 'PROJECT_DASHBOARD_SNAPSHOT_INVALID');
+    return { ...overview, researchMode: meta.researchMode ?? 'default', collaboration, team: dashboardTeam(team) };
   }
 
-  async function dashboardTeam(meta) {
-    const { projectId } = meta;
-    const { index, load } = await pool.transaction(({ index, load }) => ({ index, load }));
-    const grant = index.grants[projectId];
-    if (!grant) return { capacity: null, remaining: null, members: [] };
-    const people = new Map(grant.members.map(m => [m.id, memberState(index, projectId, m)]));
-    for (const active of Object.values(index.reservations)) {
-      if (active.projectId === projectId && !people.has(active.person)) people.set(active.person, { active, accepting: null });
-    }
-    const members = await Promise.all([...people].map(async ([id, { active, accepting }]) => {
-      const state = teamState(meta.researchers.find(w => w.workerId === id), active);
-      const assignment = active?.switching?.previous ?? active;
-      const profile = await load(id).catch(() => null);
-      return { romanName: index.people[id].romanName, displayName: profile?.displayName ?? null,
-        state, accepting, cost: active?.cost ?? profile?.cost ?? null, subgoalId: assignment?.subgoalId ?? null };
-    }));
-    return { ...balance(index, grant.root), members };
+  // Preserve the archive's state vocabulary; allocation, duty and live run
+  // status come from the same pool snapshot as team.status and Main recovery.
+  function dashboardTeam({ capacity, remaining, researchers }) {
+    if (!researchers) return { capacity: null, remaining: null, members: [] };
+    const states = { started: 'active', suspended: 'idle', available: 'idle', unavailable: 'active' };
+    const members = researchers.map(row => {
+      const state = row.status === 'stopping' ? row.stop : states[row.status] ?? row.status;
+      return { romanName: row.romanName, displayName: row.displayName, state, status: state,
+        accepting: row.revoked ? null : row.accepting !== false, cost: row.cost, subgoalId: null,
+        objectiveId: row.objectiveId ?? null, leader: row.leader === true };
+    });
+    return { capacity, remaining, members };
   }
 
   // Separate lexical scope: no invocation, token, document binding or Host
@@ -426,24 +443,8 @@ export function createProjectWorkspaceDashboard({
         active();
       };
       await recheck(); guard();
-      const attachWorkers = async overview => {
-        if (input.view !== 'overview') return overview;
-        const researchMode = p.meta.researchMode ?? 'default';
-        if (meta.schemaVersion === 2) {
-          if (mode === 'document') return { ...overview, researchMode };
-          const team = await dashboardTeam(meta).catch(() => null);
-          guard();
-          return { ...overview, researchMode, team };
-        }
-        const workers = workersOf(p.meta).map(w => ({
-          workerId: w.workerId,
-          ...(typeof w.label === 'string' && w.label ? { label: w.label } : {}),
-          state: monitorWorker(projectId, w, true).state,
-          subgoalId: typeof w.assignment?.subgoalId === 'string' ? w.assignment.subgoalId : null,
-        }));
-        const includeWorkers = Object.hasOwn(overview, 'subgoal_counts') || workers.some(w => w.subgoalId !== null || w.label);
-        return { ...overview, researchMode, ...(includeWorkers ? { workers } : {}) };
-      };
+      // Notes and assignments are outside Core. Never put them in the Core cache.
+      const attachWorkers = overview => input.view === 'overview' ? attachTeam(overview, meta, guard) : overview;
       const attachCompletionFacts = graphData => {
         if (!graph || !graphData || !Array.isArray(graphData.nodes)) return graphData;
         const goalState = goals?.peekState(projectId);
@@ -491,7 +492,7 @@ export function createProjectWorkspaceDashboard({
       async function readFactgraphIndex() {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            let offset = 0, asOf, maxDepth, totalNodes, totalEdges, revision, subgoalsOverlay = null, subgoalEdgesOverlay = null, provenanceOverlay = null, prunedCountOverlay = 0;
+            let offset = 0, asOf, maxDepth, totalNodes, totalEdges, revision, provenanceOverlay = null, prunedCountOverlay = 0;
             const nodes = [], edges = [];
             for (let pageNo = 0; pageNo < 64; pageNo++) {
               guard();
@@ -509,15 +510,12 @@ export function createProjectWorkspaceDashboard({
               check(res.asOf === asOf && res.inventoryRevision === revision && page.total_nodes === totalNodes
                 && page.total_edges === totalEdges && page.max_depth === maxDepth && page.offset === nodes.length
                 && page.offset === offset && (!page.has_more || page.next_offset === offset + page.returned), 'PROJECT_DASHBOARD_VIEW_CHANGED');
-              if (page.offset === 0 && Array.isArray(page.subgoals) && Array.isArray(page.subgoal_edges)) {
-                subgoalsOverlay = page.subgoals;
-                subgoalEdgesOverlay = page.subgoal_edges;
-              }
               if (page.offset === 0 && page.provenance) provenanceOverlay = page.provenance;
               if (page.offset === 0 && Number.isSafeInteger(page.pruned_count) && page.pruned_count > 0) prunedCountOverlay = page.pruned_count;
               for (const n of page.nodes) {
                 nodes.push({ id: n.id, author: n.author, depth: n.depth, statement: n.statement,
-                  predecessors: [...n.predecessors], detailLoaded: false });
+                  predecessors: [...n.predecessors], detailLoaded: false,
+                  ...(n.proofs && { title: n.title, activeProofId: n.activeProofId, proofs: n.proofs }) });
                 for (const pred of n.predecessors) edges.push({ source: pred, target: n.id });
               }
               if (!page.has_more) break;
@@ -529,7 +527,6 @@ export function createProjectWorkspaceDashboard({
             return {
               graph: {
                 nodes, edges, max_depth: maxDepth, detailOnDemand: true, ...(!publication ? { asOf } : {}),
-                ...(subgoalsOverlay ? { subgoals: subgoalsOverlay, subgoal_edges: subgoalEdgesOverlay } : {}),
                 ...(provenanceOverlay ? { provenance: provenanceOverlay } : {}),
                 ...(prunedCountOverlay > 0 ? { pruned_count: prunedCountOverlay } : {}),
               },
@@ -565,10 +562,18 @@ export function createProjectWorkspaceDashboard({
           && (!archiveRevision || result.inventoryRevision === archiveRevision), 'PROJECT_DASHBOARD_VIEW_CHANGED');
         result = { ...result, fact: { ...result.fact, asOf: archiveRevision ?? result.asOf } };
       }
+      if (graph && !publication) result = { ...result, graph: { ...result.graph, asOf: result.asOf } };
       if (terminal) {
         const projected = fence.project(terminal, input, result);
         if (graph && !publication) displayedAsOf = projected.asOf;
         const data = graph ? attachCompletionFacts(projected) : await attachWorkers(projected);
+        if (graph || input.view === 'overview') {
+          const snapshot = data.collaboration ?? await readCollaboration(meta, guard);
+          const digest = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+          terminal.collaboration ??= digest;
+          if (terminal.collaboration !== digest) terminal.changed = true;
+          fence.assert(terminal);
+        }
         recordRevision?.(endedAt, result.inventoryRevision);
         return data;
       }
@@ -593,41 +598,23 @@ export function createProjectWorkspaceDashboard({
     });
   }
 
-  // A Project stop flag, by itself, cannot tell whether a mathematical round
-  // is still running. Only Research can witness that exact round and its exit.
-  function admissionCanFollow(p, worker, runId) {
-    if (!worker.stopRequested) return true;
-    if (worker.stopForce !== false || worker.lastRun !== runId) return false;
-    try {
-      const obs = research.projectWorkerMonitor(p.meta.projectId, worker.workerId, runId);
-      return obs.gracefulRound === true && (obs.state === 'active' || obs.state === 'idle' && obs.terminal?.runId === runId);
-    } catch { return false; }
-  }
-
   function monitorWorker(projectId, worker, forDashboard = false) {
-    const { monitorWorkerStarts } = getWorkerObservation();
     if (!worker.lastRun) return { state: worker.start.state === 'idle' && !worker.start.runId ? 'idle' : 'unknown' };
     if (!['started', 'settled'].includes(worker.start.state) || worker.start.runId !== worker.lastRun
       || worker.runs.filter(id => id === worker.lastRun).length !== 1) return { state: 'unknown' };
     try {
       const { state, terminal, snapshotUnconfirmed, gracefulRound } = research.projectWorkerMonitor(projectId, worker.workerId, worker.lastRun);
       const graceful = forDashboard && gracefulRound === true && worker.stopRequested === true && worker.stopForce === false;
-      const stamp = monitorWorkerStarts.get(worker);
-      const activation = stamp?.runId === worker.lastRun ? { order: stamp.order } : null;
       if (state === 'idle') {
         if (snapshotUnconfirmed === true) return { state, snapshotUnconfirmed: true };
         if ((worker.stopRequested && !graceful) || terminal === undefined) return { state };
         if (terminal?.runId !== worker.lastRun) return { state, snapshotUnconfirmed: true };
-        // Same logical worker, exact lastRun, and a project admission stamped in
-        // this process. Research independently witnessed normal completion or
-        // the clean end of the exact in-flight round requested to stop.
-        return activation ? { state, terminal: { ...activation, startedAt: terminal.startedAt, endedAt: terminal.endedAt },
-          ...(graceful && { gracefulRound: true }) } : { state };
+        return { state };
       }
       if (state !== 'active') return { state: 'unknown' };
       if (worker.stopRequested && !graceful) return { state: 'idle', snapshotUnconfirmed: true };
       if (worker.start.state !== 'started') return { state: 'unknown' };
-      return { state, activation };
+      return { state, activation: null };
     } catch { return { state: 'unknown' }; }
   }
 
@@ -664,7 +651,7 @@ export function createProjectWorkspaceDashboard({
     const goals = getGoalDashboard();
     if (isClosing()) return [{ lifecycle: 'unknown' }];
     const rows = [...projects].flatMap(([projectId, p]) => {
-      // Delegated subprojects, superseded historical generations, and uncommitted staging workspaces
+      // Superseded historical generations and uncommitted staging workspaces
       // never hijack or poison top-level active workspace selection.
       if (forDashboard && isHiddenFromPrimaryDashboard(p.meta)) return [];
       const reliable = dashboardProjectReliable(p);
@@ -711,29 +698,13 @@ export function createProjectWorkspaceDashboard({
     }
     if (record.goalOrder !== null) {
       const goal = goals.monitorLifecycle(record.grant.projectId);
+      // A blocked Main no longer has an activation, but its Workers can still
+      // be running. Keep their existing creator opt-in, never mint a new grant.
       if (!(goal?.state === 'active' && goal.activation?.order === record.goalOrder
-        || ['completed', 'stopped', 'paused'].includes(goal?.state) && goal.terminal?.order === record.goalOrder)) return;
+        || ['completed', 'stopped', 'paused'].includes(goal?.state) && goal.terminal?.order === record.goalOrder
+        || policy === 'enabled' && goals.peekState(record.grant.projectId)?.state === 'blocked' && projectIsLive(p))) return;
     }
     return record.grant;
-  }
-
-  async function renewFollowAfterStart(p, worker, runId, order) {
-    const goals = getGoalDashboard();
-    // The worker already has its own admission. A denial/timeout during this
-    // read-only check must neither fail that admission nor nominate a candidate.
-    try {
-      const policy = getFollowState(p), stamp = getFollowStamp(p), meta = p.meta, main = meta.main, creator = meta.creator;
-      const guard = () => {
-        live(p);
-        const g = goals.monitorLifecycle(meta.projectId);
-        check(dashboardProjectReliable(p) && projects.get(meta.projectId) === p && p.meta === meta && meta.main === main && meta.creator === creator
-          && dashboardFollowPermits(p) && getFollowState(p) === policy && getFollowStamp(p) === stamp && worker.start.runId === runId && worker.lastRun === runId && admissionCanFollow(p, worker, runId)
-          && (order === null ? g === null || ['paused', 'stopped', 'completed'].includes(g?.state) : g?.state === 'active' && g.activation?.order === order), 'PROJECT_DASHBOARD_VIEW_DENIED');
-        return true;
-      };
-      await bounded(verifyPublicationOwner(p, guard)); guard();
-      if (!lookupWorkspaceGrant(p)) grantWorkspaceDashboard(p, order);
-    } catch { /* No display grant and no change to the accepted worker run. */ }
   }
 
   function followPolicyChanged(p, enabled) {
@@ -871,19 +842,6 @@ export function createProjectWorkspaceDashboard({
     return historical ? choice : null;
   }
 
-  // A restored project with no current-process activity can remain parked.
-  // This witnesses only the local deferral policy, never settlement of its old work.
-  function parkedForDashboard(p) {
-    const goals = getGoalDashboard();
-    const { waitingForPublication, workerRunsStartedHere } = getWorkerObservation();
-    if (parkedDashboardRevisions.get(p) !== p.meta.revision || freshProjects.has(p) || p.control
-      || waitingForPublication.has(p) || workspaceCoreWrites.has(p) || lookupWorkspaceGrant(p)
-      || workersOf(p.meta).some(w => workerRunsStartedHere.has(w))) return false;
-    const id = p.meta.projectId, goal = goals.monitorLifecycle(id);
-    return goal === null || goal.state === 'unknown' && (goal.historicalDeferred === true
-      || goals.diagnostic(id)?.error?.code === 'MAIN_CONTROL_HISTORY_DEFERRED');
-  }
-
   function deferredDashboardNominee(ticket) {
     const { waitingForPublication } = getWorkerObservation();
     if (!archiveHealthy || isClosing() || getGoalActions()) return null;
@@ -936,7 +894,7 @@ export function createProjectWorkspaceDashboard({
   function archiveScope(p) {
     const goals = getGoalDashboard();
     const m = p.meta, owner = m.creator, main = m.main;
-    check(!p.detailsDeferred && dashboardProjectReliable(p) && setupTaskSettled(m) && owner?.sessionId && owner.sessionPath && (m.taskId || (isSubproject(m) && m.parentProjectId)), 'PROJECT_DASHBOARD_VIEW_CHANGED');
+    check(!p.detailsDeferred && dashboardProjectReliable(p) && setupTaskSettled(m) && owner?.sessionId && owner.sessionPath && m.taskId, 'PROJECT_DASHBOARD_VIEW_CHANGED');
     const goal = goals.monitorLifecycle(m.projectId);
     const workerSet = workersOf(m).map(w => [w.workerId,w.lastRun,w.runs]);
     const history=research.projectDashboardHistorySeal?.(m.projectId,workersOf(m).flatMap(w=>w.runs));
@@ -1003,12 +961,6 @@ export function createProjectWorkspaceDashboard({
 
   async function verifyDashboardSetupTask(p, guard) {
     guard();
-    if (isSubproject(p.meta) && p.meta.taskId === null && setupTaskSettled(p.meta) && !p.meta.taskError) {
-      const parent = projects.get(p.meta.parentProjectId);
-      check(parent && parent.meta.creator?.sessionId === p.meta.creator?.sessionId
-        && parent.meta.creator?.sessionPath === p.meta.creator?.sessionPath, 'PROJECT_OWNER_DENIED');
-      return verifyDashboardSetupTask(parent, guard);
-    }
     const { projectId, taskId } = p.meta;
     if (!Object.hasOwn(p.meta, 'setupRecovery')) {
       const receipt = await readSetupReceipt(p, guard);
@@ -1228,37 +1180,29 @@ export function createProjectWorkspaceDashboard({
     if (sessions && main?.sessionId && !sessions.has(main.sessionId)) return false;
     if (agents && main?.agentId && !agents.has(main.agentId)) return false;
     if (sessions?.get(main?.sessionId) === 'archived' || agents?.get(main?.agentId) === 'retired') {
-      return !(live ?? subprojectIsLive(p));
+      return !(live ?? projectIsLive(p));
     }
     return true;
   }
   function dashboardCatalogDescriptor(p, { checkAvailable = true, forceDisk = false } = {}) {
     const goals = getGoalDashboard();
     const m = p.meta;
-    const sub = isSubproject(m);
     const hiddenFromPrimary = isHiddenFromPrimaryDashboard(m);
     const superseded = isProjectSuperseded(m);
     const staging = m?.lifecycle === 'staging';
-    const reliable = !(!sub && hiddenFromPrimary) && dashboardProjectReliable(p);
-    const live = reliable && subprojectIsLive(p);
-    const childEligible = reliable && (!checkAvailable || isDashboardProjectAvailable(p, { forceDisk, live }));
-    const rootEligible = childEligible && dashboardFollowPermits(p);
+    const reliable = !hiddenFromPrimary && dashboardProjectReliable(p);
+    const live = reliable && projectIsLive(p);
+    const rootEligible = reliable && (!checkAvailable || isDashboardProjectAvailable(p, { forceDisk, live })) && dashboardFollowPermits(p);
     const g = goals?.peekState(m.projectId);
-    const liveProject = live && (sub ? childEligible : rootEligible);
-    const lifecycle = liveProject && !sub ? goals?.monitorLifecycle(m.projectId) : null;
+    const liveProject = live && rootEligible;
+    const lifecycle = liveProject ? goals?.monitorLifecycle(m.projectId) : null;
     return {
       projectId: m.projectId,
       title: m.title ?? null,
-      isSubproject: sub,
-      parentProjectId: m.parentProjectId ?? null,
-      parentSubgoalId: m.parentSubgoalId ?? null,
-      subgoalTitle: m.subprojectMeta?.subgoalTitle ?? null,
-      subprojectCreatedAt: m.subprojectMeta?.createdAt ?? 0,
       hiddenFromPrimary,
       superseded,
       staging,
       rootEligible,
-      childEligible,
       live: liveProject,
       goalState: g?.state ?? null,
       goalActivationOrder: Number.isSafeInteger(lifecycle?.activation?.order) ? lifecycle.activation.order : 0,
@@ -1296,15 +1240,11 @@ export function createProjectWorkspaceDashboard({
   function dashboardCatalogFor(primaryRootId, selectedProjectId = null) {
     return dashboardCatalogResultFor(primaryRootId, selectedProjectId).catalog;
   }
-  function subprojectIsLive(p) {
+  function projectIsLive(p) {
     const goals = getGoalDashboard();
     const goalState = goals?.peekState(p.meta.projectId)?.state;
     if (goalState === 'active') return true;
     return workersOf(p.meta).some(w => monitorWorker(p.meta.projectId, w, true).state === 'active');
-  }
-  function rootOfProject(p) {
-    if (!p) return null;
-    return isSubproject(p.meta) ? (projects.get(p.meta.parentProjectId) || p) : p;
   }
   function hasCatalogFallbackCandidates() {
     const goals = getGoalDashboard();
@@ -1322,11 +1262,9 @@ export function createProjectWorkspaceDashboard({
     return false;
   }
   function lineageCandidateDescriptor(p, historyEligible = false) {
-    const sub = isSubproject(p.meta);
-    const norm = sub ? null : normalizeProjectLineage(p.meta, { projectId: p.meta.projectId });
+    const norm = normalizeProjectLineage(p.meta, { projectId: p.meta.projectId });
     return {
       projectId: p.meta.projectId,
-      isSubproject: sub,
       staging: p.meta?.lifecycle === 'staging',
       historyEligible,
       goalLineageId: norm?.goalLineageId ?? null,
@@ -1334,7 +1272,7 @@ export function createProjectWorkspaceDashboard({
     };
   }
   function isHistoricalOrDerivedViewable(candidate, catalog, selectedProjectId = null) {
-    if (!candidate || candidate.meta?.lifecycle === 'staging' || isSubproject(candidate.meta)) return false;
+    if (!candidate || candidate.meta?.lifecycle === 'staging') return false;
     if (!dashboardProjectReliable(candidate) || !dashboardFollowPermits(candidate) || !isDashboardProjectAvailable(candidate, { forceDisk: true })) {
       return false;
     }
@@ -1358,7 +1296,7 @@ export function createProjectWorkspaceDashboard({
         const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
         if (!baseRawReadable && baseCurrent?.state !== 'idle' && !pendingArchiveBlocked && !catalogRecoverable) {
           dashboardSurfaceSelections.delete(surfaceKey);
-          dashboardSubprojectScopes.delete(surfaceKey);
+          dashboardSurfaceReaders.delete(surfaceKey);
           return baseCurrent;
         }
         await prepareDeferredGoalsForCatalog();
@@ -1370,17 +1308,18 @@ export function createProjectWorkspaceDashboard({
               || PAUSED_DASHBOARD_STATES.has(goals?.peekState(p.meta.projectId)?.state)
               || isIdleForkedDashboardCandidate(p)));
         if (hasAnyViewableRoot && projects.size > 0) {
-          await refreshDashboardHostSnapshot();
+          // A failed archive authorization supersedes any cached catalog candidate.
+          await refreshDashboardHostSnapshot({ force: catalogRecoverable });
           if (guard() !== true) return { state: 'unavailable' };
         }
         const selected = dashboardSurfaceSelections.get(surfaceKey);
         const descriptors = dashboardCatalogDescriptors();
-        let defaultRootId = baseReadable ? rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId : null;
+        let defaultRootId = baseReadable ? baseCurrent.projectId : null;
         if (!baseReadable) {
           defaultRootId = selectDefaultFallbackRootId(descriptors, savedFollowChoice?.project?.meta?.projectId ?? null);
           if (!defaultRootId) {
             dashboardSurfaceSelections.delete(surfaceKey);
-            dashboardSubprojectScopes.delete(surfaceKey);
+            dashboardSurfaceReaders.delete(surfaceKey);
             return baseCurrent;
           }
         }
@@ -1394,13 +1333,13 @@ export function createProjectWorkspaceDashboard({
           : (!baseReadable ? projects.get(defaultRootId) : null);
         if (baseReadable && (!chosen || chosen.meta.projectId === baseCurrent.projectId)) {
           if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
-          dashboardSubprojectScopes.delete(surfaceKey);
+          dashboardSurfaceReaders.delete(surfaceKey);
           return projectList ? Object.freeze({ ...baseCurrent, projects: projectList }) : baseCurrent;
         }
         const target = chosen || projects.get(defaultRootId);
         if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target) || !isDashboardProjectAvailable(target)) {
           dashboardSurfaceSelections.delete(surfaceKey);
-          dashboardSubprojectScopes.delete(surfaceKey);
+          dashboardSurfaceReaders.delete(surfaceKey);
           return baseCurrent;
         }
         if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
@@ -1408,18 +1347,17 @@ export function createProjectWorkspaceDashboard({
           await goals.prepareProject(target.meta.projectId).catch(() => {});
         }
         if (guard() !== true) return { state: 'unavailable' };
-        const liveTarget = subprojectIsLive(target);
-        let scoped = dashboardSubprojectScopes.get(surfaceKey);
+        const liveTarget = projectIsLive(target);
+        let scoped = dashboardSurfaceReaders.get(surfaceKey);
         if (!scoped || scoped.projectId !== target.meta.projectId || scoped.live !== liveTarget) {
           scoped = {
-            rootId: rootOfProject(target)?.meta.projectId ?? target.meta.projectId,
             projectId: target.meta.projectId,
             live: liveTarget,
             generation: randomUUID(),
             asOf: Date.now(),
             read: makeDashboardViewReader(target, 'active', undefined, null),
           };
-          dashboardSubprojectScopes.set(surfaceKey, scoped);
+          dashboardSurfaceReaders.set(surfaceKey, scoped);
         }
         return Object.freeze({
           state: liveTarget ? 'active' : 'saved',
@@ -1438,25 +1376,25 @@ export function createProjectWorkspaceDashboard({
         const catalogRecoverable = baseCurrent?.state === 'unavailable' && hasCatalogFallbackCandidates();
         if (!baseRawReadable && !pendingArchiveBlocked && !catalogRecoverable && baseCurrent?.state !== 'idle') {
           dashboardSurfaceSelections.delete(surfaceKey);
-          dashboardSubprojectScopes.delete(surfaceKey);
+          dashboardSurfaceReaders.delete(surfaceKey);
           return baseCurrent;
         }
         const hasDeferredGoal = deferHistoricalWork && [...projects.values()].some(
-          p => !isSubproject(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
+          p => dashboardProjectReliable(p) && dashboardFollowPermits(p)
             && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
         );
         if (!hasDeferredGoal && !baseReadable) {
           const descriptors = dashboardCatalogDescriptors();
           if (selectDefaultSelectRootId(descriptors) === null) {
             dashboardSurfaceSelections.delete(surfaceKey);
-            dashboardSubprojectScopes.delete(surfaceKey);
+            dashboardSurfaceReaders.delete(surfaceKey);
             return baseCurrent;
           }
         }
         if (!hasDeferredGoal && baseReadable && (projects.size <= 1 || isDashboardHostSnapshotFresh())) {
           const descriptors = dashboardCatalogDescriptors();
           const selected = dashboardSurfaceSelections.get(surfaceKey);
-          const defaultRootId = rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId;
+          const defaultRootId = baseCurrent.projectId;
           const { catalog, entries: projectList } = dashboardCatalogResultFor(defaultRootId, selected?.projectId ?? null, descriptors);
           const chosen = selected?.projectId
             ? (catalog.find(p => p.meta.projectId === selected.projectId)
@@ -1467,7 +1405,7 @@ export function createProjectWorkspaceDashboard({
             : null;
           if (!chosen || chosen.meta.projectId === baseCurrent.projectId) {
             if (selected && !chosen) dashboardSurfaceSelections.delete(surfaceKey);
-            dashboardSubprojectScopes.delete(surfaceKey);
+            dashboardSurfaceReaders.delete(surfaceKey);
             if (!projectList) return baseCurrent;
             return Object.freeze({ ...baseCurrent, projects: projectList });
           }
@@ -1494,19 +1432,14 @@ export function createProjectWorkspaceDashboard({
       if (guard() !== true) return { state: 'unavailable' };
       const descriptors = dashboardCatalogDescriptors();
       const defaultRootId = baseReadable
-        ? (rootOfProject(projects.get(baseCurrent.projectId))?.meta.projectId ?? baseCurrent.projectId)
+        ? baseCurrent.projectId
         : selectDefaultSelectRootId(descriptors);
       const selected = dashboardSurfaceSelections.get(surfaceKey);
       const { catalog } = dashboardCatalogResultFor(defaultRootId, selected?.projectId ?? null, descriptors);
       let target = catalog.find(p => p.meta.projectId === targetProjectId) || null;
       if (!target) {
-        // Allow selecting a subproject of any catalog root, OR a read-only historical generation / derived source.
         const candidate = projects.get(targetProjectId);
-        if (candidate && isSubproject(candidate.meta) && dashboardProjectReliable(candidate)
-          && isDashboardProjectAvailable(candidate, { forceDisk: true })
-          && catalog.some(r => !isSubproject(r.meta) && r.meta.projectId === candidate.meta.parentProjectId)) {
-          target = candidate;
-        } else if (isHistoricalOrDerivedViewable(candidate, catalog, selected?.projectId ?? null)) {
+        if (isHistoricalOrDerivedViewable(candidate, catalog, selected?.projectId ?? null)) {
           target = candidate;
         }
       }
@@ -1523,37 +1456,36 @@ export function createProjectWorkspaceDashboard({
       }
       if (baseReadable && target.meta.projectId === baseCurrent.projectId) {
         dashboardSurfaceSelections.delete(surfaceKey);
-        dashboardSubprojectScopes.delete(surfaceKey);
+        dashboardSurfaceReaders.delete(surfaceKey);
       } else {
         if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
         if (deferHistoricalWork) await goals.prepareProject(target.meta.projectId).catch(() => {});
         if (guard() !== true) return { state: 'unavailable' };
-        const rootId = rootOfProject(target)?.meta.projectId ?? target.meta.projectId;
-        dashboardSurfaceSelections.set(surfaceKey, { rootId, projectId: target.meta.projectId });
-        dashboardSubprojectScopes.delete(surfaceKey);
+        dashboardSurfaceSelections.set(surfaceKey, { projectId: target.meta.projectId });
+        dashboardSurfaceReaders.delete(surfaceKey);
       }
       resetManagedDashboardSlot(createCore, target.meta.projectId);
       return workspaceDashboard.current(guard, surfaceKey);
     },
     async read(selection, generation, guard, surfaceKey = 'default') {
-      const scoped = dashboardSubprojectScopes.get(surfaceKey);
+      const scoped = dashboardSurfaceReaders.get(surfaceKey);
       if (scoped && scoped.generation === generation) {
         try {
           if (isClosing() || isDisposed() || guard() !== true) return { state: 'unavailable' };
           const target = projects.get(scoped.projectId);
           if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)
-            || !isDashboardProjectAvailable(target) || subprojectIsLive(target) !== scoped.live) {
-            dashboardSubprojectScopes.delete(surfaceKey);
+            || !isDashboardProjectAvailable(target) || projectIsLive(target) !== scoped.live) {
+            dashboardSurfaceReaders.delete(surfaceKey);
             return { state: 'unavailable' };
           }
           return await scoped.read(selection, guard);
         } catch (error) {
           if (error === workspaceProjectBusy) return workspaceProjectBusy;
           const capacity = workspaceIpcCapacityRefusal(error);
-          if (capacity && !isClosing() && !isDisposed() && guard() === true && dashboardSubprojectScopes.get(surfaceKey) === scoped) {
+          if (capacity && !isClosing() && !isDisposed() && guard() === true && dashboardSurfaceReaders.get(surfaceKey) === scoped) {
             const target = projects.get(scoped.projectId);
             if (target && dashboardProjectReliable(target) && dashboardFollowPermits(target)
-              && isDashboardProjectAvailable(target) && subprojectIsLive(target) === scoped.live) return capacity;
+              && isDashboardProjectAvailable(target) && projectIsLive(target) === scoped.live) return capacity;
           }
           const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
           if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
@@ -1564,7 +1496,7 @@ export function createProjectWorkspaceDashboard({
             || errCode === 'PROJECT_MAIN_DENIED' || errCode === 'PROJECT_OWNER_DENIED') {
             invalidateDashboardProjectAvailability(scoped.projectId);
             dashboardSurfaceSelections.delete(surfaceKey);
-            dashboardSubprojectScopes.delete(surfaceKey);
+            dashboardSurfaceReaders.delete(surfaceKey);
           }
           return { state: 'unavailable' };
         }
@@ -1798,21 +1730,11 @@ export function createProjectWorkspaceDashboard({
 
   function activateAfterLoad() {
     const goals = getGoalDashboard();
-    if (deferHistoricalWork) {
-      for (const p of projects.values()) parkedDashboardRevisions.set(p, p.meta.revision);
-    }
     if (archiveHealthy && typeof research.subscribeProjectDashboardTerminal === 'function') {
       offTerminal = research.subscribeProjectDashboardTerminal(publisher.notify);
     }
     if (archiveHealthy && typeof research.subscribeProjectWorkerSettlement === 'function') {
-      offWorkerSettlement = research.subscribeProjectWorkerSettlement(id => {
-        goals.refreshDashboardTerminal(id);
-        // Stopping never emits a normal finished-run event. Only a witnessed,
-        // clean round boundary can wake the unmanaged project's publisher here.
-        const p = projects.get(id);
-        if (p && dashboardProjectReliable(p) && goals.monitorLifecycle(id) === null
-          && workersOf(p.meta).some(worker => monitorWorker(id, worker, true).gracefulRound === true)) publisher.notify(id);
-      });
+      offWorkerSettlement = research.subscribeProjectWorkerSettlement(id => goals.refreshDashboardTerminal(id));
     }
     savedFollowChoice = restoreSavedFollowChoice(); // No live grant or Core read on restore.
   }
@@ -1912,7 +1834,6 @@ export function createProjectWorkspaceDashboard({
     originalDashboardRecoveryMain,
     dashboardSetupProofs,
     workspaceDashboardGrants,
-    dashboardSubprojectScopes,
     publisher,
     isDrainingPublication: () => drainingPublication,
     drainPublication,
@@ -1925,11 +1846,8 @@ export function createProjectWorkspaceDashboard({
     readDashboard,
     dashboardOverview,
     authorizeDashboardView,
-    admissionCanFollow,
-    dashboardFollowPermits,
     grantWorkspaceDashboard,
     lookupWorkspaceGrant,
-    renewFollowAfterStart,
     invalidateDashboardProjectAvailability,
     workspaceMonitor,
     workspaceDashboard,

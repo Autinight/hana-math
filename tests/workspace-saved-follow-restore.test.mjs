@@ -11,24 +11,24 @@ import { createProjectService } from '../packages/hana-math/project-service.mjs'
 import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
 import { withPublishedWorkspaceDashboard } from '../packages/hana-math/workspace-snapshot-publication.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
+import { authorizeTeam, assignObjective, seedDashboardHistory, publishDashboardHistory } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 
 const unavailable = { state: 'unavailable' };
-// Only worker activity should determine whether the saved view is quiescent.
 const idleProject = { problem: 'Synthetic saved dashboard', startGoal: false };
 const stamp = { appId: 'hana-math', agentId: null, document: null, principal: {
   kind: 'app', appId: 'hana-math', credentialKind: 'app_surface_session', connectionKind: 'local', credentialId: 'fixture' } };
 const projectFile = (f, id) => path.join(f.dataDir, 'research/projects', id, 'project.json');
 const ledger = () => ({ pending: false, endedAt: 0 });
 async function setup(t, options) {
-  const f = await fixture(t, { roundBoundaryStop: true, ...options });
+  const f = await fixture(t, { recoveryIdle: true, ...options });
   const writes = new Map(), uncertain = new Set(), historical = new Set();
   f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
     const job = f.jobs.get(runId); assert.equal(job.projectId, projectId); assert.equal(job.workerId, workerId);
     if (job.cleanupPending) return { state: 'unknown' };
     if (job.terminal) return { state: 'idle', terminal: job.terminal };
-    return job.state === 'running' ? { state: 'active' } : { state: 'idle' };
+    return job.state === 'running' ? { state: 'active', gracefulRound: job.stopRequested === true } : { state: 'idle' };
   };
   f.research.projectDashboardHistoricalCleanup = (id, expected) => {
     const jobs = [...f.jobs.values()].filter(job => job.projectId === id);
@@ -44,11 +44,15 @@ async function setup(t, options) {
   };
   let external;
   const service = () => external ?? f.service;
-  const start = async p => {
-    await service().assign({ task: 'Opaque saved view fixture' }, p.context);
-    return service().start({ projectId: p.projectId }, p.context);
+  const start = async (p, name) => {
+    const { projectId } = p;
+    const goal = await service().goal('status', { projectId }, origin);
+    if (goal.managed) await service().goal('resume', { projectId }, origin);
+    else await service().goal('start', { projectId, authorized: true }, origin);
+    const [run] = await assignObjective(service(), p, [name]);
+    return run;
   };
-  const force = p => service().stop({ projectId: p.projectId, force: true }, p.context);
+  const force = p => service().goal('stop', { projectId: p.projectId, force: true }, origin);
   const follow = p => service().dashboardFollow({ projectId: p.projectId }, origin);
   const unfollow = p => service().dashboardUnfollow({ projectId: p.projectId }, origin);
   const reopen = async () => {
@@ -78,15 +82,23 @@ function isSaved(value, projectId) {
 
 test('a follow during graceful stop restores saved results when quiet and after reopening without another tool call', async t => {
   const s = await setup(t), { f } = s;
-  const p = await f.create({ ...idleProject, workerPolicy: {} });
-  const run = await s.start(p);
-  await f.service.stop({ projectId: p.projectId }, p.context); // Synthetic backend is still running at round boundary.
+  const p = await f.create(idleProject);
+  await authorizeTeam(f, p, ['Iris']);
+  const run = await s.start(p, 'Iris');
+  await f.service.goal('pause', { projectId: p.projectId }, origin);
+  f.research.stopProjectWorker = async (id, runId) => {
+    assert.equal(runId, run.runId);
+    f.jobs.get(runId).stopRequested = true;
+    return f.research.projectWorkerStatus(id, runId);
+  };
+  await f.service.stop({ projectId: p.projectId }, origin);
   assert.equal(f.jobs.get(run.runId).state, 'running');
   assert.equal(f.jobs.get(run.runId).stopRequested, true);
   await s.follow(p);
-  assert.notEqual((await s.current()).state, 'saved');
+  assert.equal((await s.current()).state, 'active');
   Object.assign(f.jobs.get(run.runId), { state: 'stopped', coordinatorActive: false });
-  const first = isSaved(await s.current(), p.projectId);
+  const first = await s.current();
+  assert.equal(first.state, 'snapshot'); assert.equal(first.projectId, p.projectId);
   assert.deepEqual(await s.current(), first);
   assert.deepEqual(f.calls.core, []); assert.deepEqual(f.calls.factories, []);
   const persisted = JSON.parse(await fs.readFile(projectFile(f, p.projectId), 'utf8')).workspaceFollow;
@@ -108,7 +120,7 @@ test('a follow during graceful stop restores saved results when quiet and after 
 test('explicit choice is local, multiple follows restore deterministically, invalid and absent records cannot nominate', async t => {
   const s = await setup(t), { f } = s;
   const a = await f.create(idleProject), b = await f.create(idleProject);
-  for (const p of [a, b]) { await s.start(p); await s.force(p); }
+  await seedDashboardHistory(f, { Iris: a, Sage: b });
   assert.deepEqual(await s.current(), { state: 'idle' });
   await s.follow(a); isSaved(await s.current(), a.projectId);
   await s.follow(b); isSaved(await s.current(), b.projectId);
@@ -129,7 +141,9 @@ test('explicit choice is local, multiple follows restore deterministically, inva
 test('saved rechecks the owner before discovery and yields to active or unsettled evidence', async t => {
   const s = await setup(t), { f } = s;
   const p = await f.create(idleProject), other = await f.create(idleProject);
-  await s.start(p); await s.force(p); await s.follow(p); await s.reopen();
+  await seedDashboardHistory(f, { Iris: p });
+  await authorizeTeam(f, other, ['Sage']);
+  await s.follow(p); await s.reopen();
   const before = isSaved(await s.current(), p.projectId);
   const orig = f.sdk.tasks.get;
   const hold = defer(), entered = defer(); let gated = true;
@@ -140,7 +154,7 @@ test('saved rechecks the owner before discovery and yields to active or unsettle
   const late = s.current();
   try {
     await Promise.race([entered.promise, late.then(() => assert.fail('saved metadata was disclosed without the Host owner check'))]);
-    const otherRun = await s.start(other);
+    const otherRun = await s.start(other, 'Sage');
     const activeOther = await s.current();
     assert.equal(activeOther.state, 'active', 'newly started non-unfollowed worker tracks live immediately');
     assert.equal(activeOther.projectId, other.projectId);
@@ -149,17 +163,18 @@ test('saved rechecks the owner before discovery and yields to active or unsettle
     assert.equal((await s.current()).state, 'active'); assert.equal((await s.current()).projectId, other.projectId);
     assert.deepEqual(await s.api('/api/overview', before.generation), { status: 409, body: unavailable });
     assert.equal(f.jobs.get(otherRun.runId).state, 'running');
-    await s.force(other);
+    await s.force(other); await s.unfollow(other); await s.follow(p);
   } finally { hold.resolve(); f.sdk.tasks.get = orig; }
-  const quiet = isSaved(await s.current(), other.projectId);
-  s.uncertain.add(other.projectId);
+  await s.reopen();
+  const quiet = isSaved(await s.current(), p.projectId);
+  s.uncertain.add(p.projectId);
   assert.notEqual((await s.current()).state, 'saved');
   assert.deepEqual(await s.api('/api/overview', quiet.generation), { status: 409, body: unavailable });
-  s.uncertain.delete(other.projectId);
-  s.writes.set(other.projectId, { pending: true, endedAt: 0 });
+  s.uncertain.delete(p.projectId);
+  s.writes.set(p.projectId, { pending: true, endedAt: 0 });
   assert.notEqual((await s.current()).state, 'saved');
-  s.writes.delete(other.projectId);
-  f.host.delete(other.status.main.sessionPath);
+  s.writes.delete(p.projectId);
+  f.host.delete(p.main.sessionPath);
   assert.deepEqual(await s.current(), unavailable);
   assert.deepEqual(await s.api('/current', undefined, { ...stamp, document: {} }), { status: 403, body: unavailable });
   assert.deepEqual(f.calls.core, []); assert.deepEqual(f.calls.factories, []);
@@ -168,8 +183,8 @@ test('saved rechecks the owner before discovery and yields to active or unsettle
 test('only attributable historical cleanup can be isolated from an exact saved follow', async t => {
   const s = await setup(t), { f } = s;
   const a = await f.create(idleProject), b = await f.create(idleProject), c = await f.create(idleProject);
-  const aRun = await s.start(a), bRun = await s.start(b);
-  await s.force(a); await s.force(b); await s.reopen();
+  const [aRun, bRun] = await seedDashboardHistory(f, { Iris: a, Sage: b });
+  await authorizeTeam(f, c, ['Rowan']);
   const bJob = f.jobs.get(bRun.runId);
   bJob.cleanupPending = true;
   s.historical.add(bRun.runId);
@@ -196,11 +211,11 @@ test('only attributable historical cleanup can be isolated from an exact saved f
   s.writes.delete(a.projectId);
   const beforeActive = isSaved(await s.current(), a.projectId);
   await s.unfollow(c);
-  await s.start(c);
+  await s.start(c, 'Rowan');
   assert.deepEqual(await s.current(), unavailable, 'never fall back to saved around unfollowed active work');
   await s.follow(c);
   assert.equal((await s.current()).state, 'active', 'an authorized active selection wins');
-  await s.force(c); await s.unfollow(c);
+  await s.force(c); await s.unfollow(c); await s.reopen();
   await s.follow(a);
   assert.notEqual(isSaved(await s.current(), a.projectId).generation, beforeActive.generation);
 
@@ -219,8 +234,8 @@ test('only attributable historical cleanup can be isolated from an exact saved f
 test('historical cleanup selection does not cross a pending or corrupt publication', async t => {
   const s = await setup(t), { f } = s;
   const a = await f.create(idleProject), b = await f.create(idleProject);
-  await s.start(a); const bRun = await s.start(b);
-  await s.force(a); await s.force(b); await s.follow(a);
+  const [, bRun] = await seedDashboardHistory(f, { Iris: a, Sage: b });
+  await s.follow(a);
   f.jobs.get(bRun.runId).cleanupPending = true;
   s.historical.add(bRun.runId);
   isSaved(await s.current(), a.projectId);
@@ -252,6 +267,65 @@ test('scoped publication demands the exact published barrier and a positive scop
   valid = true;
   const result = await dashboard.current(() => true);
   assert.deepEqual(result, { state: 'snapshot', ...ticket, generation: result.generation });
+});
+
+test('a fixed historical publication needs exact consent, ownership and clean Research evidence on every read', async t => {
+  const s = await setup(t), { f } = s;
+  const p = await f.create(idleProject), b = await f.create(idleProject);
+  const c = await f.create(idleProject), other = await f.create(idleProject);
+  const [, bJob] = await seedDashboardHistory(f, { Iris: p, Sage: b });
+  await authorizeTeam(f, c, ['Rowan']);
+  bJob.cleanupPending = true;
+  s.historical.add(bJob.runId);
+  await s.follow(p);
+  const endedAt = await publishDashboardHistory(f, p);
+  await s.reopen();
+  const restored = await s.current();
+  assert.deepEqual(restored, { state: 'snapshot', projectId: p.projectId, endedAt, generation: restored.generation });
+  const read = await s.api('/api/factgraph', restored.generation);
+  assert.equal(read.status, 200); assert.equal(read.body.nodes[0].proof, 'archived A proof');
+  const mainPath = p.main.sessionPath, main = f.host.get(mainPath);
+  assert.ok(main);
+  main.lifecycle = 'archived';
+  assert.deepEqual(await s.current(), restored);
+  assert.deepEqual(await s.api('/api/factgraph', restored.generation), read);
+  f.host.delete(mainPath);
+  assert.deepEqual(await s.current(), unavailable, 'even metadata requires confirmed Host ownership');
+  assert.deepEqual(await s.api('/api/factgraph', restored.generation), { status: 409, body: unavailable });
+  main.lifecycle = 'active';
+  f.host.set(mainPath, main);
+  s.uncertain.add(p.projectId);
+  assert.deepEqual(await s.current(), unavailable, 'A itself must have clean history');
+  s.uncertain.delete(p.projectId);
+  s.writes.set(p.projectId, { pending: true, endedAt: 0 });
+  assert.deepEqual(await s.current(), unavailable);
+  assert.deepEqual(await s.api('/api/factgraph', restored.generation), { status: 409, body: unavailable });
+  s.writes.delete(p.projectId);
+  s.historical.delete(bJob.runId);
+  assert.deepEqual(await s.current(), unavailable, 'ordinary unknown is not sufficient');
+  s.historical.add(bJob.runId);
+  const beforeOther = await s.current();
+  await s.unfollow(c);
+  await s.start(c, 'Rowan');
+  assert.deepEqual(await s.current(), unavailable, 'an unfollowed active project blocks a scoped publication');
+  assert.deepEqual(await s.api('/api/factgraph', beforeOther.generation), { status: 409, body: unavailable });
+  await s.force(c); await s.unfollow(c); await s.reopen();
+  await s.follow(other);
+  assert.deepEqual(await s.current(), unavailable, 'the selected project cannot use a different project’s archive');
+  await s.reopen();
+  await s.unfollow(other); await s.follow(p);
+  const beforeNewRun = await s.current();
+  assert.equal(beforeNewRun.state, 'snapshot');
+  await s.start(p, 'Iris');
+  assert.equal((await s.current()).state, 'active');
+  assert.deepEqual(await s.api('/api/factgraph', beforeNewRun.generation), { status: 409, body: unavailable });
+  await s.force(p);
+  const stopped = await s.current();
+  assert.equal(stopped.state, 'snapshot'); assert.notEqual(stopped.endedAt, endedAt);
+  assert.deepEqual(await s.api('/api/factgraph', beforeNewRun.generation), { status: 409, body: unavailable });
+  await s.unfollow(p);
+  assert.deepEqual(await s.current(), unavailable);
+  assert.deepEqual(f.calls.factories, []);
 });
 
 for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) test(`workspace reading through a synthetic managed frame: ${mode}`, {
@@ -308,29 +382,27 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       const receipt = { runtimeId: request.requestId, state: 'exited', exitCode: 0, runtime: 'command', profile: 'scoped', network: 'none' };
       receipts.set(receipt.runtimeId, receipt); return receipt;
     }, async get(id) { return receipts.get(id); }, watch() { assert.fail('no watch for exited fixture'); }, stop() { assert.fail('no stop for exited fixture'); } };
-    const p = await f.create(idleProject), b = historical ? await f.create(idleProject) : null, c = snapshot ? await f.create(idleProject) : null;
+    const p = await f.create(idleProject), b = historical ? await f.create(idleProject) : null;
+    const jobs = await seedDashboardHistory(f, { Iris: p, ...(b && { Sage: b }) });
+    const [, bJob] = jobs;
+    if (historical) {
+      bJob.cleanupPending = true;
+      s.historical.add(bJob.runId);
+    }
+    await s.follow(p);
     if (snapshot) {
       options.managedFactory = () => core.createCore;
       f.research.subscribeProjectDashboardTerminal = fn => { publish = fn; return () => { publish = null; }; };
       await s.reopen();
-    }
-    const run = await s.start(p);
-    if (!snapshot) await s.force(p);
-    await s.follow(p);
-    let bRun, bJob;
-    if (historical) {
-      bRun = await s.start(b);
-      await s.force(b);
-      bJob = f.jobs.get(bRun.runId);
-      bJob.cleanupPending = true;
-      s.historical.add(bRun.runId);
-    }
-    if (snapshot) {
-      const job = f.jobs.get(run.runId), endedAt = Date.now();
-      const terminal = { runId: run.runId, startedAt: endedAt - 1, endedAt };
+      const run = await s.start(p, 'Iris');
+      const job = f.jobs.get(run.runId), now = Date.now();
+      const terminal = { runId: run.runId, startedAt: now - 1, endedAt: now };
       const active = await s.current();
       assert.equal(active.state, 'active');
       Object.assign(job, { state: 'finished', coordinatorActive: false, terminal });
+      await s.service().goal('pause', { projectId: p.projectId }, origin);
+      const { endedAt } = await s.current();
+      assert.ok(endedAt >= now && endedAt <= Date.now());
       publish(p.projectId);
       let ticket;
       for (let i = 0; !ticket && i < 100; i++) {
@@ -351,10 +423,10 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       job.terminal = { ...terminal, endedAt: endedAt + 1 };
       const newerLive = await s.current();
       assert.equal(newerLive.state, 'snapshot');
-      assert.equal(newerLive.endedAt, endedAt + 1);
+      assert.equal(newerLive.endedAt, endedAt, 'a researcher cannot supersede the paused Goal terminal');
       job.terminal = terminal;
       const scoped = await s.current();
-      assert.notEqual(scoped.generation, first.generation);
+      assert.equal(scoped.generation, first.generation);
       bJob.cleanupPending = false;
       const normal = await s.current();
       assert.equal(normal.state, 'snapshot');
@@ -364,51 +436,16 @@ for (const mode of ['idle saved', 'historical saved', 'historical snapshot']) te
       assert.deepEqual(restored, { state: 'snapshot', projectId: p.projectId, endedAt, generation: restored.generation });
       assert.notEqual(restored.generation, scoped.generation);
       assert.deepEqual(await s.api('/api/factgraph', restored.generation), read);
-      const mainPath = p.status.main.sessionPath, main = f.host.get(mainPath);
-      assert.ok(main);
-      main.lifecycle = 'archived';
-      assert.deepEqual(await s.current(), restored);
-      assert.deepEqual(await s.api('/api/factgraph', restored.generation), read);
-      f.host.delete(mainPath);
-      assert.deepEqual(await s.current(), unavailable, 'even metadata requires confirmed Host ownership');
+      f.host.delete(p.main.sessionPath);
       assert.deepEqual(await s.api('/api/factgraph', restored.generation), { status: 409, body: unavailable });
-      main.lifecycle = 'active';
-      f.host.set(mainPath, main);
-      s.uncertain.add(p.projectId);
-      assert.deepEqual(await s.current(), unavailable, 'A itself must have clean history');
-      s.uncertain.delete(p.projectId);
-      s.writes.set(p.projectId, { pending: true, endedAt: 0 });
-      assert.deepEqual(await s.current(), unavailable);
-      assert.deepEqual(await s.api('/api/factgraph', restored.generation), { status: 409, body: unavailable });
-      s.writes.delete(p.projectId);
-      s.historical.delete(bRun.runId);
-      assert.deepEqual(await s.current(), unavailable, 'ordinary unknown is not sufficient');
-      s.historical.add(bRun.runId);
-      const beforeOther = await s.current();
-      await s.unfollow(c);
-      await s.start(c);
-      assert.deepEqual(await s.current(), unavailable, 'an unfollowed active project blocks a scoped publication');
-      assert.deepEqual(await s.api('/api/factgraph', beforeOther.generation), { status: 409, body: unavailable });
-      await s.force(c);
-      await s.follow(c);
-      assert.deepEqual(await s.current(), unavailable, 'the selected project cannot use a different project’s archive');
-      await s.reopen();
-      await s.unfollow(c); await s.follow(p);
-      const beforeNewRun = await s.current();
-      assert.equal(beforeNewRun.state, 'snapshot');
-      await s.start(p);
-      assert.equal((await s.current()).state, 'active');
-      assert.deepEqual(await s.api('/api/factgraph', beforeNewRun.generation), { status: 409, body: unavailable });
-      await s.force(p);
-      assert.deepEqual(await s.current(), unavailable, 'a later A run fences its old archive, even if stopped');
-      await s.unfollow(p);
-      assert.deepEqual(await s.current(), unavailable);
+      assert.deepEqual(await s.current(), unavailable, 'a missing Main must not reappear via the paused Goal catalog');
+      assert.deepEqual(await s.service().workspaceDashboard.select(p.projectId, () => true), unavailable);
       assert.equal(starts.length, captured);
       return;
     }
     if (historical) {
-      f.host.get(p.status.main.sessionPath).lifecycle = 'archived';
-      Object.assign(f.agents.find(a => a.id === p.status.main.agentId), { state: 'retired', deletedAt: Date.now() });
+      f.host.get(p.main.sessionPath).lifecycle = 'archived';
+      Object.assign(f.agents.find(a => a.id === p.main.agentId), { state: 'retired', deletedAt: Date.now() });
     }
     await s.reopen();
     const saved = isSaved(await s.current(), p.projectId);

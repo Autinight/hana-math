@@ -1,9 +1,11 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { hashRequestPayload as hash } from '../packages/hana-math/idempotency-store.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonHandoffs } from '../packages/hana-math/horizons/handoffs.mjs';
 
@@ -19,6 +21,7 @@ const rejects = (promise, code) => assert.rejects(promise, { code: `HORIZONS_${c
 
 async function setup(t) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-handoff-'));
+  await objectiveProjects(dataDir, projectId, sourceProjectId, 'project-foreign', 'project-other');
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'horizons', 'handoffs.json');
   const archive = createHorizonArchive({ dataDir });
@@ -27,11 +30,14 @@ async function setup(t) {
   const { candidateGoalId } = await archive.write(actor, { action: 'candidate', body: problem, reason: 'test',
     sourceInspirationIds: [inspirationId], idempotencyKey: 'candidate' });
   const context = { sessionPath: '/synthetic/original-conversation' };
-  const proposal = { action: 'prepare', candidateGoalId, expectedVersion: 1, workers: 2, mode: 'create', idempotencyKey: 'one' };
+  const pool = createPrivatePool({ dataDir });
+  await pool.authorize({ projectId, researchers: [], capacity: 2, expectedRevision: 0 },
+    { actor: 'operator', guard: allow, recheck: allow });
+  const proposal = { action: 'prepare', candidateGoalId, expectedVersion: 1, researchers: [], capacity: 2, mode: 'create', idempotencyKey: 'one' };
   const sources = [{ kind: 'inspiration', id: inspirationId, version: 1, claims: [{ index: 0, status: 'verified' }] }];
   const artifact = { projectId: sourceProjectId, artifactId: sourceArtifactId, contentHash, currentValidity: { status: 'valid' } };
   const calls = { create: [], fork: [], goal: [], get: [], receipt: [] };
-  const actual = { projectId, taskId, state: 'ready', startup: { state: 'skipped' }, problem, workers: 2,
+  const actual = { projectId, taskId, state: 'ready', startup: { state: 'skipped' }, problem,
     referenceProjectIds: [], startGoal: false, goalState: 'unmanaged' };
   const proofArtifacts = { async get(input, policy) { calls.get.push({ input, policy }); return { artifact }; } };
   const projects = {
@@ -60,9 +66,9 @@ async function setup(t) {
   }
   const reopen = () => createHorizonHandoffs({ dataDir, archive, projects, proofArtifacts, checkSources });
   const service = reopen();
-  const prepare = (extra = {}) => service.run(actor, { ...proposal, ...extra }, context, allow);
-  const run = (action, handoffId, guard = allow) => reopen().run(actor, { action, handoffId }, context, guard);
-  return { actual, archive, artifact, calls, candidateGoalId, context, file, projects, proposal, sources,
+  const prepare = (extra = {}) => service.run(actor, { ...proposal, ...extra }, context, allow, pool);
+  const run = (action, handoffId, guard = allow) => reopen().run(actor, { action, handoffId }, context, guard, pool);
+  return { actual, archive, artifact, calls, candidateGoalId, context, file, pool, projects, proposal, sources,
     service, prepare, run };
 }
 
@@ -72,7 +78,7 @@ test('ordinary creation and explicit start have independent single flights and d
   const referenceProjectIds = [sourceProjectId];
   const [{ handoffId }, duplicate] = await Promise.all([f.prepare({ referenceProjectIds }), f.prepare({ referenceProjectIds })]);
   assert.equal(duplicate.handoffId, handoffId);
-  await rejects(f.prepare({ workers: 3, referenceProjectIds }), 'IDEMPOTENCY_CONFLICT');
+  await rejects(f.prepare({ capacity: 3, referenceProjectIds }), 'IDEMPOTENCY_CONFLICT');
   assert.deepEqual(duplicate, { handoffId, candidateGoalId, version: 1, mode: 'create', state: 'prepared' });
   assert.deepEqual(await run('check', handoffId), duplicate);
   assert.deepEqual(await service.links(actor, { candidateGoalId }), { items: [duplicate] });
@@ -85,7 +91,7 @@ test('ordinary creation and explicit start have independent single flights and d
   assert.equal(first.value.state, 'queued');
   assert.equal(first.value.taskId, taskId);
   assert.equal(second.reason.code, 'HORIZONS_IN_PROGRESS');
-  assert.deepEqual(calls.create, [{ input: { problem, workers: 2, referenceProjects: [{ projectId: sourceProjectId }], startGoal: false }, ctx: context }]);
+  assert.deepEqual(calls.create, [{ input: { problem, referenceProjects: [{ projectId: sourceProjectId }], startGoal: false }, ctx: context }]);
   const queued = { items: [{ ...duplicate, state: 'queued', projectId }] };
   assert.deepEqual(await service.links(user, { candidateGoalId }), queued);
   assert.deepEqual(await service.links(actor, { projectId }), queued);
@@ -110,49 +116,51 @@ test('ordinary creation and explicit start have independent single flights and d
 
 test('the current Director can continue a handoff from another native session', async t => {
   const f = await setup(t);
-  for (const extra of [{ workers: 0 }, { workers: 1.5 }, { workers: 8 }, { mode: 'supersede_goal' }, { startGoal: true },
+  for (const extra of [{ capacity: 0 }, { capacity: 1.5 }, { capacity: Number.MAX_SAFE_INTEGER + 1 }, { workers: 2 },
+    { researchers: null }, { researchers: ['Iris', 'Iris'] }, { mode: 'supersede_goal' }, { startGoal: true },
     { referenceProjectIds: [sourceProjectId, sourceProjectId] }, { sourceProjectId }, { ...proof, referenceProjectIds: [] },
     { ...proof, sourceBranchId: 'rb-x' }, { ...proof, seedRootFactIds: [] }, { ...proof, contentHash: 'bad' },
     { action: 'approve' }, { action: 'resume_setup' }, { decision: 'approve' }]) await rejects(f.prepare(extra), 'INVALID_INPUT');
   await rejects(f.prepare({ referenceProjectIds: ['invalid'] }), 'INVALID_INPUT');
   await rejects(f.prepare({ expectedVersion: 2 }), 'VERSION_CONFLICT');
-  await rejects(f.service.run(user, f.proposal, f.context, allow), 'DENIED');
-  await rejects(f.service.run(actor, f.proposal, f.context), 'DENIED');
+  await rejects(f.prepare({ researchers: ['Unknown'] }), 'ROSTER_CHANGED');
+  await rejects(f.service.run(user, f.proposal, f.context, allow, f.pool), 'DENIED');
+  await rejects(f.service.run(actor, f.proposal, f.context, undefined, f.pool), 'DENIED');
   await rejects(f.service.links({ role: 'main' }, { projectId }), 'DENIED');
   assert.equal(f.calls.get.length, 0);
   await rejects(f.prepare({ ...proof, sourceProjectId: 'project-other' }), 'EVIDENCE_MISMATCH');
   const { handoffId } = await f.prepare();
   const execute = { action: 'execute', handoffId };
-  await rejects(f.service.run({ ...actor, role: 'main' }, execute, f.context, allow), 'DENIED');
-  await rejects(f.service.run(actor, execute, {}, allow), 'DENIED');
-  await rejects(f.service.run(actor, { ...execute, authorized: true }, f.context, allow), 'INVALID_INPUT');
+  await rejects(f.service.run({ ...actor, role: 'main' }, execute, f.context, allow, f.pool), 'DENIED');
+  await rejects(f.service.run(actor, execute, {}, allow, f.pool), 'DENIED');
+  await rejects(f.service.run(actor, { ...execute, authorized: true }, f.context, allow, f.pool), 'INVALID_INPUT');
   await rejects(f.run('request_start', handoffId), 'INVALID_INPUT');
   assert.equal(f.calls.create.length, 0);
   const next = { sessionPath: '/synthetic/next' };
-  assert.equal((await f.service.run(actor, f.proposal, next, allow)).handoffId, handoffId);
-  assert.equal((await f.service.run(actor, execute, next, allow)).state, 'ready');
+  assert.equal((await f.service.run(actor, f.proposal, next, allow, f.pool)).handoffId, handoffId);
+  assert.equal((await f.service.run(actor, execute, next, allow, f.pool)).state, 'ready');
   assert.equal(f.calls.create[0].ctx, next);
   assert.equal(f.calls.receipt[0].ctx, next);
   const replacement = { role: 'director', agentId: 'next', revision: 5 };
-  const started = await f.service.run(replacement, { action: 'start', handoffId }, f.context, allow);
+  const started = await f.service.run(replacement, { action: 'start', handoffId }, f.context, allow, f.pool);
   assert.equal(started.state, 'started');
   assert.equal(f.calls.goal[0].ctx, f.context);
 });
 
 test('a handoff retains distinct authors for the draft, creation and launch across roles', async t => {
-  const { prepare, service, context, file } = await setup(t);
+  const { prepare, service, context, file, pool } = await setup(t);
   const { handoffId } = await prepare();
   const operator = Object.freeze({ role: 'operator', agentId: 'session-' + 'a'.repeat(24) });
   const replacement = { role: 'director', agentId: operator.agentId, revision: 5 };
-  assert.equal((await service.run(operator, { action: 'execute', handoffId }, context, allow)).state, 'ready');
-  assert.equal((await service.run(replacement, { action: 'start', handoffId }, context, allow)).state, 'started');
+  assert.equal((await service.run(operator, { action: 'execute', handoffId }, context, allow, pool)).state, 'ready');
+  assert.equal((await service.run(replacement, { action: 'start', handoffId }, context, allow, pool)).state, 'started');
   const [saved] = JSON.parse(await fs.readFile(file, 'utf8')).rows;
   assert.deepEqual(saved.actor, actor);
   assert.deepEqual(saved.executedBy, operator);
   assert.deepEqual(saved.startedBy, replacement);
 });
 
-test('legacy ledger keeps historical data, permits explicit handoffs and never retries rejections', async t => {
+test('legacy ledger remains intact but cannot create, link or start an Objective project', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-legacy-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'horizons', 'handoffs.json');
@@ -161,54 +169,19 @@ test('legacy ledger keeps historical data, permits explicit handoffs and never r
   const draft = { candidateGoalId, version: 1, mode: 'create', workers: 2, problem, referenceProjectIds: [], sources: [] };
   const legacy = { handoffId, key: hash([actor.agentId, 'old']), actor: { ...actor, projectIds: [sourceProjectId] },
     sessionHash: hash([handoffId, '/synthetic/old']), draft };
-  const archive = { async read(reader) {
-    assert.deepEqual(reader, actor);
-    return { candidateGoalId, version: 1, status: 'open', body: problem };
-  } };
   const context = { sessionPath: '/synthetic/new' };
-  const calls = [];
-  const projects = {
-    async create(input, ctx) {
-      calls.push('create');
-      assert.equal(input.startGoal, false);
-      assert.equal(ctx, context);
-      return { projectId, taskId };
-    },
-    async horizonReceipt() {
-      return { projectId, taskId, state: 'ready', startup: { state: 'skipped' }, problem, workers: 2,
-        referenceProjectIds: [], startGoal: false, goalState: 'unmanaged' };
-    },
-    async goal(action, input, ctx) {
-      calls.push(action);
-      assert.deepEqual(input, { projectId, authorized: true });
-      assert.equal(ctx, context);
-      return { projectId, state: 'active' };
-    },
-  };
-  const service = createHorizonHandoffs({ dataDir, archive, projects, checkSources: async () => [] });
-  const run = action => service.run(actor, { action, handoffId }, context, allow);
-  for (const state of ['pending_create', 'create_approved', 'create_rejected', 'pending_start', 'start_approved', 'start_rejected']) {
-    calls.length = 0;
+  const unavailable = new Proxy({}, { get() { assert.fail('Retired rows cannot access projects or candidates'); } });
+  const service = createHorizonHandoffs({ dataDir, archive: unavailable, projects: unavailable });
+  const run = action => service.run(actor, { action, handoffId }, context, allow, unavailable);
+  for (const state of ['prepared', 'pending_create', 'create_approved', 'create_rejected', 'pending_start', 'start_approved', 'start_rejected', 'started']) {
     const starting = state.includes('start');
     const rows = [{ ...legacy, state, ...(starting && { projectId, taskId }) }];
     await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, rows, checksum: hash(rows) }));
-    await run('check');
-    const { items } = await service.links(actor, { projectId });
-    assert.deepEqual(items.map(item => item.state), starting ? ['ready'] : []);
-    assert.deepEqual(calls, []);
-    const action = starting ? 'start' : 'execute';
-    if (state.endsWith('_rejected')) {
-      await rejects(run(action), 'DENIED');
-      assert.deepEqual(calls, []);
-    } else {
-      assert.equal((await run(action)).state, starting ? 'started' : 'ready');
-      await run('execute');
-      if (starting) await rejects(run('start'), 'PROJECT_NOT_IDLE');
-      assert.deepEqual(calls, [starting ? 'start' : 'create']);
-    }
-    const [saved] = JSON.parse(await fs.readFile(file, 'utf8')).rows;
-    assert.deepEqual(saved.actor, legacy.actor);
-    assert.equal(saved.sessionHash, legacy.sessionHash);
+    await rejects(run('check'), 'NOT_FOUND');
+    assert.deepEqual(await service.links(actor, { projectId }), { items: [] });
+    assert.deepEqual(await service.links(actor, { candidateGoalId }), { items: [] });
+    await rejects(run(starting ? 'start' : 'execute'), 'NOT_FOUND');
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).rows, rows);
   }
 });
 
@@ -278,7 +251,7 @@ test('a delayed receipt links the historical version, never authorizes an outdat
 test('confirmed handoffs retain their original configuration but still check live tasks, provenance and start conditions', async t => {
   const f = await setup(t), { handoffId } = await f.prepare();
   await f.run('execute', handoffId);
-  for (const change of [{ workers: 3 }, { referenceProjectIds: [sourceProjectId] }]) {
+  for (const change of [{ problem: 'Other' }, { referenceProjectIds: [sourceProjectId] }]) {
     const original = structuredClone(f.actual);
     Object.assign(f.actual, change);
     for (const action of ['check', 'start']) await rejects(f.run(action, handoffId), 'RECEIPT_MISMATCH');
@@ -336,7 +309,7 @@ test('receipt lost before or after trusted callback: no ordinary retry, repair o
   await rejects(f.run('execute', known), 'CREATE_UNCONFIRMED');
   const original = structuredClone(f.actual);
   for (const change of [{ projectId: 'project-foreign' }, { taskId: 'task-other' }, { startGoal: true }, { startGoal: null },
-    { workers: 3 }, { problem: problem.trim() }, { startup: { state: 'accepted' } }, { referenceProjectIds: [sourceProjectId] }, { derivedFrom }]) {
+    { startGoal: true }, { problem: problem.trim() }, { startup: { state: 'accepted' } }, { referenceProjectIds: [sourceProjectId] }, { derivedFrom }]) {
     Object.assign(f.actual, change);
     await rejects(f.run('check', known), 'RECEIPT_MISMATCH');
     assert.deepEqual(await f.service.links(user, { projectId }), { items: [] });
@@ -389,7 +362,7 @@ test('derive refreshes the pinned artifact under provenance policy and only repl
   const { idempotencyKey } = f.calls.fork[0].input;
   assert.ok(idempotencyKey);
   assert.deepEqual(f.calls.fork[0].input, { mode: 'derive_new_goal', sourceProjectId, sourceArtifactId,
-    newProblem: problem, workers: 2, startGoal: false, idempotencyKey });
+    newProblem: problem, startGoal: false, idempotencyKey });
   await f.run('execute', handoffId);
   f.actual.derivedFrom = { ...derivedFrom, sourceContentHash: '0'.repeat(64) };
   await rejects(f.run('start', handoffId), 'RECEIPT_MISMATCH');

@@ -13,7 +13,7 @@ const paths = {
 const icon = name => `<svg class="symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
 
 const workspaceTools = `
-  <div id="project-switcher" class="project-switcher" role="group" aria-label="项目与子项目切换" hidden></div>
+  <div id="project-switcher" class="project-switcher" role="group" aria-label="项目切换" hidden></div>
   <div class="workspace-snapshot-tools">
     <label class="landing-action">${icon('upload')}导入快照<input id="workspace-snapshot-file" type="file" accept=".hanamathgraph"></label>
     <button class="landing-action" id="workspace-snapshot-exit" type="button" hidden>返回实时看板</button>
@@ -32,8 +32,8 @@ export function dashboardMarkup(entry) {
       <h1>${icon('sigma')}研究看板</h1>
       <nav class="header-nav" aria-label="看板视图">
         <button type="button" class="nav-link active" data-tab="overview" aria-controls="tab-overview" aria-pressed="true">${icon('overview')}总览</button>
-        <button type="button" class="nav-link" data-tab="graph" aria-controls="tab-graph" aria-pressed="false">${icon('graph')}事实图</button>
-        <button type="button" class="nav-link" data-tab="memory" aria-controls="tab-memory" aria-pressed="false">${icon('memory')}共享记忆</button>
+        <button type="button" class="nav-link" data-tab="graph" aria-controls="tab-graph" aria-pressed="false">${icon('graph')}证明图</button>
+        <button type="button" class="nav-link" data-tab="memory" aria-controls="tab-memory" aria-pressed="false">${icon('memory')}笔记与交流</button>
       </nav>
       <span id="refresh-note" class="refresh-note"></span>
     </header>
@@ -48,25 +48,25 @@ export function dashboardMarkup(entry) {
     <main class="main">
       ${workspace ? `<section class="workspace-empty">
         ${icon('graph')}<h2>等待研究项目</h2>
-        <p>项目开始后，看板会自动跟踪。也可以用上方的「导入快照」查看已有的事实图。</p>
+        <p>项目开始后，看板会自动跟踪。也可以用上方的「导入快照」查看已有的证明图。</p>
       </section>` : ''}
       <section id="tab-overview" class="tab active" aria-label="研究总览">
         <div id="ov-cards" class="cards"></div>
         <div class="ov-grid">
           <div class="ov-column">
             <section id="ov-workers-panel" class="panel" hidden>
-              <h2 class="panel-h">${icon('workers')}研究员与子目标<span id="ov-research-mode" class="tag" hidden></span></h2>
+              <h2 class="panel-h">${icon('workers')}课题与研究员<span id="ov-research-mode" class="tag" hidden></span></h2>
               <div id="ov-workers"></div>
             </section>
             <section class="panel"><h2 class="panel-h">${icon('bars')}事实贡献</h2><div id="ov-authors" class="bars"></div></section>
           </div>
           <div class="ov-column">
             <section class="panel"><h2 class="panel-h">${icon('check')}核验明细</h2><div id="ov-verdicts"></div></section>
-            <section class="panel"><h2 class="panel-h">${icon('memory')}记忆频道</h2><div id="ov-channels" class="bars"></div></section>
+            <section class="panel"><h2 class="panel-h">${icon('memory')}研究记录</h2><div id="ov-channels" class="bars"></div></section>
           </div>
         </div>
       </section>
-      <section id="tab-graph" class="tab" aria-label="事实图">
+      <section id="tab-graph" class="tab" aria-label="证明图">
         <div class="graph-wrap">
           <div class="graph-toolbar">
             <div id="graph-view-mode" class="graph-view-mode" hidden></div>
@@ -76,21 +76,21 @@ export function dashboardMarkup(entry) {
             </div>
           </div>
           <div class="graph-stage">
-            <div id="graph" class="graph" aria-label="事实依赖图"></div>
+            <div id="graph" class="graph" aria-label="证明依赖图"></div>
             <div class="graph-footer">
               <div id="graph-stat" class="graph-stat"></div>
               <button type="button" class="landing-action" id="inspect-open" aria-controls="graph-inspector">查看详情</button>
             </div>
           </div>
           <aside id="graph-inspector" class="graph-inspector" aria-label="证明与节点详情">
-            <button type="button" id="inspect-close">‹ 返回事实图</button>
-            <section id="fact-detail" class="fact-detail" tabindex="0"><div class="muted">选择节点查看陈述、证明与前驱。</div></section>
+            <button type="button" id="inspect-close">‹ 返回证明图</button>
+            <section id="fact-detail" class="fact-detail" tabindex="0"><div class="muted">选择节点查看陈述、证明与直接前件。</div></section>
             ${workspace ? '<section id="proof-artifacts-panel" class="proof-artifacts-panel" hidden></section><section id="proof-refinement-panel" class="proof-refinement-panel" hidden></section>' : ''}
           </aside>
         </div>
       </section>
-      <section id="tab-memory" class="tab" aria-label="共享记忆">
-        <nav id="mem-subtabs" class="subtabs" aria-label="记忆频道"></nav>
+      <section id="tab-memory" class="tab" aria-label="笔记与交流">
+        <nav id="mem-subtabs" class="subtabs" aria-label="研究记录"></nav>
         <div class="reading-column">
           <div id="mem-filters" class="mem-filters" hidden></div>
           <div id="mem-list" class="mem-list"></div>

@@ -37,7 +37,7 @@ function parseProjects(list) {
   const out = [], seen = new Set();
   for (const item of list) {
     if (!object(item) || !id(item.projectId) || seen.has(item.projectId)) return null;
-    if (item.role !== 'parent' && item.role !== 'subproject') return null;
+    if (item.role !== 'parent') return null;
     if (typeof item.label !== 'string' || !item.label.trim() || item.label.length > 96) return null;
     if (!PROJECT_STATES.has(item.state)) return null;
     if (Object.hasOwn(item, 'subgoalId') && !(typeof item.subgoalId === 'string' && SUBGOAL_ID.test(item.subgoalId))) return null;
@@ -73,7 +73,14 @@ function discovery(value) {
 
 function checked(tab, value) {
   if (!object(value)) throw refusal();
-  if (tab === 'overview' && !['channel_counts', 'facts_by_author', 'verdicts'].every(key => object(value[key]))) throw refusal();
+  if (tab === 'overview') {
+    if (!object(value.facts_by_author) || !object(value.verdicts)) throw refusal();
+    if (Object.hasOwn(value, 'collaboration')) {
+      const c = value.collaboration;
+      if (c !== null && (!object(c) || !Array.isArray(c.objectives) || c.objectives.some(o =>
+        !object(o) || !Array.isArray(o.members) || !Array.isArray(o.memory)))) throw refusal();
+    } else if (!object(value.channel_counts)) throw refusal();
+  }
   if (tab === 'graph' && (!Array.isArray(value.nodes) || !Array.isArray(value.edges))) throw refusal();
   if (tab === 'memory' && (!Array.isArray(value.channels) || value.channels.some(c => !object(c) || !channelNames.has(c.kind))
     || new Set(value.channels.map(c => c.kind)).size !== value.channels.length)) throw refusal();
@@ -100,6 +107,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   }
   let stopped = false, pageVisible = true, life = null;
   let tab = Object.hasOwn(TABS, initialTab) ? initialTab : 'overview', channel = null, selection = 0;
+  let collaborative;
   let scope = null, dataCache = new Map(), visibleData = null, lastStatus = null, lastProjectsKey = '', firstFailure = null, consecutiveFailures = 0;
   let selectToken = 0, selectAbort = null;
   const packetRawText = new WeakMap();
@@ -123,6 +131,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   function clearScope(state, detail, showFailure, { keepProjects = false } = {}) {
     if (scope || visibleData) clear();
     scope = null;
+    collaborative = undefined;
     channel = null;
     dataCache = new Map();
     visibleData = null;
@@ -208,10 +217,19 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
     control.stage = 'discovery';
     const next = await readCurrent();
     if (!alive(l) || signal.aborted || !applyDiscovery(next, control.first)) return;
-    const target = tab, requested = channel, stamp = selection;
+    let target = tab;
+    const requested = channel, stamp = selection;
     control.stage = 'business';
     const readTab = (url, view) => packet(l, signal, control, url, value => checked(view, value), next.generation);
-    const data = await readTab(TABS[target], target);
+    // Both notebook and team use one authorized overview. A generation change
+    // can land directly on the notebook, before an overview has been read.
+    let data;
+    if (target === 'memory' && collaborative !== false) {
+      data = await readTab(TABS.overview, 'overview');
+      if (Object.hasOwn(data, 'collaboration')) target = 'overview';
+      else data = undefined;
+    }
+    data ??= await readTab(TABS[target], target);
     let selectedChannel = null, entries = null, entriesRaw = null;
     if (target === 'memory' && stamp === selection) {
       selectedChannel = data.channels.find(row => row.kind === requested)?.kind ?? data.channels[0]?.kind ?? null;
@@ -233,7 +251,8 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
       return;
     }
     if (stamp !== selection || !same(scope, next)) return;
-    if (target === 'memory') channel = selectedChannel;
+    if (target === 'overview') collaborative = Object.hasOwn(data, 'collaboration');
+    if (target === 'memory') { collaborative = false; channel = selectedChannel; }
     const prior = dataCache.get(target);
     const dataRaw = packetRawText.get(data) ?? null;
     const sameDataRaw = dataRaw !== null && prior?.dataRaw === dataRaw;

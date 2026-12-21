@@ -20,10 +20,14 @@ const preparedError = () => Object.assign(new Error('Pi did not apply the comple
 const runtimeError = () => Object.assign(new Error('setSessionActiveTools: session runtime is not loaded'), {
   code: 'APP_HOST_ERROR', kind: 'host', operation: 'session:set-active-tools',
 });
-const input = { problem: '  Existing fixture problem\r\n', operatorProfile: 'Existing fixture profile', workers: 2 };
+const directorAccess = { withStaffingDirector(ctx, fn) {
+  assert.equal(ctx.sessionPath, origin.sessionPath);
+  return fn({ agentId: 'director-a', revision: 3 }, async () => true);
+} };
+const input = { problem: '  Existing fixture problem\r\n', operatorProfile: 'Existing fixture profile', researchers: [], capacity: 2 };
 
 async function failedSetup(t, { failReadback = false, deferredOpen = false, projectInput = input } = {}) {
-  const behavior = { recoveryIdle: true }, f = await fixture(t, behavior), sets = [];
+  const behavior = { recoveryIdle: true, privatePool: true, directorAccess }, f = await fixture(t, behavior), sets = [];
   const { sessions } = f.sdk;
   const normalSet = sessions.setActiveTools, normalGet = sessions.getToolSelection, normalContext = sessions.context;
   const projectRows = result => {
@@ -97,9 +101,9 @@ async function allFiles(base, relative = '') {
   return files;
 }
 
-test('registered resume_setup restores only the original seven-worker project/Main and preserves the exact normal kickoff and failed task without approving a Horizons handoff', async t => {
-  const projectInput = { ...input, workers: 7, startGoal: true, researchMode: 'focused' };
-  const normal = await fixture(t); const healthy = await normal.create(projectInput);
+test('registered resume_setup restores only the original Objective Main, kickoff and failed task', async t => {
+  const projectInput = { ...input, startGoal: true, researchMode: 'focused' };
+  const normal = await fixture(t, { privatePool: true, directorAccess }); const healthy = await normal.create(projectInput);
   const h = await failedSetup(t, { failReadback: true, deferredOpen: true, projectInput });
   const { f, projectId, taskId, original } = h;
   const originalTask = structuredClone(f.tasks.get(taskId)), material = await allFiles(h.workspace), originalBytes = await fs.readFile(h.file);
@@ -123,11 +127,11 @@ test('registered resume_setup restores only the original seven-worker project/Ma
 
   const result = await run({ projectId });
   assert.deepEqual(result.details, { state: 'ready', projectId, mainSessionId: original.main.sessionId, taskId, originalTaskStatus: 'failed', startup: 'accepted', theoremEstablished: false });
-  const stripGoal = text => text.replace(/\nActive Goal goal-[^\n]+$/, '');
   assert.equal(f.calls.sends.length, 1);
   assert.equal(f.calls.sends[0].sessionId, original.main.sessionId);
-  assert.equal(stripGoal(f.calls.sends[0].text), stripGoal(normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId)));
-  assert.match(f.calls.sends[0].text, /\nActive Goal goal-[a-f0-9-]+ \(gen 1\) \| due: control=\d+, audit=\d+\. Create subgoals, assign\/start workers, and acknowledge exact due points via math_goal_main\.$/);
+  assert.equal(f.calls.sends[0].text, normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId));
+  assert.match(f.calls.sends[0].text, /Focused:/);
+  assert.doesNotMatch(f.calls.sends[0].text, /math_goal_main|acknowledge|subgoal/i);
   assert.equal(h.sets.length, 1); assert.equal(h.sets[0].sessionId, original.main.sessionId);
   assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.tasks.length, 1); assert.equal(f.calls.schedules.length, 2);
   assert.deepEqual(f.calls.starts, []); assert.deepEqual(f.calls.core, []);
@@ -138,9 +142,10 @@ test('registered resume_setup restores only the original seven-worker project/Ma
   assert.equal(saved.startup.state, 'accepted'); assert.equal(saved.taskSettlement, 'confirmed');
   assert.deepEqual(saved.main.model, original.main.model); assert.equal(saved.main.sessionPath, original.main.sessionPath);
   const current = await f.service.status(projectId, origin);
-  assert.equal(current.setupRecovery.originalTaskStatus, 'failed'); assert.equal(current.state, 'ready');
+  assert.equal(current.state, 'ready');
+  assert.deepEqual(current.researchers, []);
+  assert.equal(current.capacity, 2);
   await assert.rejects(f.service.horizonReceipt(projectId, origin), { code: 'PROJECT_TASK_UNCONFIRMED' });
-  assert.deepEqual(current.workers.map(w => w.workerId), Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`));
   assert.equal(Object.hasOwn(saved, 'workspaceFollow'), false);
   assert.deepEqual(JSON.parse(await fs.readFile(h.fence)), { projectId, taskId, sessionId: original.main.sessionId });
   await h.reopen();
@@ -191,7 +196,9 @@ test('dashboard follow rejects incomplete recovery, a non-matching fence, or a n
     assert.equal(Object.hasOwn(await h.disk(), 'workspaceFollow'), false);
   });
   await t.test('ordinary setup still needs a completed task, even with a matching fence', async t => {
-    const f = await fixture(t), { projectId, queued: { taskId }, status: { main } } = await f.create();
+    const f = await fixture(t, { privatePool: true, directorAccess });
+    const { projectId, queued: { taskId }, context } = await f.create(input);
+    const main = f.host.get(context.sessionPath);
     f.tasks.get(taskId).status = 'failed';
     await fs.writeFile(path.join(f.dataDir, 'research/projects', projectId, 'setup-recovery.once'), JSON.stringify({ projectId, taskId, sessionId: main.sessionId }));
     await assert.rejects(f.service.dashboardFollow({ projectId }, origin), { code: 'PROJECT_OWNER_DENIED' });
@@ -214,7 +221,8 @@ function dashboardRoute(service) {
 }
 
 test('creator Goal start follows a recovered project on the dashboard after a ready Horizons receipt', async t => {
-  const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId, taskId } = h;
+  const projectInput = { problem: input.problem, startGoal: false };
+  const h = await failedSetup(t, { projectInput }), { f, projectId, taskId } = h;
   const originalTask = structuredClone(f.tasks.get(taskId));
   const failed = await f.service.horizonReceipt(projectId, origin);
   assert.partialDeepStrictEqual(failed, { projectId, taskId, state: 'unconfirmed', startGoal: false, startup: { state: 'not-sent' } });
@@ -229,6 +237,7 @@ test('creator Goal start follows a recovered project on the dashboard after a re
   assert.deepEqual(await h.disk(), recovered);
   assert.deepEqual(f.tasks.get(taskId), originalTask);
   assert.equal(f.calls.sends.length, 0);
+  await f.service.privateProjectSettings('authorize', { projectId, expectedRevision: 0, researchers: [], capacity: 1 }, () => {});
   assert.equal((await f.service.goal('start', { projectId, authorized: true }, origin)).state, 'active');
   const api = dashboardRoute(f.service);
   const current = await api();
@@ -244,7 +253,7 @@ test('dashboard_follow after resume_setup and Main handoff verifies the original
   const settle = async () => {
     for (let i = 0; i < 200; i++) {
       const status = await f.service.goal('status', id, origin);
-      if (!status.sendInFlight && status.send?.state === 'accepted') return;
+      if (!status.sendInFlight && status.lastSend?.state === 'accepted') return;
       await delay(5);
     }
     assert.fail('Main send did not settle');
@@ -297,15 +306,14 @@ test('dashboard_follow after resume_setup and Main handoff verifies the original
   assert.deepEqual(await f.service.dashboardFollow(id, origin), { projectId, enabled: true });
 });
 
-test('a recovered worker is tracked on the dashboard after startGoal:false; archive, generation and revocation survive reopen', {
+test('a recovered Objective Goal is tracked on the dashboard after startGoal:false; archive, generation and revocation survive reopen', {
   skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 20000,
 }, async t => {
   const h = await failedSetup(t, { projectInput: { ...input, startGoal: false } }), { f, projectId, taskId } = h;
   const originalTask = structuredClone(f.tasks.get(taskId)), main = { callToken: 'fixture-Main', sessionPath: h.original.main.sessionPath };
   await h.resume();
-  assert.partialDeepStrictEqual(await f.service.horizonReceipt(projectId, origin), {
-    projectId, taskId, state: 'ready', startGoal: false, startup: { state: 'skipped' }, goalState: 'unmanaged',
-  });
+  assert.partialDeepStrictEqual(await h.disk(), { projectId, taskId, state: 'ready', startup: { state: 'skipped' } });
+  assert.equal((await f.service.horizonReceipt(projectId, origin)).startup.state, 'skipped');
   await f.service.dispose();
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-recovered-dashboard-package-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -356,10 +364,6 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
     },
     async get(id) { return receipts.get(id); }, watch() { assert.fail('fixture already exited'); }, stop() { assert.fail('fixture already exited'); },
   };
-  f.research.projectWorkerMonitor = (id, workerId, runId) => {
-    const job = f.jobs.get(runId); assert.equal(job.projectId, id); assert.equal(job.workerId, workerId);
-    return job.state === 'running' ? { state: 'active' } : { state: 'idle', terminal: job.terminal };
-  };
   f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
   f.research.projectDashboardHistorySeal = (id, runs) => {
     assert.equal(id, projectId); assert.deepEqual(runs, [...f.jobs.keys()]); return 'a'.repeat(64);
@@ -368,8 +372,7 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
     assert.equal(id, projectId); assert.deepEqual(options, { fresh: false }); assert.equal(guard(), true);
     assert.deepEqual(expected, [...f.jobs.values()].map(({ runId, workerId }) => ({ runId, workerId })));
   };
-  let publish, service;
-  f.research.subscribeProjectDashboardTerminal = handler => { publish = handler; return () => { publish = null; }; };
+  let service;
   const reopen = async () => {
     await service?.dispose();
     service = await createProjectService(f.sdk, { contexts: f.contexts, profiles: f.profiles, research: f.research,
@@ -378,9 +381,9 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
   };
   try {
     let api = await reopen();
-    const id = { projectId }, workerId = 'worker-1';
-    await service.assign({ workerId, task: 'Synthetic dashboard assignment' }, main);
-    const { runId } = await service.start({ ...id, workerId }, main);
+    const id = { projectId };
+    await service.goal('start', { ...id, authorized: true }, origin);
+    await t.waitFor(async () => assert.equal((await service.goal('status', id, origin)).lastSend?.state, 'accepted'));
     const autoFollowed = await api();
     assert.equal(autoFollowed.status, 200); assert.partialDeepStrictEqual(autoFollowed.body, { state: 'active', projectId });
     assert.deepEqual(await api('/api/overview', 'guessed'), { status: 409, body: unavailable });
@@ -392,7 +395,9 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
     assert.equal(status, 200); assert.partialDeepStrictEqual(active, { state: 'active', projectId });
     const live = await api('/api/overview', active.generation);
     const diagnostic = live.status === 200 ? undefined : JSON.stringify({ reads, core: (await service.status(projectId, origin)).coreOperations });
-    assert.deepEqual(live, { status: 200, body: { ...overview, researchMode: 'default' } }, diagnostic);
+    assert.equal(live.status, 200, diagnostic);
+    assert.deepEqual(live.body, { ...overview, researchMode: 'default', collaboration: { objectives: [], projectNotes: '' },
+      team: { capacity: 2, remaining: 2, members: [] } });
     const fence = await fs.readFile(h.fence);
     await fs.unlink(h.fence);
     assert.deepEqual(await api(), { status: 200, body: unavailable });
@@ -400,16 +405,17 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
     await assert.rejects(service.dashboardUnfollow(id, origin), { code: 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE' });
     assert.equal(reads.length, 1);
     await fs.writeFile(h.fence, fence, { flag: 'wx' });
-    const endedAt = Date.now() + 1;
-    Object.assign(f.jobs.get(runId), { state: 'finished', coordinatorActive: false, terminal: { runId, startedAt: endedAt - 1, endedAt } });
-    publish(projectId);
+    const beforePause = Date.now();
+    await service.goal('pause', id, origin);
+    const afterPause = Date.now();
     const store = createContextStore(f.dataDir);
     let ticket;
     for (let i = 0; i < 100 && !ticket; i++) {
       await delay(10);
       ticket = await createWorkspaceSnapshotArchive(store).load();
     }
-    assert.equal(ticket?.endedAt, endedAt, JSON.stringify(reads));
+    const endedAt = ticket?.endedAt;
+    assert.ok(endedAt >= beforePause && endedAt <= afterPause, JSON.stringify(reads));
     assert.equal(reads.length, 4);
     const snap = (await api()).body;
     assert.partialDeepStrictEqual(snap, { state: 'snapshot', projectId, endedAt });
@@ -433,7 +439,7 @@ test('a recovered worker is tracked on the dashboard after startGoal:false; arch
     assert.ok(['idle', 'unavailable'].includes((await api()).body.state));
     assert.equal((await h.disk()).workspaceFollow.enabled, false);
     assert.deepEqual(f.tasks.get(taskId), originalTask);
-    assert.equal(f.calls.starts.length, 1);
+    assert.equal(f.calls.starts.length, 0);
   } finally { await service?.dispose(); await core.dispose(); }
 });
 
@@ -456,8 +462,11 @@ test('recovery requires an external assistant, failed task binding, original Mai
     ['already used Main', h => { h.main.messageCount = 1; return h.resume(); }, 'PROJECT_RESUME_SETUP_MAIN_HISTORY_UNCONFIRMED'],
     ['missing Main history evidence', h => { h.main.messageCount = null; return h.resume(); }, 'PROJECT_RESUME_SETUP_MAIN_HISTORY_UNCONFIRMED'],
     ['changed Main material', async h => { await fs.writeFile(path.join(h.workspace, 'main/PROBLEM.md'), 'changed'); return h.resume(); }, 'PROJECT_RESUME_SETUP_WORKSPACE_UNCONFIRMED'],
-    ['worker start attempted', async h => { await h.reopen(m => { m.worker.start.error = 'PAST_REFUSAL'; }); return h.resume(); }, 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED'],
-    ['worker run locator survives', async h => { await fs.writeFile(path.join(h.workspace, 'workers/worker-1/run-ref.json'), '{}'); return h.resume(); }, 'PROJECT_HISTORY_UNCONFIRMED'],
+    ['assignment attempted', async h => { await h.reopen(m => { m.assignmentHistory.total = 1; }); return h.resume(); }, 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED'],
+    ['orphan run locator survives', async h => {
+      const dir = path.join(h.workspace, 'workers', 'person-' + 'a'.repeat(32));
+      await fs.mkdir(dir, { recursive: true }); await fs.writeFile(path.join(dir, 'run-ref.json'), '{}'); return h.resume();
+    }, 'PROJECT_RESUME_SETUP_WORK_UNCONFIRMED'],
     ['other failure phase', async h => { await h.reopen(m => { m.main.phase = m.main.failurePhase = 'model-readback'; }); return h.resume(); }, 'PROJECT_RESUME_SETUP_NOT_ELIGIBLE'],
     ['possible prior kickoff', async h => { await h.reopen(m => { m.startup = { state: 'unknown' }; }); return h.resume(); }, 'PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED'],
   ];
@@ -483,11 +492,11 @@ test('exact prepared-order error is handled once with the shared empty/read/reap
   await h.resume();
   const [full, clear, reapply] = h.sets.map(request => request.toolNames);
   assert.ok(full.length > 0); assert.deepEqual(clear, []); assert.deepEqual(reapply, full);
-  assert.deepEqual(events, [['get', []], ['set', full], ['set', []], ['get', []], ['set', full], ['get', full], ['get', full]]);
+  assert.deepEqual(events, [['set', full], ['set', []], ['get', []], ['set', full], ['get', full], ['get', full]]);
   assert.equal(h.f.calls.sends.length, 1);
 });
 
-test('compatibility failure cannot fall into Goal-tool fallback or replay after reopening', async t => {
+test('prepared recovery failure cannot retry or replay after reopening', async t => {
   const h = await failedSetup(t);
   h.setHook((request, set) => {
     if (h.sets.length === 1) throw preparedError();
@@ -509,10 +518,10 @@ test('busy Main or drifted tools at the final admission cannot send kickoff', as
     let getCount = 0;
     h.getHook(async (request, get) => {
       const receipt = await get(request), toolNames = receipt.toolNames ?? [];
-      if (++getCount === 3 && mode === 'drift') return { ...receipt, toolNames: toolNames.slice(1) };
+      if (++getCount === 2 && mode === 'drift') return { ...receipt, toolNames: toolNames.slice(1) };
       return { ...receipt, toolNames };
     });
-    if (mode === 'busy') h.contextHook((_, ctx) => getCount === 3 ? { ...ctx, isStreaming: true } : ctx);
+    if (mode === 'busy') h.contextHook((_, ctx) => getCount === 2 ? { ...ctx, isStreaming: true } : ctx);
     await assert.rejects(h.resume(), { code: error });
     assert.equal(h.sets.length, 1); assert.equal(h.f.calls.sends.length, 0);
     assert.equal((await h.disk()).startup.state, 'not-sent');
@@ -581,34 +590,13 @@ test('a send timeout is terminal across restart even if the original Host call l
   assert.equal(h.f.calls.sends.length, 1); assert.equal(h.sets.length, 1);
 });
 
-test('resume_setup recovers a failed tool-selection project on Hana 1.6.40+ host with agent/task tools', async t => {
-  const h = await failedSetup(t);
-  const retired = new Set(['subagent', 'subagent_reply', 'subagent_message', 'subagent_close', 'wait_for_tasks']);
-  let modernSelected = [];
-  h.setHook(request => {
-    const missing = request.toolNames.filter(name => retired.has(name));
-    if (missing.length > 0) {
-      throw Object.assign(new Error(`setSessionActiveTools: requested tools are unavailable for this session: ${missing.join(', ')}`), {
-        code: 'APP_HOST_ERROR',
-        kind: 'host',
-        operation: 'session:set-active-tools',
-      });
-    }
-    modernSelected = [...request.toolNames];
-    return { sessionId: request.sessionId, toolNames: [...modernSelected], effective: 'current', pendingToolNames: null };
-  });
-  h.getHook(request => ({ sessionId: request.sessionId, toolNames: [...modernSelected], effective: 'current', pendingToolNames: null }));
-  const result = await h.resume();
-  assert.equal(result.state, 'ready');
-  assert.equal(result.startup, 'accepted');
-  assert.equal(h.f.calls.sends.length, 1);
-  assert.equal(h.sets.length, 2);
-  assert.ok(h.sets[1].toolNames.includes('agent'));
-  assert.ok(h.sets[1].toolNames.includes('task'));
-  assert.ok(h.sets[1].toolNames.every(name => !retired.has(name)));
-  const saved = await h.disk();
-  assert.equal(saved.state, 'ready');
-  assert.equal(saved.main.toolSelection.exploration.state, 'available');
-  assert.ok(saved.main.toolSelection.requested.includes('agent'));
-  assert.ok(saved.main.toolSelection.requested.includes('task'));
+test('resume_setup cannot grant a deferred or unrelated tool before kickoff', async t => {
+  for (const patch of [{ effective: 'next-turn', pendingToolNames: ['goal'] }, { sessionId: 'foreign' }]) {
+    const h = await failedSetup(t);
+    h.setHook(async (request, set) => ({ ...await set(request), ...patch }));
+    await assert.rejects(h.resume(), { code: 'TOOL_SELECTION_UNCONFIRMED' });
+    assert.equal(h.sets.length, 1); assert.equal(h.f.calls.sends.length, 0);
+    await h.reopen();
+    await assert.rejects(h.resume(), { code: 'PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED' });
+  }
 });

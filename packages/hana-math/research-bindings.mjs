@@ -2,28 +2,15 @@
 // Model arguments never select a role, author, project, or filesystem root.
 import { readResearchSessionInfo, readFastSessionInfo } from './research-session-info.mjs';
 import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
-import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
+import { objectiveToolNames } from './objective-tools.mjs';
 
-export const RESEARCH_ROLE_TOOLS = Object.freeze({
-  main: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_prune', 'fact_pruned_search', 'fact_unprune', 'fact_revoke', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems']),
-  worker: Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems']),
-  verifier: Object.freeze(['search_arxiv_theorems']),
-});
-export const RESEARCH_IO_TOOLS = Object.freeze({
-  main: Object.freeze([MATERIAL_READ, 'math_assign']),
-  worker: Object.freeze([MATERIAL_READ, 'math_local_memory', 'fact_get', WORKER_CONTEXT_TOOL, 'math_worker_handoff']),
-  verifier: Object.freeze([MATERIAL_READ, 'math_verification_report']),
-});
-const PROJECT_WORKER_READS = Object.freeze(['fact_closure', 'fact_diff']);
-export const REFINEMENT_STRIPPED_WORKER_TOOLS = Object.freeze([
-  ...PROJECT_WORKER_READS,
-  'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read',
-]);
-export const TIMED_MAIN_EXCLUDED_TOOLS = Object.freeze([
-  'fact_frontier', 'fact_closure', 'fact_diff', 'fact_prune_preview',
-  'fact_prune', 'fact_pruned_search', 'fact_unprune', 'math_explore',
-]);
+const reads = ['fact_search', 'fact_get', 'search_arxiv_theorems', MATERIAL_READ];
+const timedOperations = {
+  main: reads,
+  worker: [...reads, 'fact_submit'],
+  verifier: ['search_arxiv_theorems', MATERIAL_READ, 'math_verification_report'],
+};
 const APP_ID = 'hana-math';
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
@@ -45,33 +32,16 @@ export class ResearchBindingError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 function fail(code, message) { throw new ResearchBindingError(code, message); }
-const timedTools = {
-  math_assign: 'math_timed_assign', math_subgoal: 'math_timed_subgoal', math_local_memory: 'math_timed_memory',
-};
-const branchTools = {
-  math_worker_context: 'math_branch_context', math_local_memory: 'math_branch_memory',
-  fact_submit: 'branch_fact_submit', fact_graph_map: 'branch_fact_graph_map', graph_neighbors: 'branch_graph_neighbors',
-};
-const coverageTools = { math_verification_report: 'math_coverage_report' };
-export const researchOperations = Object.freeze(Object.fromEntries(
-  [timedTools, branchTools, coverageTools].flatMap(names => Object.entries(names).map(([op, name]) => [name, op]))));
+export const researchOperations = Object.freeze({ math_coverage_report: 'math_verification_report' });
 
-export function researchToolName(operation, { refinement, timed, coverage }) {
-  const variants = coverage ? coverageTools : refinement ? branchTools : timed ? timedTools : null;
-  return variants && Object.hasOwn(variants, operation) ? variants[operation] : operation;
-}
-
-function researchOperationsForRole(role, { assign = true, refinement, timed }) {
-  if (typeof role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, role)) fail('ROLE_INVALID', 'Unknown research role.');
-  const excluded = refinement && role === 'worker' ? REFINEMENT_STRIPPED_WORKER_TOOLS
-    : timed && role === 'worker' ? PROJECT_WORKER_READS
-    : timed && role === 'main' ? TIMED_MAIN_EXCLUDED_TOOLS : [];
-  return [...RESEARCH_ROLE_TOOLS[role], ...RESEARCH_IO_TOOLS[role]]
-    .filter(name => !excluded.includes(name) && (assign || name !== 'math_assign'));
+export function researchToolName(operation, { coverage } = {}) {
+  return coverage && operation === 'math_verification_report' ? 'math_coverage_report' : operation;
 }
 
 export function researchAppToolNames(role, options = {}) {
-  return researchOperationsForRole(role, options).map(name => researchToolName(name, options));
+  if (options.objective) return objectiveToolNames(role, options);
+  if (!Object.hasOwn(timedOperations, role)) fail('ROLE_INVALID', 'Unknown research role.');
+  return [...timedOperations[role]];
 }
 export function researchToolNames(role, options) {
   return [...NATIVE_WEB_TOOLS, ...researchAppToolNames(role, options)];
@@ -108,17 +78,18 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     promise.finally(() => { if (agentsInflight === promise) agentsInflight = null; }).catch(() => {});
     return promise;
   }
-  function hasActivePath(sessionPath) {
+  function hasActivePath(sessionPath, { objective } = {}) {
     if (typeof sessionPath !== 'string' || !sessionPath) return false;
     for (const binding of sessions.values()) {
-      if (binding.active && binding.sessionPath === sessionPath && isRunActive(binding.runId) === true) return true;
+      if (binding.active && binding.sessionPath === sessionPath && (objective === undefined || !!binding.objectiveId === objective)
+        && isRunActive(binding.runId) === true) return true;
     }
     return false;
   }
   function register(binding) {
     if (!plain(binding) || typeof binding.runId !== 'string' || !SAFE_ID.test(binding.runId)
       || typeof binding.projectId !== 'string' || !SAFE_ID.test(binding.projectId)
-      || typeof binding.role !== 'string' || !Object.hasOwn(RESEARCH_ROLE_TOOLS, binding.role)
+      || typeof binding.role !== 'string' || !Object.hasOwn(timedOperations, binding.role)
       || typeof binding.agentId !== 'string' || !AGENT_ID.test(binding.agentId)
       || typeof binding.sessionId !== 'string' || !binding.sessionId || typeof binding.sessionPath !== 'string' || !binding.sessionPath
       || !localCwd(binding.cwd)
@@ -133,6 +104,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
       sessionPath: binding.sessionPath, cwd: binding.cwd, active: binding.active !== false,
       ...(binding.role === 'worker' && /^person-[0-9a-f]{32}$/.test(binding.workerId) && binding.romanName &&
         { romanName: binding.romanName, assignmentVersion: binding.assignmentVersion }),
+      ...(binding.objectiveId && { objectiveId: binding.objectiveId }),
       ...(binding.submissionId === undefined ? {} : { submissionId: binding.submissionId }),
       ...(Object.hasOwn(binding, 'workerId') ? { workerId: binding.workerId } : {}),
       ...(Object.hasOwn(binding, 'subgoalId') ? { subgoalId: binding.subgoalId } : {}),
@@ -175,8 +147,9 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     if (!binding || !binding.active || isRunActive(binding.runId) !== true || binding.agentId !== session.agentId || binding.cwd !== session.cwd) {
       fail('CALLER_UNBOUND', 'Caller does not match a live backend research binding.');
     }
-    const allowed = researchOperationsForRole(binding.role, { refinement: binding.refinement,
-      timed: binding.role === 'worker' && !binding.workerId });
+    // A Leader's writes are checked against the current lease at commit time.
+    const allowed = binding.objectiveId ? objectiveToolNames(binding.role, { leader: true })
+      : researchAppToolNames(binding.role, binding);
     if (!allowed.includes(toolName)) fail('ROLE_DENIED', `The ${binding.role} role cannot call ${toolName}.`);
     const listed = await listAgents();
     if (listed?.ok === false || !Array.isArray(listed?.agents)) fail('AUTHORITY_UNAVAILABLE', 'Agent ownership could not be checked.');

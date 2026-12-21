@@ -263,12 +263,12 @@ for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worke
     return () => {};
   } } }, Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection'].map(k => [k, () => assert.fail('selection must not execute a research tool')])));
   t.after(() => registration.dispose());
-  const requested = researchToolNames('worker');
+  const requested = researchToolNames('worker', { timed: true });
   for (const name of ['fact_get', 'math_worker_context']) {
     assert.ok(registered.has(name)); assert.equal(typeof registered.get(name).execute, 'function');
     assert.ok(requested.includes(name));
-    assert.equal(researchToolNames('main').includes(name), name === 'fact_get');
-    assert.ok(!researchToolNames('verifier').includes(name));
+    assert.equal(researchToolNames('main', { timed: true }).includes(name), name === 'fact_get');
+    assert.ok(!researchToolNames('verifier', { timed: true }).includes(name));
   }
   assert.ok(!requested.includes('math_project'));
   const handle = f.start({ toolNames: requested });
@@ -916,6 +916,37 @@ async function pausedWorker(f, change = {}) {
   assert.equal(first.turnEnded, true); assert.equal(first.roundEnded, false);
   return handle;
 }
+
+test('an idle objective Worker applies the new role on the same session before the next send', async t => {
+  const f = fixture(t, { officialSdk: true });
+  const h = await pausedWorker(f, { deadlineAt: null });
+  f.availableTools.add('objective_report');
+  f.appTools.push({ ...f.appTools[0], name: 'objective_report' });
+  const tools = [...f.input.toolNames, 'objective_report'];
+  const promoted = h.resume('Leader duty', tools);
+  await assert.rejects(h.resume('Duplicate wake'), { code: 'MODEL_TURN_BUSY' });
+  await promoted;
+  assert.deepEqual((await f.sdk.sessions.getToolSelection({ sessionId: f.session.sessionId })).toolNames,
+    ['math_material_read', 'opaque-host-resolved-name-7', 'objective_report']);
+  f.emit({ type: 'agent_start' }); f.end(); await h.nextTurn();
+  await h.resume('Research as a member', f.input.toolNames);
+  assert.equal(h.snapshot().toolSelection.resolved.includes('objective_report'), false);
+  assert.equal(f.calls.filter(c => c.name === 'sessions.create').length, 1);
+  assert.equal(f.calls.filter(c => c.name === 'sessions.send').length, 3);
+  f.emit({ type: 'agent_start' }); f.end(); await h.nextTurn();
+  await assert.rejects(h.resume('Must not send', ['read']), { code: 'INVALID_TOOL_SELECTION' });
+  assert.equal(f.calls.filter(c => c.name === 'sessions.send').length, 3);
+  await h.complete();
+});
+
+test('an unconfirmed role change never starts the next Worker request', async t => {
+  const f = fixture(t);
+  const h = await pausedWorker(f);
+  f.hostSessions.setActiveTools = async input => ({ ...input, pendingToolNames: input.toolNames, effective: 'next-turn' });
+  await assert.rejects(h.resume('New duty', ['fact_search']), { code: 'TOOL_SELECTION_UNCONFIRMED' });
+  assert.equal(f.calls.filter(c => c.name === 'sessions.send').length, 1);
+  assert.equal((await h.done).state, 'failed');
+});
 
 test('controlled mode is explicitly worker-only; default handle stays one-shot', async (t) => {
   const f = fixture(t);

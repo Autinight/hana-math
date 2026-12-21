@@ -9,7 +9,7 @@ const ui = path.resolve(fileURLToPath(new URL('../packages/hana-math/ui/', impor
 const mime = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const fixtureScript = `
 import { mountMathPanel } from '/ui/assets/math-view.mjs';
-const roles = ['main','refiner','worker','verifier','explorer'].map(id=>({id,name:id,agentId:null,avatarUrl:'./assets/avatars/role-'+id+'.png',avatarSource:'reference'}));
+const roles = ['main','refiner','worker','verifier'].map(id=>({id,name:id,agentId:null,avatarUrl:'./assets/avatars/role-'+id+'.png',avatarSource:'reference'}));
 const drafts = new Map();
 const models = [
   { provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek Flash' },

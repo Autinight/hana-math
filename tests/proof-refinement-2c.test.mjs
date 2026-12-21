@@ -29,8 +29,8 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
     result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop,
   };
   const projects = {
-    create: noop, list: noop, status: noop, assign: noop, start: noop,
-    stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, mainGoal: noop,
+    create: noop, list: noop, status: noop,
+    stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, invokeObjective: noop,
     refinement: async (args, ctx) => {
       calls.push({ args, ctx });
       return { ok: true, action: args.action, projectId: args.projectId };
@@ -96,7 +96,7 @@ test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and
   assert.equal(Object.hasOwn(calls.at(-1).args, 'branchId'), false);
 
   // Non-null constraints (including preferMethods/avoidMethods aliases) and taskBudget (including maxWallTimeMs alias) preserve all fields
-  const refiner = tools.get('math_refiner');
+  const refiner = tools.get('math_team_refinement');
   const resTaskAlias = await refiner.execute({
     action: 'task_create',
     projectId: 'project-abc',
@@ -157,7 +157,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   ]);
 
   const mainBinding = { projectId, runId: 'control-ref2c-main', role: 'main', author: 'main-agent' };
-  const workerBinding = { projectId, runId: 'run-ref2c-w1', role: 'worker', author: 'worker-1', workerId: 'worker-1' };
+  const workerBinding = { projectId, runId: 'run-ref2c-w1', role: 'worker', author: 'Iris', workerId: 'person-' + 'a'.repeat(32) };
   const callCore = async (pid, op, args) => bridge.call({ ...mainBinding, projectId: pid }, op, args);
 
   // Seed original project Global Memory (must remain 100% untouched throughout refinement!)
@@ -281,7 +281,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   await refinement.attachWorkerRun({
     projectId,
     taskId: task.taskId,
-    workerId: 'worker-1',
+    workerId: workerBinding.workerId,
     runId: 'run-ref2c-w1',
   });
 
@@ -325,7 +325,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   await dispatchWorkerEvent({
     kind: 'fact_accepted',
     projectId,
-    workerId: 'worker-1',
+    workerId: workerBinding.workerId,
     runId: 'run-ref2c-w1',
     refinementBranchId: branch.branchId,
     refinementTaskId: task.taskId,
@@ -334,7 +334,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   await dispatchWorkerEvent({
     kind: 'worker_handoff',
     projectId,
-    workerId: 'worker-1',
+    workerId: workerBinding.workerId,
     runId: 'run-ref2c-w1',
     refinementBranchId: branch.branchId,
     refinementTaskId: task.taskId,
@@ -345,7 +345,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   await dispatchWorkerEvent({
     kind: 'worker_exited',
     projectId,
-    workerId: 'worker-1',
+    workerId: workerBinding.workerId,
     runId: 'run-ref2c-w1',
     refinementBranchId: branch.branchId,
     refinementTaskId: task.taskId,

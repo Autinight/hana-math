@@ -37,7 +37,7 @@
 | `math_context` | `problem` | 字符串 | 否 | Supply a complete synthetic problem for the diagnostic workspace. |
 | `math_context` | `operatorProfile` | 字符串 | 否 | Supply synthetic operator preferences for this test only. |
 | `math_context` | `workerTask` | 字符串 | 否 | Give a synthetic assignment written solely for this diagnostic. |
-| `math_context` | `role` | 字符串 | 否 | For role_status, choose main, refiner, worker, verifier or explorer. For probe, choose only main, worker or verifier. |
+| `math_context` | `role` | 字符串 | 否 | For role_status, choose main, refiner, worker or verifier. For probe, choose only main, worker or verifier. |
 | `math_context` | `probeId` | 字符串 | 否 | The exact diagnostic ID returned for this test. It is distinct from a project or research run ID. |
 | `math_context` | `tool` | 字符串 | 否 | For tool_metrics, restrict the results to this tool name. |
 | `math_context` | `actionFilter` | 字符串 | 否 | For tool_metrics, filter by the action of the measured tool. |

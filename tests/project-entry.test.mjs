@@ -77,16 +77,21 @@ test('production index and project dependencies import and register through the 
     launchArgs: { async get(name) { assert.equal(name, 'core-self-test'); return false; } },
     logger: { info: unused('logger.info'), warn: unused('logger.warn'), error: unused('logger.error') },
   };
+  const retired = 'project-before-objectives';
+  const legacyDir = path.join(dataDir, 'research/projects', retired);
+  await fs.mkdir(legacyDir, { recursive: true });
+  await fs.writeFile(path.join(legacyDir, 'project.json'), JSON.stringify({ projectId: retired, schemaVersion: 2, revision: 1, state: 'ready', researchers: [] }));
   await entry.default.apply(context);
   const registered = calls.length;
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
+  assert.equal(projectResearchTools.length, 57);
   assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', ...projectResearchTools,
     'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_writer_file', 'paper_review_file', 'paper_citation_file', 'paper_reader_file',
     'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
     'start_refinement', 'submit_refinement_review', 'create_paper_from_artifact', 'fork_project_from_proof', 'manage_proof_artifact', 'decide_refinement_review',
-    'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_dialogue', 'math_horizons_handoff', 'math_settings']);
+    'math_horizons_dialogue', 'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_contact', 'math_horizons_handoff', 'math_settings']);
   assert.deepEqual(tools.get('math_dashboard_view').view, { providerId: 'app:hana-math/live-dashboard' });
   const { LIVE_ACTIVATE, LIVE_ROUTE, livePaths } = await import(new URL('ui/dashboard/live-protocol.mjs', appRoot));
   assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],
@@ -120,6 +125,13 @@ test('production index and project dependencies import and register through the 
   const read = (inspirationId, context) => tools.get('math_horizons').execute({ action: 'get', inspirationId, context });
   const settings = context => tools.get('math_settings').execute({ action: 'get', context });
   const papers = context => tools.get('math_paper').execute({ action: 'list', context });
+  const paper = args => tools.get('math_paper').execute({ ...args, context: origin });
+  assert.deepEqual((await paper({ action: 'list_sources' })).details.projects, []);
+  const source = { projectId: retired, headlineFactIds: ['a'.repeat(16)] };
+  for (const args of [{ action: 'inspect_source', projectId: retired }, { action: 'create', sources: [source], autoDraft: false }]) {
+    const denied = await paper(args);
+    assert.equal(denied.details.error?.code, 'PAPER_QUERY_PROJECT_FORBIDDEN', JSON.stringify(denied.details));
+  }
   for (const ctx of [origin, second]) {
     const paperList = await papers(ctx);
     assert.ok(!paperList.isError, JSON.stringify(paperList.details));
@@ -161,8 +173,9 @@ for (const failRegistration of [false, true]) test(`D04 production entry defers 
     cwd: path.join(dataDir, 'context/projects', projectId, 'main'), kind: `math-project:${projectId}:main`, namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math', state: 'ready', identityConfirmed: true };
   const projectDir = path.join(dataDir, 'research/projects', projectId), goalDir = path.join(dataDir, 'research/main-controls');
   await fs.mkdir(projectDir, { recursive: true }); await fs.mkdir(goalDir, { recursive: true });
-  await fs.writeFile(path.join(projectDir, 'project.json'), JSON.stringify({ schemaVersion: 1, projectId, revision: 0, state: 'ready', main, taskCreation: 'confirmed', taskSettlement: 'confirmed', startup: { state: 'accepted' },
-    worker: { workerId: 'worker-1', assignment: { state: 'unassigned' }, start: { state: 'idle' }, runs: [], lastRun: null } }));
+  await fs.writeFile(path.join(projectDir, 'project.json'), JSON.stringify({ schemaVersion: 2, projectId, revision: 0, state: 'ready',
+    main: { ...main, privatePool: true }, collaboration: 'objective', researchers: [],
+    taskCreation: 'confirmed', taskSettlement: 'confirmed', startup: { state: 'accepted' } }));
   const goalFile = path.join(goalDir, `${projectId}.json`);
   await fs.writeFile(goalFile, JSON.stringify({ schemaVersion: 1, projectId, goalId: 'goal-restart-entry', revision: 0, generation: 1, state: 'active',
     authorization: { explicit: true, at: 0 }, restartAuthorization: { resume: 'preserve-budget' }, main,
@@ -203,9 +216,9 @@ test('actual ProjectService result projects canonical Core facts into project id
   const main = { state: 'ready', identityConfirmed: true, namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math',
     cwd: path.join(dataDir, 'context/projects', projectId, 'main'), kind: `math-project:${projectId}:main`,
     sessionId: 'main-fixture', sessionPath: '/fixture/main.jsonl', agentId: 'saved-main-fixture' };
-  await fs.writeFile(path.join(directory, 'project.json'), JSON.stringify({ schemaVersion: 1, projectId, revision: 0, state: 'ready',
-    taskId: null, taskSettlement: 'confirmed', creator: { sessionId: 'owner-fixture', sessionPath: ctx.sessionPath }, main,
-    worker: { workerId: 'worker-1', assignment: { state: 'unassigned' }, start: { state: 'idle' }, runs: [], lastRun: null } }), { mode: 0o600 });
+  await fs.writeFile(path.join(directory, 'project.json'), JSON.stringify({ schemaVersion: 2, projectId, revision: 0, state: 'ready',
+    taskId: null, taskSettlement: 'confirmed', creator: { sessionId: 'owner-fixture', sessionPath: ctx.sessionPath },
+    main: { ...main, privatePool: true }, collaboration: 'objective', researchers: [] }), { mode: 0o600 });
   const tasks = new Map(), disposed = new Set(); let sequence = 0, service;
   const sessions = new Map([[ctx.sessionPath, { sessionId: 'owner-fixture', path: ctx.sessionPath, namespace: 'home', ownerPluginId: null }]]);
   // Another project's public Main shares the role agent, not the bound session.
@@ -272,9 +285,9 @@ test('actual ProjectService result projects canonical Core facts into project id
           await assert.rejects(request(), { code: 'PROJECT_OWNER_DENIED' });
         }
       }
-      await assert.rejects(service.start({ projectId }, caller), { code: 'PROJECT_OWNER_DENIED' });
-      await assert.rejects(service.assign({ task: 'Opaque task fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
-      await assert.rejects(service.invoke('fact_search', { query: '' }, caller), { code: 'PROJECT_MAIN_DENIED' });
+      await assert.rejects(service.invokeObjective('team', { action: 'assign', objectiveId: 'obj-1', researchers: ['Iris'] }, caller), { code: 'PROJECT_MAIN_DENIED' });
+      await assert.rejects(service.invokeObjective('objective_fact_search', { query: 'fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
+      await assert.rejects(service.invoke('search_arxiv_theorems', { query: 'fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
     }
     assert.equal(tasks.size, 0);
   });

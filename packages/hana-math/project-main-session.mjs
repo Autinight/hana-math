@@ -1,104 +1,24 @@
 import path from 'node:path';
+import { HORIZON_REPLY_TOOL } from './tool-contracts.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
-import { researchAppToolNames } from './research-bindings.mjs';
+import { objectiveToolNames } from './objective-tools.mjs';
 import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
-import { NATIVE_EXPLORATION_TOOLS, MODERN_EXPLORATION_TOOLS, hasNativeExplorationTools, resolveNativeExplorer } from './native-exploration.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
 
 const APP = 'hana-math';
-const LEGACY_TASK_TOOLS = Object.freeze(['wait_for_tasks']);
-const MODERN_TASK_TOOLS = Object.freeze(['task']);
-const CORE_REQUIRED_BUILTINS = Object.freeze([...NATIVE_WEB_TOOLS, 'current_status', 'loop_control']);
-const RETIRED_BUILTIN_TOOLS = Object.freeze([...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS]);
-const BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
-const BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...NATIVE_EXPLORATION_TOOLS, ...LEGACY_TASK_TOOLS, 'current_status', 'loop_control']);
-const MODERN_BASE_BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
-const MODERN_BUILTIN_TOOLS = Object.freeze([...NATIVE_WEB_TOOLS, ...MODERN_EXPLORATION_TOOLS, ...MODERN_TASK_TOOLS, 'current_status', 'loop_control']);
-// Tool declarations are global to an App. Select the narrow declarations
-// explicitly so legacy schemas and Host-global agents never reach this Main.
-export const TEAM_ALIASES = Object.freeze({
-  math_project_main: 'math_team_main', math_goal_main: 'math_team_goal',
-  math_subgoal: 'math_team_subgoal', math_explore: 'math_team_explore',
-});
-function teamSelection(aliases) {
-  const additional = Object.values(aliases);
-  const app = [...researchAppToolNames('main', { assign: false }), 'math_project_main', 'math_goal_main']
-    .map(name => aliases[name] ?? name);
-  return { additional, app, tools: Object.freeze([...NATIVE_WEB_TOOLS, ...app]) };
-}
-const parentTools = teamSelection(TEAM_ALIASES);
-const childTools = teamSelection({ ...TEAM_ALIASES, math_subgoal: 'math_child_subgoal' });
-function selectionFor({ privatePool, child }, includeGoalTools = true) {
-  if (privatePool) return child ? childTools : parentTools;
-  const additional = includeGoalTools ? ['math_project_main', 'math_goal_main'] : ['math_project_main'];
-  const operations = researchAppToolNames('main').map(name => child && name === 'math_subgoal' ? 'math_child_subgoal' : name);
-  const app = [...operations, ...additional];
-  if (child) additional.push('math_child_subgoal');
-  return {
-    app, additional, tools: [...BUILTIN_TOOLS, ...app], base: [...BASE_BUILTIN_TOOLS, ...app],
-    modernFull: [...MODERN_BUILTIN_TOOLS, ...app], modernBase: [...MODERN_BASE_BUILTIN_TOOLS, ...app],
-  };
-}
-function matchesSelection(saved, tools) {
-  return sameTools(saved.requested, tools.tools) || tools.modernFull && (sameTools(saved.requested, tools.modernFull)
-    || saved.exploration?.state === 'unavailable' && saved.exploration.errorCode === 'APP_HOST_ERROR'
-      && (sameTools(saved.requested, tools.base) || sameTools(saved.requested, tools.modernBase)));
-}
-const isTeamSelection = names => sameTools(names, parentTools.tools) || sameTools(names, childTools.tools);
-export const TEAM_TOOL_NAMES = parentTools.tools;
-const LEGACY_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
-const PHASE1_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'search_arxiv_theorems', 'math_assign', 'math_project']);
-const PHASE2_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
-const PHASE3_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'search_arxiv_theorems', 'math_assign', 'math_project']);
-const PHASE4_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_assign', 'math_project']);
-const PHASE5_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project']);
-const PHASE6_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main']);
-const PHASE7_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main', 'math_proof_refinement']);
-const PHASE8_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main', 'math_proof_refinement', 'submit_refinement_review']);
-const PHASE9_APP_TOOLS = Object.freeze(['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_graph_map', 'graph_neighbors', 'math_subgoal', 'math_reference_read', 'math_explore', 'search_arxiv_theorems', 'math_assign', 'math_project_main']);
-const LEGACY_BASE_GOAL_TOOL_SETS = Object.freeze([
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE2_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE6_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE6_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE7_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE7_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE8_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE8_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BASE_BUILTIN_TOOLS, ...PHASE9_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BASE_BUILTIN_TOOLS, ...PHASE9_APP_TOOLS, 'math_goal_main']),
-]);
-const LEGACY_GOAL_TOOL_SETS = Object.freeze([
-  Object.freeze([...BUILTIN_TOOLS, ...LEGACY_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE1_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE2_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE3_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE4_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE5_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE6_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE6_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE7_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE7_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE8_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE8_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...BUILTIN_TOOLS, ...PHASE9_APP_TOOLS, 'math_goal_main']),
-  Object.freeze([...MODERN_BUILTIN_TOOLS, ...PHASE9_APP_TOOLS, 'math_goal_main']),
-]);
-// Host-resolved names only, scoped to this SDK and exact saved binding. Retaining
-// the returned selection on binding.toolSelection also preserves this evidence
-// across helper/process recreation. This cache grants no authority or readiness.
-const goalSelections = new WeakMap();
+const appTools = [...objectiveToolNames('main'), HORIZON_REPLY_TOOL];
+export const TEAM_TOOL_NAMES = Object.freeze([...NATIVE_WEB_TOOLS, ...appTools]);
+// Only this complete, previously bound 2.0.3 selection is eligible for replacement.
+const previousTools = [...NATIVE_WEB_TOOLS, 'objective', 'team', 'goal', 'project_notes',
+  'main_objective_notes', 'main_objective_memory', 'objective_fact_search', 'objective_fact_get', 'objective_reference_read',
+  'fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems', HORIZON_REPLY_TOOL];
+const retainedTools = previousTools.filter(name => TEAM_TOOL_NAMES.includes(name));
+// Host aliases are opaque, but a built-in or unrelated dispatch tool cannot be an App alias.
+const forbidden = new Set(['agent', 'task', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close',
+  'wait_for_tasks', 'current_status', 'loop_control', 'math_project_main', 'math_goal_main', 'math_subgoal',
+  'math_child_subgoal', 'math_explore', 'math_assign', 'math_project', 'math_goal']);
+
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f]/.test(value);
 const copy = (value) => structuredClone(value);
@@ -137,132 +57,20 @@ function creationInfo(value) {
   };
   return result;
 }
-function selectionInfo(value, requested, explorationErrorCode = null) {
+function selectionInfo(value, requested) {
   if (!object(value)) return null;
-  const explorationAvailable = hasNativeExplorationTools(requested);
   return { sessionId: text(value.sessionId) ? value.sessionId : null, requested: [...requested],
     resolved: Array.isArray(value.toolNames) && value.toolNames.every((name) => text(name, 256)) ? [...value.toolNames] : null,
     effective: ['current', 'next-turn'].includes(value.effective) ? value.effective : null,
     pendingToolNames: value.pendingToolNames === null ? null
-      : Array.isArray(value.pendingToolNames) && value.pendingToolNames.every((name) => text(name, 256)) ? [...value.pendingToolNames] : undefined,
-    exploration: { state: explorationAvailable ? 'available' : 'unavailable', errorCode: explorationAvailable ? null : explorationErrorCode } };
+      : Array.isArray(value.pendingToolNames) && value.pendingToolNames.every((name) => text(name, 256)) ? [...value.pendingToolNames] : undefined };
 }
 function toolNames(value) { return Array.isArray(value) && value.every((name) => text(name, 256)) && new Set(value).size === value.length; }
 function sameTools(left, right) { return toolNames(left) && toolNames(right) && left.length === right.length && left.every((name) => right.includes(name)); }
-function normalizeBuiltinToolName(name) {
-  if (NATIVE_EXPLORATION_TOOLS.includes(name)) return MODERN_EXPLORATION_TOOLS[0];
-  if (LEGACY_TASK_TOOLS.includes(name)) return MODERN_TASK_TOOLS[0];
-  return name;
-}
-function equivalentTools(left, right) {
-  if (sameTools(left, right)) return true;
-  if (!toolNames(left) || !toolNames(right)) return false;
-  const a = new Set(left.map(normalizeBuiltinToolName)), b = new Set(right.map(normalizeBuiltinToolName));
-  return a.size === b.size && [...a].every((name) => b.has(name));
-}
 function confirmTarget(names, requested) {
-  if (isTeamSelection(requested)) {
-    const forbidden = new Set([...BUILTIN_TOOLS, ...MODERN_BUILTIN_TOOLS, ...Object.keys(TEAM_ALIASES),
-      requested.includes('math_child_subgoal') ? 'math_team_subgoal' : 'math_child_subgoal',
-      'math_assign', 'math_project', 'math_goal'].filter(name => !NATIVE_WEB_TOOLS.includes(name)));
-    check(toolNames(names) && names.length === requested.length && NATIVE_WEB_TOOLS.every(name => names.includes(name))
-      && names.every(name => !UNSAFE_TOOLS.has(name.toLowerCase()) && !forbidden.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
-    return;
-  }
-  const needsExploration = hasNativeExplorationTools(requested);
-  const hasTaskTool = Array.isArray(names) && (MODERN_TASK_TOOLS.every((name) => names.includes(name))
-    || LEGACY_TASK_TOOLS.every((name) => names.includes(name)));
-  const hasExplorationTool = !needsExploration || hasNativeExplorationTools(names);
-  const minBuiltins = CORE_REQUIRED_BUILTINS.length + 1
-    + (needsExploration ? (MODERN_EXPLORATION_TOOLS.every((name) => names.includes(name)) ? MODERN_EXPLORATION_TOOLS.length : NATIVE_EXPLORATION_TOOLS.length) : 0);
-  // Verify required builtins (supporting both Hana <=1.6.31 subagent*/wait_for_tasks and >=1.6.40 agent/task) are present
-  // and no unsafe tool is enabled; tolerate Host adding new safe tools across upgrades.
-  check(toolNames(names) && names.length >= minBuiltins
-    && CORE_REQUIRED_BUILTINS.every((name) => names.includes(name))
-    && hasTaskTool && hasExplorationTool
-    && names.every((name) => !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
+  check(toolNames(names) && names.length === requested.length && NATIVE_WEB_TOOLS.every(name => names.includes(name))
+    && names.every(name => !UNSAFE_TOOLS.has(name.toLowerCase()) && !forbidden.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
 }
-const MIN_LEGACY_GOAL_APP_TOOLS = LEGACY_APP_TOOLS.length + 1;
-export function hasLiveGoalTools(selection, previousSelection = null) {
-  try {
-    if (!object(selection) || selection.effective !== 'next-turn' || !toolNames(selection.resolved) || !toolNames(selection.pendingToolNames)) return false;
-    const prevReq = Array.isArray(previousSelection?.requested) ? previousSelection.requested : null;
-    if (!prevReq || !prevReq.includes('math_goal_main')) return false;
-    confirmTarget(selection.resolved, BASE_BUILTIN_TOOLS);
-    const minBuiltins = CORE_REQUIRED_BUILTINS.length + 1;
-    return selection.resolved.length >= minBuiltins + MIN_LEGACY_GOAL_APP_TOOLS;
-  } catch {
-    return false;
-  }
-}
-function parseUnavailableToolSelection(error) {
-  if (error?.code !== 'APP_HOST_ERROR' || error.operation !== 'session:set-active-tools' || typeof error.message !== 'string') return null;
-  // These exact Host preflight errors precede persistence. All other failures
-  // retain their uncertainty; a rejected receipt never enters this branch.
-  if (error.message === 'session tool selection names tools that are not configured for this session') return { kind: 'count' };
-  const listed = /^(?:session tool selection contains unavailable tool names|setSessionActiveTools: requested tools are unavailable for this session): ([a-z_]+(?:, [a-z_]+){0,7})$/.exec(error.message);
-  return listed ? { kind: 'names', names: listed[1].split(', ') } : null;
-}
-async function applyToolSelectionWithCompatibility({ sessionId, initialRequested, choices, setActiveTools, onAttempt }) {
-  const { tools: legacyFull, base: legacyBase, modernFull, modernBase } = choices;
-  let activeRequested = initialRequested;
-  let explorationErrorCode = null;
-  const attempt = async (nextRequested, nextExplorationErrorCode = explorationErrorCode) => {
-    activeRequested = nextRequested;
-    explorationErrorCode = nextExplorationErrorCode;
-    onAttempt?.({ requested: activeRequested, explorationErrorCode });
-    return await setActiveTools({ sessionId, toolNames: [...activeRequested] });
-  };
-  try {
-    return { selection: await attempt(activeRequested), requested: activeRequested, explorationErrorCode };
-  } catch (error) {
-    if (!modernFull) throw error;
-    const parsed = parseUnavailableToolSelection(error);
-    if (!parsed) throw error;
-    if (parsed.kind === 'names') {
-      if (sameTools(activeRequested, legacyFull)
-        && parsed.names.every((name) => RETIRED_BUILTIN_TOOLS.includes(name))
-        && parsed.names.some((name) => LEGACY_TASK_TOOLS.includes(name))) {
-        try {
-          return { selection: await attempt(modernFull, null), requested: activeRequested, explorationErrorCode };
-        } catch (modernError) {
-          const modernParsed = parseUnavailableToolSelection(modernError);
-          if (!modernParsed || (modernParsed.kind === 'names' && !modernParsed.names.every((name) => MODERN_EXPLORATION_TOOLS.includes(name)))) throw modernError;
-          return { selection: await attempt(modernBase, codeOf(modernError)), requested: activeRequested, explorationErrorCode };
-        }
-      }
-      if (sameTools(activeRequested, legacyFull) && parsed.names.every((name) => MODERN_EXPLORATION_TOOLS.includes(name))) {
-        return { selection: await attempt(modernBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
-      }
-      if (sameTools(activeRequested, legacyFull) && parsed.names.every((name) => NATIVE_EXPLORATION_TOOLS.includes(name))) {
-        try {
-          return { selection: await attempt(legacyBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
-        } catch (baseError) {
-          const baseParsed = parseUnavailableToolSelection(baseError);
-          if (baseParsed?.kind === 'names' && baseParsed.names.every((name) => LEGACY_TASK_TOOLS.includes(name))) {
-            return { selection: await attempt(modernBase, explorationErrorCode), requested: activeRequested, explorationErrorCode };
-          }
-          throw baseError;
-        }
-      }
-      if (sameTools(activeRequested, legacyBase) && parsed.names.every((name) => LEGACY_TASK_TOOLS.includes(name))) {
-        return { selection: await attempt(modernBase, explorationErrorCode), requested: activeRequested, explorationErrorCode };
-      }
-      if (sameTools(activeRequested, modernFull) && parsed.names.every((name) => MODERN_EXPLORATION_TOOLS.includes(name))) {
-        return { selection: await attempt(modernBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
-      }
-      throw error;
-    }
-    if (sameTools(activeRequested, legacyFull)) {
-      return { selection: await attempt(legacyBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
-    }
-    if (sameTools(activeRequested, modernFull)) {
-      return { selection: await attempt(modernBase, codeOf(error)), requested: activeRequested, explorationErrorCode };
-    }
-    throw error;
-  }
-}
-// Diagnostic only: never use this projection to decide whether to retry.
 function toolSelectionFailure(operation, error, requested) {
   const unknown = { operation, reason: 'unknown' };
   const setting = operation === 'set';
@@ -291,9 +99,59 @@ function toolSelectionFailure(operation, error, requested) {
 }
 function confirmSelection(value, sessionId) {
   check(ok(value) && value.sessionId === sessionId && ['current', 'next-turn'].includes(value.effective)
-    && toolNames(value.toolNames) && (value.pendingToolNames === null || toolNames(value.pendingToolNames)), 'TOOL_SELECTION_UNCONFIRMED');
+    && toolNames(value.toolNames) && (value.effective === 'current' ? value.pendingToolNames === null : toolNames(value.pendingToolNames)),
+  'TOOL_SELECTION_UNCONFIRMED');
 }
 function selectedTarget(value) { return value.pendingToolNames === null ? value.toolNames : value.pendingToolNames; }
+// The Host may apply a deferred selection between the two observations.
+// It must not introduce another pending selection or change the live aliases.
+function confirmReadback(current, receipt, sessionId, upgrading = false) {
+  confirmSelection(current, sessionId);
+  // A reloaded Host can already have removed the retired names. Accept the
+  // exact surviving set only to replace it, never as a delivery receipt.
+  if (upgrading && current.effective === 'current' && sameTools(selectedTarget(receipt), previousTools)
+    && sameTools(current.toolNames, retainedTools)) return;
+  if (current.effective === 'next-turn') {
+    check(receipt.effective === 'next-turn' && sameTools(current.toolNames, receipt.toolNames), 'TOOL_SELECTION_UNCONFIRMED');
+  }
+  check(sameTools(selectedTarget(current), selectedTarget(receipt)), 'TOOL_SELECTION_UNCONFIRMED');
+}
+// The Host confirms a whole request, not a positional alias map. Keep the
+// unchanged portion, including any known reply alias, across the replacement.
+function confirmUpgrade(before, after, replyAlias) {
+  check(!sameTools(before, after) && before.filter(name => after.includes(name)).length >= retainedTools.length
+    && retainedTools.every(name => !before.includes(name) || after.includes(name))
+    && !previousTools.some(name => !retainedTools.includes(name) && after.includes(name))
+    && (replyAlias === undefined || after.includes(replyAlias)), 'TOOL_SELECTION_UNCONFIRMED');
+}
+export function needsMainToolUpgrade(binding) {
+  return sameTools(binding?.toolSelection?.requested, previousTools);
+}
+function savedMainSelection(binding) {
+  const { sessionId, toolSelection: saved } = binding;
+  const legacy = needsMainToolUpgrade(binding);
+  check(legacy || sameTools(saved?.requested, TEAM_TOOL_NAMES), 'TOOL_SELECTION_UNCONFIRMED');
+  const receipt = { sessionId: saved.sessionId, toolNames: saved.resolved, effective: saved.effective, pendingToolNames: saved.pendingToolNames };
+  confirmSelection(receipt, sessionId);
+  confirmTarget(selectedTarget(receipt), saved.requested);
+  const { replyAlias } = saved;
+  if (replyAlias !== undefined) check(selectedTarget(receipt).includes(replyAlias)
+    && !NATIVE_WEB_TOOLS.includes(replyAlias), 'TOOL_SELECTION_UNCONFIRMED');
+  if (receipt.effective === 'next-turn') {
+    if (legacy || !sameTools(receipt.toolNames, retainedTools)) confirmTarget(receipt.toolNames, previousTools);
+    if (!legacy) confirmUpgrade(receipt.toolNames, receipt.pendingToolNames, replyAlias);
+  }
+  return { legacy, receipt, replyAlias };
+}
+export function matchesMainToolSelection(binding, current) {
+  try {
+    confirmReadback(current, savedMainSelection(binding).receipt, binding.sessionId);
+    return true;
+  } catch (error) {
+    if (error.code === 'TOOL_SELECTION_UNCONFIRMED') return false;
+    throw error;
+  }
+}
 function confirmTools(value, sessionId, requested) {
   confirmSelection(value, sessionId);
   check(value.effective === 'current' && value.pendingToolNames === null, 'TOOL_SELECTION_UNCONFIRMED');
@@ -303,7 +161,7 @@ function confirmRole(selected) {
   check(ok(selected) && selected.role === 'main' && selected.source === 'saved-role'
     && ['active', 'recovered'].includes(selected.instanceState) && text(selected.agentId, 128) && model(selected.model), 'ROLE_SELECTION_INVALID');
 }
-function confirmRoleTools(status, agentId, appTools) {
+function confirmRoleTools(status, agentId) {
   check(ok(status) && status.role === 'main' && status.agentId === agentId, 'ROLE_SELECTION_CONFLICT');
   check(status.resolvedMode === 'full', 'ROLE_TOOLS_REQUIRE_FULL');
   check(status.appEnabled === true && Array.isArray(status.disabledTools) && status.disabledTools.every((name) => typeof name === 'string')
@@ -329,7 +187,7 @@ function resolveSavedThinkingLevel(selected, catalogRow) {
   if (supported.length > 0 && !supported.includes(trimmed)) return null;
   return trimmed;
 }
-function confirmToolCatalog(tools, appTools) {
+function confirmToolCatalog(tools) {
   // Registration is not session availability; the Host still gates setActiveTools.
   check(Array.isArray(tools) && appTools.every((name) => {
     const matches = tools.filter((tool) => tool?.name === name);
@@ -366,8 +224,10 @@ async function readLiveMainContext(sdk, state) {
   const id = object(configuration) ? configuration.id : undefined;
   const provider = object(configuration) ? configuration.provider : undefined;
   check(text(sessionId) && sessionId === state.sessionId, 'SESSION_BINDING_MISMATCH');
+  // A bound session may not have a loaded model yet. Never replace its saved
+  // configuration with a guess, or accept a malformed non-null projection.
   const configured = model({ id, provider });
-  check(configured, 'SESSION_MODEL_READBACK_INVALID');
+  check(configuration === null || configured, 'SESSION_MODEL_READBACK_INVALID');
   return { context, model: configured };
 }
 async function confirmModelContext(sdk, state) {
@@ -390,13 +250,17 @@ async function confirmModelContext(sdk, state) {
   }
 }
 
+function idle(context) {
+  return context.isStreaming === false && context.isCompacting === false
+    && (context.pendingMessageCount === null || context.pendingMessageCount === 0);
+}
+
 async function hasIdleMainContext(sdk, sessionId, savedModel) {
   try {
     const context = await sdk.sessions.context({ sessionId });
     if (!object(context) || context.sessionId !== sessionId) return false;
     const configured = context.model;
-    return object(configured) && configured.id === savedModel.id && configured.provider === savedModel.provider
-      && context.isStreaming === false && context.isCompacting === false && context.pendingMessageCount === 0;
+    return object(configured) && configured.id === savedModel.id && configured.provider === savedModel.provider && idle(context);
   } catch { return false; } // No idle proof; keep the original tool-selection failure.
 }
 
@@ -412,23 +276,20 @@ async function hasIdleMainContext(sdk, sessionId, savedModel) {
  * Tool selection is not authority; ProjectService must authorize every operation.
  */
 export async function createProjectMainSession(sdk, input) {
-  check(object(input) && Object.keys(input).every((key) => ['profiles', 'cwd', 'kind', 'onState', 'includeGoalTools', 'title', 'privatePool', 'child'].includes(key)), 'INVALID_INPUT');
-  const { profiles, cwd, onState, includeGoalTools = false } = input, kind = input.kind ?? null;
+  check(object(input) && input.privatePool === true
+    && Object.keys(input).every(key => ['profiles', 'cwd', 'kind', 'onState', 'title', 'privatePool'].includes(key)), 'INVALID_INPUT');
+  const { profiles, cwd, onState } = input, kind = input.kind ?? null;
   const sessionTitle = input.title === undefined ? null : input.title;
   check(sessionTitle === null || (text(sessionTitle, 128) && sessionTitle.trim().length > 0), 'INVALID_INPUT');
-  check(typeof includeGoalTools === 'boolean', 'INVALID_INPUT');
-  const { privatePool = false, child = false } = input;
-  const choices = selectionFor(input, includeGoalTools);
-  check(typeof privatePool === 'boolean' && (!privatePool || includeGoalTools), 'INVALID_INPUT');
-  const { tools: requested, app: appTools, additional } = choices;
+  const requested = TEAM_TOOL_NAMES;
   check(typeof profiles?.getRoleModel === 'function' && typeof profiles?.getRoleToolStatus === 'function', 'ROLE_PROFILE_UNAVAILABLE');
   check(text(cwd) && path.isAbsolute(cwd) && path.normalize(cwd) === cwd, 'INVALID_CWD');
   check(kind === null || (text(kind, 128) && /^[A-Za-z0-9_.:-]+$/.test(kind)), 'INVALID_KIND');
   check(typeof onState === 'function', 'INVALID_CALLBACK');
-  const state = { ...(privatePool && { privatePool }), ...(child && { child }), state: 'pending', phase: 'saved-role', role: 'main', selection: null, agentId: null, model: null, cwd, kind,
+  const state = { privatePool: true, state: 'pending', phase: 'saved-role', role: 'main', selection: null, agentId: null, model: null, cwd, kind,
     sessionId: null, sessionPath: null, namespace: null, visibility: null, ownerPluginId: null, lifecycle: null,
     createState: 'not-attempted', creation: null, sessionModel: null, modelProjection: null, modelReadback: null,
-    identityConfirmed: false, toolSelection: null, explorer: null,
+    identityConfirmed: false, toolSelection: null,
     error: null, failurePhase: null, persistenceFailed: false };
   let createAttempted = false;
   async function persist() {
@@ -446,16 +307,15 @@ export async function createProjectMainSession(sdk, input) {
     state.agentId = selected.agentId; state.model = model(selected.model);
     state.selection = { role: 'main', agentId: state.agentId, model: copy(state.model), source: 'saved-role', instanceState: selected.instanceState };
     state.phase = 'role-tools';
-    const status = await profiles.getRoleToolStatus('main', { additionalAppTools: [...additional] });
-    confirmRoleTools(status, state.agentId, appTools);
+    const status = await profiles.getRoleToolStatus('main', { additionalAppTools: [...appTools] });
+    confirmRoleTools(status, state.agentId);
     state.phase = 'model-catalog';
     const matchedModelRow = confirmModelCatalog(await sdk.models.listAvailable(), state.model);
     const effectiveThinkingLevel = resolveSavedThinkingLevel(selected, matchedModelRow);
     if (effectiveThinkingLevel) state.thinkingLevel = effectiveThinkingLevel;
     state.phase = 'tool-catalog';
-    confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), appTools);
+    confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
     await profiles.syncRolePrompts?.().catch(() => null);
-    state.explorer = privatePool ? null : await resolveNativeExplorer(profiles, state.agentId);
 
     state.phase = 'session-create'; state.createState = 'pending';
     await persist(); // Failure here must not create a visible session.
@@ -496,7 +356,7 @@ export async function createProjectMainSession(sdk, input) {
     await confirmModelContext(sdk, state);
     state.identityConfirmed = true; state.lifecycle = info.lifecycle; state.createState = 'confirmed';
     state.phase = 'tool-selection';
-    let activeRequested = requested, explorationErrorCode = null, selection;
+    let selection;
     const sessionId = state.sessionId;
     let operation, attempted;
     const setActiveTools = input => {
@@ -507,32 +367,18 @@ export async function createProjectMainSession(sdk, input) {
       operation = 'get';
       return sdk.sessions.getToolSelection(input);
     };
-    async function setInitialTools() {
-      const applied = await applyToolSelectionWithCompatibility({
-        sessionId,
-        initialRequested: activeRequested,
-        choices,
-        setActiveTools,
-        onAttempt(next) {
-          activeRequested = next.requested;
-          explorationErrorCode = next.explorationErrorCode;
-        },
-      });
-      activeRequested = applied.requested;
-      explorationErrorCode = applied.explorationErrorCode;
-      return applied.selection;
-    }
     try {
-      selection = await setInitialTools().catch(async error => {
-        if (!isPreparedToolSelectionError(error) || activeRequested.length === 0 || !await hasIdleMainContext(sdk, sessionId, state.model)) throw error;
-        return recoverFreshToolSelection(error, { sessionId, toolNames: activeRequested }, { setActiveTools, getToolSelection });
-      });
+      try { selection = await setActiveTools({ sessionId, toolNames: [...requested] }); }
+      catch (error) {
+        if (!isPreparedToolSelectionError(error) || !await hasIdleMainContext(sdk, sessionId, state.model)) throw error;
+        selection = await recoverFreshToolSelection(error, { sessionId, toolNames: requested }, { setActiveTools, getToolSelection });
+      }
     } catch (error) {
       state.toolSelectionFailure = toolSelectionFailure(operation, error, attempted);
       throw error;
     }
-    state.toolSelection = selectionInfo(selection, activeRequested, explorationErrorCode);
-    confirmTools(selection, state.sessionId, activeRequested);
+    state.toolSelection = selectionInfo(selection, requested);
+    confirmTools(selection, state.sessionId, requested);
     // App model-facing names are host-resolved and opaque. Do not fabricate them
     // from local names; confirm the exact accepted set through the public read API.
     let current;
@@ -541,9 +387,9 @@ export async function createProjectMainSession(sdk, input) {
       state.toolSelectionFailure = toolSelectionFailure('get', error);
       throw error;
     }
-    confirmTools(current, state.sessionId, activeRequested);
+    confirmTools(current, state.sessionId, requested);
     check(sameTools(current.toolNames, selection.toolNames), 'TOOL_SELECTION_UNCONFIRMED');
-    state.toolSelection = selectionInfo(current, activeRequested, explorationErrorCode);
+    state.toolSelection = selectionInfo(current, requested);
     state.state = 'ready'; state.phase = 'ready';
     await persist();
     return copy(state);
@@ -562,158 +408,104 @@ export async function createProjectMainSession(sdk, input) {
   }
 }
 
-// Restart observation only: never repairs selection, resolves Explorer or creates
-// resources. A current Host receipt must match the saved opaque resolution.
+// Observe the saved resolution without creating, repairing or reselecting a session.
 export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding, allowBusyMain = false } = {}) {
-  check(object(binding) && binding.identityConfirmed === true && binding.namespace === 'home'
+  check(object(binding) && binding.privatePool === true && binding.identityConfirmed === true && binding.namespace === 'home'
     && binding.visibility === 'public' && binding.ownerPluginId === APP
     && ['sessionId', 'sessionPath', 'agentId', 'cwd'].every(key => text(binding[key]))
+    && path.isAbsolute(binding.cwd) && path.normalize(binding.cwd) === binding.cwd
     && (binding.kind === null || text(binding.kind, 128)) && model(binding.model), 'SESSION_BINDING_MISMATCH');
   const state = Object.fromEntries(['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].map(key => [key, binding[key]]));
   state.model = model(binding.model); state.sessionModel = Object.hasOwn(binding, 'sessionModel') ? model(binding.sessionModel) : model(binding.model);
   check(state.sessionModel, 'SESSION_MODEL_READBACK_INVALID');
-  const saved = binding.toolSelection;
-  const choices = selectionFor(binding);
-  check(object(saved) && (matchesSelection(saved, choices) || !binding.privatePool && (
-    LEGACY_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy))
-    || saved.exploration?.state === 'unavailable' && saved.exploration.errorCode === 'APP_HOST_ERROR'
-      && LEGACY_BASE_GOAL_TOOL_SETS.some(legacy => sameTools(saved.requested, legacy)))), 'TOOL_SELECTION_UNCONFIRMED');
-  const requested = [...saved.requested], target = Array.isArray(saved.resolved) ? [...saved.resolved] : null;
-  const savedDeferredUpgrade = hasLiveGoalTools(saved, saved);
-  if (savedDeferredUpgrade) {
-    confirmSelection({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId);
-    confirmTarget(saved.pendingToolNames, requested);
-  } else {
-    confirmTools({ sessionId: saved.sessionId, toolNames: target, effective: saved.effective, pendingToolNames: saved.pendingToolNames }, state.sessionId, requested);
-  }
+  const { receipt, legacy } = savedMainSelection(binding);
   const selected = await profiles.getRoleModel('main'); confirmRole(selected);
   check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
   // Do not block historical projects just because the user changed the global default or switched this Main session's model.
-  const appTools = choices.app;
-  confirmRoleTools(await profiles.getRoleToolStatus('main', {
-    additionalAppTools: [...choices.additional],
-  }), state.agentId, appTools);
+  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...appTools] }), state.agentId);
   const catalog = await sdk.models.listAvailable();
-  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), appTools);
+  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
   await profiles.syncRolePrompts?.().catch(() => null);
   await confirmIdentity(sdk, state, { verifySavedModel: false });
   const current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
-  if (savedDeferredUpgrade && current?.effective === 'next-turn' && current?.pendingToolNames !== null) {
-    confirmSelection(current, state.sessionId);
-    confirmTarget(current.toolNames, BASE_BUILTIN_TOOLS);
-    confirmTarget(current.pendingToolNames, requested);
-    check(equivalentTools(current.pendingToolNames, saved.pendingToolNames), 'TOOL_SELECTION_UNCONFIRMED');
-  } else {
-    confirmTools(current, state.sessionId, requested);
-    check(equivalentTools(current.toolNames, savedDeferredUpgrade ? saved.pendingToolNames : target), 'TOOL_SELECTION_UNCONFIRMED');
-  }
+  confirmReadback(current, receipt, state.sessionId, legacy);
   const { context, model: configured } = await readLiveMainContext(sdk, state);
-  confirmModelCatalog(catalog, configured);
-  check((allowBusyMain || (context.isStreaming === false && context.pendingMessageCount === 0))
-    && (binding.privatePool && allowBusyMain ? context.isCompacting !== true : context.isCompacting === false), 'MAIN_CONTROL_MAIN_NOT_IDLE');
-  return binding.privatePool ? { ready: true, model: copy(configured) } : { ready: true };
+  confirmModelCatalog(catalog, configured ?? state.sessionModel);
+  check(allowBusyMain ? context.isCompacting !== true : idle(context), 'MAIN_CONTROL_MAIN_NOT_IDLE');
+  return { ready: true, model: copy(configured) };
 }
 
-/** Trusted backend only, after caller authorization. binding is the existing
- * identity-confirmed main snapshot; never create/clone/abort or repair it here.
- * A current receipt confirms configuration, not per-call tool authority. Pending
- * is a successful deferred selection, NOT permission to activate a Goal. There
- * are no polling loops, idle observers or turns; a later explicit call reads again.
- * Persist result.selection as binding.toolSelection to retain Host-resolved names
- * across restarts. Without that evidence, matching opaque names cannot be guessed.
- */
 export async function ensureProjectMainGoalTools(sdk, input) {
   check(object(input) && Object.keys(input).every((key) => ['profiles', 'binding'].includes(key)), 'INVALID_INPUT');
   const { profiles, binding } = input;
   check(typeof profiles?.getRoleModel === 'function' && typeof profiles?.getRoleToolStatus === 'function', 'ROLE_PROFILE_UNAVAILABLE');
-  check(object(binding) && binding.identityConfirmed === true && binding.namespace === 'home'
-    && binding.visibility === 'public' && binding.ownerPluginId === APP
-    && ['sessionId', 'sessionPath', 'agentId', 'cwd'].every((key) => text(binding[key]))
-    && path.isAbsolute(binding.cwd) && path.normalize(binding.cwd) === binding.cwd
-    && (binding.kind === null || text(binding.kind, 128)) && model(binding.model), 'SESSION_BINDING_MISMATCH');
-  if (binding.privatePool) {
-    const snapshot = copy(binding);
-    const current = await readProjectMainRecoveryReadiness(sdk, { profiles, binding: snapshot, allowBusyMain: true });
-    return { state: 'ready', selection: snapshot.toolSelection, explorer: null, model: current.model };
-  }
-  // Snapshot only known configuration; callers may mutate their record during awaits.
-  const state = Object.fromEntries(['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].map((key) => [key, binding[key]]));
-  state.model = model(binding.model); state.sessionModel = Object.hasOwn(binding, 'sessionModel') ? model(binding.sessionModel) : model(binding.model);
-  check(state.sessionModel, 'SESSION_MODEL_READBACK_INVALID');
-  let savedTarget = null, savedRequested = null, savedExplorationError = null;
-  const saved = binding.toolSelection;
-  const savedExplorationUnavailable = object(saved?.exploration) && saved.exploration.state === 'unavailable'
-    && saved.exploration.errorCode === 'APP_HOST_ERROR';
-  const choices = selectionFor(binding);
-  if (object(saved) && matchesSelection(saved, choices)) {
-    const receipt = { sessionId: saved.sessionId, toolNames: saved.resolved, pendingToolNames: saved.pendingToolNames, effective: saved.effective };
-    savedRequested = [...saved.requested];
-    confirmSelection(receipt, state.sessionId); confirmTarget(selectedTarget(receipt), savedRequested);
-    if (savedExplorationUnavailable) savedExplorationError = saved.exploration.errorCode;
-    savedTarget = [...selectedTarget(receipt)];
-  }
+  const snapshot = copy(binding);
   try {
-    const selected = await profiles.getRoleModel('main'); confirmRole(selected);
-    check(selected.agentId === state.agentId, 'ROLE_SELECTION_CONFLICT');
-    // Respect user model switches on the live Main session; verify the live model is available instead of rejecting stale creation snapshots.
-    confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: choices.additional }), state.agentId, choices.app);
-    const catalog = await sdk.models.listAvailable();
-    confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), choices.app);
-    await profiles.syncRolePrompts?.().catch(() => null);
-    await confirmIdentity(sdk, state, { verifySavedModel: false });
-    const { model: configured } = await readLiveMainContext(sdk, state);
-    confirmModelCatalog(catalog, configured);
-    state.model = configured; state.sessionModel = configured;
-
-    let selections = goalSelections.get(sdk);
-    if (!selections) { selections = new Map(); goalSelections.set(sdk, selections); }
-    const key = JSON.stringify([state.sessionId, state.sessionPath, state.agentId, state.cwd, state.kind, state.model]);
-    const cached = selections.get(key);
-    let requested = cached?.requested || savedRequested || choices.tools;
-    let explorationErrorCode = cached?.explorationErrorCode ?? savedExplorationError;
-    let target = cached?.target || savedTarget;
-    let current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
-    confirmSelection(current, state.sessionId);
-    if (!target || !equivalentTools(selectedTarget(current), target)) {
-      const applied = await applyToolSelectionWithCompatibility({
-        sessionId: state.sessionId,
-        initialRequested: requested,
-        choices,
-        setActiveTools: (input) => sdk.sessions.setActiveTools(input),
-      });
-      const accepted = applied.selection;
-      requested = applied.requested;
-      if (applied.explorationErrorCode !== null || hasNativeExplorationTools(requested)) {
-        explorationErrorCode = applied.explorationErrorCode;
-      }
-      confirmSelection(accepted, state.sessionId); confirmTarget(selectedTarget(accepted), requested);
-      target = [...selectedTarget(accepted)];
-      // Remember an accepted resolution even if independent readback fails. A
-      // subsequent explicit call reads first; it does not repeat set as a query.
-      selections.set(key, { target, requested: [...requested], explorationErrorCode });
-      current = await sdk.sessions.getToolSelection({ sessionId: state.sessionId });
-      confirmSelection(current, state.sessionId);
-    }
-    check(equivalentTools(selectedTarget(current), target), 'TOOL_SELECTION_UNCONFIRMED');
-    confirmTarget(selectedTarget(current), requested);
-    selections.set(key, { target: [...target], requested: [...requested], explorationErrorCode });
-    return { state: current.effective === 'current' && current.pendingToolNames === null ? 'ready' : 'pending',
-      selection: selectionInfo(current, requested, explorationErrorCode), explorer: await resolveNativeExplorer(profiles, state.agentId),
-      model: copy(configured) };
+    const current = await readProjectMainRecoveryReadiness(sdk, { profiles, binding: snapshot, allowBusyMain: true });
+    return { state: 'ready', selection: snapshot.toolSelection, model: current.model };
   } catch (error) { throw failure(codeOf(error)); }
+}
+
+// Only upgrade a verified legacy selection. A pending target can be saved for
+// recovery, but followUp may run with the current tools before that target applies.
+export async function prepareProjectMainReply(sdk, { profiles, binding, guard }) {
+  const { sessionId, agentId } = binding;
+  guard();
+  check(binding.privatePool === true && binding.identityConfirmed === true, 'PROJECT_MAIN_DENIED');
+  const { legacy, receipt: previous, replyAlias } = savedMainSelection(binding);
+  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...appTools] }), agentId);
+  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
+  const live = await sdk.sessions.getToolSelection({ sessionId });
+  guard();
+  confirmReadback(live, previous, sessionId, legacy);
+  if (!legacy) return { available: sameTools(live.toolNames, selectedTarget(previous)) };
+
+  // Pi retains existing tools in order. Append new names in the same single
+  // request; never clear or incrementally patch a live Main's selection.
+  const requested = [...binding.toolSelection.requested.filter(name => retainedTools.includes(name)),
+    ...TEAM_TOOL_NAMES.filter(name => !retainedTools.includes(name))];
+  const receipt = await sdk.sessions.setActiveTools({ sessionId, toolNames: [...requested] });
+  guard();
+  confirmSelection(receipt, sessionId);
+  confirmTarget(selectedTarget(receipt), TEAM_TOOL_NAMES);
+  if (receipt.effective === 'next-turn') {
+    check(sameTools(receipt.toolNames, live.toolNames) || sameTools(receipt.toolNames, live.pendingToolNames), 'TOOL_SELECTION_UNCONFIRMED');
+  }
+  const after = selectedTarget(receipt);
+  confirmUpgrade(selectedTarget(previous), after, replyAlias);
+  const current = await sdk.sessions.getToolSelection({ sessionId });
+  guard();
+  confirmReadback(current, receipt, sessionId);
+  const selection = selectionInfo(current, requested);
+  if (replyAlias) selection.replyAlias = replyAlias;
+  return { available: sameTools(current.toolNames, after), selection };
+}
+
+// A current selection covers the next idle input, not a turn already running.
+// Check the actual aliases for a busy followUp; never derive them from local names.
+export async function canReceiveMainLetter(sdk, binding) {
+  const { sessionId, toolSelection } = binding;
+  // The Host may omit model metadata and the queue length. Neither governs
+  // the tools of an already bound Main or the next idle input preflight.
+  const context = await sdk.sessions.context({ sessionId });
+  check(context?.sessionId === sessionId, 'SESSION_BINDING_MISMATCH');
+  if (idle(context)) return true;
+  const active = await sdk.sessions.tools({ sessionId });
+  return ok(active) && (active.sessionId == null || active.sessionId === sessionId)
+    && (active.sessionRef == null || active.sessionRef.sessionId === sessionId)
+    && sameTools(active.toolNames, toolSelection.pendingToolNames ?? toolSelection.resolved);
 }
 
 // Only restoreSetupTools supplies this scoped port. It guards and claims
 // the single recovery attempt on Host mutation, after proving no kickoff.
 export async function restoreTeamSelection(sdk, { profiles, binding }) {
-  check(binding?.privatePool && binding.state === 'unconfirmed' && binding.identityConfirmed, 'PROJECT_MAIN_UNCONFIRMED');
+  check(binding?.privatePool === true && binding.state === 'unconfirmed' && binding.identityConfirmed === true, 'PROJECT_MAIN_UNCONFIRMED');
   const selected = await profiles.getRoleModel('main');
   confirmRole(selected);
   check(selected.agentId === binding.agentId, 'ROLE_SELECTION_CONFLICT');
-  const { additional, app, tools } = selectionFor(binding);
-  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...additional] }),
-    binding.agentId, app);
-  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }), app);
+  const tools = TEAM_TOOL_NAMES;
+  confirmRoleTools(await profiles.getRoleToolStatus('main', { additionalAppTools: [...appTools] }), binding.agentId);
+  confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
   const selection = await sdk.sessions.setActiveTools({ sessionId: binding.sessionId, toolNames: [...tools] });
   confirmTools(selection, binding.sessionId, tools);
   return ensureProjectMainGoalTools(sdk, { profiles,

@@ -1,12 +1,9 @@
 // Expected public registrations, independent of the registrars under test.
-export const graphWrites = ['fact_prune', 'fact_unprune'];
-export const graphReads = ['fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search'];
-
 const common = [
   'math_research', 'gm_add', 'math_worker_context', 'gm_search', 'gm_recent', 'gm_get',
-  'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_subgoal', 'math_reference_read',
-  'math_explore', 'fact_submit', 'fact_search', 'fact_get', 'fact_revoke', ...graphWrites, ...graphReads,
-  'search_arxiv_theorems', 'math_assign', 'math_local_memory', 'math_worker_handoff', 'math_verification_report', 'math_material_read',
+  'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read',
+  'fact_submit', 'fact_search', 'fact_get', 'fact_revoke',
+  'search_arxiv_theorems', 'math_worker_handoff', 'math_verification_report', 'math_material_read',
 ];
 const scoped = [
   'math_coverage_report', 'math_timed_assign', 'math_timed_subgoal', 'math_timed_memory',
@@ -15,9 +12,12 @@ const scoped = [
 
 export const standaloneResearchTools = [...common, ...scoped];
 export const projectResearchTools = [
-  'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore', 'math_staffing', 'math_researcher',
+  'objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
+  'worker_objective', 'research_mode', 'worker_project_notes', 'objective_notes', 'leader_objective_notes',
+  'objective_memory', 'objective_report', 'objective_fact_search', 'objective_fact_get', 'objective_reference_read',
+  'fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'worker_fact_graph', 'objective_fact_submit',
+  'main_material_read', 'worker_material_read', 'verifier_material_read', 'math_staffing', 'math_researcher',
   ...common,
-  'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main',
-  'math_proof_refinement', 'math_refiner', 'math_team_refinement',
+  'math_project', 'math_goal', 'math_proof_refinement', 'math_team_refinement',
   ...scoped,
 ];

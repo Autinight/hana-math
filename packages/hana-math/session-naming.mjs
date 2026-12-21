@@ -37,18 +37,6 @@ export function shortProjectTag(projectId) {
 }
 
 /**
- * Compact worker tag:
- *   worker-1 -> W1
- */
-export function shortWorkerTag(workerId) {
-  if (typeof workerId !== 'string') return '';
-  const trimmed = workerId.trim();
-  const m = /^worker-(\d+)$/i.exec(trimmed);
-  if (m) return `W${m[1]}`;
-  return collapseLine(trimmed).slice(0, 12);
-}
-
-/**
  * Extract a clean single-line snippet from arbitrary Markdown/plain text (problem, task, statement).
  * Pure string scanning, 0 LLM / I/O cost.
  */
@@ -117,49 +105,25 @@ export function formatMainSessionTitle({ projectId, title, problem } = {}) {
   return formatTagged(['Main', tag], name, '数学研究');
 }
 
-/** Subproject main session: [Sub · #8f3c/sg-03] <子目标标题> */
-export function formatSubprojectMainTitle({ parentProjectId, projectId, subgoalId, subgoalTitle } = {}) {
-  const parentTag = shortProjectTag(parentProjectId);
-  const selfTag = shortProjectTag(projectId);
-  const sg = collapseLine(subgoalId);
-  const anchor = parentTag && sg
-    ? `${parentTag}/${sg}`
-    : (parentTag || (selfTag && sg ? `${selfTag}/${sg}` : (selfTag || sg)));
-  const body = extractSnippet(subgoalTitle, 40) || sg || '子项目';
-  return formatTagged(['Sub', anchor], body, '子项目');
-}
-
-/** Worker (or legacy research main) session: [W1 · <label?> · #8f3c · sg-02] <displayTitle 或 任务首句> */
-export function formatWorkerSessionTitle({ projectId, workerId, workerLabel, subgoalId, displayTitle, task, role = 'worker', phase = null } = {}) {
+/** Timed research uses the shared Worker profile. Private sessions use the researcher's name. */
+export function formatWorkerSessionTitle({ projectId, displayTitle, task, role = 'worker', phase = null } = {}) {
   const tag = shortProjectTag(projectId);
   if (role === 'main') {
     const phaseLabel = phase === 'planning' ? '规划任务' : phase === 'summarizing' ? '汇总结果' : '研究主控';
     return formatTagged(['Main', tag], phaseLabel);
   }
-  const wTag = shortWorkerTag(workerId) || 'Worker';
-  const wLabel = truncateChars(workerLabel, 18);
-  const sg = collapseLine(subgoalId);
   const body = truncateChars(displayTitle, 32) || extractSnippet(task, 32) || '证明任务';
-  return formatTagged([wTag, wLabel, tag, sg], body, '证明任务');
+  return formatTagged(['Worker', tag], body, '证明任务');
 }
 
-/** Verifier session: [Verify · #8f3c · W1] <待审命题首句> */
-export function formatVerifierSessionTitle({ projectId, workerId, statement, submissionId } = {}) {
+/** A verifier's title describes the claim, not the submitter. */
+export function formatVerifierSessionTitle({ projectId, statement, submissionId } = {}) {
   const tag = shortProjectTag(projectId);
-  const wTag = shortWorkerTag(workerId);
   const fallback = typeof submissionId === 'string' && submissionId.trim()
     ? submissionId.trim().slice(0, 14)
     : '候选验证';
   const body = extractSnippet(statement, 36) || fallback;
-  return formatTagged(['Verify', tag, wTag], body, '候选验证');
-}
-
-/** Explorer session: [Explore · #8f3c · sg-02] <label 或 探索首句> */
-export function formatExplorerSessionTitle({ projectId, subgoalId, label, task, exploreId } = {}) {
-  const tag = shortProjectTag(projectId);
-  const sg = collapseLine(subgoalId);
-  const body = truncateChars(label, 36) || extractSnippet(task, 36) || collapseLine(exploreId) || '探索调研';
-  return formatTagged(['Explore', tag, sg], body, '探索调研');
+  return formatTagged(['Verify', tag], body, '候选验证');
 }
 
 /** Report writer session: [Report · #8f3c] 证明总结 */
@@ -199,7 +163,7 @@ const titleUpdateQueues = new Map();
 
 /**
  * Serialize session title updates per agentId so concurrent sessions sharing
- * one agent (e.g. worker-1..N) never race on the Host's unlocked
+ * one agent never race on the Host's unlocked
  * agents/<agentId>/sessions/session-titles.json read-modify-write.
  */
 export function enqueueSessionTitleUpdate(agentId, task) {

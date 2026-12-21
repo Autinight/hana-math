@@ -1,3 +1,4 @@
+import { MAX_TARGET_STATEMENT_BYTES } from './tool-contracts.mjs';
 import { MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { readCursorSchema, readPages } from './read-pages.mjs';
 import { toolDeclaration } from './tool-text.mjs';
@@ -267,7 +268,7 @@ const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
     artifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     rootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
     artifactKind: { type: 'string', enum: ['independent_result', 'goal_proof'] },
-    targetStatement: { type: 'string', minLength: 1, maxLength: 16384 },
+    targetStatement: { type: 'string', minLength: 1, maxLength: MAX_TARGET_STATEMENT_BYTES },
     title: { type: 'string', minLength: 1, maxLength: 160 },
     concludingFactId: { type: 'string', pattern: FID_PATTERN },
     artifactFamilyId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },

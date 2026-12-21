@@ -15,7 +15,7 @@ async function fixture(t) {
   const uncalled = () => assert.fail('must not route to another operation');
   const stubs = names => Object.fromEntries(names.map(name => [name, uncalled]));
   const research = stubs(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']);
-  const projects = stubs(['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'invoke', 'handles', 'goal', 'mainGoal']);
+  const projects = stubs(['create', 'list', 'status', 'stop', 'result', 'invoke', 'handles', 'goal', 'invokeObjective']);
   for (const [action, method] of actions) projects[method] = async function (...args) {
     assert.equal(this, projects); assert.equal(args.length, 2);
     calls.push([method, args[0], args[1]]);

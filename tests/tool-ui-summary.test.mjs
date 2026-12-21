@@ -44,8 +44,8 @@ test('formatToolUiSummary covers worker, main, verifier, and generic tools conci
     'math_subgoal_read · 子目标 get · sg-bridge · Characterization bridge',
   );
   assert.equal(
-    formatToolUiSummary('math_assign', { workerId: 'worker-2', subgoalId: 'sg-bridge', displayTitle: 'Prove bridge lemma', task: 'long task' }, {}, false),
-    'math_assign · 派活 worker-2 · → sg-bridge · Prove bridge lemma',
+    formatToolUiSummary('math_timed_assign', { task: 'Prove bridge lemma' }, {}, false),
+    'math_timed_assign · 派活 · Prove bridge lemma',
   );
   assert.equal(
     formatToolUiSummary('math_verification_report', { verdict: 'correct', verification_report: { summary: 'All steps verified.' } }, {}, false),

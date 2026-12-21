@@ -101,7 +101,7 @@ test('stages native role cards, prompts, and runtime files byte-for-byte without
   const f = await fixture(t), app = new URL('../packages/hana-math/', import.meta.url);
   const selected = [
     'context-service.mjs', 'research-service.mjs', 'prompts/report-writer.md',
-    'roles/main/card.json', 'roles/worker/card.json', 'roles/verifier/card.json', 'roles/explorer/card.json',
+    'roles/main/card.json', 'roles/worker/card.json', 'roles/verifier/card.json', 'roles/refiner/card.json',
   ];
   const source = new Map();
   for (const name of selected) {

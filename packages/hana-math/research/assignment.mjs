@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readWorkerAssignment } from '../worker-context.mjs';
+import { matchesWorkerTools, readWorkerAssignment } from '../worker-context.mjs';
 import { createPrivatePool, memberState, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
 import { assignmentMatchesRun } from '../project-workers.mjs';
-import { readResearchSessionInfo } from '../research-session-info.mjs';
-import { referenceText, substitute } from '../messages.mjs';
-import templates from '../messages.generated.mjs';
+import { readOpeningWorkerSession, readResearchSessionInfo } from '../research-session-info.mjs';
 import { researcherStatus } from '../researcher-host.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -16,9 +14,11 @@ export async function confirmAssignment(sdk, meta, { startup = false } = {}) {
   return createPrivatePool(sdk).transaction(async ({ index }) => {
     const active = index.reservations[a.id], grant = index.grants[a.projectId];
     const member = grant?.members.find(m => m.id === a.person && m.membership === a.membership);
-    check(member && active?.person === a.person && active.projectId === a.projectId && active.attempt === a.attempt
+    check(member && active?.person === a.person && active.membership === a.membership
+      && active.projectId === a.projectId && active.attempt === a.attempt
       && active.version === a.version && active.sha256 === a.sha256 && active.taskSha === a.taskSha
-      && active.kind === a.kind && active.profileRevision === a.profileRevision, 'POOL_ASSIGNMENT_STALE');
+      && active.kind === a.kind && active.objectiveId === a.objectiveId && active.profileRevision === a.profileRevision
+      && active.branchId === a.branchId && active.taskId === a.taskId, 'POOL_ASSIGNMENT_STALE');
     if (startup) check(memberState(index, meta.projectId, member).accepting
       && index.people[a.person].romanName === a.romanName, 'POOL_DECISION_STALE');
     check(!meta.stopRequested && !active.stopping, 'POOL_STOP_REQUESTED');
@@ -29,40 +29,54 @@ export async function confirmAssignment(sdk, meta, { startup = false } = {}) {
 // The stored request preserves original whitespace. Workspace TASK.md has
 // its own final-newline convention and a separate digest and inode witness.
 export async function exactAssignment(store, meta, cwd, guard) {
-  const a = meta.privateAssignment, key = a.taskKey ?? a.id;
+  const a = meta.privateAssignment, key = a.id;
   check(validKey(key) && assignmentMatchesRun(meta), 'POOL_ASSIGNMENT_INVALID');
-  const base = `context/projects/${a.projectId}/workers/${a.person}`;
   const request = await store.readJson(`${POOL_ROOT}/requests/${a.projectId}/${key}.json`);
   guard();
   check(request.projectId === a.projectId && request.person === a.person && request.key === key
     && typeof request.assignment === 'string' && digest(request.assignment) === a.taskSha
-    && (key === a.id ? request.attempt === a.attempt : request.target?.id === a.id && request.target.version === a.version - 1),
+    && request.attempt === a.attempt,
   'POOL_ASSIGNMENT_INVALID');
   const value = await readWorkerAssignment(store, { projectId: a.projectId, workerId: a.person, cwd }, guard);
-  const [taskFile, receiptFile] = await Promise.all([store.fileIdentity(base + '/TASK.md'), store.fileIdentity(base + '/project-workspace.json')]);
   guard();
   const task = request.assignment;
   check(value.task === (task.endsWith('\n') ? task : task + '\n') && digest(value.task) === a.sha256
-    && (value.subgoalId ?? null) === a.subgoalId && taskFile === a.taskIdentity && receiptFile === a.receiptIdentity,
+    && value.taskIdentity === a.taskIdentity && value.receiptIdentity === a.receiptIdentity,
   'POOL_ASSIGNMENT_INVALID');
-  return { ...value, task };
+  return { section: 'assignment', task };
 }
 
-export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard) {
-  const [info, tools, status, task] = await Promise.all([
-    readResearchSessionInfo(sdk, { sessionId: entry.sessionId }),
+export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard, delivery) {
+  const opening = meta.privateAssignment.objectiveId && entry.setupPending === true && entry.modelTurn === 1;
+  if (opening) {
+    const { binding } = entry;
+    check(entry.sendPending && entry.sendState === 'pending' && entry.role === 'worker'
+      && binding?.active && binding.runId === meta.runId && binding.objectiveId === meta.privateAssignment.objectiveId
+      && binding.projectId === meta.projectId && binding.workerId === meta.workerId && entry.agentId === meta.selections.worker.agentId
+      && entry.kind === `math-research:${meta.runId}:${meta.sessions.indexOf(entry)}`
+      && ['role', 'sessionId', 'sessionPath', 'agentId', 'cwd', 'assignmentVersion'].every(key => binding[key] === entry[key]),
+    'POOL_INSTANCE_UNCONFIRMED');
+    const { sessionListEvidence } = await readOpeningWorkerSession(sdk, entry);
+    guard();
+    entry.sessionListEvidence = sessionListEvidence;
+  } else {
+    const info = await readResearchSessionInfo(sdk, { sessionId: entry.sessionId });
+    check(info.lifecycle === 'active' && info.path === entry.sessionPath && info.agentId === entry.agentId
+      && info.cwd === entry.cwd && (!info.kind || entry.kind === info.kind), 'POOL_INSTANCE_UNCONFIRMED');
+    guard();
+  }
+  const [tools, status, task] = await Promise.all([
     sdk.sessions.getToolSelection({ sessionId: entry.sessionId }),
-    researcherStatus(sdk, meta.selections.worker, { refinement: !!meta.refinementScope }),
+    researcherStatus(sdk, meta.selections.worker, { refinement: !!meta.refinementScope,
+      leader: snapshot?.requested?.includes('objective_report') }),
     sdk.tasks.get(meta.taskId),
   ]);
   guard();
-  check(info.lifecycle === 'active' && info.path === entry.sessionPath && info.agentId === entry.agentId
-    && info.cwd === entry.cwd && (!info.kind || entry.kind === info.kind), 'POOL_INSTANCE_UNCONFIRMED');
-  check(status.appEnabled && status.resolvedMode === 'full' && !status.disabledTools.length
-    && tools?.ok !== false && !tools?.error && tools?.sessionId === entry.sessionId && tools.effective === 'current'
-    && tools.pendingToolNames === null && Array.isArray(tools.toolNames)
-    && snapshot?.resolved?.length === tools.toolNames.length && snapshot.resolved.every(name => tools.toolNames.includes(name)),
-  'TOOL_SELECTION_UNCONFIRMED');
+  const steering = delivery === 'steer';
+  const ready = status.appEnabled && status.resolvedMode === 'full' && !status.disabledTools.length
+    && matchesWorkerTools(entry.sessionId, tools, snapshot, !opening && !steering);
+  if (steering && !ready) return false;
+  check(ready, 'TOOL_SELECTION_UNCONFIRMED');
   check(task?.pluginId === 'hana-math' && task.scope === 'session' && task.delivery === 'next-step'
     && task.taskId === meta.taskId && task.metadata?.researchRunId === meta.runId && ['pending', 'running'].includes(task.status)
     && task.parentSessionId === meta.owner?.sessionId && task.parentSessionPath === meta.owner.sessionPath
@@ -70,13 +84,5 @@ export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard)
   await exactAssignment(store, meta, entry.cwd, guard);
   await confirmAssignment(sdk, meta);
   guard();
-}
-
-export function assignmentText(meta, task, refs) {
-  const a = meta.privateAssignment, policy = meta.executionPolicy.workerPolicy;
-  return [substitute(templates.R1[0], { romanName: a.romanName,
-    subgoalTag: meta.subgoalId ? ' · subgoal ' + meta.subgoalId : '', round: meta.round,
-    roundLimit: policy.maxRounds || 'unlimited', timeoutSeconds: policy.roundTimeoutSeconds,
-    assignmentVersion: a.version, task }, 'R1'),
-  meta.deadlineAt && `Run deadline ${new Date(meta.deadlineAt).toISOString()}.`, referenceText(refs)].filter(Boolean).join('\n\n');
+  return true;
 }

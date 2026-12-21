@@ -1,4 +1,7 @@
 import { createPrivateResults } from './project/private-results.mjs';
+import { createObjectiveRecords } from './project/objective-records.mjs';
+import { createObjectiveTeam } from './project/objective-team.mjs';
+import { validateMainTool } from './objective-tools.mjs';
 import { createPrivateDispatch } from './project/private-dispatch.mjs';
 import { createPrivatePool } from './private-pool.mjs';
 import { createProjectRoster } from './project/roster.mjs';
@@ -7,20 +10,13 @@ import { createProjectRoster } from './project/roster.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from './context-service.mjs';
 import { normalizeProjectCoreArguments } from './project-core-access.mjs';
-import { createProjectMainSession } from './project-main-session.mjs';
-import * as projectMainSession from './project-main-session.mjs';
+import { canReceiveMainLetter, createProjectMainSession, ensureProjectMainGoalTools, needsMainToolUpgrade, prepareProjectMainReply } from './project-main-session.mjs';
 import { createMainControlService } from './main-control-service.mjs';
-import { normalizeResearchWorkerPolicy } from './worker-policy.mjs';
-import { EXPLORE_TOOL, EXPLORE_APP_READ_TOOLS, EXPLORE_SUBGOAL_READ_ACTIONS, createExplorerService } from './explorer-service.mjs';
-import { createResearchSessions } from './research-sessions.mjs';
 import { MATERIAL_READ, readMaterial } from './material-read.mjs';
-import { factGetRequest, factGetResult } from './fact-page.mjs';
-import { runtimeFailureInfo } from './runtime/research-runtime.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
 import { createProjectReportService } from './project-report-service.mjs';
 import { RUN_RESOURCE_FLAGS, runSettlementState } from './worker-stop-reconciliation.mjs';
-import { DEFAULT_PROJECT_WORKERS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isResearcherId, normalizeWorkerLabelsInput } from './project-workers.mjs';
-import { extractCanonicalStatement } from './paper-studio/paper-source-reader.mjs';
+import { isResearcherId } from './project-workers.mjs';
 import { formatResearchNarrative, RESEARCH_NARRATIVE_FILENAME } from './paper-studio/project-read-query.mjs';
 import { createIdempotencyStore } from './idempotency-store.mjs';
 import { createProjectLineageService } from './project-lineage-service.mjs';
@@ -34,31 +30,27 @@ import {
 } from './project-references.mjs';
 import { line } from './messages.mjs';
 import { renderOperatorProfile } from './operator-interview.mjs';
-import { mapSubprojectCoreError } from './subproject-helpers.mjs';
 import { extractProjectTitle, formatMainSessionTitle } from './session-naming.mjs';
-import { readLocalSubgoalsSync, countLocalVerifiedFactsSync, formatSubgoalReviewSummary } from './subgoal-telemetry.mjs';
-import { createProofArtifactService } from './proof-artifact-service.mjs';
+import { createProofArtifactService, completionTarget, readClosureFacts } from './proof-artifact-service.mjs';
 import { createProofRefinementService } from './proof-refinement-service.mjs';
-import { legacySubgoalTool,
-  APP, BASE, HANDLER, WORKER, TASK_ID, PROJECT_CORE_QUEUE_WAIT_MS, PROJECT_CONTROL_MS,
-  SUBGOAL_ID, MAIN_TOOLS,
+import {
+  APP, BASE, HANDLER, TASK_ID, PROJECT_CORE_QUEUE_WAIT_MS, PROJECT_CONTROL_MS,
   object, copy, failure, check, fields, text, json, code, factPageChanged,
-  workersOf, assertNotSuperseded, isSubproject,
-  setupTaskSettled, startupSettled, workerRecordValid, validResearchMode,
+  workersOf, assertNotSuperseded, isProjectSuperseded,
+  startupSettled, workerRecordValid, validResearchMode,
   invocation, boundedFor, mathematicalUnsettled, resourceUnsettled, coreUnsettled,
-  jobUnsettled, setupKickoff,
+  jobUnsettled,
 } from './project/primitives.mjs';
 import { createProjectStore } from './project/store.mjs';
 import { createProjectAccess } from './project/access.mjs';
 import { createProjectMainHandoff } from './project/main-handoff.mjs';
-import { createProjectWorkerSlots } from './project/worker-slots.mjs';
-import { createProjectSubprojects } from './project/subprojects.mjs';
+import { createProjectWorkerControl } from './project/worker-control.mjs';
 import { createProjectRefinementOrchestration } from './project/refinement-orchestration.mjs';
-import { createProjectSuccession } from './project/succession.mjs';
+import { createProjectSuccession, originalProblem } from './project/succession.mjs';
 import { createProjectWorkspaceDashboard } from './project/workspace-dashboard.mjs';
 import { createProjectCoreQueue } from './project/core-queue.mjs';
 
-export async function createProjectService(sdk, { pool = createPrivatePool(sdk), directorAccess, contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, explorerSessions = null, deferHistoricalWork = false, timeouts = {}, onAfterRefinementWorkerLaunch = null, onSuccessionPhase = null } = {}) {
+export async function createProjectService(sdk, { pool = createPrivatePool(sdk), directorAccess, contexts, profiles, research, createCore, literature, createMainSession = createProjectMainSession, summaryWriter, deferHistoricalWork = false, timeouts = {}, onSuccessionPhase = null } = {}) {
   check(contexts?.prepare && contexts?.prepareProjectWorkspace && contexts?.assignWorkerTask && profiles && research?.startWorkerRun
     && research?.projectWorkerStatus && research?.stopProjectWorker && typeof createCore === 'function' && literature?.search
     && typeof createMainSession === 'function', 'PROJECT_DEPENDENCY_MISSING');
@@ -70,7 +62,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   const replyRetirements = new Set();
   const idempotency = createIdempotencyStore({ dataDir });
   const lineages = createProjectLineageService({ dataDir });
-  let goals = null, reports = null, dashboard = null, workerSlots = null, workerObservation = null, mainHandoff = null, refinementOrchestration = null;
+  let goals = null, reports = null, dashboard = null, workerObservation = null, mainHandoff = null, refinementOrchestration = null;
   const peekGoalState = id => goals?.peekState(id) ?? null;
   const goalDashboardView = Object.freeze({
     peekState: peekGoalState,
@@ -83,14 +75,10 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   });
   const projectStore = createProjectStore({ store, dataDir, deferHistoricalWork, lineages, peekGoalState });
   const {
-    projects, damaged, freshProjects, location, subprojectsOf, wrap, save,
-    migrateMainSessionPath, commitRecoveredSetup, track, targetExclusive, get, coreGate, assignmentProjection, view,
-    resolveProofProjectState, assertReferenceProjectsExist, ensureProjectDetails,
+    projects, damaged, freshProjects, location, wrap, save,
+    migrateMainSessionPath, commitRecoveredSetup, track, targetExclusive, get, coreGate, view,
+    resolveProofProjectState, ensureProjectDetails,
   } = projectStore;
-  const ownedExplorerSessions = explorerSessions ? null : createResearchSessions(sdk);
-  const explorerService = typeof profiles?.getExplorerSelection === 'function'
-    ? createExplorerService({ sdk, sessions: explorerSessions || ownedExplorerSessions, profiles })
-    : null;
   const referenceReader = createProjectReferenceReader({
     sdk,
     store,
@@ -124,7 +112,17 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     store,
     createCore,
     withFactMutationLock,
-    resolveProjectState: resolveProofProjectState,
+    resolveProjectState: async projectId => {
+      const info = await resolveProofProjectState(projectId);
+      if (info.state === 'completed') {
+        try { info.problemText = originalProblem(await store.readJson(`${BASE}/${projectId}/input.json`)); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          info.problemText = null; // Historical artifacts are readable, but cannot certify a missing goal.
+        }
+      }
+      return info;
+    },
   });
   const INTERNAL_REVOKE_AUTHORITY = Object.freeze({});
   let horizonRevocationNotifier = null;
@@ -135,22 +133,24 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   function setPaperRevocationNotifier(fn) {
     paperRevocationNotifier = typeof fn === 'function' ? fn : null;
   }
-  async function broadcastFactRevocation({ projectId, revokedFactIds = [], reason = '', actor = 'main', skipBranchMark = false } = {}, internalGrant = null) {
+  async function broadcastFactRevocation({ projectId, revokedFactIds = [], invalidProofs = [], reason = '', actor = 'main', skipBranchMark = false } = {}, internalGrant = null) {
     const revList = Array.isArray(revokedFactIds) ? [...new Set(revokedFactIds.filter(Boolean))] : [];
-    if (!projectId || revList.length === 0) {
+    if (!projectId || !revList.length && !invalidProofs.length) {
       return { projectId: projectId || null, revokedFactIds: [], affectedArtifacts: [], affectedBranches: [], affectedPapers: [] };
     }
     let affectedArtifacts = [];
     try {
       const refreshed = await proofArtifacts.list({ projectId, refreshValidity: true });
       affectedArtifacts = (refreshed.artifacts || [])
-        .filter((a) => a.currentValidity?.status === 'invalid')
+        .filter(({ currentValidity: v }) => v?.status === 'invalid' && (v.revokedFactIds?.some(id => revList.includes(id))
+          || invalidProofs.some(({ factId, proofId }) => v.revokedProofs?.[factId] === proofId)))
         .map((a) => ({
           artifactId: a.artifactId,
           artifactFamilyId: a.artifactFamilyId,
           artifactKind: a.artifactKind,
           isCanonical: a.isCanonical,
-          revokedFactIds: a.currentValidity?.revokedFactIds || [],
+          revokedFactIds: a.currentValidity.revokedFactIds,
+          revokedProofs: a.currentValidity.revokedProofs,
         }));
     } catch { /* non-fatal broadcast */ }
 
@@ -158,7 +158,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     if (!skipBranchMark) {
       try {
         const br = await proofRefinement.markRevokedFactsImpact(
-          { projectId, revokedFactIds: revList, reason, actor },
+          { projectId, revokedFactIds: revList, affectedArtifacts, reason, actor },
           internalGrant === INTERNAL_REVOKE_AUTHORITY ? INTERNAL_REVOKE_AUTHORITY : null,
         );
         affectedBranches = br.affectedBranches || [];
@@ -168,7 +168,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     let affectedPapers = [];
     if (typeof paperRevocationNotifier === 'function') {
       try {
-        const pr = await paperRevocationNotifier({ projectId, revokedFactIds: revList, reason });
+        const pr = await paperRevocationNotifier({ projectId, revokedFactIds: revList, invalidProofs, reason });
         affectedPapers = pr?.affectedPapers || [];
       } catch { /* non-fatal broadcast */ }
     }
@@ -200,7 +200,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       skipBranchMark: true,
     }),
   });
-  const EXPLORER_READ_TOOL_SET = new Set(EXPLORE_APP_READ_TOOLS);
   let closing = false, disposed = false, disposal, disposeComplete = false, disposeScopeObservation = false;
   let goalActions = 0;
   let offWorkerEvents, offPoolSettlement, offRoster;
@@ -259,7 +258,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     dataDir,
     bounded,
     projects,
-    damaged,
     get,
     live,
     ready,
@@ -268,7 +266,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     ensureProjectDetails,
     migrateMainSessionPath,
     location,
-    view: p => p.meta.schemaVersion === 2 ? roster.publicProject(p) : view(p),
+    view: p => roster.publicProject(p),
     getFollowState: p => dashboard.getFollowState(p),
     peekGoalState,
     originalDashboardRecoveryMain: p => dashboard.originalDashboardRecoveryMain(p),
@@ -278,15 +276,21 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     listAgents, ownSessions,
     orderedOperator, readOperatorAnswers, externalCaller, authorizeOperator, operatorRead, operatorSave,
     authorize, boundMain, horizonMain, horizonReceipt, horizonTarget,
-    boundProjectId, handles, authorizeRecoveryActor, paperCreatorGuard, projectWorkerResultGuard, list,
+    handles, paperCreatorGuard, list,
   } = access;
-  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals: () => goals,
+  const records = createObjectiveRecords({ store, pool });
+  const teamStatus = pid => dispatch.teamStatus(get(pid), records.summaries);
+  async function objectiveContext(pid) {
+    const p = get(pid);
+    if (p.recoveringSetup) await records.ensureFreeExploration(pid, () => live(p));
+    return records.snapshot(pid, { includeMemory: false });
+  }
+  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, objectiveContext, referenceReader, getGoals: () => goals,
     live, openForBusiness, authorizeOperator, reconcileLease: (tx, lease) => dispatch.reconcileLease(tx, lease) });
   const coreQueue = createProjectCoreQueue({
     sdk,
     store,
     createCore,
-    explorerService,
     coreQueueWaitMs: CORE_QUEUE_WAIT_MS,
     projects,
     get,
@@ -306,8 +310,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     dashboardViewAdmissions,
     workspaceCoreWrites,
     ipcUsage,
-    queueSubprojectCore,
-    queueExplorerReadCore,
+    queueSeedCore,
     queueRefinerReadCore,
     queueCore,
     result,
@@ -318,6 +321,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     cancelQueuedCalls,
   } = coreQueue;
   dashboard = createProjectWorkspaceDashboard({
+    objectiveSnapshot: records.snapshot,
     sdk, pool,
     store,
     dataDir,
@@ -363,7 +367,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     followConsent,
     dashboardSetupProofs,
     workspaceDashboardGrants,
-    dashboardSubprojectScopes,
     publisher,
     dashboardFollow,
     dashboardUnfollow,
@@ -371,80 +374,54 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     readDashboard,
     dashboardOverview,
     authorizeDashboardView,
-    admissionCanFollow,
-    dashboardFollowPermits,
     grantWorkspaceDashboard,
-    lookupWorkspaceGrant,
-    renewFollowAfterStart,
     invalidateDashboardProjectAvailability,
     workspaceMonitor,
     workspaceDashboard,
   } = dashboard;
-  workerSlots = createProjectWorkerSlots({
-    sdk,
-    store,
-    contexts,
-    profiles,
-    research,
-    createCore,
-    idempotency,
-    bounded,
-    deferHistoricalWork,
-    projects,
-    freshProjects,
-    dashboardViewAdmissions,
-    get,
-    openForBusiness,
-    live,
-    ready,
-    coreGate,
-    save,
-    track,
-    view,
-    assignmentProjection,
-    authorize,
-    boundMain,
-    authorizeRecoveryActor,
-    queueCore,
-    nextMonitorActivation,
+  const workerControl = createProjectWorkerControl({
+    research, createCore, bounded, deferHistoricalWork, projects, freshProjects, dashboardViewAdmissions,
+    get, openForBusiness, live, ready, coreGate, save, view, authorize, boundMain, publisher,
     isClosing: () => closing,
     isDisposeComplete: () => disposeComplete,
     isDisposeScopeObservation: () => disposeScopeObservation,
-    getGoals: () => goals,
-    publisher,
     inspectMainHandoff: input => mainHandoff.inspectMainHandoff(input),
-    admissionCanFollow,
-    dashboardFollowPermits,
-    lookupWorkspaceGrant,
-    renewFollowAfterStart,
   });
   workerObservation = Object.freeze({
-    monitorWorkerStarts: workerSlots.monitorWorkerStarts,
-    waitingForPublication: workerSlots.waitingForPublication,
-    workerRunsStartedHere: workerSlots.workerRunsStartedHere,
-    historicalRunRefs: workerSlots.historicalRunRefs,
+    waitingForPublication: workerControl.waitingForPublication,
+    historicalRunRefs: workerControl.historicalRunRefs,
   });
   const {
-    workerRunsStartedHere, workerStopVersion,
-    control, jobStatus, refreshWorker, historicalRunRefs, prepareWorkerAdmission,
-    assign, setMaxRounds, configureWorkers, start,
+    workerRunsStartedHere,
+    control, jobStatus, refreshWorker, historicalRunRefs,
     verificationReads, recheck, status: workerStatus,
-    captureWorkerStopScope, observeWorkerStopScope, deliverWorkerStop, stop: legacyStop, stopWorkersInternal,
-    workerModels, isAnyWorkerBusy,
-  } = workerSlots;
+    captureWorkerStopScope, observeWorkerStopScope, stopWorkersInternal,
+    isAnyWorkerBusy,
+  } = workerControl;
   const results = createPrivateResults({ sdk, pool, store, research, get, getGoals: () => goals, live, bounded, freshProjects });
   const dispatch = createPrivateDispatch({
     recoverResults: results.recover,
+    onObjectiveReserved: (pid, ...args) => {
+      goals.notifyResearchState(pid, true);
+      return objectives.reserved(pid, ...args);
+    },
     onSettled: receipt => {
       const p = projects.get(receipt.projectId);
-      if (p && !closing) track(p, results.settle(p, receipt));
+      if (!p || closing) return;
+      track(p, results.settle(p, receipt));
+      if (receipt.snapshot?.objectiveId) track(p, objectives.departed(receipt)
+        .catch(() => { p.unconfirmedResults = true; })
+        .finally(() => goals.notifyResearchState(receipt.projectId)));
     },
-    mainSessions: sdk.sessions, projects, pool, store, slots: workerSlots, roster, contexts, research, boundMain,
-    getGoals: () => goals, ready, track, save, bounded, authorize, queueCore, coreGate, isClosing: () => closing });
+    pool, store, workerControl, roster, contexts, research,
+    getGoals: () => goals, ready, track, save, bounded, authorize, coreGate, isClosing: () => closing });
+
+  const objectives = createObjectiveTeam({ records, dispatch, research, ready, queueCore, getGoals: () => goals });
+  research.connectObjectives?.(objectives);
 
   async function reconcileRuns(args, ctx) {
-    const result = await workerSlots.reconcileRuns(args, ctx);
-    if (result.mode === 'apply' && get(result.projectId).meta.schemaVersion === 2) {
+    const result = await workerControl.reconcileRuns(args, ctx);
+    if (result.mode === 'apply') {
       const settled = new Set(result.runs.filter(run => run.settled).map(run => run.runId));
       if (settled.size) await dispatch.reconcile(result.projectId, settled);
     }
@@ -453,10 +430,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
 
   async function stop(args, ctx) {
     const p = get(args.projectId);
-    if (p.meta.schemaVersion !== 2) return legacyStop(args, ctx);
     fields(args, ['projectId', 'researcher', 'force'], ['projectId']);
     check(!Object.hasOwn(args, 'force') || typeof args.force === 'boolean', 'PROJECT_INVALID_INPUT');
-    check(await authorize(p, ctx) === 'creator', 'POOL_LEGACY_DENIED');
+    check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
     live(p);
     await dispatch.operatorStop(p, args, () => live(p));
     return p.meta.state === 'ready' ? dispatch.status(p, ctx) : roster.status(p);
@@ -489,9 +465,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function status(projectId, ctx) {
     const result = await workerStatus(projectId, ctx);
     const p = get(result.projectId);
-    if (p.meta.schemaVersion !== 2) return result;
     if (disposeComplete || p.meta.state !== 'ready') return roster.status(p);
-    return dispatch.status(p, ctx);
+    return objectives.status(p, ctx);
   }
   async function setup(p) {
     try {
@@ -504,7 +479,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         operatorProfile: input.operatorProfile ?? line('noPreferences'), workerTask: line('unassigned') })));
       check(prepared?.projectId === p.meta.projectId && prepared.state === 'ready' && prepared.reused !== true, 'PROJECT_NOT_FRESH');
       const main = await withSetupPermit(p, () => bounded(contexts.prepareProjectWorkspace({ projectId: p.meta.projectId, role: 'main' })));
-      for (const worker of workersOf(p.meta)) await withSetupPermit(p, () => bounded(contexts.prepareProjectWorkspace({ projectId: p.meta.projectId, role: 'worker', workerId: worker.workerId })));
       const cwd = store.absolute(`context/projects/${p.meta.projectId}/main`), kind = `math-project:${p.meta.projectId}:main`;
       check(main?.state === 'ready' && main.cwd === cwd && main.scope === 'project-main' && main.localMemory === null, 'PROJECT_WORKSPACE_MISMATCH');
       // The main helper awaits readback between checkpoints. Fence its Host
@@ -520,9 +494,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         },
       };
       const mainTitle = formatMainSessionTitle({ projectId: p.meta.projectId, title: p.meta.title, problem: input.problem });
-      if (p.meta.schemaVersion === 2 && input.startGoal !== false) await pool.roster(p.meta.projectId, { validate: true });
+      if (input.startGoal !== false) await pool.roster(p.meta.projectId, { validate: true });
       const createMain = () => createMainSession(setupSdk, { profiles, cwd, kind,
-        privatePool: p.meta.schemaVersion === 2, child: !!p.meta.parentProjectId, ...(mainTitle ? { title: mainTitle } : {}), includeGoalTools: true, onState: async state => {
+        privatePool: true, ...(mainTitle ? { title: mainTitle } : {}), onState: async state => {
         p.meta.main = copy(state); await save(p);
         await withSetupPermit(p);
       } });
@@ -538,7 +512,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         await withSetupPermit(p, () => { p.meta.startup = { state: 'pending' }; return save(p); });
         try {
           goalInfo = await withSetupPermit(p, () => bounded(goals.startFromSetup(p.meta.projectId, binding)));
-          const kickoff = p.meta.schemaVersion === 2 ? await roster.kickoff(p, goalInfo) : setupKickoff(p.meta, binding, goalInfo);
+          const kickoff = await roster.kickoff(p, goalInfo);
           const sending = track(p, withSetupPermit(p, () => {
             closeSetupAbort(p); // Startup is being dispatched and cannot be unsent.
             return sdk.sessions.send({ sessionId: binding.sessionId, text: kickoff });
@@ -547,7 +521,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
           check(sent?.accepted === true && sent.ok !== false && !sent.error && sent.sessionPath === binding.sessionPath
             && (!sent.sessionId || sent.sessionId === binding.sessionId)
             && (!sent.sessionRef || sent.sessionRef.sessionId === binding.sessionId && sent.sessionRef.sessionPath === binding.sessionPath), 'PROJECT_STARTUP_UNCONFIRMED');
-          if (binding.privatePool) await goals.startupAccepted(p.meta.projectId, goalInfo);
+          await goals.startupAccepted(p.meta.projectId, goalInfo);
           p.meta.startup = { state: 'accepted' }; await save(p);
         } catch (error) {
           if (goalInfo) await goals.failSetup(p.meta.projectId, error).catch(() => {});
@@ -571,58 +545,38 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     } finally { closeSetupAbort(p); p.setupPermit = false; dashboardSetupProofs.delete(p); }
   }
   async function create(input, ctx, onQueued) {
-    fields(input, ['problem', 'title', 'operatorProfile', 'workerPolicy', 'workers', 'workerLabels', 'researchMode', 'startGoal', 'referenceProjects', 'researchers', 'capacity'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
+    fields(input, ['problem', 'title', 'operatorProfile', 'researchMode', 'startGoal', 'referenceProjects', 'researchers', 'capacity'], ['problem']); text(input.problem); if (input.operatorProfile !== undefined) text(input.operatorProfile);
     const { researchMode = 'default', researchers, capacity, ...setupInput } = input;
-    const privateProject = pool !== null;
     const hasRoster = researchers !== undefined || capacity !== undefined;
-    if (privateProject) {
-      check(!['workers', 'workerLabels'].some(key => Object.hasOwn(input, key)), 'POOL_LEGACY_DENIED');
-      check(input.startGoal === false || hasRoster, 'POOL_ROSTER_REQUIRED');
-      if (hasRoster) {
-        check(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
-        check(Number.isSafeInteger(capacity) && capacity > 0, 'POOL_INVALID_CAPACITY');
-      }
-    } else check(!hasRoster, 'POOL_ACCESS_DENIED');
+    check(input.startGoal === false || hasRoster, 'POOL_ROSTER_REQUIRED');
+    if (hasRoster) {
+      check(Array.isArray(researchers), 'POOL_ROSTER_REQUIRED');
+      check(Number.isSafeInteger(capacity) && capacity > 0, 'POOL_INVALID_CAPACITY');
+    }
     check(validResearchMode(researchMode), 'PROJECT_INVALID_INPUT');
     if (Object.hasOwn(input, 'title')) text(input.title, 160);
     if (Object.hasOwn(input, 'startGoal')) check(typeof input.startGoal === 'boolean', 'PROJECT_INVALID_INPUT');
-    const inferredWorkers = !Object.hasOwn(input, 'workers') && Array.isArray(input.workerLabels) && input.workerLabels.length > 0
-      ? input.workerLabels.length : DEFAULT_PROJECT_WORKERS;
-    const workers = Object.hasOwn(input, 'workers') ? input.workers : inferredWorkers;
-    check(isProjectWorkerCount(workers), 'PROJECT_INVALID_INPUT');
-    let workerLabelsMap = {};
-    if (Object.hasOwn(input, 'workerLabels') && input.workerLabels !== null && input.workerLabels !== undefined) {
-      try { workerLabelsMap = normalizeWorkerLabelsInput(input.workerLabels, workers); }
-      catch { throw failure('PROJECT_INVALID_INPUT'); }
-    }
     const referenceProjects = Object.hasOwn(input, 'referenceProjects')
       ? normalizeReferenceProjects(input.referenceProjects)
       : [];
-    // New projects always use Danus research rounds; omission means the Danus defaults. Projects persisted
-    // without workerPolicy keep their recorded legacy bridge and are never upgraded.
-    const workerPolicy = normalizeResearchWorkerPolicy(Object.hasOwn(input, 'workerPolicy') ? input.workerPolicy : {});
     invocation(ctx); openForBusiness();
-    if (referenceProjects.length) await assertReferenceProjectsExist(referenceProjects);
+    await referenceReader.assertObjectiveReferences(referenceProjects);
     const caller = await externalCaller(ctx, 'PROJECT_CREATOR_DENIED');
     openForBusiness();
     const { callToken, sessionPath } = ctx;
     const projectId = `project-${randomUUID()}`;
     const projectTitle = extractProjectTitle(input.problem, input.title);
-    const blank = workerId => ({
-      workerId,
-      ...(workerLabelsMap[workerId] ? { label: workerLabelsMap[workerId] } : {}),
-      assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null,
-    });
-    const p = wrap({ schemaVersion: privateProject ? 2 : 1, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
-      taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, workerPolicy, researchMode,
+    const p = wrap({ schemaVersion: 2, projectId, ...(projectTitle ? { title: projectTitle } : {}), revision: 0, state: 'queued', creator: null, taskId: null, taskCreation: 'not-attempted',
+      taskSettlement: 'pending', main: null, startup: { state: 'not-sent' }, error: null, researchMode,
+      collaboration: 'objective',
       ...(referenceProjects.length ? { referenceProjects } : {}),
       assignmentHistory: { available: true, coverage: 'complete', total: 0, omitted: 0, assignments: [] },
-      ...(privateProject ? { researchers: [] } :
-        { worker: blank(WORKER), ...(workers > 1 ? { extraWorkers: PROJECT_WORKER_IDS.slice(1, workers).map(blank) } : {}) }) });
+      researchers: [] });
     projects.set(projectId, p);
     try {
       if (hasRoster) await roster.staffing('initial', { projectId, researchers, capacity, expectedRevision: 0 }, ctx);
       await store.mkdir(`${BASE}/${projectId}`, true); // exclusive creation, not a lookup of an older project
+      await records.initialize(projectId);
       freshProjects.add(p);
       await store.write(location(p, 'input.json'), json(setupInput)); await save(p);
       p.meta.taskCreation = 'pending'; await save(p);
@@ -651,7 +605,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         // The existing setup task has verified the creator. Freeze the shared
         // profile in input.json before any setup handler can start.
         const answers = await readOperatorAnswers();
-        if (privateProject && answers) delete answers.workerRoster;
         const profile = renderOperatorProfile(answers);
         live(p); check(p.meta.state === 'queued', 'PROJECT_SETUP_INTERRUPTED');
         if (profile !== null) await store.write(location(p, 'input.json'), json({ ...setupInput, operatorProfile: profile }), true);
@@ -674,7 +627,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       workspaceDashboardGrants.delete(p);
       // Once dispatched, setup owns business state and root-task settlement.
       // A late scheduling/cleanup error remains visible but cannot undo delivery.
-      if (privateProject && !freshProjects.has(p)) { projects.delete(projectId); throw error; }
+      if (!freshProjects.has(p)) { projects.delete(projectId); throw error; }
       if (!p.setup) { closeSetupAbort(p); p.meta.state = 'unconfirmed'; }
       await save(p).catch(() => {});
       if (!p.setup) await settle(p, false).catch(() => {});
@@ -718,7 +671,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     guard(); check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED'); guard();
     assertNotSuperseded(p);
     const normalized = normalizeReferenceProjects(args.referenceProjects, { selfProjectId: p.meta.projectId });
-    await assertReferenceProjectsExist(normalized);
+    await referenceReader.assertObjectiveReferences(normalized);
     guard();
     const now = Date.now();
     let merged;
@@ -727,40 +680,12 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       meta.referenceProjects = next.referenceProjects;
       if (meta === p.meta) merged = next;
     });
-    // Best-effort: if an older Main session does not yet include math_reference_read in its active tools, add it.
-    let mainToolsUpdated = false;
-    const main = p.meta.main;
-    if (main?.state === 'ready' && main.sessionId && typeof sdk?.sessions?.setActiveTools === 'function') {
-      const currentRequested = Array.isArray(main.toolSelection?.requested) ? main.toolSelection.requested : null;
-      const currentResolved = Array.isArray(main.toolSelection?.resolved) ? main.toolSelection.resolved : null;
-      if (currentRequested && (currentRequested.includes('read')
-        || (!currentRequested.includes(REFERENCE_READ_TOOL) && !currentResolved?.includes(REFERENCE_READ_TOOL)))) {
-        try {
-          const nextRequested = [...new Set([...currentRequested.map(n => n === 'read' ? MATERIAL_READ : n), REFERENCE_READ_TOOL])];
-          const receipt = await bounded(sdk.sessions.setActiveTools({ sessionId: main.sessionId, toolNames: nextRequested }));
-          if (receipt?.sessionId === main.sessionId && receipt.ok !== false && receipt.effective === 'current'
-            && receipt.pendingToolNames === null && Array.isArray(receipt.toolNames) && !receipt.toolNames.includes('read')) {
-            main.toolSelection = {
-              ...main.toolSelection,
-              requested: nextRequested,
-              resolved: [...receipt.toolNames],
-              effective: receipt.effective ?? main.toolSelection.effective,
-            };
-            await save(p).catch(() => {});
-            mainToolsUpdated = true;
-          }
-        } catch {
-          // Non-fatal: active session or legacy host may defer tool refresh
-        }
-      }
-    }
     return {
       projectId: p.meta.projectId,
       readOnlyReference: true,
       referenceProjects: copy(merged.referenceProjects),
       addedProjectIds: merged.addedProjectIds,
       updatedProjectIds: merged.updatedProjectIds,
-      mainToolsUpdated,
     };
   }
   async function detachReference(args, ctx) {
@@ -809,15 +734,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     const issues = [], runs = [], owners = new Map();
     let runReferenceState = true;
     const workerCandidates = workersOf(p.meta);
-    const validOwner = p.meta.schemaVersion === 2 ? isResearcherId : isProjectWorkerId;
-    const workers = workerCandidates.filter(worker => object(worker) && validOwner(worker.workerId) && workerRecordValid(worker, worker.workerId));
-    const workerRecordsKnown = (p.meta.schemaVersion === 2 || workers.length > 0) && workers.length === workerCandidates.length
-      && (!Object.hasOwn(p.meta, 'extraWorkers') || Array.isArray(p.meta.extraWorkers));
+    const workers = workerCandidates.filter(worker => object(worker) && isResearcherId(worker.workerId) && workerRecordValid(worker, worker.workerId));
+    const workerRecordsKnown = workers.length === workerCandidates.length;
     if (!workerRecordsKnown) runReferenceState = 'unknown';
     const issue = (code, runId, field, workerId) => issues.push({ code, ...(runId ? { runId } : {}), ...(field ? { field } : {}), ...(workerId ? { workerId } : {}) });
     const addRun = (runId, workerId) => {
       if (runId === null || runId === undefined) return;
-      if (typeof runId !== 'string' || !/^run-[a-z0-9][a-z0-9-]{0,59}$/.test(runId) || !validOwner(workerId)) { runReferenceState = 'unknown'; issue('PROJECT_DOCTOR_RUN_REFERENCE_INVALID', null, 'runs'); return; }
+      if (typeof runId !== 'string' || !/^run-[a-z0-9][a-z0-9-]{0,59}$/.test(runId) || !isResearcherId(workerId)) { runReferenceState = 'unknown'; issue('PROJECT_DOCTOR_RUN_REFERENCE_INVALID', null, 'runs'); return; }
       if (!owners.has(runId)) owners.set(runId, new Set()); owners.get(runId).add(workerId);
     };
     if (!workerRecordsKnown) issue('PROJECT_DOCTOR_PROJECT_UNKNOWN', null, 'workers');
@@ -826,7 +749,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       addRun(worker.lastRun, worker.workerId); addRun(worker.start.runId, worker.workerId);
     }
     const history = p.meta.assignmentHistory?.assignments;
-    if (Array.isArray(history)) for (const assignment of history) addRun(own(assignment, 'lastRun'), own(assignment, 'workerId') ?? WORKER);
+    if (Array.isArray(history)) for (const assignment of history) addRun(own(assignment, 'lastRun'), own(assignment, 'workerId'));
     else if (p.meta.assignmentHistory !== undefined) { runReferenceState = 'unknown'; issue('PROJECT_DOCTOR_HISTORY_UNKNOWN', null, 'assignmentHistory'); }
     const runFlags = RUN_RESOURCE_FLAGS;
     for (const [runId, workerIds] of [...owners].sort(([a], [b]) => a.localeCompare(b))) {
@@ -834,7 +757,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const row = { runId, workerId, state: 'unknown', error: null,
         ...Object.fromEntries(runFlags.map(key => [key, 'unknown'])), pendingMutationCount: 'unknown', unsettledMutation: 'unknown', recoveryWarnings: [] };
       let status, reason = workerId ? null : 'PROJECT_DOCTOR_RUN_OWNER_AMBIGUOUS';
-      if (workerId) try { status = await workerSlots.readWorkerDiagnostic(projectId, runId); }
+      if (workerId) try { status = await workerControl.readWorkerDiagnostic(projectId, runId); }
       catch (error) { reason = ['RUN_NOT_FOUND', 'RUN_INVALID', 'RUN_RECORD_INVALID'].includes(errorCode(error)) ? errorCode(error) : 'PROJECT_DOCTOR_RUN_UNAVAILABLE'; }
       guard();
       const state = own(status, 'state');
@@ -845,7 +768,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (reason) { runReferenceState = 'unknown'; row.error = { code: reason }; issue(reason, runId); }
       else {
         row.state = state; const failure = errorCode(own(status, 'error')); row.error = failure ? { code: failure } : null;
-        if (p.meta.schemaVersion === 2 && actor === 'creator') row.researcher = own(status, 'researcher') ?? null;
+        if (actor === 'creator') row.researcher = own(status, 'researcher') ?? null;
+        if (actor === 'creator' && own(status, 'lastResponseFailure')) row.lastResponseFailure = status.lastResponseFailure;
+        if (actor === 'creator' && own(status, 'sessionFailure')) row.sessionFailure = status.sessionFailure;
         const failures = own(status, 'workerToolFailures');
         if (actor === 'creator' && Array.isArray(failures) && failures.length) row.workerToolFailures = failures;
         for (const key of runFlags) row[key] = flag(own(status, key));
@@ -873,7 +798,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       cleanupPending: flag(goalMemory.cleanupPending), sendState: goalMemory.sendState ?? 'unknown',
       restartAuthorization: ['none', 'preserve-budget'].includes(goalMemory.restartAuthorization) ? goalMemory.restartAuthorization : 'unknown' };
     const goal = goalStatus && { ...goalStatus,
-      waitReason: goalMemory.waitReason ?? null, error: goalMemory.error ?? null, budgetExhausted: flag(goalMemory.budgetExhausted),
+      waitReason: goalMemory.waitReason ?? null, error: goalMemory.error ?? null,
       ...(goalMemory.mainDelivery ? { mainDelivery: goalMemory.mainDelivery } : {}),
       workerStopReconciliation: goalMemory.workerStopReconciliation ?? null };
     const runSettled = row => { const state = runSettlementState(row); return state === 'settled' ? true : state === 'pending' ? false : 'unknown'; };
@@ -888,10 +813,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       return all([assignment, start]);
     })]);
     const scalar = (value, allowed) => allowed.includes(value) ? value : 'unknown';
-    const subSettled = isSubproject(p.meta) && setupTaskSettled(p.meta);
     const projectView = {
-      taskCreation: subSettled ? 'confirmed' : scalar(p.meta.taskCreation, ['not-attempted', 'pending', 'confirmed']),
-      taskSettlement: subSettled ? 'confirmed' : scalar(p.meta.taskSettlement, ['pending', 'confirmed']),
+      taskCreation: scalar(p.meta.taskCreation, ['not-attempted', 'pending', 'confirmed']),
+      taskSettlement: scalar(p.meta.taskSettlement, ['pending', 'confirmed']),
       startup: { state: scalar(p.meta.startup?.state, ['not-sent', 'pending', 'accepted', 'rejected', 'skipped']) },
       scheduleCleanup: p.meta.scheduleCleanup == null ? null : {
         state: scalar(p.meta.scheduleCleanup.state, ['pending', 'confirmed', 'failed']), removed: flag(p.meta.scheduleCleanup.removed) },
@@ -920,7 +844,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       ['allRunsSettled', runsSettled, 'doctor-observed'], ['mainHostIdentityAndIdleAndTools', 'unknown', 'unknown'],
       ['noWorkersOrCoreUnsettled', all([workerClear, coreClear, runsSettled]), 'doctor-observed'],
       ['explicitDispatchStillAvailable', !workerRecordsKnown || workers.some(worker => Object.hasOwn(worker.assignment, 'dispatch')) ? 'unknown' : true, 'persisted'],
-      ['budgetNotExhausted', clear(goal.budgetExhausted), 'persisted'],
     ].map(([condition, value, source]) => ({ condition, value, source: value === 'unknown' ? 'unknown' : source }));
     const projectError = errorCode(p.meta.error);
     const goalClear = !goal ? true : all([clear(goal.cleanupPending), goalSendClear]);
@@ -937,15 +860,12 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       ready: all([projectClear, coreClear, workerClear, runsSettled, goalClear, goalReady, issueHealth, ...readiness.map(item => item.value)]) };
     check(await bounded(authorize(p, ctx, false, guard, { readOnly: true })) === actor, 'PROJECT_OWNER_DENIED'); guard();
     check(JSON.stringify(goals.diagnostic(projectId)) === goalBefore, 'PROJECT_DOCTOR_CHANGED');
-    if (p.meta.schemaVersion === 2) {
-      const visible = actor === 'creator' ? null : await pool.authorizedNames(projectId);
-      guard();
-      return { projectId, state: result.state, error: result.error, ready: result.ready, persistenceFailed: result.persistenceFailed,
-        issues: [...new Set(issues.map(i => i.code))], readiness, goal: goalStatus,
-        runs: runs.filter(x => visible ? visible.has(x.workerId) : x.workerId)
-          .map(({ workerId, ...other }) => visible ? { researcher: visible.get(workerId), ...other } : other) };
-    }
-    return result;
+    const visible = actor === 'creator' ? null : await pool.authorizedNames(projectId);
+    guard();
+    return { projectId, state: result.state, error: result.error, ready: result.ready, persistenceFailed: result.persistenceFailed,
+      issues: [...new Set(issues.map(i => i.code))], readiness, goal: goalStatus,
+      runs: runs.filter(x => visible ? visible.has(x.workerId) : x.workerId)
+        .map(({ workerId, ...other }) => visible ? { researcher: visible.get(workerId), ...other } : other) };
   }
   async function doctor(args, ctx) {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -994,250 +914,107 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function summaryStatus(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.status(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   async function summaryResult(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.result(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   async function summaryStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
-  const subprojects = createProjectSubprojects({
-    sdk, pool, roster, goalReply,
-    store,
-    contexts,
-    profiles,
-    createMainSession,
-    bounded,
-    deferHistoricalWork,
-    projects,
-    freshProjects,
-    subprojectsOf,
-    wrap,
-    location,
-    save,
-    track,
-    get,
-    ready,
-    authorize,
-    ensureProjectDetails,
-    queueCore,
-    queueSubprojectCore,
-    runGoalAction: action => runGoalAction(action),
-    getGoals: () => goals,
-  });
-  const {
-    getSubprojectSummary,
-    withSubprojectActivation,
-    delegateSubgoal,
-    subprojectStatus,
-    subprojectMessage,
-    subprojectExtend,
-    subprojectResume,
-    subprojectMerge,
-    subprojectAbort,
-    subprojectProvenance,
-  } = subprojects;
-
-  function handlesExplorer(ctx) {
-    if (typeof ctx?.sessionPath !== 'string' || !ctx.sessionPath || !explorerService) return false;
-    return explorerService.resolveSession(ctx.sessionPath) !== null;
+  // Called inside withRecipientTools so a recipient cannot observe a Host
+  // upgrade before its matching project receipt is durable.
+  async function prepareMainReply(p, recipient) {
+    const target = await bounded(horizonTarget(p.meta.projectId));
+    const guard = target.assertCurrent;
+    guard();
+    check(target.sessionId === recipient.sessionId && target.agentId === recipient.agentId, 'PROJECT_MAIN_DENIED');
+    const { selection, available } = await prepareProjectMainReply(sdk, { profiles, binding: p.meta.main, guard });
+    guard();
+    if (selection) await save(p, meta => { meta.main.toolSelection = selection; }, guard, guard);
+    return available;
+  }
+  function prepareHorizonReply(target) {
+    const p = get(target.projectId);
+    return bounded(results.withRecipientTools(p, async () => {
+      if (!await prepareMainReply(p, target)) return false;
+      return canReceiveMainLetter(sdk, p.meta.main);
+    }));
   }
 
-  async function invokeExplorer(name, args, ctx) {
-    invocation(ctx);
-    openForBusiness();
-    check(EXPLORER_READ_TOOL_SET.has(name), 'EXPLORER_TOOL_DENIED');
-    const binding = explorerService?.resolveSession(ctx.sessionPath);
-    check(binding !== null && binding !== undefined, 'EXPLORER_SESSION_INACTIVE');
-    check(binding.tools.includes(name), 'EXPLORER_TOOL_DENIED');
-    const p = projects.get(binding.projectId);
-    check(p !== undefined, 'PROJECT_NOT_FOUND');
-    live(p); ready(p); assertNotSuperseded(p);
+  async function invokeObjective(name, args, ctx) {
+    validateMainTool(name, args);
+    const readOnly = name === 'fact_get' || name === 'fact_search' || name === MATERIAL_READ || name === REFERENCE_READ_TOOL
+      || name === 'fact_graph' && args.action !== 'switch_proof'
+      || name === 'fact_prune' && ['preview', 'search'].includes(args.action)
+      || name === 'fact_revoke' && args.action === 'preview'
+      || ['goal', 'team'].includes(name) && args.action === 'status'
+      || name === 'objective' && ['list', 'get'].includes(args.action)
+      || ['project_notes', 'objective_notes', 'objective_memory'].includes(name) && ['read', 'search'].includes(args.action);
+    const p = await boundMain(ctx, { readOnly });
+    ready(p);
+    // A superseded generation remains evidence. Only formal corrections may change it.
+    if (!readOnly && name !== 'fact_revoke') assertNotSuperseded(p);
+    check(p.meta.collaboration === 'objective' && p.meta.main.privatePool, 'PROJECT_MAIN_DENIED');
+    const projectId = p.meta.projectId;
+    // A restarted session task requires this Main's fresh authority. Never start
+    // a replacement just to stop, release, or inspect a stopped team.
+    if (!isProjectSuperseded(p.meta) && !freshProjects.has(p) && goals.isActive(projectId) && name !== 'goal'
+      && !(name === 'team' && ['withdraw', 'disband'].includes(args.action))) {
+      await dispatch.recoverObjectives(p, ctx, { requireAll: !readOnly });
+    }
+    if (name === 'goal') {
+      const { action, ...payload } = args;
+      check(['status', 'resume', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');
+      if (action === 'complete') {
+        const { goalId, generation } = goals.peekState(projectId);
+        Object.assign(payload, { goalId, generation });
+      }
+      const result = await invokeProjectGoal(action, { ...payload, projectId }, ctx);
+      if (action === 'resume' && result?.state === 'active') dashboard.syncMainGoalResumeDashboard(p, result);
+      if (action === 'complete' && result?.state === 'completed') dashboard.syncMainGoalCompleteDashboard(p, result);
+      return goalReply(result);
+    }
     if (name === MATERIAL_READ || name === REFERENCE_READ_TOOL) {
-      const recheck = () => {
-        live(p); ready(p); assertNotSuperseded(p);
-        check(explorerService.resolveSession(ctx.sessionPath)?.sessionId === binding.sessionId, 'EXPLORER_SESSION_INACTIVE');
+      const actor = p.meta.main;
+      const recheck = async () => {
+        check(await boundMain(ctx, { readOnly: true }) === p && p.meta.main === actor, 'PROJECT_MAIN_DENIED');
+        ready(p);
       };
-      if (name === MATERIAL_READ) return readMaterial(store, { ...binding, role: 'explorer', cwd: p.meta.main.cwd }, args, recheck);
-      return referenceReader.read(p.meta.projectId, args, { subject: ['explorer', ctx.sessionPath], recheck });
+      if (name === MATERIAL_READ) return readMaterial(store, { ...actor, projectId, role: 'main' }, args, recheck);
+      return referenceReader.readObjective(projectId, args, { subject: ['main', actor.sessionId], recheck });
     }
-    if (name === 'search_arxiv_theorems') {
-      fields(args, ['query', 'num_results'], ['query']); text(args.query);
-      check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
-      return literature.search(args.query, args.num_results ?? 10);
+    if (!name.startsWith('fact_')) return track(p, objectives.main(p, ctx, name, args, readOnly));
+    const operation = 'objective_' + name;
+    const input = normalizeProjectCoreArguments(operation, args);
+    const call = () => queueCore(p, operation, input, ctx, true);
+    if (readOnly) {
+      const result = await call();
+      await authorize(p, ctx, true, undefined, { readOnly: true, confirmLifecycle: true });
+      return result;
     }
-    if (name === 'math_subgoal_read') {
-      check(object(args) && typeof args.action === 'string' && EXPLORE_SUBGOAL_READ_ACTIONS.includes(args.action), 'EXPLORER_TOOL_DENIED');
-      const { action, ...rest } = args;
-      const op = `subgoal_${action}`;
-      try { return await queueExplorerReadCore(p, op, rest, binding); }
-      catch (error) {
-        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === op ? error.cause : error;
-        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === op) {
-          const coreCode = core.coreError?.code;
-          const mapped = coreCode === 'not_found' ? 'SUBGOAL_NOT_FOUND'
-            : (coreCode === 'size_limit' && action === 'get') ? 'SUBGOAL_TEXT_LIMIT' : null;
-          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-        }
-        throw error;
-      }
-    }
-    try {
-      const lookup = name === 'fact_get' ? factGetRequest(args, 'PROJECT_CORE_INVALID_INPUT') : null;
-      const value = await queueExplorerReadCore(p, name, lookup?.args ?? args, binding);
-      return lookup ? factGetResult(value, p.meta.projectId, lookup) : value;
-    } catch (error) {
-      const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === name ? error.cause : error;
-      if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === name) {
-        const coreCode = core.coreError?.code;
-        if (name === 'fact_get') {
-          const mapped = coreCode === 'not_found' ? 'FACT_NOT_FOUND'
-            : coreCode === 'revoked' ? 'FACT_REVOKED'
-            : coreCode === 'size_limit' ? 'FACT_GET_TEXT_LIMIT' : null;
-          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-        } else if (name === 'gm_get') {
-          const mapped = coreCode === 'not_found' ? 'GM_NOT_FOUND'
-            : coreCode === 'size_limit' ? 'GM_GET_TEXT_LIMIT' : null;
-          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-        }
-      }
-      throw error;
-    }
+    const result = await withFactMutationLock(projectId, call);
+    publisher?.notify(projectId);
+    if (name !== 'fact_revoke') return result;
+    await broadcastFactRevocation({ projectId, revokedFactIds: result.revokedFactIds, invalidProofs: result.invalidProofs,
+      reason: input.reason, actor: 'main' }, INTERNAL_REVOKE_AUTHORITY);
+    // Both kinds of loss remove a premise, but only an explicitly rejected statement is revoked.
+    const lost = [...result.revokedFactIds, ...result.unprovedFactIds];
+    // A notification failure cannot turn a successful correction into a retry.
+    const notices = await objectives.corrected(projectId, { revokedFactIds: lost, invalidProofs: result.invalidProofs },
+      input.reason).catch(() => ({ unconfirmed: true }));
+    return { ...result, notices };
   }
 
   async function invoke(name, args, ctx) {
-    check(MAIN_TOOLS.has(name), 'PROJECT_TOOL_DENIED');
-    const lookup = name === 'fact_get' ? factGetRequest(args, 'PROJECT_CORE_INVALID_INPUT') : null;
-    if (name !== 'search_arxiv_theorems' && name !== 'math_subgoal' && name !== 'math_subgoal_read' && name !== REFERENCE_READ_TOOL && name !== MATERIAL_READ && name !== EXPLORE_TOOL) args = normalizeProjectCoreArguments(name, lookup?.args ?? args);
-    const p = await boundMain(ctx); ready(p);
-    if (name === MATERIAL_READ || name === REFERENCE_READ_TOOL) {
-      const recheck = async () => { check(await boundMain(ctx) === p, 'PROJECT_TOOL_DENIED'); ready(p); };
-      if (name === MATERIAL_READ) return readMaterial(store, { ...p.meta.main, projectId: p.meta.projectId, role: 'main' }, args, recheck);
-      return referenceReader.read(p.meta.projectId, args, { subject: ['main', p.meta.main.sessionId], recheck });
-    }
-    if (name === EXPLORE_TOOL) {
-      assertNotSuperseded(p);
-      check(explorerService !== null, 'EXPLORER_UNAVAILABLE');
-      return explorerService.invoke({
-        projectId: p.meta.projectId,
-        cwd: p.meta.main.cwd,
-        mainAgentId: p.meta.main.agentId,
-        allowOverrides: p.meta.schemaVersion !== 2,
-        beforeTurn: async () => {
-          check(await boundMain(ctx) === p, 'PROJECT_TOOL_DENIED');
-          ready(p);
-          assertNotSuperseded(p);
-          return p.meta.referenceProjects;
-        },
-        args,
-      }, ctx);
-    }
-    if (name === 'search_arxiv_theorems') {
-      fields(args, ['query', 'num_results'], ['query']); text(args.query);
-      check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
-      return literature.search(args.query, args.num_results ?? 10);
-    }
-    if (name === 'math_subgoal' || name === 'math_subgoal_read') {
-      const SUBGOAL_ALL = name === 'math_subgoal_read'
-        ? EXPLORE_SUBGOAL_READ_ACTIONS
-        : ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
-          'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
-      check(object(args) && typeof args.action === 'string' && SUBGOAL_ALL.includes(args.action), 'PROJECT_INVALID_INPUT');
-      const { action, ...rest } = args;
-      if (action !== 'list' && action !== 'get' && action !== 'subproject_status') {
-        assertNotSuperseded(p);
-      }
-      if (action === 'delegate' || action.startsWith('subproject_')) check(!p.meta.parentProjectId, 'SUBPROJECT_DEPTH_EXCEEDED');
-      if (action === 'delegate') return delegateSubgoal(p, rest, ctx);
-      if (action === 'subproject_status') return subprojectStatus(p, rest, ctx);
-      if (action === 'subproject_message') return subprojectMessage(p, rest, ctx);
-      if (action === 'subproject_extend') return subprojectExtend(p, rest, ctx);
-      if (action === 'subproject_resume') return subprojectResume(p, rest, ctx);
-      if (action === 'subproject_merge') return subprojectMerge(p, rest, ctx);
-      if (action === 'subproject_abort') return subprojectAbort(p, rest, ctx);
-      const op = `subgoal_${action}`;
-      const normalized = normalizeProjectCoreArguments(op, rest);
-      try { return await queueCore(p, op, normalized, ctx, true); }
-      catch (error) {
-        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === op ? error.cause : error;
-        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === op) {
-          const coreCode = core.coreError?.code;
-          const mapped = coreCode === 'not_found' ? 'SUBGOAL_NOT_FOUND'
-            : coreCode === 'conflict' ? 'SUBGOAL_CONFLICT'
-            : coreCode === 'cycle_detected' ? 'SUBGOAL_CYCLE_DETECTED'
-            : coreCode === 'invalid_state' ? 'SUBGOAL_INVALID_STATE'
-            : coreCode === 'revoked' ? 'FACT_REVOKED'
-            : (coreCode === 'size_limit' && action === 'get') ? 'SUBGOAL_TEXT_LIMIT' : null;
-          if (mapped) throw Object.assign(failure(mapped), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-        }
-        throw error;
-      }
-    }
-    if (name === 'graph_neighbors') {
-      try { return await queueCore(p, name, args, ctx, true); }
-      catch (error) {
-        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'graph_neighbors' ? error.cause : error;
-        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'graph_neighbors') {
-          const coreCode = core.coreError?.code;
-          if (coreCode === 'not_found') throw Object.assign(failure('GRAPH_ANCHOR_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-          if (coreCode === 'revoked') throw Object.assign(failure('FACT_REVOKED'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-        }
-        throw error;
-      }
-    }
-    if (name === 'fact_get') {
-      try {
-        const value = await queueCore(p, name, args, ctx, true);
-        await authorize(p, ctx, true, undefined, { readOnly: true, confirmLifecycle: true });
-        return factGetResult(value, p.meta.projectId, lookup);
-      } catch (error) {
-        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'fact_get' ? error.cause : error;
-        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'fact_get') {
-          const coreCode = core.coreError?.code;
-          if (coreCode === 'not_found' || coreCode === 'revoked') {
-            throw Object.assign(failure(coreCode === 'revoked' ? 'FACT_REVOKED' : 'FACT_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-          }
-        }
-        throw error;
-      }
-    }
-    if (name === 'gm_get') {
-      try { return await queueCore(p, name, args, ctx, true); }
-      catch (error) {
-        const core = error?.cause?.code === 'RESEARCH_RUNTIME_REJECTED' && error.cause.operation === 'gm_get' ? error.cause : error;
-        if (core?.code === 'RESEARCH_RUNTIME_REJECTED' && core.operation === 'gm_get') {
-          const coreCode = core.coreError?.code;
-          if (coreCode === 'not_found') throw Object.assign(failure('GM_NOT_FOUND'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-          if (coreCode === 'size_limit') throw Object.assign(failure('GM_GET_TEXT_LIMIT'), { cause: error, runtime: error?.runtime || runtimeFailureInfo(core) });
-        }
-        throw error;
-      }
-    }
-    if (name === 'fact_revoke') {
-      try {
-        const revokeResult = await withFactMutationLock(p.meta.projectId, () => queueCore(p, name, args, ctx, true));
-        const revokedIds = Array.isArray(revokeResult?.revoked) && revokeResult.revoked.length > 0
-          ? revokeResult.revoked
-          : (typeof args?.fact_id === 'string' ? [args.fact_id] : []);
-        if (revokedIds.length > 0) {
-          await broadcastFactRevocation({
-            projectId: p.meta.projectId,
-            revokedFactIds: revokedIds,
-            reason: typeof args?.reason === 'string' ? args.reason : '',
-            actor: 'main',
-          }, INTERNAL_REVOKE_AUTHORITY).catch(() => {});
-        }
-        return revokeResult;
-      } catch (error) {
-        throw mapSubprojectCoreError(error, 'fact_revoke') || error;
-      }
-    }
-    if (name === 'fact_prune' || name === 'fact_unprune') {
-      return withFactMutationLock(p.meta.projectId, () => {
-        assertNotSuperseded(p);
-        return queueCore(p, name, args, ctx, true);
-      });
-    }
-    if (name === 'gm_add') {
-      assertNotSuperseded(p);
-    }
-    return queueCore(p, name, args, ctx, true);
+    check(name === 'search_arxiv_theorems', 'PROJECT_TOOL_DENIED');
+    ready(await boundMain(ctx));
+    fields(args, ['query', 'num_results'], ['query']);
+    text(args.query);
+    check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
+    return literature.search(args.query, args.num_results ?? 10);
   }
+
   await projectStore.loadAll();
   reports = await createProjectReportService({ sdk, store, summaryWriter, deferHistoricalWork,
+    objectiveSnapshot: async pid => {
+      const p = get(pid);
+      const snapshot = await records.snapshot(pid);
+      const { researchers } = await dispatch.teamStatus(p);
+      return { ...snapshot, researchers: researchers ?? [] };
+    },
     isFreshProject: p => freshProjects.has(p),
     authorizeCreator: async (p, ctx) => { check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); },
     projects: () => projects.values(), getProject: get, assertLive: live, gatherFacts: gatherSummaryFacts, withReportPublication,
@@ -1301,8 +1078,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const outcome = await bounded(reports.dispose()); summaryWriterCleanupPending = outcome.cleanupPending;
       errors.push(...outcome.errors);
     } catch (error) { summaryWriterCleanupPending = true; errors.push({ code: code(error) }); }
-    try { await explorerService?.dispose(); } catch (error) { errors.push({ code: code(error) }); }
-    try { await ownedExplorerSessions?.dispose(); } catch (error) { errors.push({ code: code(error) }); }
     for (const p of projects.values()) {
       p.setupPermit = false; p.nonce = null;
       const ownsSetup = !deferHistoricalWork || freshProjects.has(p);
@@ -1311,6 +1086,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       try { if (p.core) await p.core.dispose(); } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
       for (const worker of workersOf(p.meta)) {
         if (deferHistoricalWork && (!worker.lastRun || workerRunsStartedHere.get(worker) !== worker.lastRun)) continue;
+        if (!worker.stopRequested
+          && worker.runOwnership?.[worker.lastRun]?.kind === 'goal') continue; // ResearchService records DISPOSED.
         try { await refreshWorker(p, worker, true, { force: true }); } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
       }
       try { await bounded(Promise.allSettled([...p.jobs])); await p.writes; await p.coreWrites; await p.targetWrites.catch(() => {});
@@ -1346,7 +1123,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     setupAbortOwners,
     followConsent,
     workspaceDashboardGrants,
-    dashboardSubprojectScopes,
     get,
     live,
     ready,
@@ -1378,27 +1154,20 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     proofRefinement,
     bounded,
     deferHistoricalWork,
-    onAfterRefinementWorkerLaunch,
     projects,
     get,
     openForBusiness,
     live,
     ready,
-    save,
-    track,
     resolveProofProjectState,
     authorize,
     paperCreatorGuard,
     listAgents,
     ownSessions,
     requireIdleWorkers,
-    control,
     jobStatus,
     refreshWorker,
-    prepareWorkerAdmission,
-    deliverWorkerStop,
     workerRunsStartedHere,
-    workerStopVersion,
     queueRefinerReadCore,
     getGoals: () => goals,
   });
@@ -1413,7 +1182,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   } = refinementOrchestration;
   const succession = createProjectSuccession({
     sdk,
-    privateProject: pool !== null,
+    initializeObjectives: records.initialize,
     store,
     dataDir,
     contexts,
@@ -1438,7 +1207,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     resolveProofProjectState,
     authorize,
     isAnyWorkerBusy,
-    queueSubprojectCore,
+    queueSeedCore,
     withFactMutationLock,
     invalidateDashboardProjectAvailability,
     getGoals: () => goals,
@@ -1453,48 +1222,33 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     manageProofArtifact,
   } = succession;
   goals = await createMainControlService(sdk, {
-    verifyRecipient: results.verifyRecipient, checkOutstanding: results.checkOutstanding,
+    verifyRecipient: results.verifyRecipient, checkOutstanding: results.checkOutstanding, objectiveContext, teamStatus,
+    includesProject: id => projects.has(id),
     deferHistoricalWork, nextMonitorActivation,
     recoveryReadiness: async input => {
-      const readiness = await recoveryReadiness(input);
-      if (readiness?.ready && input.main?.privatePool) {
+      const p = get(input.projectId);
+      // Before the wake, Main delivery rechecks readiness after activation.
+      // Only the pre-activation pass may prepare interrupted work or change tools.
+      const preparing = !freshProjects.has(p) && !goals.isActive(input.projectId);
+      if (preparing) await dispatch.recoverObjectives(p, undefined, { requireAll: false });
+      const readiness = await results.withRecipientTools(p, async () => {
+        const result = await recoveryReadiness(input);
+        if (result.ready && preparing && needsMainToolUpgrade(p.meta.main)) await prepareMainReply(p, input.main);
+        return result;
+      });
+      if (readiness?.ready) {
         await dispatch.reconcile(input.projectId);
         await results.recover(input.projectId);
+        if (preparing) await records.ensureFreeExploration(input.projectId, () => ready(p));
       }
       return readiness;
     }, onDashboardTerminal: id => publisher?.notify(id),
     captureWorkerStopScope, observeWorkerStopScope,
     getResearchMode: projectId => get(projectId).meta.researchMode ?? 'default',
-    onStateChange: async ({ projectId, state, force }) => {
-      const children = subprojectsOf(projectId);
-      if (!children.length) return;
-      for (const child of children) {
-        if (state === 'paused') await goals.cascadePause(child.meta.projectId).catch(() => {});
-        else if (state === 'stopped' || state === 'completed') await goals.cascadeStop(child.meta.projectId, { force: force === true }).catch(() => {});
-      }
-    },
-    getSubgoalSummary: (projectId) => {
-      const p = projects.get(projectId);
-      if (!p) return null;
-      const sharedDir = store.absolute(`context/projects/${projectId}/shared`);
-      const subgoals = readLocalSubgoalsSync(sharedDir);
-      const totalVerifiedFacts = countLocalVerifiedFactsSync(sharedDir);
-      const workers = workersOf(p.meta).map(w => ({
-        workerId: w.workerId,
-        ...(typeof w.label === 'string' && w.label ? { label: w.label } : {}),
-        subgoalId: typeof w.assignment?.subgoalId === 'string' && SUBGOAL_ID.test(w.assignment.subgoalId) ? w.assignment.subgoalId : null,
-        assigned: w.assignment?.state === 'assigned',
-        running: Boolean(w.status && jobUnsettled(w.status)),
-        verifiedFactIds: Array.isArray(w.status?.verifiedFactIds) ? w.status.verifiedFactIds : [],
-      }));
-      return formatSubgoalReviewSummary({ subgoals, workers, totalVerifiedFacts, subgoalTool: legacySubgoalTool(p.meta) });
-    },
-    getSubprojectSummary,
-    getStartupKickoff: (projectId, mainBinding) => {
+    getStartupKickoff: projectId => {
       const p = projects.get(projectId);
       if (!p || p.meta.startup?.state !== 'skipped') return null;
-      return p.meta.schemaVersion === 2 ? roster.kickoff(p, null)
-        : setupKickoff(p.meta, mainBinding || p.meta.main, null, { prefixOnly: true });
+      return roster.kickoff(p, null);
     },
     onStartupKickoffAccepted: async (projectId) => {
       const p = projects.get(projectId);
@@ -1509,36 +1263,28 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       return actor;
     },
     inspectMainHandoff, checkRetiredMain, acceptMainRebind,
-    getMainBinding: async (ctx, { projectId, parentAuthorized = false }) => {
+    getMainBinding: async (ctx, { projectId }) => {
       const p = get(projectId);
-      if (parentAuthorized) {
-        check(isSubproject(p.meta), 'PROJECT_OWNER_DENIED');
-        if (p.detailsDeferred) await ensureProjectDetails(p);
-      } else await authorize(p, ctx);
+      await authorize(p, ctx);
       ready(p);
       check(p.meta.lifecycle !== 'staging', 'PROJECT_NOT_READY');
-      if (p.meta.schemaVersion === 2) {
-        check(p.meta.main?.privatePool === true, 'PROJECT_MAIN_UNCONFIRMED');
-        if (p.meta.startup?.state === 'skipped') await pool.roster(projectId, { validate: true });
-      }
-      check(typeof projectMainSession.ensureProjectMainGoalTools === 'function', 'MAIN_CONTROL_DEPENDENCY_MISSING');
-      const previousToolSelection = p.meta.main?.toolSelection ? copy(p.meta.main.toolSelection) : null;
-      const tools = await projectMainSession.ensureProjectMainGoalTools(sdk, { profiles, binding: p.meta.main });
-      live(p); check(['ready', 'pending'].includes(tools?.state) && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
-      p.meta.main.toolSelection = copy(tools.selection); p.meta.main.explorer = copy(tools.explorer);
+      check(p.meta.main?.privatePool === true, 'PROJECT_MAIN_UNCONFIRMED');
+      if (p.meta.startup?.state === 'skipped') await pool.roster(projectId, { validate: true });
+      const tools = await results.withRecipientTools(p, async () => {
+        const binding = p.meta.main;
+        const result = await ensureProjectMainGoalTools(sdk, { profiles, binding });
+        if (needsMainToolUpgrade(binding)) await prepareMainReply(p, binding);
+        return result;
+      });
+      live(p); check(tools?.state === 'ready' && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
       if (tools.model) {
         p.meta.main.model = copy(tools.model);
         p.meta.main.sessionModel = copy(tools.model);
       }
       await save(p);
-      if (parentAuthorized) check(isSubproject(p.meta), 'PROJECT_OWNER_DENIED');
-      else await authorize(p, ctx);
+      await authorize(p, ctx);
       ready(p);
-      const liveGoalUpgradeOnly = tools?.state === 'pending'
-        && typeof projectMainSession.hasLiveGoalTools === 'function'
-        && projectMainSession.hasLiveGoalTools(tools.selection, previousToolSelection);
-      check(tools?.state === 'ready' || liveGoalUpgradeOnly,
-        tools?.state === 'pending' ? 'MAIN_CONTROL_TOOLS_PENDING' : 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
+      await records.ensureFreeExploration(projectId, () => ready(p));
       live(p); return copy(p.meta.main);
     },
     verifyCompletion: async (ctx, { projectId, factIds }) => {
@@ -1557,42 +1303,43 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
           });
         }
       }
-      // Core access is serialized per project; Main control gives this check its own 60s budget.
-      const factStatements = {};
-      for (const factId of factIds) {
-        const read = await result({ projectId, factId }, ctx);
-        try {
-          if (read?.fact) factStatements[factId] = extractCanonicalStatement(read.fact);
-        } catch { /* non-canonical statement formatting does not block completion */ }
-      }
-      return { verified: true, projectId, factIds: [...factIds], factStatements };
+      const problem = originalProblem(await store.readJson(location(p, 'input.json')));
+      const read = (_, operation, args) => queueCore(p, operation, args, ctx, true);
+      const closure = await read(projectId, 'proof_artifact_extract', {
+        rootFactIds: factIds, artifactKind: 'independent_result', targetStatement: problem,
+      });
+      check(Array.isArray(closure?.facts) && object(closure.proofManifest?.factDigests), 'MAIN_CONTROL_COMPLETION_UNVERIFIED');
+      const facts = await readClosureFacts(projectId, closure, read);
+      const factStatements = Object.fromEntries(facts.filter(f => factIds.includes(f.factId)).map(f => [f.factId, f.statement]));
+      check(factIds.every(id => typeof factStatements[id] === 'string'), 'MAIN_CONTROL_COMPLETION_UNVERIFIED');
+      return { verified: true, projectId, factIds, factStatements, problemSummary: problem, pin: {
+        projectId, rootFactIds: factIds, expectedFactDigests: closure.proofManifest.factDigests,
+        createdBy: 'main', ...completionTarget(problem, factIds, factStatements),
+      } };
     },
-    onComplete: async ({ projectId, goalId, factIds, narrative, factStatements, completedAt }) => {
-      let problemSummary = '';
-      try {
-        problemSummary = (await store.read(`context/projects/${projectId}/main/PROBLEM.md`)).toString('utf8');
-      } catch { /* optional problem excerpt */ }
+    pinCompletion: async input => {
+      const { artifact } = await proofArtifacts.extract(input, () => assertNotSuperseded(get(input.projectId)));
+      const { artifactId, artifactKind, coversOriginalGoal } = artifact;
+      return { artifactId, artifactKind, coversOriginalGoal,
+        ...(!coversOriginalGoal && { missingEvidence: 'No verified concluding statement matches the original goal. Separate coverage evidence is required.' }) };
+    },
+    onComplete: async ({ projectId, goalId, factIds, narrative, factStatements, problemSummary, completedAt }) => {
       const md = formatResearchNarrative({ projectId, goalId, completedAt, factIds, narrative, problemSummary, factStatements });
       await store.write(`${BASE}/${projectId}/${RESEARCH_NARRATIVE_FILENAME}`, md, true);
       try {
         await store.write(`context/projects/${projectId}/main/${RESEARCH_NARRATIVE_FILENAME}`, md, true);
       } catch { /* main workspace copy is best-effort */ }
     },
-    stopWorkers: async (ctx, { projectId, force }) => {
-      if (ctx === null || projects.get(projectId)?.meta.schemaVersion === 2) return stopWorkersInternal(projectId, force);
-      const state = await stop({ projectId, force }, ctx), workers = state.workers;
-      return { requested: workers.every(worker => worker.stopRequested === true), cleanupPending: Boolean(state.persistenceFailed || state.coreUnsettled
-        || workers.some(worker => worker.statusError || ['pending', 'unknown'].includes(worker.start.state) || worker.lastRun && (!worker.status || jobUnsettled(worker.status)))) };
-    },
+    stopWorkers: (_ctx, { projectId, force }) => stopWorkersInternal(projectId, force),
   });
   offRoster = pool?.subscribe?.(event => {
     const p = projects.get(event.projectId);
     if (p && !closing) track(p, roster.update(event)).catch(() => {});
   });
-  if (pool && typeof research.subscribeProjectWorkerSettlement === 'function') {
+  if (typeof research.subscribeProjectWorkerSettlement === 'function') {
     offPoolSettlement = research.subscribeProjectWorkerSettlement(projectId => {
       const p = projects.get(projectId);
-      if (p?.meta.schemaVersion === 2 && !closing) track(p, dispatch.reconcile(projectId)).catch(() => {});
+      if (p && !closing) track(p, dispatch.reconcile(projectId)).catch(() => {});
     });
   }
   const refinementEventQueues = new Map();
@@ -1608,13 +1355,12 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (proj) track(proj, tail);
       return;
     }
-    if (proj?.meta.schemaVersion === 2) {
-      if (event.kind === 'fact_accepted' && !closing) track(proj, results.fact(proj, event));
-      return;
+    if (!proj || closing) return;
+    if (event.kind === 'fact_accepted') track(proj, results.fact(proj, event));
+    if (event.kind === 'objective_launch') {
+      track(proj, objectives.launched(proj, event)).catch(() => { proj.unconfirmedResults = true; });
     }
-    const workerRec = proj ? workersOf(proj.meta).find(w => w.workerId === event.workerId) : null;
-    const workerLabel = event.workerLabel || (typeof workerRec?.label === 'string' && workerRec.label ? workerRec.label : null);
-    goals.notifyEvent?.(event.projectId, workerLabel ? { ...event, workerLabel } : event);
+    goals.notifyResearchState(event.projectId, event.kind === 'objective_launch' && event.state === 'started');
   });
   dashboard.activateAfterLoad();
   async function runGoalAction(action) {
@@ -1623,26 +1369,29 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   }
   async function invokeProjectGoal(action, args, ctx) {
     const p = projects.get(args?.projectId);
-    if (p?.meta.schemaVersion === 2) check(!['wait', 'continue_work'].includes(action), 'PROJECT_TOOL_DENIED');
-    if (!p || action === 'status') return runGoalAction(() => goals.invoke(action, args, ctx));
+    if (!p || action === 'status') return runGoalAction(async () => {
+      const goal = await goals.invoke(action, args, ctx);
+      if (!p || p.meta.state !== 'ready') return goal;
+      const { authorized, capacity, remaining, researchers, inFlight } = await objectives.status(p, ctx, { includeHistory: false });
+      return { ...goal, researchers, inFlight, ...(authorized === false ? { authorized } : { capacity, remaining }) };
+    });
     check(!p.rebindingMain, 'PROJECT_CONTROL_BUSY');
     p.goalMutationCount = (p.goalMutationCount ?? 0) + 1;
     try {
-      const invoke = () => goals.invoke(action, args, ctx);
-      if (isSubproject(p.meta) && (action === 'resume' || action === 'start')) {
-        // Direct operator and child Main activations share the parent Main's slots.
-        await authorize(p, ctx);
-        return await runGoalAction(() => withSubprojectActivation(p, invoke));
-      }
-      return await runGoalAction(invoke);
+      return await runGoalAction(() => goals.invoke(action, args, ctx));
     } finally { p.goalMutationCount--; }
   }
   function goalReply(result) {
-    if (!result?.main?.privatePool) return result;
+    if (!result) return result;
     const keys = ['projectId', 'managed', 'state', 'goalId', 'generation', 'nextControlAt', 'nextAuditAt',
-      'lastAuditAt', 'due', 'ack', 'completion', 'completionSemantics', 'error', 'continuationBudget',
+      'lastAuditAt', 'authorized', 'capacity', 'remaining', 'researchers', 'inFlight', 'completion', 'completionSemantics', 'error',
       'workerCleanupKnown', 'goalCleanupPending', 'sendInFlight', 'persistenceFailed', 'researchMode', 'researchModeGuidance'];
     const view = Object.fromEntries(keys.filter(k => Object.hasOwn(result, k)).map(k => [k, result[k]]));
+    if (result.mainHandoff) {
+      const { state, wakeState } = result.mainHandoff;
+      view.mainHandoff = { state, ...(wakeState && { wakeState }) };
+    }
+    if (result.mainDelivery) view.mainDelivery = result.mainDelivery;
     const { workerStop, workerStopReconciliation } = result;
     if (workerStop) view.workerStop = { state: workerStop.state, cleanupPending: workerStop.cleanupPending,
       ...(Number.isSafeInteger(workerStop.generation) && { generation: workerStop.generation }) };
@@ -1660,58 +1409,26 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       : await invokeProjectGoal(action, action === 'resume' && args?.newMain === false
         ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'newMain')) : args, ctx);
     openForBusiness();
-    // MainControl itself requires 'creator' for these two actions, including
-    // the existing Project authorize and bound-main readiness checks. Never
-    // infer a creator from worker start, restore, or a viewer request.
     if ((action === 'start' || action === 'resume') && result?.state === 'active') {
       await dashboard.syncGoalActiveDashboard(projects.get(result.projectId), result, ctx, action);
     }
-    if (action === 'stop' && args?.projectId) {
-      await explorerService?.stopProject(args.projectId).catch(() => {});
-    }
     return goalReply(result);
   }
-  async function checkMainMode(ctx, team, projectId, tool) {
-    const p = await boundMain(ctx, { readOnly: true });
-    const privatePool = p.meta.schemaVersion === 2;
-    check((projectId === undefined || projectId === p.meta.projectId)
-      && (!privatePool || p.meta.main?.privatePool === true), 'PROJECT_MAIN_DENIED');
-    if (tool === 'math_child_subgoal') check(!!p.meta.parentProjectId, 'PROJECT_MAIN_DENIED');
-    else check(privatePool === team && !(tool === 'math_team_subgoal' && p.meta.parentProjectId), 'PROJECT_MAIN_DENIED');
-    return privatePool;
-  }
-  async function mainGoal(action, args, ctx) {
-    check(['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'].includes(action), 'PROJECT_TOOL_DENIED');
-    // Internal tool permission is not authority. The genuine caller must match
-    // the full currently bound main identity, never the creator or a worker.
-    const p = await boundMain(ctx, { readOnly: action === 'status' }); openForBusiness();
-    if (action !== 'status') assertNotSuperseded(p);
-    if (action === 'status' && object(args) && !Object.hasOwn(args, 'projectId')) args = { ...args, projectId: p.meta.projectId };
-    check(args?.projectId === p.meta.projectId, 'PROJECT_MAIN_DENIED');
-    const result = await invokeProjectGoal(action, args, ctx);
-    if (action === 'stop' || action === 'complete') {
-      await explorerService?.stopProject(p.meta.projectId).catch(() => {});
-    }
-    if (action === 'resume' && result?.state === 'active') {
-      dashboard.syncMainGoalResumeDashboard(p, result);
-    } else if (action === 'complete' && result?.state === 'completed') {
-      dashboard.syncMainGoalCompleteDashboard(p, result);
-    }
-    return goalReply(result);
-  }
-
-
   async function authorizeProofSource(projectId, ctx) {
     const p = get(projectId);
     check(await authorize(p, ctx, false, undefined, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
   }
 
-  return Object.freeze({ create, resumeSetup, checkMainMode, authorizeProofSource, teamCommand: dispatch.command, privateProjectList: roster.privateProjectList,
+  function canMountPaperSource(projectId) {
+    const meta = projects.get(projectId)?.meta;
+    return meta?.state === 'ready' && meta.lifecycle !== 'staging';
+  }
+
+  return Object.freeze({ create, resumeSetup, authorizeProofSource, canMountPaperSource, invokeObjective, privateProjectList: roster.privateProjectList,
     privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, researcher: roster.researcher,
-    authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setMaxRounds, setResearchMode, configureWorkers, attachReference, detachReference, assign, start, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, workerModels, finalize, summary, summaryStatus, summaryResult, summaryStop,
+    authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setResearchMode, attachReference, detachReference, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
-    projectWorkerResultGuard,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, boundProjectId, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, handlesExplorer, invokeExplorer, handlesRefiner, invokeRefiner, goal, mainGoal, workspaceMonitor, workspaceDashboard, subprojectProvenance, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, prepareHorizonReply, handlesRefiner, invokeRefiner, goal, workspaceMonitor, workspaceDashboard, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,
     forkFromProof, rollbackSuccession, lineageInfo, lineages, invalidateProjectSeed, listSeedReviewAlerts, seedStatus,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

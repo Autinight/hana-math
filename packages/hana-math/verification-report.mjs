@@ -1,6 +1,4 @@
 import { line, message } from './messages.mjs';
-import { researchToolName } from './research-bindings.mjs';
-import { WORKER_CONTEXT_TOOL } from './worker-context.mjs';
 
 // Issue annotations, never verdicts or operational failure codes.
 export const VERIFICATION_REASONS = Object.freeze(['incorrect', 'incomplete', 'unresolved']);
@@ -19,8 +17,9 @@ export function verificationPrompt(key, fields) {
 }
 
 export function workerVerificationFeedback(receipt, report, assignmentVersion) {
-  return { ...receipt, ...(assignmentVersion && { assignmentVersion }),
+  const feedback = { ...receipt, ...(assignmentVersion && { assignmentVersion }),
     ...(receipt.verdict === 'wrong' || receipt.verification_verdict === 'wrong' ? { verification_report: report } : {}) };
+  return { ...feedback, text: reviewText(feedback) };
 }
 
 function verdictLine(f) {
@@ -53,8 +52,8 @@ function reviewLines(f) {
   return body.length ? body : [line('noIssues')];
 }
 
-export function reviewText(feedback) {
-  return join([verdictLine(feedback), ...reviewLines(feedback)]);
+export function reviewText(feedback, { includeVerdict = true } = {}) {
+  return join([includeVerdict && verdictLine(feedback), ...reviewLines(feedback)]);
 }
 
 export function workerSubmission(meta, id) {
@@ -97,9 +96,8 @@ export function withReview(prefix, f, { meta, recovery = false, advice = '' } = 
   const sub = !old && meta && workerSubmission(meta, f.submissionId);
   const available = hasReview(meta, sub) && /^[0-9a-f]{64}$/.test(sub.reportDigest)
     && (f.verdict ?? f.verification_verdict) === 'wrong';
-  const contextTool = researchToolName(WORKER_CONTEXT_TOOL, { refinement: !!meta?.refinementScope });
   const notice = available ? line('readReview', {
-    feedbackReadback: `${contextTool}(${JSON.stringify({ section: 'review', submissionId: f.submissionId })})`,
+    feedbackReadback: `math_material_read(${JSON.stringify({ path: `reviews/${f.submissionId}.md` })})`,
   }) : line('unavailableReview');
   const kept = [];
   for (const row of rows) {

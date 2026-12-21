@@ -98,8 +98,8 @@ test('mock report stop and ordinary project actions retain their existing error 
   }
   const input = { action: 'start', projectId, context };
   assert.equal((await tool.execute(input)).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-  const main = await reportReadoutTool(t, { start: async () => failed }, 'math_project_main');
-  const res = await main.execute(input);
+  const goal = await reportReadoutTool(t, { goal: async () => failed }, 'math_goal');
+  const res = await goal.execute({ action: 'start', authorized: true, projectId, context });
   assert.equal(res.isError, true);
   assert.deepEqual(res.details, failed);
 });

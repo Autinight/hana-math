@@ -3,7 +3,7 @@ import test from 'node:test';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import fsSync, { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFile } from 'node:child_process';
@@ -11,12 +11,18 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { createResearchService } from '../packages/hana-math/research-service.mjs';
-import { researchModeGuidance } from '../packages/hana-math/research-mode.mjs';
-import { RESEARCH_WORKER_POLICY_DEFAULTS, MAX_TIMER_SECONDS } from '../packages/hana-math/worker-policy.mjs';
+import { addResearcher, authorizeTeam, directorAccess, objectiveProject, researchHost } from './helpers/objective-project-fixture.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 import { APP, defer, fixture, origin } from './helpers/project-service-fixture.mjs';
-import { RUN_RESOURCE_FLAGS } from '../packages/hana-math/worker-stop-reconciliation.mjs';
-const taskBody = '  opaque assigned B\r\n\t';
+const automatic = { problem: 'Automatic startup.', researchers: [], capacity: 1 };
+const readProject = async (f, projectId) => JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
+const assignIris = (f, p) => f.service.invokeObjective('team', { action: 'assign', objectiveId: p.objectiveId, researchers: ['Iris'] }, p.context);
+async function assignedProject(t) {
+  const f = await fixture(t), p = await objectiveProject(f);
+  const { researchers: [run] } = await assignIris(f, p);
+  assert.equal(run.state, 'started');
+  return { f, p, run };
+}
 
 async function fileSnapshot(root) {
   const result = {};
@@ -32,13 +38,15 @@ async function fileSnapshot(root) {
 
 async function doctorFixture(t, { goal = false, exhausted = false, corePending = false, startState = 'settled' } = {}) {
   const f = await fixture(t), p = await f.create({ problem: 'opaque doctor fixture', startGoal: false });
+  const workerId = await addResearcher(f.sdk);
+  await authorizeTeam(f.service, p.projectId, ['Iris']);
   if (goal) { await f.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 1, restartAuthorization: { resume: 'preserve-budget' } }, origin); await admissionsTurn(); }
   await f.service.dispose();
   const projectFile = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), meta = JSON.parse(await fs.readFile(projectFile));
-  meta.worker.runs = ['run-clean', 'run-unavailable']; meta.worker.lastRun = 'run-last'; meta.worker.start = { state: startState, runId: 'run-start' };
-  meta.assignmentHistory = { available: true, coverage: 'complete', total: 1, omitted: 0, assignments: [{ sha256: 'a'.repeat(64), at: 1, lastRun: 'run-history', workerId: 'worker-1' }] };
+  meta.researchers = [{ workerId, assignment: { state: 'assigned' }, runs: ['run-clean', 'run-unavailable'], lastRun: 'run-last', start: { state: startState, runId: 'run-start' } }];
+  meta.assignmentHistory = { available: true, coverage: 'complete', total: 1, omitted: 0, assignments: [{ sha256: 'a'.repeat(64), at: 1, lastRun: 'run-history', workerId }] };
   await fs.writeFile(projectFile, JSON.stringify(meta));
-  const clean = runId => ({ projectId: p.projectId, workerId: 'worker-1', runId, mode: 'project-worker', state: 'finished',
+  const clean = runId => ({ projectId: p.projectId, workerId, runId, mode: 'project-worker', state: 'finished',
     cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, coreTaskCreatePending: false, coreTaskSettlementPending: false,
     resourceBlocked: false, taskCreatePending: false, taskSettlementPending: false, schedulePending: false,
     coordinatorActive: false, finalizing: false, recoveryUnsettled: false, pendingMutations: [], unsettledMutation: false, recoveryWarnings: [] });
@@ -54,13 +62,14 @@ async function doctorFixture(t, { goal = false, exhausted = false, corePending =
   if (corePending) {
     const file = path.join(f.dataDir, 'research/projects', p.projectId, 'core/operation-fixture.json'); await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, JSON.stringify({ operationId: 'operation-fixture', projectId: p.projectId, author: 'saved-main', role: 'main', revision: 1,
-      pending: true, phase: 'running', operation: 'gm_add', outcome: { state: 'pending' } })); files.push(file);
+      pending: true, phase: 'running', operation: 'objective_fact_prune', outcome: { state: 'pending' } })); files.push(file);
   }
   await f.open(); return { f, p, files };
 }
 
 test('M04 healthy doctor admits external operators and bound Main, denies owned workers and leaves files unchanged', async t => {
   const f = await fixture(t), p = await f.create({ problem: 'opaque healthy doctor', startGoal: false }), file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
+  await authorizeTeam(f.service, p.projectId);
   await f.service.dispose(); await f.open(); // Settled loaded fixture, not setup's still-draining completion receipt.
   const before = await fs.readFile(file), calls = Object.fromEntries(Object.entries(f.calls).map(([key, value]) => [key, value.length]));
   const creatorView = await f.service.doctor({ projectId: p.projectId }, origin);
@@ -70,7 +79,7 @@ test('M04 healthy doctor admits external operators and bound Main, denies owned 
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
   assert.deepEqual(creatorView, result, 'creator and bound main read the same diagnostic');
   assert.equal(result.ready, true, JSON.stringify(result)); assert.equal(result.persistenceFailed, false); assert.deepEqual(result.readiness, []); assert.deepEqual(result.runs, []);
-  assert.equal(result.goal, null); assert.deepEqual(result.core, { unsettled: false, operationCount: 0, unsettledOperationCount: 0 });
+  assert.equal(result.goal, null); assert.equal(Object.hasOwn(result, 'core'), false);
   assert.deepEqual(await fs.readFile(file), before);
   for (const key of ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories']) assert.equal(f.calls[key].length, calls[key]);
   assert.doesNotMatch(JSON.stringify(result), /sessionPath|provider|agentId|TASK|token|opaque|model/);
@@ -78,6 +87,7 @@ test('M04 healthy doctor admits external operators and bound Main, denies owned 
 
 test('M04 doctor handles settled Core records totaling over 2 MiB without rewriting them', async t => {
   const f = await fixture(t), p = await f.create({ problem: 'opaque doctor history', startGoal: false });
+  await authorizeTeam(f.service, p.projectId);
   await f.service.dispose();
   const dir = path.join(f.dataDir, 'research/projects', p.projectId, 'core'), limit = 2 * 1024 * 1024;
   await fs.mkdir(dir, { recursive: true });
@@ -96,7 +106,7 @@ test('M04 doctor handles settled Core records totaling over 2 MiB without rewrit
   const before = await fileSnapshot(f.dataDir);
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
   assert.equal(result.ready, true);
-  assert.deepEqual(result.core, { unsettled: false, operationCount: 3, unsettledOperationCount: 0 });
+  assert.deepEqual(result.issues, []);
   assert.deepEqual(await fileSnapshot(f.dataDir), before);
 });
 
@@ -155,26 +165,25 @@ test('M04 doctor reports known cleanup, mutations, Core and exhausted Goal block
   Object.assign(f.jobs.get('run-clean'), { cleanupPending: true, indeterminate: true, coreTaskSettlementPending: true, pendingMutations: [{ private: 'PRIVATE_MUTATION' }], unsettledMutation: true });
   const bytes = await Promise.all(files.map(file => fs.readFile(file)));
   const result = await f.service.doctor({ projectId: p.projectId }, p.context), row = result.runs.find(row => row.runId === 'run-clean');
-  assert.equal(row.cleanupPending, true); assert.equal(row.indeterminate, true); assert.equal(row.pendingMutationCount, 1); assert.equal(row.unsettledMutation, true);
-  assert.equal(result.core.unsettled, true); assert.equal(result.core.unsettledOperationCount, 1);
-  assert.equal(result.goal.budgetExhausted, true); assert.equal(result.ready, false);
+  assert.ok(result.issues.includes('PROJECT_CORE_UNSETTLED'));
+  assert.equal(result.ready, false);
   assert.equal(result.readiness.find(row => row.condition === 'budgetNotExhausted').value, false);
-  assert.ok(result.issues.some(issue => issue.runId === 'run-clean' && issue.field === 'pendingMutationCount'));
+  assert.ok(result.issues.includes('PROJECT_DOCTOR_UNSETTLED'));
+  assert.equal(row.cleanupPending, true); assert.equal(row.indeterminate, true);
+  assert.equal(row.pendingMutationCount, 1); assert.equal(row.unsettledMutation, true);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|pendingMutations/);
   for (let i = 0; i < files.length; i++) assert.deepEqual(await fs.readFile(files[i]), bytes[i]);
 });
 
 test('M04 actual Research doctor diagnostic reads real mutation fields and scopes recovery warnings without I/O', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.dispose();
-  const sdk = { ...f.sdk, tasks: { ...f.sdk.tasks, async list() { return [...f.tasks.values()]; },
-    async listSchedules() { return [...f.schedules.values()]; }, async getDelivery() { return { state: 'staged', delivered: false }; } } };
-  const forbidden = () => assert.fail('No Core or model execution in diagnostic fixture');
-  const open = () => createResearchService(sdk, { contexts: f.contexts, profiles: {
-    async getRoleModel(role) { return { role, source: 'saved-role', agentId: `saved-${role}`, model: { provider: 'fixture-provider', id: 'fixture-model' } }; },
-  }, createCore: forbidden, sessions: { start: forbidden }, literature: { search: forbidden } });
+  const f = await fixture(t), p = await objectiveProject(f), { sdk } = f;
+  const open = researchHost(f, p), forbidden = () => assert.fail('No diagnostic I/O');
   let research = await open(), queued;
   try {
-    queued = await research.startWorkerRun({ projectId: p.projectId, workerId: 'worker-1' }, origin);
+    Object.assign(f.research, { prepareResearcher: research.prepareResearcher, startWorkerRun: research.startWorkerRun });
+    const batch = await assignIris(f, p);
+    [queued] = batch.researchers;
+    assert.equal(queued.state, 'accepted', JSON.stringify(batch));
     const diagnostic = research.projectWorkerDiagnostic(p.projectId, queued.runId);
     assert.equal(diagnostic instanceof Promise, false); assert.equal(diagnostic.pendingMutationCount, 0); assert.equal(diagnostic.unsettledMutation, false);
     for (const key of ['resourceBlocked', 'taskCreatePending', 'taskSettlementPending', 'schedulePending']) assert.equal(diagnostic[key], false, key);
@@ -182,16 +191,16 @@ test('M04 actual Research doctor diagnostic reads real mutation fields and scope
     for (const key of ['pendingMutationCount', 'resourceBlocked', 'taskCreatePending', 'taskSettlementPending', 'schedulePending']) assert.equal(Object.hasOwn(ordinary, key), false, key);
     assert.throws(() => research.projectWorkerDiagnostic('project-foreign', queued.runId), { code: 'PROJECT_WORKER_MISMATCH' });
     await research.stopProjectWorker(p.projectId, queued.runId, { force: true });
-  } finally { await research.dispose(); }
+  } finally { await f.service.dispose(); await research.dispose(); }
   const file = path.join(f.dataDir, 'research/runs', queued.runId, 'run.json'), meta = JSON.parse(await fs.readFile(file));
-  meta.pendingMutations = [{ callTag: 'mutation-fixture', operation: 'gm_add', createdAt: 1,
+  meta.pendingMutations = [{ callTag: 'mutation-fixture', operation: 'fact_submit', createdAt: 1,
     requestFile: `research/runs/${queued.runId}/mutations/mutation-fixture/request.json`, receiptFile: `research/runs/${queued.runId}/mutations/mutation-fixture/receipt.json` }];
   await fs.writeFile(file, JSON.stringify(meta));
   const other = path.join(f.dataDir, 'research/runs/run-other/run.json'); await fs.mkdir(path.dirname(other), { recursive: true }); await fs.writeFile(other, 'PRIVATE_DAMAGED_RUN');
   const get = sdk.tasks.get; sdk.tasks.get = async id => { if (id === meta.taskId) throw Object.assign(new Error('PRIVATE_RECOVERY_ERROR'), { code: 'RPC_TIMEOUT' }); return get(id); };
   let loaded;
   const parse = JSON.parse, decoder = t.mock.method(JSON, 'parse', (...args) => {
-    const value = parse(...args); if (!loaded && value?.schemaVersion === 1 && value.runId === queued.runId && value.mode === 'project-worker') loaded = value; return value;
+    const value = parse(...args); if (!loaded && value?.schemaVersion === 2 && value.runId === queued.runId && value.mode === 'project-worker') loaded = value; return value;
   });
   try { research = await open(); } finally { decoder.mock.restore(); }
   try {
@@ -238,12 +247,13 @@ test('M04 healthy diagnostic counts are known and stale started state follows th
 
 test('M04 invalid history references cannot be omitted from readiness or leak their bytes', async t => {
   const f = await fixture(t), p = await f.create({ problem: 'opaque invalid history', startGoal: false });
+  await authorizeTeam(f.service, p.projectId);
   await f.service.goal('start', { projectId: p.projectId, authorized: true, restartAuthorization: { resume: 'preserve-budget' } }, origin);
   await admissionsTurn(); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), meta = JSON.parse(await fs.readFile(file));
   meta.assignmentHistory.assignments = [{ lastRun: 'PRIVATE_INVALID_REFERENCE' }]; await fs.writeFile(file, JSON.stringify(meta)); await f.open();
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
-  assert.equal(result.ready, 'unknown'); assert.ok(result.issues.some(row => row.code === 'PROJECT_DOCTOR_RUN_REFERENCE_INVALID'));
+  assert.equal(result.ready, 'unknown'); assert.ok(result.issues.includes('PROJECT_DOCTOR_RUN_REFERENCE_INVALID'));
   assert.equal(result.runs.length, 0);
   for (const condition of ['allRunsSettled', 'noWorkersOrCoreUnsettled', 'noPendingCleanupOrIndeterminateMutation'])
     assert.deepEqual(result.readiness.find(row => row.condition === condition), { condition, value: 'unknown', source: 'unknown' });
@@ -251,7 +261,7 @@ test('M04 invalid history references cannot be omitted from readiness or leak th
 });
 
 test('M04 project task, startup and schedule evidence is projected and aggregated without promoting unknown', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor project', startGoal: false }); await f.service.dispose();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor project', startGoal: false }); await authorizeTeam(f.service, p.projectId); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), clean = JSON.parse(await fs.readFile(file));
   const cases = [
     ['taskCreation', { taskCreation: 'pending' }, false], ['taskSettlement', { taskSettlement: 'unknown' }, 'unknown'],
@@ -263,10 +273,8 @@ test('M04 project task, startup and schedule evidence is projected and aggregate
     await fs.writeFile(file, JSON.stringify({ ...clean, ...patch })); await f.open();
     const before = await fileSnapshot(f.dataDir), result = await f.service.doctor({ projectId: p.projectId }, p.context);
     assert.equal(result.ready, expected, JSON.stringify(result));
-    assert.ok(result.issues.some(issue => issue.field === field && !Object.hasOwn(issue, 'runId')
-      && issue.code === (expected === false ? 'PROJECT_DOCTOR_PROJECT_UNSETTLED' : 'PROJECT_DOCTOR_PROJECT_UNKNOWN')));
-    assert.equal(result.project.taskCreation, patch.taskCreation ?? clean.taskCreation);
-    assert.equal(result.project.taskSettlement, patch.taskSettlement ?? clean.taskSettlement);
+    assert.ok(result.issues.includes(expected === false ? 'PROJECT_DOCTOR_PROJECT_UNSETTLED' : 'PROJECT_DOCTOR_PROJECT_UNKNOWN'), field);
+    assert.equal(Object.hasOwn(result, 'project'), false);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/);
     assert.deepEqual(await fileSnapshot(f.dataDir), before);
     await f.service.dispose();
@@ -274,16 +282,18 @@ test('M04 project task, startup and schedule evidence is projected and aggregate
 });
 
 test('M04 worker pending and unknown states expose only stable worker/field issues', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor worker', startGoal: false }); await f.service.dispose();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor worker', startGoal: false });
+  const workerId = await addResearcher(f.sdk);
+  await authorizeTeam(f.service, p.projectId, ['Iris']); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), clean = JSON.parse(await fs.readFile(file));
+  clean.researchers = [{ workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, runs: [] }];
   for (const field of ['assignment', 'start']) for (const state of ['pending', 'unknown', 'PRIVATE_BAD_STATE']) {
-    const meta = structuredClone(clean); meta.worker[field].state = state;
-    meta.worker[field].private = 'PRIVATE_TASK_OR_MODEL';
+    const meta = structuredClone(clean); meta.researchers[0][field].state = state;
+    meta.researchers[0][field].private = 'PRIVATE_TASK_OR_MODEL';
     await fs.writeFile(file, JSON.stringify(meta)); await f.open();
     const before = await fileSnapshot(f.dataDir), result = await f.service.doctor({ projectId: p.projectId }, p.context);
     assert.equal(result.ready, state === 'pending' ? false : 'unknown');
-    assert.ok(result.issues.some(issue => issue.workerId === 'worker-1' && issue.field === field
-      && issue.code === (state === 'pending' ? 'PROJECT_DOCTOR_WORKER_UNSETTLED' : 'PROJECT_DOCTOR_WORKER_UNKNOWN')));
+    assert.ok(result.issues.includes(state === 'pending' ? 'PROJECT_DOCTOR_WORKER_UNSETTLED' : 'PROJECT_DOCTOR_WORKER_UNKNOWN'), field);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|provider|TASK|model/);
     assert.deepEqual(await fileSnapshot(f.dataDir), before); await f.service.dispose();
   }
@@ -291,6 +301,7 @@ test('M04 worker pending and unknown states expose only stable worker/field issu
 
 test('M04 valid worker with genuinely empty history has settled run and mutation readiness', async t => {
   const f = await fixture(t), p = await f.create({ problem: 'opaque doctor empty', startGoal: false });
+  await authorizeTeam(f.service, p.projectId);
   await f.service.goal('start', { projectId: p.projectId, authorized: true, restartAuthorization: { resume: 'preserve-budget' } }, origin);
   await admissionsTurn(); await f.service.dispose(); await f.open();
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
@@ -306,9 +317,9 @@ test('M04 doctor rejects a Host main identity change during run reads instead of
 });
 
 test('M04 doctor exposes an existing persistence failure without attempting to save it again', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor persist', startGoal: false }); await f.service.dispose(); await f.open();
+  const f = await fixture(t), p = await f.create({ problem: 'opaque doctor persist', startGoal: false }); await authorizeTeam(f.service, p.projectId); await f.service.dispose(); await f.open();
   const open = t.mock.method(fs, 'open', async () => { throw Object.assign(new Error('PRIVATE_WRITE_ERROR'), { code: 'EIO' }); }); syncBuiltinESMExports();
-  try { await assert.rejects(f.service.assign({ task: 'opaque failed assignment' }, p.context), { code: 'EIO' }); }
+  try { await assert.rejects(f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, origin), { code: 'EIO' }); }
   finally { open.mock.restore(); syncBuiltinESMExports(); }
   const result = await f.service.doctor({ projectId: p.projectId }, p.context);
   assert.equal(result.persistenceFailed, true); assert.equal(result.ready, false);
@@ -316,69 +327,11 @@ test('M04 doctor exposes an existing persistence failure without attempting to s
 });
 
 test('M04 damaged project doctor returns a fixed code while a separate valid project remains queryable', async t => {
-  const f = await fixture(t), damaged = await f.create({ problem: 'opaque damaged', startGoal: false }), healthy = await f.create({ problem: 'opaque healthy', startGoal: false }); await f.service.dispose();
+  const f = await fixture(t), damaged = await f.create({ problem: 'opaque damaged', startGoal: false }), healthy = await f.create({ problem: 'opaque healthy', startGoal: false }); await authorizeTeam(f.service, healthy.projectId); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', damaged.projectId, 'project.json'); await fs.writeFile(file, 'PRIVATE_BROKEN_JSON'); await f.open();
   assert.deepEqual(await f.service.doctor({ projectId: damaged.projectId }, damaged.context), { projectId: damaged.projectId, state: 'invalid', error: { code: 'PROJECT_RECORD_INVALID' } });
   assert.equal((await f.service.doctor({ projectId: healthy.projectId }, healthy.context)).ready, true);
   assert.equal(await fs.readFile(file, 'utf8'), 'PRIVATE_BROKEN_JSON');
-});
-
-test('D04 A06 Main recovery preserves a saved Worker dispatch and checks its model only on the next launch', async t => {
-  const f = await fixture(t, { recoveryIdle: true }), p = await f.create({ problem: 'opaque d04', startGoal: false }), validations = [];
-  f.research.validateWorkerDispatch = async input => { validations.push(structuredClone(input)); return structuredClone(input); };
-  const dispatch = { model: { provider: 'fixture-provider', id: 'fixture-model' }, thinkingLevel: 'high' };
-  await f.service.assign({ task: 'opaque recovery task', ...dispatch }, p.context);
-  await f.service.goal('start', { projectId: p.projectId, authorized: true, restartAuthorization: { resume: 'preserve-budget' } }, origin);
-  await admissionsTurn(); assert.equal((await f.service.dispose()).cleanupPending, false);
-  const projectFile = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), before = await fs.readFile(projectFile);
-  const counts = { sends: f.calls.sends.length, creates: f.calls.sessions.length, starts: f.calls.starts.length };
-  f.research.validateWorkerDispatch = async input => {
-    validations.push(structuredClone(input));
-    throw Object.assign(new Error('fixture'), { code: 'MODEL_NOT_AVAILABLE' });
-  };
-  await f.open(); assert.equal(f.calls.sends.length, counts.sends);
-  const first = f.service.activateRestarts(); await Promise.all([first, f.service.activateRestarts()]);
-  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
-  assert.equal(f.calls.sends.length, counts.sends + 1); assert.equal(f.calls.sessions.length, counts.creates); assert.equal(f.calls.starts.length, counts.starts);
-  assert.deepEqual(await fs.readFile(projectFile), before);
-  assert.deepEqual(validations, [dispatch]);
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'MODEL_NOT_AVAILABLE' });
-  assert.deepEqual(validations, [dispatch, dispatch]);
-  assert.equal(f.calls.starts.length, counts.starts);
-});
-
-for (const gate of ['historical-run', 'missing-run', 'unknown-run', 'core', 'agent', 'busy', 'project-state', 'worker-state']) test(`D04 Project recovery gate ${gate} blocks without replacing main or replaying workers`, async t => {
-  const f = await fixture(t, { recoveryIdle: true }), p = await f.create({ problem: 'opaque d04 gate', startGoal: false });
-  f.research.validateWorkerDispatch = async input => structuredClone(input);
-  await f.service.assign({ task: 'opaque recovery gate' }, p.context);
-  let first;
-  if (['historical-run', 'missing-run', 'unknown-run'].includes(gate)) {
-    first = await f.service.start({ projectId: p.projectId }, p.context); await f.service.stop({ projectId: p.projectId }, p.context);
-    await f.service.start({ projectId: p.projectId }, p.context); await f.service.stop({ projectId: p.projectId }, p.context);
-  }
-  await f.service.goal('start', { projectId: p.projectId, authorized: true, restartAuthorization: { resume: 'preserve-budget' } }, origin);
-  await admissionsTurn(); await f.service.dispose();
-  if (gate === 'historical-run') f.jobs.get(first.runId).indeterminate = true;
-  if (gate === 'missing-run' || gate === 'unknown-run') {
-    const original = f.research.projectWorkerStatus;
-    f.research.projectWorkerStatus = (projectId, runId) => runId === first.runId ? { state: gate === 'missing-run' ? 'missing' : 'unknown' } : original(projectId, runId);
-  }
-  if (gate === 'project-state' || gate === 'worker-state') {
-    const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), meta = JSON.parse(await fs.readFile(file));
-    if (gate === 'project-state') meta.startup.state = 'unknown'; else meta.worker.start.state = 'unknown';
-    await fs.writeFile(file, JSON.stringify(meta));
-  }
-  if (gate === 'agent') f.agents[0].ownerPluginId = 'foreign';
-  if (gate === 'busy') { const context = f.sdk.sessions.context; f.sdk.sessions.context = async input => ({ ...await context(input), isStreaming: true }); }
-  if (gate === 'core') {
-    const root = path.join(f.dataDir, 'research/projects', p.projectId, 'core'); await fs.mkdir(root, { recursive: true });
-    await fs.writeFile(path.join(root, 'damaged.json'), '{}');
-  }
-  const counts = { sends: f.calls.sends.length, sessions: f.calls.sessions.length, starts: f.calls.starts.length };
-  await f.open(); await f.service.activateRestarts();
-  const result = await f.service.goal('status', { projectId: p.projectId }, origin);
-  assert.equal(result.state, 'blocked'); assert.equal(f.calls.sends.length, counts.sends); assert.equal(f.calls.sessions.length, counts.sessions); assert.equal(f.calls.starts.length, counts.starts);
-  assert.equal(result.error, { 'historical-run': 'PROJECT_WORKER_UNSETTLED', 'missing-run': 'PROJECT_RECOVERY_RUN_UNKNOWN', 'unknown-run': 'PROJECT_RECOVERY_RUN_UNKNOWN', core: 'PROJECT_CORE_UNSETTLED', agent: 'PROJECT_MAIN_DENIED', busy: 'MAIN_CONTROL_MAIN_NOT_IDLE', 'project-state': 'PROJECT_RECOVERY_UNSETTLED', 'worker-state': 'PROJECT_WORKER_UNSETTLED' }[gate]);
 });
 
 async function createReadyProject(f) {
@@ -389,10 +342,9 @@ async function createReadyProject(f) {
 }
 
 for (const caller of ['creator', 'main', 'moved-main']) test(`verification_reads ${caller} is authorized with zero writes, locator mutation or lifecycle calls`, async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque read-audit fixture' }, p.context);
-  const run = await f.service.start({ projectId: p.projectId }, p.context);
+  const { f, p, run } = await assignedProject(t);
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
-  await admissionsTurn(); const before = await fs.readFile(file), oldPath = p.status.main.sessionPath;
+  await admissionsTurn(); const before = await fs.readFile(file), oldPath = p.main.sessionPath;
   let ctx = caller === 'creator' ? origin : p.context;
   if (caller === 'moved-main') {
     const row = f.host.get(oldPath); f.host.delete(oldPath); const moved = '/fixture/read-audit-moved.jsonl';
@@ -406,26 +358,27 @@ for (const caller of ['creator', 'main', 'moved-main']) test(`verification_reads
   for (const name of ['writeFile', 'rename', 'mkdir', 'unlink']) t.mock.method(fs, name, () => assert.fail('Read action must not write: ' + name));
   try {
     const dto = await f.service.verificationReads({ projectId: p.projectId, runId: run.runId, submissionId: 'submission-fixture' }, ctx);
-    assert.equal(dto.coverage, 'not-needed'); assert.equal(dto.workerId, 'worker-1');
-    assert.deepEqual(f.calls.readAudits, [{ projectId: p.projectId, runId: run.runId, workerId: 'worker-1', submissionId: 'submission-fixture' }]);
+    assert.equal(dto.coverage, 'not-needed'); assert.equal(dto.workerId, p.workerId);
+    assert.deepEqual(f.calls.readAudits, [{ projectId: p.projectId, runId: run.runId, workerId: p.workerId, submissionId: 'submission-fixture' }]);
     assert.deepEqual(await fs.readFile(file), before);
     for (const [key, count] of Object.entries(counts)) assert.equal(f.calls[key].length, count, key);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); f.research.projectWorkerStatus = status; f.research.stopProjectWorker = stop; }
-  // Read the ordinary projection only after the zero-write window. It sees the old
-  // in-memory locator, proving the diagnostic did not just avoid a disk save.
-  assert.equal((await f.service.status(p.projectId, origin)).main.sessionPath, oldPath);
-  if (caller === 'moved-main') assert.equal((await f.service.status(p.projectId, ctx)).main.sessionPath, ctx.sessionPath, 'Ordinary authorization retains locator migration');
+  assert.equal((await readProject(f, p.projectId)).main.sessionPath, oldPath);
+  if (caller === 'moved-main') {
+    await f.service.invokeObjective('objective_fact_search', { query: 'bound' }, ctx);
+    assert.equal((await readProject(f, p.projectId)).main.sessionPath, ctx.sessionPath);
+  }
 });
 for (const [key, value] of [['sessionId', 'other-main-sid'], ['agentId', 'other-saved-main'], ['cwd', '/fixture/other-cwd'], ['kind', 'math-project:other:main'],
   ['sessionPath', '/fixture/other-locator.jsonl'], ['namespace', 'app'], ['visibility', 'plugin_private'], ['ownerPluginId', 'other-app']]) {
   test(`read-only main authorization rejects in-place ${key} change during final agents.list`, async t => {
-    const f = await fixture(t), p = await createReadyProject(f); await f.service.assign({ task: 'opaque' }, p.context);
-    const run = await f.service.start({ projectId: p.projectId }, p.context);
+    const { f, p, run } = await assignedProject(t);
+    await f.service.dispose();
     // Capture the actual object supplied by the fixture's persisted-record decoder,
     // not a status projection/copy. No production test hook or config write is added.
     const parse = JSON.parse; let record;
     const decode = t.mock.method(JSON, 'parse', (...args) => {
-      const value = parse(...args); if (value?.projectId === p.projectId && value.main?.sessionId === p.status.main.sessionId && Array.isArray(value.worker?.runs)) record = value;
+      const value = parse(...args); if (value?.projectId === p.projectId && value.main?.sessionId === p.main.sessionId && Array.isArray(value.researchers)) record = value;
       return value;
     });
     try { await f.open(); } finally { decode.mock.restore(); }
@@ -460,12 +413,6 @@ for (const caller of ['worker', 'verifier', 'foreign Main']) test(`verification_
   await assert.rejects(f.service.verificationReads({ projectId: p.projectId, runId: 'run-foreign', submissionId: 'submission-fixture' }, context), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(f.calls.readAudits, undefined);
 });
-// A project persisted before 0.18.0 has no workerPolicy and keeps the legacy bridge.
-// New projects cannot be created that way, so tests reproduce the persisted record.
-async function persistLegacy(f, id) {
-  const file = path.join(f.dataDir, 'research/projects', id, 'project.json');
-  const meta = JSON.parse(await fs.readFile(file)); delete meta.workerPolicy; await fs.writeFile(file, JSON.stringify(meta));
-}
 
 test('verification_reads requires recorded run membership and exact identity-only input', async t => {
   const f = await fixture(t), p = await f.create();
@@ -475,33 +422,10 @@ test('verification_reads requires recorded run membership and exact identity-onl
   assert.equal(f.calls.readAudits, undefined);
 });
 test('read-only permission is rechecked after Research awaits; errors are not evidence DTOs', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque' }, p.context);
-  const run = await f.service.start({ projectId: p.projectId }, p.context);
+  const { f, p, run } = await assignedProject(t);
   f.behavior.auditHook = () => { f.agents[0].state = 'archived'; };
   await assert.rejects(f.service.verificationReads({ projectId: p.projectId, runId: run.runId, submissionId: 'submission-fixture' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
   assert.equal(f.calls.readAudits.length, 1);
-});
-
-for (const firstTool of ['math_project', 'fact_search']) test(`registered main Core calls wait for the preceding ${firstTool} settlement`, async t => {
-  const entered = defer(), release = defer();
-  const f = await fixture(t, { async coreCall(_binding, operation) {
-    if (operation === (firstTool === 'math_project' ? 'fact_list_page' : 'fact_search')) { entered.resolve(); await release.promise; return { facts: [] }; }
-    return { entries: [] };
-  } }), p = await createReadyProject(f), tools = new Map();
-  f.sdk.tools.register = async tool => { tools.set(tool.name, tool); return () => {}; };
-  const unused = () => assert.fail('unexpected legacy operation');
-  const legacy = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection', 'invoke'].map(name => [name, unused]));
-  const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
-  const first = tools.get(firstTool).execute(firstTool === 'math_project' ? { action: 'result', projectId: p.projectId, context: p.context } : { query: 'opaque first', context: p.context });
-  let second;
-  try {
-    await Promise.race([entered.promise, first.then(reply => assert.fail(`first Core call settled before reaching the fixture gate: ${JSON.stringify(reply.details)}`))]);
-    second = tools.get('gm_search').execute({ query: 'opaque query', context: p.context });
-    await new Promise(resolve => setTimeout(resolve, 30)); release.resolve();
-    assert.equal((await first).isError, false); const next = await second; assert.equal(next.isError, false, JSON.stringify(next.details));
-    assert.deepEqual(f.calls.core.map(call => call.operation), [firstTool === 'math_project' ? 'fact_list_page' : 'fact_search', 'gm_search']);
-    assert.equal(f.calls.factories.length, 2);
-  } finally { release.resolve(); await Promise.allSettled([first, second]); }
 });
 
 // Fixture authorization consists solely of resolved SDK promises; one event-loop turn
@@ -517,26 +441,26 @@ test('main Core FIFO snapshots nested input and does not lock another project', 
   const first = f.service.result({ projectId: p.projectId }, origin), waiting = [];
   try {
     await entered.promise;
-    const args = { query: 'opaque original', kinds: ['opaque-kind'] };
-    waiting.push(f.service.invoke('gm_search', args, p.context)); await admissionsTurn();
-    args.query = 'changed'; args.kinds.push('changed');
-    waiting.push(f.service.invoke('fact_search', { query: 'opaque next' }, p.context)); await admissionsTurn();
+    const args = { action: 'preview', factIds: ['a'.repeat(16)] };
+    waiting.push(f.service.invokeObjective('objective_fact_prune', args, p.context)); await admissionsTurn();
+    args.action = 'archive'; args.factIds.push('b'.repeat(16));
+    waiting.push(f.service.invokeObjective('objective_fact_search', { query: 'opaque next' }, p.context)); await admissionsTurn();
     assert.deepEqual(await f.service.result({ projectId: other.projectId }, origin), { projectId: other.projectId, ...fixtureFactPage([], {}, other.projectId) });
     assert.equal(f.calls.core.filter(c => c.binding.projectId === p.projectId).length, 1);
     release.resolve(); await first; await Promise.all(waiting);
     const own = f.calls.core.filter(c => c.binding.projectId === p.projectId);
-    assert.deepEqual(own.map(c => c.operation), ['fact_list_page', 'gm_search', 'fact_search']);
-    assert.deepEqual(own[1].args, { query: 'opaque original', kinds: ['opaque-kind'] });
+    assert.deepEqual(own.map(c => c.operation), ['fact_list_page', 'objective_fact_prune', 'objective_fact_search']);
+    assert.deepEqual(own[1].args, { action: 'preview', factIds: ['a'.repeat(16)] });
   } finally { release.resolve(); await Promise.allSettled([first, ...waiting]); }
 });
 
 for (const uncertain of [false, true]) test(`main Core queue retains prior ${uncertain ? 'unknown mutation fence' : 'clean failure semantics'}`, async t => {
   const entered = defer(), release = defer();
   const f = await fixture(t, { async coreCall(_binding, operation) {
-    if (operation === 'gm_add') { entered.resolve(); await release.promise; throw Object.assign(new Error('opaque failure'), { indeterminate: uncertain, cleanup: { confirmed: true } }); }
+    if (operation === 'objective_fact_prune') { entered.resolve(); await release.promise; throw Object.assign(new Error('opaque failure'), { indeterminate: uncertain, cleanup: { confirmed: true } }); }
     return { facts: [] };
   } }), p = await f.create();
-  const first = assert.rejects(f.service.invoke('gm_add', { kind: 'opaque', claim: 'opaque' }, p.context)); let next;
+  const first = assert.rejects(f.service.invokeObjective('objective_fact_prune', { action: 'archive', factIds: ['a'.repeat(16)], reason: 'opaque' }, p.context)); let next;
   try {
     await entered.promise; next = f.service.result({ projectId: p.projectId }, origin);
     const outcome = uncertain ? assert.rejects(next, { code: 'PROJECT_CORE_UNSETTLED' }) : next;
@@ -549,32 +473,12 @@ for (const uncertain of [false, true]) test(`main Core queue retains prior ${unc
   } finally { release.resolve(); await Promise.allSettled([first, next]); }
 });
 
-test('Goal complete uses the same main Core admission queue for canonical fact_get', async t => {
-  const narrative = '    \\[x \\ge 0\\]\n\n## Equality case\n  Equality holds for $x=0$.  ';
-  const entered = defer(), release = defer(), factId = 'a'.repeat(16);
-  const f = await fixture(t, { async coreCall(_binding, operation, args) {
-    if (operation === 'fact_list_page') { entered.resolve(); await release.promise; return { facts: [] }; }
-    assert.equal(operation, 'fact_get'); return { fact_id: args.fact_id, predecessors: [], markdown: 'opaque canonical bytes' };
-  } }), p = await f.create();
-  const goal = await f.service.goal('status', { projectId: p.projectId }, origin);
-  const first = f.service.result({ projectId: p.projectId }, origin); let complete;
-  try {
-    await entered.promise;
-    complete = f.service.goal('complete', { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation, factIds: [factId], narrative }, p.context);
-    await admissionsTurn(); assert.equal(f.calls.factories.length, 1);
-    release.resolve(); await first; assert.equal((await complete).state, 'completed');
-    const handoff = await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'RESEARCH_NARRATIVE.md'), 'utf8');
-    assert.ok(handoff.includes(narrative));
-    assert.deepEqual(f.calls.core.map(c => c.operation), ['fact_list_page', 'fact_get']);
-  } finally { release.resolve(); await Promise.allSettled([first, complete]); }
-});
-
 test('main Core admission rejects forbidden selectors, oversized arguments and unauthorized roles without work', async t => {
   const f = await fixture(t), p = await f.create();
   for (const args of [{ query: 'opaque', actor: 'main' }, { query: 'opaque', sessionId: 'main' }, { query: 'opaque', context: origin }, { query: 'x'.repeat((1 << 20) + 1) }]) {
-    await assert.rejects(f.service.invoke('gm_search', args, p.context), { code: 'PROJECT_CORE_INVALID_INPUT' });
+    await assert.rejects(f.service.invokeObjective('objective_fact_search', args, p.context), { code: 'PROJECT_CORE_INVALID_INPUT' });
   }
-  await assert.rejects(f.service.invoke('gm_search', { query: 'opaque' }, origin), { code: 'PROJECT_MAIN_DENIED' });
+  await assert.rejects(f.service.invokeObjective('objective_fact_search', { query: 'opaque' }, origin), { code: 'PROJECT_MAIN_DENIED' });
   await assert.rejects(f.service.result({ projectId: p.projectId }, ownedRole(f, 'worker')), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(f.calls.factories.length, 0);
 });
@@ -584,7 +488,7 @@ test('main Core queue reauthorizes identity before dispatch', async t => {
   const f = await fixture(t, { async coreCall() { entered.resolve(); await release.promise; return { facts: [] }; } }), p = await f.create();
   const first = f.service.result({ projectId: p.projectId }, origin); let next;
   try {
-    await entered.promise; next = assert.rejects(f.service.invoke('gm_search', { query: 'opaque' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
+    await entered.promise; next = assert.rejects(f.service.invokeObjective('objective_fact_search', { query: 'opaque' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
     await admissionsTurn(); f.host.get(p.context.sessionPath).agentId = 'changed-identity';
     release.resolve(); await first; await next; assert.equal(f.calls.factories.length, 1);
   } finally { release.resolve(); await Promise.allSettled([first, next]); }
@@ -614,7 +518,9 @@ test('main Core queue caps waiting at sixteen and expired slots never dispatch o
   const first = f.service.result({ projectId: p.projectId }, origin), waiting = [];
   try {
     await entered.promise;
-    for (let i = 0; i < 16; i++) waiting.push(assert.rejects(f.service.invoke('gm_add', { kind: 'opaque', claim: String(i) }, p.context), { code: 'PROJECT_CORE_QUEUE_TIMEOUT' }));
+    waiting.push(assert.rejects(f.service.invokeObjective('objective_fact_prune',
+      { action: 'archive', factIds: ['a'.repeat(16)], reason: 'Must expire in queue' }, p.context), { code: 'PROJECT_CORE_QUEUE_TIMEOUT' }));
+    for (let i = 1; i < 16; i++) waiting.push(assert.rejects(f.service.invokeObjective('objective_fact_search', { query: String(i) }, p.context), { code: 'PROJECT_CORE_QUEUE_TIMEOUT' }));
     await admissionsTurn();
     await assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_CORE_QUEUE_FULL' });
     t.mock.timers.tick(10_000);
@@ -669,252 +575,230 @@ test('dispose cancels queued Core work and rejects admission already awaiting it
   } finally { release.resolve(); authorizationRelease.resolve(); f.sdk.sessions.get = get; await Promise.allSettled([first, next, racing, disposing]); }
 });
 
-test('project worker admission consumes the durable candidate settlement projection', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque settlement consumer' }, p.context);
-  const job = await f.service.start({ projectId: p.projectId }, p.context), row = f.jobs.get(job.runId);
-  Object.assign(row, { state: 'failed', coordinatorActive: false, candidateSettlement: { pending: true, valid: true, submissionId: 'submission-fixture', stage: 'canonical-readback' } });
-  for (const projection of [row.candidateSettlement, { pending: true, valid: false }, {}]) {
-    row.candidateSettlement = projection;
-    await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_UNSETTLED' });
+test('Objective completion waits in the Project FIFO, rejects revoked and missing facts and rechecks pause', async t => {
+  const entered = defer(), release = defer(), reading = defer(), resume = defer();
+  const operations = [], refusals = [];
+  const f = await fixture(t, { directorAccess, createCore: () => ({
+    async call(binding, op, args) {
+      operations.push(op);
+      if (op === 'fact_list_page') { entered.resolve(); await release.promise; return fixtureFactPage([], args, binding.projectId); }
+      const value = await proofCoreCaller(f.dataDir, binding.runId)(binding.projectId, op, args)
+        .catch(error => { refusals.push(error.code); throw error; });
+      if (op === 'proof_artifact_extract') { reading.resolve(); await resume.promise; }
+      return value;
+    }, async dispose() { return { confirmed: true }; },
+  }) });
+  const { projectId, context } = await f.create(automatic);
+  const shared = path.join(f.dataDir, 'context/projects', projectId, 'shared');
+  const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
+  const { accepted, revoked } = seedFacts(shared, projectId, [
+    { key: 'accepted', statement, proof: 'Private proof body.' }, { key: 'revoked', statement: 'Incorrect claim.' },
+  ]);
+  await proofCoreCaller(f.dataDir, 'control-revoke')(projectId, 'fact_revoke', { fact_id: revoked, reason: 'fixture' });
+  const narrative = '    \\[x \\ge 0\\]\n\n## Equality case\n  Equality holds for $x=0$.  ';
+  const complete = id => f.service.invokeObjective('goal', { action: 'complete', factIds: [id], narrative }, context);
+  for (const id of ['c'.repeat(16), revoked]) {
+    await assert.rejects(complete(id));
+    assert.equal(operations.at(-1), 'proof_artifact_extract');
+    assert.equal((await readControl(f, { projectId })).completion, null);
+    assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'active');
+  }
+  assert.deepEqual(refusals, ['fact_missing', 'fact_revoked']);
+  const first = f.service.result({ projectId }, origin);
+  await entered.promise;
+  const count = f.calls.factories.length, completing = complete(accepted);
+  try {
+    await admissionsTurn(); assert.equal(f.calls.factories.length, count);
+    release.resolve(); await first;
+    await Promise.race([reading.promise, completing.then(() => assert.fail('early completion'))]);
+    await f.service.goal('pause', { projectId }, origin); resume.resolve();
+    await assert.rejects(completing, { code: 'MAIN_CONTROL_STALE' });
+  } finally { release.resolve(); resume.resolve(); await Promise.allSettled([first, completing]); }
+  assert.ok(operations.indexOf('fact_list_page') < operations.lastIndexOf('proof_artifact_extract'));
+  const file = path.join(f.dataDir, 'research/projects', projectId, 'RESEARCH_NARRATIVE.md');
+  await assert.rejects(fs.readFile(file), { code: 'ENOENT' });
+  assert.equal((await f.service.goal('status', { projectId }, origin)).completion, null);
+  await f.service.goal('resume', { projectId }, origin);
+  const result = await complete(accepted);
+  assert.equal(result.state, 'completed'); assert.deepEqual(result.completion.factIds, [accepted]);
+  assert.equal(result.completion.artifact?.artifactKind, 'independent_result', JSON.stringify(result.completion));
+  assert.equal(result.completion.artifact.coversOriginalGoal, false);
+  assert.equal(result.completionSemantics.appCheck, 'verified-dependency-closure');
+  const handoff = await fs.readFile(file, 'utf8');
+  assert.ok(handoff.includes(narrative));
+  const other = await f.create(automatic);
+  const { fact } = seedFacts(path.join(f.dataDir, 'context/projects', other.projectId, 'shared'), other.projectId,
+    [{ key: 'fact', statement, proof: 'Private proof body.' }]);
+  const receipt = await f.service.invokeObjective('goal', { action: 'complete', factIds: [fact] }, other.context);
+  assert.equal(receipt.state, 'completed');
+  const summary = await fs.readFile(path.join(f.dataDir, 'research/projects', other.projectId, 'RESEARCH_NARRATIVE.md'), 'utf8');
+  assert.ok(summary.includes(fact + '\n' + statement), summary);
+  assert.doesNotMatch(summary, /Private proof body/);
+  assert.doesNotMatch(handoff, /Private proof body|Incorrect claim/);
+});
+
+test('Objective reservations survive uncertain admission, and settled evidence alone frees capacity', async t => {
+  const f = await fixture(t, { startError: true, startErrorCode: 'WORKER_BUSY', knownRun: true });
+  const p = await objectiveProject(f, '  Prove $a=b$.\r\n\t');
+  const first = await assignIris(f, p);
+  const [{ runId, code }] = first.researchers;
+  assert.equal(code, 'WORKER_BUSY'); assert.equal(first.remaining, 0);
+  const meta = await readProject(f, p.projectId), [worker] = meta.researchers;
+  assert.equal(worker.start.state, 'unknown'); assert.equal(worker.lastRun, runId);
+  assert.deepEqual(worker.runs, [runId]);
+  assert.equal(worker.runOwnership[runId].decision, worker.assignment.decision);
+  assert.equal(await fs.readFile(path.join(f.dataDir, worker.assignment.taskFile), 'utf8'), '  Prove $a=b$.\r\n\t\n');
+  const row = f.jobs.get(runId);
+  Object.assign(row, { state: 'failed', coordinatorActive: false });
+  const status = () => f.service.status(p.projectId, origin);
+  for (const [key, value] of [['unsettledMutation', true], ['pendingMutationCount', 1], ['coreTaskSettlementPending', true],
+    ['runtimeCleanupPending', true], ['taskCreatePending', true], ['recoveryUnsettled', true], ['cleanupPending', undefined]]) {
+    row[key] = value;
+    assert.equal((await status()).remaining, 0, key);
+    await assert.rejects(assignIris(f, p), { code: 'POOL_UNAVAILABLE' });
+    row[key] = key === 'pendingMutationCount' ? 0 : false;
   }
   assert.equal(f.calls.starts.length, 1);
-  row.candidateSettlement = null; await f.service.start({ projectId: p.projectId }, p.context); assert.equal(f.calls.starts.length, 2);
+  assert.equal((await status()).remaining, 1);
+  f.behavior.startError = false;
+  f.behavior.admissionError = 'WORKER_BUSY';
+  const refused = await assignIris(f, p);
+  assert.equal(refused.researchers[0].state, 'not-started'); assert.equal(refused.remaining, 1);
+  const prior = (await readProject(f, p.projectId)).researchers[0];
+  assert.equal(prior.lastRun, runId); assert.deepEqual(prior.runs, [runId]);
+  f.behavior.admissionError = null;
+  const next = await assignIris(f, p);
+  assert.equal(next.researchers[0].state, 'started'); assert.notEqual(next.researchers[0].runId, runId);
+  const saved = await readProject(f, p.projectId);
+  assert.deepEqual(saved.researchers[0].runs, [runId, next.researchers[0].runId]);
+  assert.equal(saved.assignmentHistory.assignments.at(-1).lastRun, runId);
+  assert.doesNotMatch(JSON.stringify(await status()), /person-|workerId|assignmentHistory|Prove|runOwnership|callToken/);
 });
 
-test('registered math_goal_main enforces bound-main identity and drives the actual Goal controller', async t => {
-  const f = await fixture(t), tools = new Map();
-  f.sdk.tools.register = async tool => { tools.set(tool.name, tool); return () => {}; };
-  const unused = () => assert.fail('unexpected legacy operation');
-  const legacy = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection', 'invoke'].map(name => [name, unused]));
-  const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
-  const p = await f.create({ problem: 'opaque goal main', startGoal: false }), other = await f.create(), mainTool = tools.get('math_goal_main'), creatorTool = tools.get('math_goal');
-  assert.equal(Object.hasOwn(creatorTool, 'sessionPermission'), false);
-  const readOnly = ['math_branch_context', 'branch_fact_graph_map', 'branch_graph_neighbors', 'fact_closure', 'fact_diff', 'fact_frontier', 'fact_get', 'fact_graph_map', 'fact_prune_preview', 'fact_pruned_search',
-    'fact_search', 'gm_get', 'gm_recent', 'gm_search', 'graph_neighbors', 'math_reference_read', 'math_material_read', 'math_subgoal_read', 'math_worker_context', 'search_arxiv_theorems'];
-  assert.deepEqual([...tools].filter(([, tool]) => Object.hasOwn(tool, 'sessionPermission')).map(([name]) => name).sort(),
-    [...readOnly, 'math_goal_main', 'math_team_goal'].sort());
-  assert.deepEqual(tools.get('math_team_goal').sessionPermission.sideEffect, mainTool.sessionPermission.sideEffect);
-  for (const name of readOnly) assert.deepEqual(tools.get(name).sessionPermission, { readOnly: true }, name);
-  const permission = mainTool.sessionPermission;
-  assert.deepEqual(structuredClone(permission), JSON.parse(JSON.stringify(permission)));
-  assert.equal(permission.auto, 'allow'); assert.equal(Object.hasOwn(permission, 'readOnly'), false);
-  assert.deepEqual(permission.sideEffect, { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false });
-  assert.match(permission.description, /host may request confirmation/i); assert.doesNotMatch(JSON.stringify(permission.sideEffect), /actor|server|session/i);
-  assert.deepEqual(mainTool.parameters.properties.action.enum, ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete']);
-  assert.equal(Object.hasOwn(mainTool.parameters, 'oneOf'), false); assert.equal(mainTool.parameters.additionalProperties, false);
-  const started = await creatorTool.execute({ action: 'start', projectId: p.projectId, authorized: true, context: origin });
-  assert.equal(started.isError, false); const goal = started.details;
-  const identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
-  const requests = [
-    { action: 'status', projectId: p.projectId }, { action: 'acknowledge', ...identity, controlAt: goal.due.control.at, auditAt: goal.due.audit.at },
-    { action: 'wait', ...identity }, { action: 'continue_work', ...identity }, { action: 'pause', projectId: p.projectId },
-    { action: 'resume', projectId: p.projectId },
-    { action: 'stop', projectId: p.projectId, force: true }, { action: 'complete', ...identity, factIds: ['a'.repeat(16)] },
-  ];
-  const callers = [origin, other.context];
-  for (const role of ['worker', 'verifier', 'foreign']) {
-    const sessionPath = `/fixture/main-control-${role}.jsonl`;
-    f.host.set(sessionPath, { ...f.host.get(p.context.sessionPath), path: sessionPath, sessionId: `opaque-${role}`, namespace: role === 'foreign' ? 'home' : 'app', visibility: role === 'foreign' ? 'public' : 'plugin_private' });
-    callers.push({ callToken: `opaque-${role}-token`, sessionPath });
-  }
-  for (const context of callers) for (const request of requests) {
-    const response = await mainTool.execute({ ...request, context });
-    assert.equal(response.isError, true); assert.equal(response.details.error.code, 'PROJECT_MAIN_DENIED');
-  }
-  for (const request of [{ action: 'start', projectId: p.projectId, authorized: true }, { action: 'resume', projectId: p.projectId, maxAutomaticContinues: 5 },
-    ...['authorized', 'maxAutomaticContinues', 'actor', 'sessionId', 'role'].map(key => ({ action: 'status', projectId: p.projectId, [key]: true }))]) {
-    assert.equal((await mainTool.execute({ ...request, context: p.context })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-  }
-  await assert.rejects(f.service.mainGoal('start', { projectId: p.projectId }, p.context), { code: 'PROJECT_TOOL_DENIED' });
-  const pending = await mainTool.execute({ action: 'wait', ...identity, context: p.context });
-  assert.equal(pending.details.error.code, 'MAIN_CONTROL_DUE_UNACKNOWLEDGED'); assert.match(pending.details.error.message, /math_goal_main acknowledge/);
-  const execute = request => mainTool.execute({ ...request, context: p.context });
-  assert.equal((await execute(requests[0])).isError, false);
-  assert.equal((await execute(requests[1])).isError, false);
-  assert.equal((await execute(requests[2])).details.waiting, true);
-  assert.equal((await execute(requests[3])).details.waiting, false);
-  await f.service.assign({ task: 'opaque internal tool worker' }, p.context); await f.service.start({ projectId: p.projectId }, p.context);
-  assert.equal((await execute(requests[4])).details.state, 'paused'); assert.equal(f.calls.stops.length, 0);
-  assert.equal((await execute(requests[5])).details.state, 'active');
-  assert.equal((await execute(requests[6])).details.state, 'stopped'); assert.deepEqual(f.calls.stops.at(-1).options, { force: true });
-  const resumed = await creatorTool.execute({ action: 'resume', projectId: p.projectId, context: origin }); assert.equal(resumed.isError, false);
-  const complete = await execute({ action: 'complete', ...identity, generation: resumed.details.generation, factIds: ['a'.repeat(16)] });
-  assert.equal(complete.details.state, 'completed'); assert.equal(f.calls.core.at(-1).operation, 'fact_get');
-  assert.ok(f.calls.sends.some(call => call.message?.includes('math_goal_main') || call.prompt?.includes('math_goal_main')) || JSON.stringify(f.calls.sends).includes('math_goal_main'));
+test('An Objective TASK failure releases the reservation without starting or recording work', async t => {
+  const f = await fixture(t), p = await objectiveProject(f);
+  const real = f.contexts.assignWorkerTask;
+  f.contexts.assignWorkerTask = async () => { throw Object.assign(new Error('PRIVATE_FAILURE'), { code: 'EIO' }); };
+  const failed = await assignIris(f, p);
+  assert.equal(failed.researchers[0].state, 'not-started'); assert.equal(failed.researchers[0].code, 'EIO');
+  assert.equal(failed.remaining, 1); assert.equal(f.calls.starts.length, 0);
+  const saved = await readProject(f, p.projectId);
+  assert.deepEqual(saved.researchers, []); assert.equal(saved.assignmentHistory.total, 0);
+  assert.doesNotMatch(JSON.stringify(failed), /PRIVATE_FAILURE|person-/);
+  f.contexts.assignWorkerTask = real;
+  assert.equal((await assignIris(f, p)).researchers[0].state, 'started');
+  assert.equal(f.calls.starts.length, 1);
 });
 
-test('real ProjectService/MainControl honors tools readiness, authority, wait and pause semantics', async t => {
-  const f = await fixture(t, { roundBoundaryStop: true }), p = await f.create({ problem: 'opaque goal', workerPolicy: {}, startGoal: false }), other = await f.create();
-  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).managed, false);
-  await assert.rejects(f.service.goal('start', { projectId: p.projectId, authorized: true }, p.context), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  f.behavior.goalToolsPending = true;
-  await assert.rejects(f.service.goal('start', { projectId: p.projectId, authorized: true }, origin), { code: 'MAIN_CONTROL_TOOLS_PENDING' });
-  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).managed, false);
-  assert.equal((await f.service.status(p.projectId, origin)).state, 'ready'); assert.equal(f.calls.sessions.length, 2);
-  f.behavior.goalToolsPending = false;
-  await f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, origin);
-  const goal = await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
-  const identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
-  await assert.rejects(f.service.goal('wait', identity, other.context), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(f.service.goal('wait', identity, origin), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  const workerPath = '/fixture/goal-worker.jsonl'; f.host.set(workerPath, { ...f.host.get(p.context.sessionPath), sessionId: 'goal-worker', path: workerPath, namespace: 'app', visibility: 'plugin_private' });
-  await assert.rejects(f.service.goal('status', { projectId: p.projectId }, { sessionPath: workerPath, callToken: 'opaque-worker' }), { code: 'PROJECT_OWNER_DENIED' });
-  await f.service.goal('acknowledge', { ...identity, controlAt: goal.due.control.at, auditAt: goal.due.audit.at }, p.context);
-  const kickoff = f.calls.sends.find(send => send.sessionId === goal.main.sessionId);
-  assert.deepEqual(kickoff.text.match(/Research mode: \w+/g), ['Research mode: focused']);
-  assert.equal((await f.service.goal('wait', identity, p.context)).waiting, true);
-  assert.equal((await f.service.goal('continue_work', identity, p.context)).waiting, false);
-  await f.service.assign({ task: 'opaque goal task' }, p.context);
-  await f.service.start({ projectId: p.projectId }, p.context); assert.equal(f.calls.starts.at(-1).context, p.context);
-  await f.service.goal('pause', { projectId: p.projectId }, origin); assert.equal(f.calls.stops.length, 0);
-  // Paused Goal: the operator may still drive Main interactively.
-  await f.service.assign({ task: 'opaque interactive while paused' }, p.context);
-  const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
-  assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, true);
-  assert.deepEqual(f.calls.stops.at(-1).options, { force: false });
-  await f.service.dispose(); assert.deepEqual(f.calls.stops.at(-1).options, { force: true });
-});
-
-test('Goal pause during real TASK validation prevents any preparing receipt or TASK replacement', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque pause task', startGoal: false }); await f.service.assign({ task: 'opaque prior task' }, p.context);
-  await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
-  const taskFile = path.join(f.dataDir, 'context/projects', p.projectId, 'workers/worker-1/TASK.md'), receiptFile = path.join(path.dirname(taskFile), 'project-workspace.json');
-  const beforeTask = await fs.readFile(taskFile), beforeReceipt = await fs.readFile(receiptFile);
-  const entered = defer(), release = defer(); t.after(() => release.resolve()); const open = fs.open; let intercepted = false, timer;
-  const mocked = t.mock.method(fs, 'open', async (...args) => {
-    const handle = await open(...args);
-    if (!intercepted && args[0] === taskFile) {
-      intercepted = true; const read = handle.readFile.bind(handle);
-      handle.readFile = async (...readArgs) => { const bytes = await read(...readArgs); entered.resolve(); await release.promise; return bytes; };
-    }
-    return handle;
-  }); syncBuiltinESMExports();
-  const assigning = f.service.assign({ task: 'opaque late task' }, p.context);
+for (const action of ['pause', 'stop']) test(`Goal ${action} fences late Objective admission without replay`, async t => {
+  const entered = defer(), gate = defer();
+  const f = await fixture(t, { onAdmission: entered.resolve, admissionGate: gate, checkLateAdmission: true });
+  const p = await objectiveProject(f), launch = assignIris(f, p);
   try {
-    await Promise.race([entered.promise, assigning.then(() => assert.fail('unexpected early assignment')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('TASK barrier timeout')), 10000); })]);
-    clearTimeout(timer); await f.service.goal('pause', { projectId: p.projectId }, origin); release.resolve();
-    await assert.rejects(assigning, { code: 'MAIN_CONTROL_WORK_DENIED' });
-  } finally { clearTimeout(timer); release.resolve(); await assigning.catch(() => {}); mocked.mock.restore(); syncBuiltinESMExports(); }
-  assert.deepEqual(await fs.readFile(taskFile), beforeTask); assert.deepEqual(await fs.readFile(receiptFile), beforeReceipt);
-  const status = await f.service.status(p.projectId, origin); assert.equal(status.worker.assignment.state, 'assigned'); assert.equal(status.assignmentHistory.total, 1);
-});
-
-test('TASK commit already issued before Goal pause finishes its receipt rather than leaving preparing state', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.assign({ task: 'opaque prior task' }, p.context);
-  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
-  const receiptFile = path.join(f.dataDir, 'context/projects', p.projectId, 'workers/worker-1/project-workspace.json'), rename = fs.rename; let paused = false;
-  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
-    if (!paused && to === receiptFile && JSON.parse(await fs.readFile(from)).state === 'preparing') {
-      paused = true; await f.service.goal('pause', { projectId: p.projectId }, origin);
-    }
-    return rename(from, to);
-  }); syncBuiltinESMExports();
-  try { assert.equal((await f.service.assign({ task: 'opaque issued task' }, p.context)).assigned, true); }
-  finally { mocked.mock.restore(); syncBuiltinESMExports(); }
-  assert.equal(paused, true); assert.equal(JSON.parse(await fs.readFile(receiptFile)).state, 'ready');
-  assert.equal(await fs.readFile(path.join(path.dirname(receiptFile), 'TASK.md'), 'utf8'), 'opaque issued task\n');
-  assert.equal((await f.service.status(p.projectId, origin)).assignmentHistory.total, 2);
-});
-
-for (const action of ['pause', 'stop']) test(`Goal ${action} denies a late asynchronous worker admission without starting a worker`, async t => {
-  const admitted = defer(), release = defer(); t.after(() => release.resolve());
-  const f = await fixture(t, { admissionGate: release, onAdmission: () => admitted.resolve(), checkLateAdmission: true }), p = await f.create();
-  await f.service.assign({ task: 'opaque goal worker' }, p.context); assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
-  const starting = f.service.start({ projectId: p.projectId }, p.context); let timer;
-  try {
-    await Promise.race([admitted.promise, starting.then(() => assert.fail('unexpected early start')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('start barrier timeout')), 10000); })]);
-    clearTimeout(timer); const stopped = await f.service.goal(action, { projectId: p.projectId }, origin);
+    await Promise.race([entered.promise, launch.then(() => assert.fail('admission did not reach gate'))]);
+    const [worker] = (await readProject(f, p.projectId)).researchers;
+    assert.equal(worker.start.state, 'pending'); assert.equal(worker.lastRun, null);
+    const stopped = await f.service.goal(action, { projectId: p.projectId }, origin);
     if (action === 'stop') assert.equal(stopped.workerStop.cleanupPending, true);
-    else { assert.equal(stopped.state, 'paused'); assert.equal(f.calls.stops.length, 0); }
-    release.resolve();
-    await assert.rejects(starting, { code: 'MAIN_CONTROL_WORK_DENIED' });
-  } finally { clearTimeout(timer); release.resolve(); await starting.catch(() => {}); }
+    else assert.equal(stopped.state, 'paused');
+  } finally { gate.resolve(); }
+  const result = await launch;
   assert.equal(f.jobs.size, 0); assert.equal(f.calls.starts.length, 1);
-  assert.equal((await f.service.status(p.projectId, origin)).worker.start.state, 'idle');
+  assert.equal(result.remaining, 0);
+  assert.equal(result.researchers[0].state, action === 'stop' ? 'stop-requested' : 'unconfirmed');
+  await f.service.dispose(); await f.open();
+  assert.equal((await f.service.status(p.projectId, origin)).remaining, 0);
+  assert.equal(f.calls.starts.length, 1);
 });
 
-test('Goal stop reports unknown worker admission as unresolved rather than clean', async t => {
-  const f = await fixture(t, { startError: true, knownRun: false }), p = await f.create();
-  await f.service.assign({ task: 'opaque unknown admission' }, p.context);
-  assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'START_UNKNOWN' });
-  const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
-  assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, true);
-  assert.equal(f.calls.stops.length, 0); assert.equal(f.calls.starts.length, 1);
+for (const startError of [false, true]) test(`dispose stops a late Objective ${startError ? 'failure' : 'success'} once without forging user force`, async t => {
+  const started = defer(), gate = defer();
+  const f = await fixture(t, { startGate: gate, onStart: started.resolve, startError, knownRun: true });
+  const p = await objectiveProject(f), intent = assignIris(f, p);
+  const runId = await Promise.race([started.promise, intent.then(() => assert.fail('launch missed the gate'))]);
+  const disposal = f.service.dispose();
+  gate.resolve();
+  const receipt = await intent;
+  assert.equal(receipt.researchers[0].runId, runId);
+  if (startError) assert.equal(receipt.researchers[0].code, 'START_UNKNOWN');
+  assert.equal((await disposal).mainSessionsAborted, false);
+  assert.deepEqual(f.calls.stops, [{ projectId: p.projectId, runId, options: { force: true } }]);
+  assert.equal(f.jobs.get(runId).state, 'stopped');
+  const saved = await readProject(f, p.projectId);
+  assert.equal(saved.main.sessionId, p.main.sessionId);
+  assert.equal(saved.researchers[0].stopForce, false);
+  assert.equal(saved.researchers[0].stopRequested, false);
+  await assert.rejects(assignIris(f, p), { code: 'PROJECT_DISPOSED' });
+  assert.equal(f.calls.starts.length, 1);
 });
 
-test('Goal completion reads the real Python Core for canonical, revoked and missing opaque facts, and rechecks pause', async t => {
-  // Actual engine dispatcher, opaque software facts in a temporary App-data root.
-  // python3.12 is only this test transport, never a production runtime fallback.
-  const execute = promisify(execFile), engine = fileURLToPath(new URL('../engine/src', import.meta.url));
-  const envelopes = [], entered = defer(), release = defer(); t.after(() => release.resolve()); let delayRead = false;
-  const f = await fixture(t, { coreCall: async (binding, operation, args, dataDir) => {
-    assert.equal(operation, 'fact_get');
-    const request = { schemaVersion: 1, requestId: randomUUID(), operation, context: binding, arguments: args };
-    const script = 'import sys,json; sys.path.insert(0,sys.argv[1]); from hana_math_engine.research import dispatch; print(json.dumps(dispatch(sys.argv[2],json.loads(sys.argv[3]))))';
-    const { stdout } = await execute('python3.12', ['-B', '-c', script, engine, dataDir, JSON.stringify(request)], { timeout: 15000, maxBuffer: 2 << 20 });
-    const envelope = JSON.parse(stdout); envelopes.push(envelope);
-    if (!envelope.ok) throw Object.assign(new Error('opaque Core refusal'), { code: 'CORE_FIXTURE_REJECTED', coreError: envelope.error });
-    if (delayRead) { entered.resolve(); await release.promise; }
-    return envelope.result;
-  } });
-  const p = await f.create(), graph = path.join(f.dataDir, 'context/projects', p.projectId, 'shared/fact_graph'), accepted = 'a'.repeat(16), revoked = 'b'.repeat(16), missing = 'c'.repeat(16);
-  await fs.mkdir(path.join(graph, 'facts'), { recursive: true }); await fs.mkdir(path.join(graph, '_revoked'), { recursive: true });
-  const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
-  const proof = 'First step.\n\n## Second step\nLast step.';
-  const ambiguous = 'd'.repeat(16);
-  for (const id of [accepted, revoked, ambiguous]) {
-    const claim = id === ambiguous ? 'Uncertain.\n\n## proof\nExtra section.' : statement;
-    await fs.writeFile(path.join(graph, 'facts', `${id}.md`),
-      `---\nfact_id: ${id}\npredecessors: []\n---\n## statement\n${claim}\n\n## proof\n${proof}\n\n## intuition\nNot evidence.\n`);
-  }
-  await fs.writeFile(path.join(graph, '_revoked', `${revoked}.md`), 'opaque revocation fixture');
-  const goal = await f.service.goal('status', { projectId: p.projectId }, origin), identity = { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation };
-  for (const id of [missing, revoked]) {
-    await assert.rejects(f.service.goal('complete', { ...identity, factIds: [id] }, p.context));
-    assert.equal((await f.service.goal('status', { projectId: p.projectId }, origin)).state, 'active');
-  }
-  assert.deepEqual(envelopes.map(e => e.error.code), ['not_found', 'revoked']);
-  delayRead = true; const completing = f.service.goal('complete', { ...identity, factIds: [accepted] }, p.context); let timer;
-  try {
-    await Promise.race([entered.promise, completing.then(() => assert.fail('unexpected early completion')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Core read barrier timeout')), 10000); })]);
-    clearTimeout(timer); await f.service.goal('pause', { projectId: p.projectId }, origin); release.resolve();
-    await assert.rejects(completing, { code: 'MAIN_CONTROL_STALE' });
-  } finally { clearTimeout(timer); release.resolve(); await completing.catch(() => {}); }
-  assert.equal(envelopes.at(-1).result.fact_id, accepted); assert.equal(f.calls.stops.length, 0);
-  const paused = await f.service.goal('status', { projectId: p.projectId }, origin); assert.equal(paused.state, 'paused'); assert.equal(paused.completion, null);
-  delayRead = false;
-  const resumed = await f.service.goal('resume', { projectId: p.projectId }, origin);
-  const complete = await f.service.goal('complete', { projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation, factIds: [accepted, ambiguous] }, p.context);
-  assert.equal(complete.state, 'completed'); assert.deepEqual(complete.completion.factIds, [accepted, ambiguous]);
-  const handoff = await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'RESEARCH_NARRATIVE.md'), 'utf8');
-  assert.ok(handoff.includes(`${accepted}\n${statement}`));
-  assert.ok(handoff.includes(`${ambiguous}\nThe registered statement was unavailable`));
-  assert.doesNotMatch(handoff, /Uncertain|First step|Last step|Not evidence/);
-  assert.deepEqual(complete.completionSemantics, { decisionBy: 'bound-main', appCheck: 'canonical-fact-existence',
-    targetCoverage: 'not-checked-by-app', operatorFinalize: { performedByThisAction: false, observedState: 'unknown' } });
+test('Live Main replacement keeps active work and rejects stale callbacks and old Main authority', async t => {
+  const f = await fixture(t, { recoveryIdle: true }), subscriptions = new Map();
+  f.sdk.bus.subscribe = async (listener, { sessionPath }) => {
+    subscriptions.set(sessionPath, listener);
+    return Object.assign(() => subscriptions.delete(sessionPath), { ready: Promise.resolve() });
+  };
+  const p = await objectiveProject(f), { projectId } = p;
+  const { researchers: [{ runId }] } = await assignIris(f, p);
+  const goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
+  const prior = await readControl(f, p), old = subscriptions.get(p.main.sessionPath);
+  const beat = f.schedules.get(prior.alarm.id);
+  const read = f.sdk.sessions.context;
+  f.sdk.sessions.context = input => {
+    assert.notEqual(input.sessionId, p.main.sessionId, 'must not wait for a stuck Main');
+    return read(input);
+  };
+  const resumed = await goal('resume', { newMain: true });
+  assert.equal(resumed.goalId, p.goal.goalId); assert.equal(resumed.state, 'active');
+  assert.equal((await settledGoal(goal)).mainHandoff.wakeState, 'accepted');
+  const next = await readControl(f, p);
+  assert.notEqual(next.main.sessionId, p.main.sessionId); assert.equal(next.main.cwd, p.main.cwd);
+  assert.deepEqual([...subscriptions.keys()], [next.main.sessionPath]);
+  assert.deepEqual(next.continuationBudget, prior.continuationBudget);
+  assert.equal(f.jobs.get(runId).state, 'running'); assert.equal(f.calls.stops.length, 0);
+  assert.equal(f.calls.starts.length, 1); assert.equal(f.calls.starts[0].context, p.context);
+  await assert.rejects(assignIris(f, p), { code: 'PROJECT_MAIN_DENIED' });
+  for (const event of [{ type: 'agent_end' }, { type: 'turn_end', aborted: true }, { type: 'error', source: 'session:send' }]) old(event, p.main.sessionPath);
+  const stale = await f.handlers.get(beat.handlerKey).run({ kind: 'schedule', scheduleId: beat.scheduleId, input: beat.payload });
+  assert.equal(stale.status, 'ignored'); await admissionsTurn();
+  assert.equal((await settledGoal(goal)).generation, next.generation);
+  assert.equal(f.calls.sends.filter(input => input.sessionId === next.main.sessionId).length, 1);
+  assert.deepEqual([...f.schedules.keys()], [next.alarm.id]);
 });
+
+const controlFile = (f, p) => path.join(f.dataDir, 'research/main-controls', p.projectId + '.json');
+const readControl = async (f, p) => JSON.parse(await fs.readFile(controlFile(f, p)));
+async function settledGoal(goal) {
+  for (let i = 0; i < 200; i++) {
+    const status = await goal('status');
+    if (!status.sendInFlight && status.mainHandoff?.wakeState !== 'pending') return status;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('Main send did not settle');
+}
 
 async function pausedAfterWorkerStop(t, { pending = true, historical = true } = {}) {
-  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: pending, recoveryIdle: true });
-  const p = await f.create({ problem: 'opaque handoff', researchMode: 'focused', workers: 3, startGoal: false });
+  const f = await fixture(t, { recoveryIdle: true });
+  const people = ['Iris', 'Rowan'];
+  for (const person of people) await addResearcher(f.sdk, person);
+  const p = await f.create({ problem: 'Main replacement', researchMode: 'focused' });
   const { projectId } = p;
+  await authorizeTeam(f.service, projectId, people);
   const goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
   const initial = await goal('start', { authorized: true, maxAutomaticContinues: 4 });
-  const targets = [];
-  for (const workerId of ['worker-1', 'worker-2', 'worker-3']) {
-    await f.service.assign({ workerId, task: 'opaque independent task' }, p.context);
-    const { runId } = await f.service.start({ projectId, workerId }, p.context);
-    targets.push({ workerId, runId, complete: true });
-  }
+  const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Bounds', statement: 'Check both cases.' }, p.context);
+  const batch = await f.service.invokeObjective('team', { action: 'assign', objectiveId, researchers: people }, p.context);
+  assert.deepEqual(batch.researchers.map(r => r.state), ['started', 'started']);
+  if (pending) f.research.stopProjectWorker = async (projectId, runId, options) => {
+    f.calls.stops.push({ projectId, runId, options });
+    return structuredClone(f.jobs.get(runId));
+  };
   const stopped = await goal('stop');
   assert.deepEqual(stopped.workerStop, { state: 'requested', generation: 2, cleanupPending: pending });
-  assert.deepEqual(stopped.workerStopScope, { generation: 2, targets });
-  for (const row of f.jobs.values()) Object.assign(row, { state: 'stopped', pendingMutationCount: 0,
-    unsettledMutation: false, ...Object.fromEntries(RUN_RESOURCE_FLAGS.map(key => [key, false])) });
+  const { workerStopScope } = await readControl(f, p);
+  assert.equal(workerStopScope.generation, stopped.workerStop.generation);
+  assert.deepEqual(workerStopScope.targets.map(t => t.runId).sort(), [...f.jobs.keys()].sort());
+  for (const row of f.jobs.values()) Object.assign(row, { state: 'stopped', coordinatorActive: false, pendingMutationCount: 0, unsettledMutation: false });
   await goal('resume'); await settledGoal(goal);
   const paused = await goal('pause');
   assert.equal(paused.generation, 4);
@@ -922,31 +806,31 @@ async function pausedAfterWorkerStop(t, { pending = true, historical = true } = 
   if (historical) {
     await f.service.dispose(); f.behavior.deferHistoricalWork = true; await f.open();
   }
-  return { f, p, goal, initial, stopped };
+  return { f, p, goal, initial, stopped, workerStopScope };
 }
 
-for (const historical of [true, false]) for (const pending of [true, false]) for (const newMain of [true, false]) {
+for (const [historical, pending, newMain] of [[true, true, true], [true, false, false], [false, true, false], [false, false, true]]) {
   test(`Main handoff stop scope: historical=${historical} pending=${pending} newMain=${newMain}`, async t => {
-    const { f, p, goal, initial, stopped } = await pausedAfterWorkerStop(t, { pending, historical });
+    const { f, p, goal, initial, stopped, workerStopScope } = await pausedAfterWorkerStop(t, { pending, historical });
     const before = await goal('status');
-    assert.equal(Boolean(before.historicalDeferred), historical);
+    assert.equal(Object.hasOwn(before, 'main'), false);
     assert.equal(before.state, 'paused');
     assert.equal(before.workerStopReconciliation.state, 'settled');
     const resumed = await goal('resume', { newMain });
     assert.equal(resumed.state, 'active');
     assert.equal(resumed.generation, 5);
     assert.equal(resumed.goalId, initial.goalId);
-    assert.equal(resumed.main.sessionId !== initial.main.sessionId, newMain);
+    assert.equal((await readProject(f, p.projectId)).main.sessionId !== p.main.sessionId, newMain);
     assert.equal(f.calls.sessions.length, newMain ? 2 : 1);
     assert.deepEqual(resumed.workerStop, stopped.workerStop);
-    assert.deepEqual(resumed.workerStopScope, stopped.workerStopScope);
-    assert.deepEqual(resumed.workerStopReconciliation.targets.map(row => row.state), ['settled', 'settled', 'settled']);
+    assert.deepEqual((await readControl(f, p)).workerStopScope, workerStopScope);
+    assert.deepEqual(resumed.workerStopReconciliation.targets.map(row => row.state), ['settled', 'settled']);
     assert.equal((await f.service.status(p.projectId, origin)).researchMode, 'focused');
   });
 }
 
 test('Main handoff can resume a historical Goal while old Horizons replies are retiring', { timeout: 10000 }, async t => {
-  const { f, goal, initial } = await pausedAfterWorkerStop(t);
+  const { f, p, goal } = await pausedAfterWorkerStop(t);
   const release = defer();
   let requested = false;
   f.sdk.tasks.list = async () => { requested = true; await release.promise; return []; };
@@ -954,41 +838,32 @@ test('Main handoff can resume a historical Goal while old Horizons replies are r
     const resumed = await goal('resume', { newMain: true });
     assert.equal(requested, true);
     assert.equal(resumed.state, 'active');
-    assert.notEqual(resumed.main.sessionId, initial.main.sessionId);
+    assert.notEqual((await readProject(f, p.projectId)).main.sessionId, p.main.sessionId);
     assert.equal((await settledGoal(goal)).mainHandoff.wakeState, 'accepted');
   } finally { release.resolve(); }
 });
 
-async function settledGoal(goal, afterSendId) {
-  for (let i = 0; i < 200; i++) {
-    const status = await goal('status');
-    if (!status.sendInFlight && status.send?.id !== afterSendId) return status;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.fail('Main send did not settle');
-}
-
 async function interruptedHandoff(t) {
   const setup = await pausedAfterWorkerStop(t);
-  const { f, p, goal, initial } = setup;
-  const row = f.jobs.get('run-2');
+  const { f, p, goal, workerStopScope } = setup;
+  const target = workerStopScope.targets[1], row = f.jobs.get(target.runId);
   row.pendingMutationCount = 1;
   await assert.rejects(goal('resume', { newMain: true }), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
   const current = await goal('status');
   assert.equal(current.generation, 4); assert.equal(current.state, 'paused');
-  assert.deepEqual(current.main, initial.main);
   assert.equal(current.mainHandoff.state, 'committed');
-  assert.equal(current.mainHandoff.previousSessionId, initial.main.sessionId);
-  assert.equal(current.mainHandoff.sessionId, (await f.service.status(p.projectId, origin)).main.sessionId);
+  const control = await readControl(f, p), candidate = (await readProject(f, p.projectId)).main;
+  assert.equal(control.main.sessionId, p.main.sessionId);
+  assert.notEqual(candidate.sessionId, p.main.sessionId);
   assert.equal(current.mainHandoff.wakeState, 'not-sent');
-  assert.deepEqual(current.workerStopReconciliation.targets[1], { workerId: 'worker-2', runId: 'run-2', complete: true,
+  assert.deepEqual(current.workerStopReconciliation.targets[1], { runId: target.runId, complete: true,
     state: 'pending', reasons: ['WORKER_STOP_RUN_PENDING'] });
-  assert.equal(f.calls.sends.filter(input => input.sessionId === current.mainHandoff.sessionId).length, 0);
-  return { ...setup, row, current };
+  assert.equal(f.calls.sends.filter(input => input.sessionId === candidate.sessionId).length, 0);
+  return { ...setup, row, current, candidate };
 }
 
 test('Main handoff committed before recovery resumes once on the saved binding, without replacing the receipt or budget', async t => {
-  const { f, p, goal, initial, stopped, row, current } = await interruptedHandoff(t);
+  const { f, p, goal, initial, stopped, row, current, candidate, workerStopScope } = await interruptedHandoff(t);
   await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
   await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
@@ -1007,18 +882,26 @@ test('Main handoff committed before recovery resumes once on the saved binding, 
   await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
   const resumed = await goal('resume');
   assert.equal(resumed.goalId, initial.goalId); assert.equal(resumed.generation, 5);
-  assert.equal(resumed.main.sessionId, current.mainHandoff.sessionId);
+  assert.equal((await readControl(f, p)).main.sessionId, candidate.sessionId);
   assert.equal(resumed.mainHandoff.state, 'aligned'); assert.equal(resumed.mainHandoff.wakeState, 'pending');
   const active = await settledGoal(goal);
   assert.equal(active.state, 'active'); assert.equal(active.mainHandoff.wakeState, 'accepted');
-  assert.equal(active.mainHandoff.wakeSendId, active.send.id);
-  assert.deepEqual(active.continuationBudget, { limit: 4, reserved: 2 });
-  assert.deepEqual(active.workerStop, stopped.workerStop); assert.deepEqual(active.workerStopScope, stopped.workerStopScope);
+  const confirmed = await readControl(f, p);
+  assert.equal(confirmed.handoffWake.sendId, confirmed.send.id);
+  assert.deepEqual(confirmed.continuationBudget, { limit: 4, reserved: 2 });
+  assert.deepEqual(active.workerStop, stopped.workerStop); assert.deepEqual((await readControl(f, p)).workerStopScope, workerStopScope);
   assert.equal(f.calls.sessions.length, 2);
-  assert.equal(f.calls.sends.filter(input => input.sessionId === resumed.main.sessionId).length, 1);
+  assert.equal(f.calls.sends.filter(input => input.sessionId === candidate.sessionId).length, 1);
+  const replacement = { ...p.context, sessionPath: candidate.sessionPath };
+  assert.equal((await f.service.invokeObjective('goal', { action: 'status' }, replacement)).goalId, initial.goalId);
+  for (const caller of [p.context, origin]) {
+    await assert.rejects(f.service.invokeObjective('goal', { action: 'stop' }, caller), { code: 'PROJECT_MAIN_DENIED' });
+    await assert.rejects(f.service.invokeObjective('team', { action: 'status' }, caller), { code: 'PROJECT_MAIN_DENIED' });
+  }
+  assert.equal((await goal('status')).state, 'active');
   const project = await f.service.status(p.projectId, origin);
   assert.equal(project.researchMode, 'focused');
-  assert.deepEqual(project.workers.map(worker => worker.workerId), ['worker-1', 'worker-2', 'worker-3']);
+  assert.deepEqual(project.researchers.map(r => r.romanName).sort(), ['Iris', 'Rowan']);
 });
 
 test('Main handoff refuses missing or conflicting links before any tool sync, substitution or creation', async t => {
@@ -1034,7 +917,7 @@ test('Main handoff refuses missing or conflicting links before any tool sync, su
     else old.main[reason] = 'wrong';
     await fs.writeFile(file, JSON.stringify(bad)); await fs.writeFile(control, JSON.stringify(old)); await f.open();
     const before = await fileSnapshot(f.dataDir), status = await goal('status');
-    assert.equal(status.mainHandoff.state, 'mismatch'); assert.equal(status.mainHandoff.reason, reason);
+    assert.equal(status.mainHandoff.state, 'mismatch'); assert.equal(Object.hasOwn(status.mainHandoff, 'reason'), false);
     assert.equal(status.workerStopReconciliation.state, 'unknown');
     for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'MAIN_CONTROL_BINDING_MISMATCH' });
     assert.equal(f.calls.sessions.length, 2); assert.deepEqual(await fileSnapshot(f.dataDir), before);
@@ -1061,7 +944,7 @@ test('Main handoff cannot repair an incomplete or wrongly attributed historical 
 });
 
 test('Main handoff never exposes a staged candidate if the Project commit fails', async t => {
-  const { f, p, goal, initial } = await pausedAfterWorkerStop(t);
+  const { f, p, goal } = await pausedAfterWorkerStop(t);
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
   const consent = async () => JSON.parse(await fs.readFile(file)).workspaceFollow, prior = await consent();
   assert.equal(prior.enabled, true);
@@ -1084,9 +967,9 @@ test('Main handoff never exposes a staged candidate if the Project commit fails'
     const staged = await Promise.race([entered.promise, switching.then(() => assert.fail('missing staged commit'))]);
     assert.notEqual(staged.binding, prior.binding);
     assert.deepEqual(await consent(), prior);
-    assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
+    assert.equal((await readProject(f, p.projectId)).main.sessionId, p.main.sessionId);
     const status = await goal('status');
-    assert.equal(status.mainHandoff.state, 'unconfirmed'); assert.equal(status.mainHandoff.candidateSessionId, 'main-2');
+    assert.equal(status.mainHandoff.state, 'unconfirmed'); assert.equal(Object.hasOwn(status.mainHandoff, 'candidateSessionId'), false);
     await assert.rejects(goal('resume'), { code: 'PROJECT_CONTROL_BUSY' });
     await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_CONTROL_BUSY' });
   } finally {
@@ -1094,765 +977,59 @@ test('Main handoff never exposes a staged candidate if the Project commit fails'
   }
   assert.deepEqual(await consent(), prior);
   await f.service.dispose(); await f.open();
-  assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
+  assert.equal((await readProject(f, p.projectId)).main.sessionId, p.main.sessionId);
   await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });
   assert.equal(f.calls.sessions.length, 2);
 });
 
-test('Main handoff does not substitute a later run for an old target or skip historical readiness for the later run', async t => {
-  const { f, p, goal, stopped } = await pausedAfterWorkerStop(t, { historical: false });
-  const next = await f.service.start({ projectId: p.projectId, workerId: 'worker-1' }, p.context);
-  assert.notEqual(next.runId, stopped.workerStopScope.targets[0].runId);
-  await f.service.dispose(); f.behavior.deferHistoricalWork = true;
-  const later = f.jobs.get(next.runId);
-  Object.assign(later, { state: 'running', coordinatorActive: true });
-  await f.open();
-  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_WORKER_UNSETTLED', workerId: 'worker-1', runId: next.runId });
-  const blocked = await goal('status');
-  assert.equal(blocked.mainHandoff.state, 'committed'); assert.equal(blocked.workerStopReconciliation.state, 'settled');
-  assert.equal(blocked.workerStopReconciliation.targets[0].runId, stopped.workerStopScope.targets[0].runId);
-  Object.assign(later, { state: 'stopped', coordinatorActive: false });
-  const first = f.jobs.get(stopped.workerStopScope.targets[0].runId);
-  first.unsettledMutation = true;
-  await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
-  assert.equal((await goal('status')).workerStopReconciliation.targets[0].state, 'pending');
-  first.unsettledMutation = false;
-  assert.deepEqual((await goal('resume')).workerStopScope, stopped.workerStopScope);
-  assert.equal(f.calls.sessions.length, 2);
-});
-
 test('Main handoff failed creation of unknown outcome cannot publish a candidate or repeat after restart', async t => {
-  const { f, goal, p, initial } = await pausedAfterWorkerStop(t);
+  const { f, goal, p } = await pausedAfterWorkerStop(t);
   f.behavior.createError = true;
   await assert.rejects(goal('resume', { newMain: true }), { code: 'HOST_CREATE_UNKNOWN' });
   f.behavior.createError = false; await f.service.dispose(); await f.open();
-  assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, initial.main.sessionId);
+  assert.equal((await readProject(f, p.projectId)).main.sessionId, p.main.sessionId);
   const status = await goal('status'); assert.equal(status.mainHandoff.state, 'unconfirmed');
-  assert.equal(status.mainHandoff.candidateSessionId, null);
+  assert.equal(Object.hasOwn(status.mainHandoff, 'candidateSessionId'), false);
   for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });
   assert.equal(f.calls.sessions.length, 2);
 });
 
 test('Main handoff interrupted after Goal save but before wake continues on the same Main', async t => {
-  const { f, goal } = await pausedAfterWorkerStop(t);
+  const { f, goal, p } = await pausedAfterWorkerStop(t);
   const subscribe = f.sdk.bus.subscribe;
   f.sdk.bus.subscribe = async () => { throw Object.assign(new Error('subscription rejected'), { code: 'HOST_SUBSCRIBE_FAILED' }); };
   await assert.rejects(goal('resume', { newMain: true }), { code: 'HOST_SUBSCRIBE_FAILED' });
-  const blocked = await goal('status');
+  const blocked = await goal('status'), candidate = (await readProject(f, p.projectId)).main;
   assert.equal(blocked.state, 'blocked'); assert.equal(blocked.mainHandoff.state, 'aligned');
   assert.equal(blocked.mainHandoff.wakeState, 'not-sent');
-  assert.equal(f.calls.sends.filter(row => row.sessionId === blocked.main.sessionId).length, 0);
+  assert.equal(f.calls.sends.filter(row => row.sessionId === candidate.sessionId).length, 0);
   f.sdk.bus.subscribe = subscribe;
   await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
   const resumed = await goal('resume');
-  assert.equal(resumed.main.sessionId, blocked.main.sessionId); assert.deepEqual(resumed.continuationBudget, blocked.continuationBudget);
+  assert.equal(resumed.state, 'active');
+  const control = await readControl(f, p);
+  assert.equal(control.main.sessionId, candidate.sessionId); assert.equal(control.continuationBudget.limit, 4);
   assert.equal((await settledGoal(goal)).mainHandoff.wakeState, 'accepted');
-  const sends = f.calls.sends.filter(row => row.sessionId === blocked.main.sessionId);
-  assert.equal(sends.length, 1); assert.match(sends[0].text, /replacement Main session/);
+  const sends = f.calls.sends.filter(row => row.sessionId === candidate.sessionId);
+  assert.equal(sends.length, 1); assert.ok(sends[0].text.includes(p.projectId));
   assert.equal(f.calls.sessions.length, 2);
 });
 
 test('Main handoff unknown wake keeps its original request across restart and refuses replay', async t => {
-  const { f, goal } = await pausedAfterWorkerStop(t);
+  const { f, goal, p } = await pausedAfterWorkerStop(t);
   f.behavior.sendError = true;
   const resumed = await goal('resume', { newMain: true });
   assert.equal(resumed.state, 'active');
   const blocked = await settledGoal(goal);
-  assert.equal(blocked.state, 'blocked'); assert.equal(blocked.send.state, 'unknown');
+  assert.equal(blocked.state, 'blocked'); assert.equal(blocked.lastSend.state, 'unknown');
   assert.equal(blocked.mainHandoff.state, 'aligned'); assert.equal(blocked.mainHandoff.wakeState, 'unknown');
-  assert.equal(blocked.mainHandoff.wakeSendId, blocked.send.id);
+  const control = await readControl(f, p);
+  assert.equal(control.handoffWake.sendId, control.send.id);
   f.behavior.sendError = false; await f.service.dispose(); await f.open();
   for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
   assert.deepEqual((await goal('status')).mainHandoff, blocked.mainHandoff);
   assert.equal(f.calls.sessions.length, 2);
-  assert.equal(f.calls.sends.filter(input => input.sessionId === resumed.main.sessionId).length, 1);
-});
-
-test('Main handoff keeps in-flight work, spent budget and one scheduler; retired callbacks and Beat cannot wake it', async t => {
-  const f = await fixture(t), subscriptions = new Map();
-  f.sdk.bus.subscribe = async (listener, { sessionPath }) => {
-    subscriptions.set(sessionPath, listener);
-    return Object.assign(() => subscriptions.delete(sessionPath), { ready: Promise.resolve() });
-  };
-  const p = await f.create({ problem: 'opaque live Goal', startGoal: false });
-  const { projectId } = p, goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
-  const first = await goal('start', { authorized: true, maxAutomaticContinues: 3 });
-  const firstWake = await settledGoal(goal);
-  const beat = f.schedules.get(first.alarm.id), old = subscriptions.get(first.main.sessionPath);
-  const end = { type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] };
-  old(end, first.main.sessionPath);
-  assert.deepEqual((await settledGoal(goal, firstWake.send.id)).continuationBudget, { limit: 3, reserved: 1 });
-  await f.service.assign({ task: 'opaque in flight' }, p.context);
-  const run = await f.service.start({ projectId }, p.context);
-  // A late error from the retired subscription after the Project commit but
-  // before the Goal subscribes to its replacement must not poison that wake.
-  const getTools = f.sdk.sessions.getToolSelection;
-  let retiredError = false;
-  f.sdk.sessions.getToolSelection = async input => {
-    const saved = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
-    if (!retiredError && saved.main.sessionId !== first.main.sessionId) {
-      retiredError = true; old({ type: 'error', source: 'session:send' }, first.main.sessionPath);
-    }
-    return getTools(input);
-  };
-  const next = await goal('resume', { newMain: true });
-  assert.equal(retiredError, true);
-  const awake = await settledGoal(goal);
-  assert.equal(awake.mainHandoff.wakeState, 'accepted');
-  assert.deepEqual(awake.continuationBudget, { limit: 3, reserved: 1 });
-  assert.deepEqual([...subscriptions.keys()], [next.main.sessionPath]);
-  assert.equal(f.jobs.get(run.runId).state, 'running'); assert.equal(f.calls.stops.length, 0);
-  assert.equal(f.calls.starts.length, 1); assert.equal(f.calls.starts[0].context, p.context);
-  await assert.rejects(f.service.assign({ task: 'retired' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
-  for (const event of [end, { type: 'turn_end', aborted: true }, { type: 'error', source: 'session:send' }]) old(event, first.main.sessionPath);
-  const stale = await f.handlers.get(beat.handlerKey).run({ kind: 'schedule', scheduleId: beat.scheduleId, input: beat.payload });
-  assert.equal(stale.status, 'ignored'); await admissionsTurn();
-  assert.equal((await settledGoal(goal)).generation, next.generation);
-  assert.equal(f.calls.sends.filter(input => input.sessionId === next.main.sessionId).length, 1);
-  assert.deepEqual([...f.schedules.keys()], [next.alarm.id]);
-  subscriptions.get(next.main.sessionPath)(end, next.main.sessionPath);
-  const later = await settledGoal(goal, awake.send.id);
-  assert.notEqual(later.send.id, awake.send.id); assert.deepEqual(later.mainHandoff, awake.mainHandoff);
-  assert.deepEqual(later.continuationBudget, { limit: 3, reserved: 2 });
-});
-
-// Real first handoff and next scheduled review. Only the Host, Workers and clock are synthetic.
-async function reviewBeat(t, receipt) {
-  const f = await fixture(t, { multiWorker: true, recoveryIdle: true, roundBoundaryStop: true });
-  const subscriptions = new Map();
-  f.sdk.bus.subscribe = async (listener, { sessionPath }) => {
-    subscriptions.set(listener, sessionPath);
-    return Object.assign(() => subscriptions.delete(listener), { ready: Promise.resolve() });
-  };
-  t.mock.timers.enable({ apis: ['Date'], now: 1797333543305 });
-  const { projectId, context } = await f.create({ problem: 'Synthetic review continuity', researchMode: 'focused', workers: 3, startGoal: false });
-  const goal = (action, args) => f.service.goal(action, { projectId, ...args }, origin);
-  const acknowledge = (status, ctx) => f.service.mainGoal('acknowledge', { projectId, goalId: status.goalId,
-    generation: status.generation, controlAt: status.due.control.at, ...(status.due.audit ? { auditAt: status.due.audit.at } : {}) }, ctx);
-  await goal('start', { authorized: true, maxAutomaticContinues: 4 });
-  const first = await settledGoal(goal);
-  // Spend a slot before handoff so resetting the budget would be observable.
-  subscriptions.keys().next().value({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] }, context.sessionPath);
-  await settledGoal(goal, first.send.id);
-  await goal('resume', { newMain: true });
-  const wake = await settledGoal(goal);
-  assert.equal(wake.goalId, first.goalId); assert.equal(wake.mainHandoff.wakeState, 'accepted');
-  assert.equal(wake.mainHandoff.wakeSendId, wake.send.id);
-  assert.deepEqual(wake.continuationBudget, { limit: 4, reserved: 1 });
-  const who = { ...context, sessionPath: wake.main.sessionPath };
-  const done = await acknowledge(wake, who);
-  const listener = subscriptions.keys().next().value;
-  const interrupt = (sessionId = wake.main.sessionId, source = wake.main.sessionPath) =>
-    listener({ type: 'error', source: 'session:send', sessionId }, source);
-  if (receipt) {
-    const send = f.sdk.sessions.send;
-    f.sdk.sessions.send = async input => {
-      const result = await send(input);
-      receipt.entered.resolve(); await receipt.release.promise;
-      return result;
-    };
-  } else {
-    for (const workerId of ['worker-1', 'worker-2', 'worker-3']) {
-      await f.service.assign({ workerId, task: 'Synthetic independent task' }, who);
-      await f.service.start({ projectId, workerId }, who);
-    }
-  }
-  const beat = f.schedules.get(done.alarm.id);
-  t.mock.timers.setTime(beat.runAt);
-  const run = await f.handlers.get(beat.handlerKey).run({ kind: 'schedule', scheduleId: beat.scheduleId, input: beat.payload });
-  assert.equal(run.status, 'accepted');
-  return { f, projectId, goal, wake, who, acknowledge, interrupt, subscriptions };
-}
-
-async function stoppedReview(t) {
-  const setup = await reviewBeat(t);
-  const { f, goal, wake, interrupt } = setup, review = await settledGoal(goal, wake.send.id);
-  assert.equal(review.send.kind, 'review'); assert.equal(review.send.acceptance, 'accepted');
-  assert.notEqual(review.send.id, review.mainHandoff.wakeSendId);
-  assert.equal(review.due.control.notified, true); assert.ok(review.ack.control.at < review.due.control.at);
-  interrupt('foreign'); interrupt(wake.main.sessionId, '/fixture/foreign.jsonl');
-  const clean = await goal('status');
-  assert.equal(clean.state, 'active'); assert.deepEqual(clean.send, review.send);
-  const stopped = await goal('stop');
-  assert.equal(stopped.state, 'stopped'); assert.equal(stopped.workerStop.cleanupPending, true);
-  for (const row of f.jobs.values()) Object.assign(row, { state: 'stopped', pendingMutationCount: 0,
-    unsettledMutation: false, ...Object.fromEntries(RUN_RESOURCE_FLAGS.map(key => [key, false])) });
-  assert.equal((await goal('status')).workerStopReconciliation.state, 'settled');
-  return { ...setup, review, stopped, sends: f.calls.sends.length };
-}
-
-// Do not manufacture a legacy record by dispatching an event to the new handler.
-async function reloadLegacyReview({ f, projectId }, change) {
-  await f.service.dispose(); f.behavior.deferHistoricalWork = true;
-  const file = path.join(f.dataDir, 'research/main-controls', `${projectId}.json`);
-  const record = JSON.parse(await fs.readFile(file));
-  const error = 'MAIN_CONTROL_SEND_COMPLETION_FAILED';
-  Object.assign(record.send, { state: 'unknown', invoked: true, acceptance: 'accepted', completionError: error, late: true });
-  record.error = error;
-  record.lateDelivery = { id: record.send.id, generation: record.send.generation, state: 'unknown', at: Date.now() };
-  change?.(record);
-  await fs.writeFile(file, JSON.stringify(record)); await f.open();
-}
-
-function checkDelivery(status, state, recovery) {
-  assert.equal(status.mainDelivery?.state, state);
-  assert.equal(status.mainDelivery.recovery, recovery);
-}
-
-async function checkReviewRecovery({ f, goal, who, interrupt, subscriptions, projectId, review, stopped, sends, acknowledge }) {
-  const next = await settledGoal(goal, review.send.id);
-  assert.equal(next.state, 'active'); assert.equal(next.goalId, review.goalId);
-  assert.notEqual(next.main.sessionId, review.main.sessionId);
-  assert.equal(next.mainHandoff.wakeState, 'accepted'); assert.equal(next.mainHandoff.wakeSendId, next.send.id);
-  assert.equal(next.send.generation, next.generation); assert.equal(next.send.state, 'accepted');
-  assert.deepEqual(next.continuationBudget, review.continuationBudget);
-  assert.deepEqual(next.workerStopScope, stopped.workerStopScope);
-  assert.deepEqual(next.ack, review.ack); assert.equal(next.due.control.at, review.due.control.at);
-  assert.equal(next.due.control.generation, next.generation); assert.equal(next.due.control.notified, true);
-  const project = await f.service.status(projectId, origin);
-  assert.equal(project.main.sessionId, next.main.sessionId); assert.equal(project.assignmentHistory.total, 3);
-  assert.deepEqual(project.workers.map(w => [w.workerId, w.runs]), stopped.workerStopScope.targets.map(row => [row.workerId, [row.runId]]));
-  await assert.rejects(f.service.assign({ workerId: 'worker-1', task: 'retired' }, who), { code: 'PROJECT_MAIN_DENIED' });
-  await assert.rejects(acknowledge(next, who), { code: 'PROJECT_MAIN_DENIED' });
-  interrupt(); await admissionsTurn();
-  const clean = await goal('status');
-  assert.deepEqual(clean.send, next.send); assert.equal(clean.state, 'active');
-  assert.equal(clean.mainDelivery, undefined); assert.equal(clean.sessionError, undefined);
-  const done = await acknowledge(next, { ...who, sessionPath: next.main.sessionPath });
-  assert.equal(done.ack.control.at, review.due.control.at); assert.equal(done.due.control, null);
-  assert.deepEqual([...subscriptions.values()], [next.main.sessionPath]); assert.deepEqual([...f.schedules.keys()], [done.alarm.id]);
-  assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.starts.length, 3);
-  assert.deepEqual(f.calls.sends.slice(sends).map(row => row.sessionId), [next.main.sessionId]);
-}
-
-test('Main review recovery: late session error after stop permits one explicit replacement without replay', async t => {
-  const setup = await stoppedReview(t), { goal, interrupt, review } = setup;
-  interrupt();
-  const before = await goal('status');
-  assert.equal(before.state, 'stopped'); assert.equal(before.send.id, review.send.id);
-  assert.equal(before.mainHandoff.state, 'aligned'); assert.equal(before.mainHandoff.wakeState, 'accepted');
-  await goal('resume', { newMain: true });
-  assert.deepEqual(before.send, review.send); checkDelivery(before, 'interrupted', 'new-main');
-  await checkReviewRecovery(setup);
-});
-
-test('Main review recovery: a session error while preparing a normal candidate cannot strand a committed binding', async t => {
-  const setup = await stoppedReview(t), { f, interrupt, goal, projectId, review } = setup;
-  const getModel = f.profiles.getRoleModel;
-  f.profiles.getRoleModel = async role => { f.profiles.getRoleModel = getModel; interrupt(); return getModel(role); };
-  await assert.rejects(goal('resume', { newMain: true }), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
-  assert.equal((await f.service.status(projectId, origin)).main.sessionId, review.main.sessionId);
-  assert.equal(f.calls.sessions.length, 2);
-  checkDelivery(await goal('status'), 'interrupted', 'new-main');
-  await goal('resume', { newMain: true });
-  await checkReviewRecovery(setup);
-});
-
-for (const action of ['start', 'assign']) test(`Main review recovery: retire a delayed ${action} before it uses the new Goal`, async t => {
-  const { f, projectId, goal, who, interrupt } = await stoppedReview(t);
-  const entered = defer(), release = defer(), rename = fs.rename;
-  const hook = t.mock.method(fs, 'rename', async (from, to) => {
-    await rename(from, to);
-    if (!to.startsWith(path.join(f.dataDir, 'idempotency') + path.sep)) return;
-    const row = JSON.parse(await fs.readFile(to));
-    if (row.key === 'retiring' && row.status === 'in_progress') { entered.resolve(); await release.promise; }
-  });
-  syncBuiltinESMExports();
-  const late = f.service[action]({ workerId: 'worker-1', idempotencyKey: 'retiring',
-    ...(action === 'assign' ? { task: 'superseded instructions' } : { projectId }) }, who);
-  try {
-    await Promise.race([entered.promise, late.then(() => assert.fail('Missing pending intent'))]);
-    interrupt(); await goal('resume', { newMain: true }); await settledGoal(goal);
-  } finally { hook.mock.restore(); syncBuiltinESMExports(); release.resolve(); }
-  await assert.rejects(late, { code: 'PROJECT_MAIN_DENIED' });
-  assert.equal(f.calls.starts.length, 3);
-  assert.equal((await f.service.status(projectId, origin)).assignmentHistory.total, 3);
-});
-
-// Use the real dispatcher with one synthetic verification receipt and one immutable proof version.
-async function seedReviewArchive({ f, projectId }) {
-  const engine = fileURLToPath(new URL('../engine/src', import.meta.url));
-  const dispatch = async (context, operation, args, verification) => {
-    const request = { schemaVersion: 1, requestId: randomUUID(), context, operation, arguments: args, verification };
-    const script = 'import sys,json; sys.path.insert(0,sys.argv[1]); from hana_math_engine.research import dispatch; print(json.dumps(dispatch(sys.argv[2],json.loads(sys.argv[3]))))';
-    const { stdout } = await promisify(execFile)('python3.12', ['-B', '-c', script, engine, f.dataDir, JSON.stringify(request)], { timeout: 15000 });
-    const response = JSON.parse(stdout); assert.equal(response.ok, true, JSON.stringify(response.error)); return response.result;
-  };
-  const worker = { projectId, role: 'worker', author: 'worker-1', workerId: 'worker-1', runId: 'run-1' };
-  const args = { statement: 'Every real square is nonnegative.', proof: 'Consider both signs of the factor.',
-    predecessors: [], glossary_introduces: {}, intuition: 'Synthetic fact', external_refs: [] };
-  const { candidateDigest, predecessorDigests } = await dispatch(worker, 'prepare_submission', args);
-  const fact = await dispatch(worker, 'fact_submit', args, { candidateDigest, predecessorDigests, verifierSessionId: 'verifier-review',
-    report: { verdict: 'correct', verification_report: { summary: 'Synthetic.', critical_errors: [], gaps: [] }, repair_hints: '' } });
-  assert.equal(fact.accepted, true);
-  f.behavior.createCore = () => ({ call: dispatch, async dispose() { return { confirmed: true }; } });
-  const { artifact } = await f.service.manageProofArtifact({ projectId, action: 'extract', artifactKind: 'independent_result',
-    rootFactIds: [fact.fact_id], targetStatement: args.statement }, origin);
-  assert.deepEqual(artifact.rootFactIds, [fact.fact_id]);
-  return () => Promise.all([fileSnapshot(path.join(f.dataDir, 'context/projects', projectId, 'shared/fact_graph')),
-    fileSnapshot(path.join(f.dataDir, 'proof-artifacts', projectId))]);
-}
-
-test('Main review recovery: legacy interruption survives reload; diagnostics are read-only and concurrent replacements commit once', async t => {
-  const setup = await stoppedReview(t), { f, projectId, goal, review } = setup;
-  const archive = await seedReviewArchive(setup), original = await archive();
-  await reloadLegacyReview(setup);
-  const snapshot = await fileSnapshot(f.dataDir), before = await goal('status');
-  const doctor = await f.service.doctor({ projectId }, origin);
-  assert.deepEqual(doctor.goal.mainDelivery, before.mainDelivery);
-  assert.deepEqual(await fileSnapshot(f.dataDir), snapshot);
-  assert.equal(before.send.state, 'unknown'); assert.equal(before.send.acceptance, 'accepted');
-  assert.equal(before.send.id, review.send.id); assert.equal(before.workerStopReconciliation.state, 'settled');
-  await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
-  const attempts = await Promise.allSettled([goal('resume', { newMain: true }), goal('resume', { newMain: true })]);
-  assert.equal(attempts.filter(a => a.status === 'fulfilled').length, 1, attempts.map(a => a.reason?.code).join(', '));
-  checkDelivery(before, 'interrupted', 'new-main');
-  await checkReviewRecovery(setup);
-  assert.deepEqual(await archive(), original);
-});
-
-test('Main review recovery: active error before receipt blocks work and replacement until acceptance and stop', { timeout: 10000 }, async t => {
-  const receipt = { entered: defer(), release: defer() };
-  const { f, goal, interrupt, who, wake } = await reviewBeat(t, receipt);
-  let pending;
-  try {
-    await receipt.entered.promise; interrupt();
-    pending = await goal('status'); assert.equal(pending.state, 'blocked'); assert.equal(pending.sendInFlight, true);
-    await assert.rejects(f.service.assign({ workerId: 'worker-1', task: 'blocked' }, who), { code: 'MAIN_CONTROL_WORK_DENIED' });
-    await assert.rejects(goal('resume', { newMain: true }), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
-    assert.equal(f.calls.sessions.length, 2);
-  } finally { receipt.release.resolve(); }
-  const blocked = await settledGoal(goal, wake.send.id);
-  assert.equal(blocked.state, 'blocked'); assert.equal(blocked.send.acceptance, 'accepted');
-  assert.equal(blocked.send.id, pending.send.id); assert.equal(blocked.send.state, 'accepted');
-  assert.equal(pending.send.state, 'pending'); checkDelivery(pending, 'unsettled', 'blocked');
-  const sends = f.calls.sends.length;
-  await goal('stop'); checkDelivery(await goal('status'), 'interrupted', 'new-main');
-  await goal('resume', { newMain: true });
-  const active = await settledGoal(goal, blocked.send.id);
-  assert.equal(active.state, 'active'); assert.equal(active.mainHandoff.wakeState, 'accepted');
-  assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.sends.length, sends + 1);
-});
-
-async function refuseReviewReplacement({ f, goal, sends, review }, expected) {
-  await assert.rejects(goal('resume', { newMain: true }), expected);
-  assert.equal(f.calls.sessions.length, 2); assert.equal(f.calls.sends.length, sends);
-  assert.equal((await goal('status')).main.sessionId, review.main.sessionId);
-}
-
-function unreceiptedReview(record, state) {
-  delete record.send.acceptance; delete record.send.completionError; delete record.lateDelivery;
-  Object.assign(record.send, { state, invoked: state !== 'pending', settledAt: null, late: false });
-  record.error = state === 'pending' ? null : 'MAIN_CONTROL_TIMEOUT';
-  if (record.error) record.send.error = record.error;
-  record.due.control.notified = false;
-}
-
-for (const [reason, change, diagnosis = 'unsettled'] of [
-  ['pending', m => unreceiptedReview(m, 'pending')],
-  ['timeout without receipt', m => unreceiptedReview(m, 'unknown')],
-  ['missing acceptance', m => { delete m.send.acceptance; }],
-  ['missing completion evidence', m => { delete m.send.completionError; }],
-  ['not invoked', m => { m.send.invoked = false; }],
-  ['continue instead of review', m => { m.send.kind = 'continue'; }, 'interrupted'],
-  ['unknown first wake', m => { m.handoffWake.state = 'unknown'; }],
-  ['first wake reused', m => { m.handoffWake.sendId = m.send.id; }, 'interrupted'],
-  ['current generation', m => { m.send.generation = m.lateDelivery.generation = m.generation; }],
-  ['conflicting late id', m => { m.lateDelivery.id = m.handoffWake.sendId; }],
-  ['conflicting late generation', m => { m.lateDelivery.generation++; }],
-]) test(`Main review recovery: no replacement or replay for ${reason}`, async t => {
-  const setup = await stoppedReview(t), { goal } = setup;
-  await reloadLegacyReview(setup, change);
-  const before = await goal('status');
-  await assert.rejects(goal('resume'), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
-  await refuseReviewReplacement(setup, { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
-  assert.deepEqual((await goal('status')).send, before.send);
-  checkDelivery(before, diagnosis, 'blocked');
-});
-
-for (const [activity, code] of [
-  [{ isStreaming: true }, 'MAIN_CONTROL_MAIN_NOT_IDLE'], [{ isCompacting: true }, 'MAIN_CONTROL_MAIN_NOT_IDLE'],
-  [{ pendingMessageCount: 1 }, 'MAIN_CONTROL_MAIN_NOT_IDLE'], [{ pendingMessageCount: null }, 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED'],
-  [{ sessionId: 'not-the-reviewed-session' }, 'MAIN_CONTROL_BINDING_MISMATCH'],
-]) {
-  test(`Main review recovery: require Host idle evidence ${JSON.stringify(activity)}`, async t => {
-    const setup = await stoppedReview(t), { f, review } = setup;
-    await reloadLegacyReview(setup);
-    const context = f.sdk.sessions.context;
-    f.sdk.sessions.context = async input => ({ ...await context(input), ...(input.sessionId === review.main.sessionId ? activity : {}) });
-    await refuseReviewReplacement(setup, { code });
-  });
-}
-
-for (const duringCheck of [false, true]) test(`Main review recovery: refuse Worker writes pending ${duringCheck ? 'during Host observation' : 'at entry'}`, async t => {
-  const setup = await stoppedReview(t), { f, review } = setup;
-  await reloadLegacyReview(setup);
-  const row = f.jobs.get('run-2'), context = f.sdk.sessions.context;
-  if (duringCheck) f.sdk.sessions.context = async input => {
-    const result = await context(input);
-    if (input.sessionId === review.main.sessionId) row.pendingMutationCount = 1;
-    return result;
-  };
-  else row.pendingMutationCount = 1;
-  await refuseReviewReplacement(setup, error => ['MAIN_CONTROL_WORKER_STOP_UNCONFIRMED', 'PROJECT_WORKER_UNSETTLED'].includes(error.code));
-  assert.equal(row.pendingMutationCount, 1);
-});
-
-for (const phase of ['before', 'after']) test(`Main review recovery: restart ${phase} Project commit preserves the old receipt and never creates another candidate`, async t => {
-  const setup = await stoppedReview(t), { f, projectId, goal, review, sends } = setup;
-  await reloadLegacyReview(setup);
-  const prior = await goal('status'), file = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
-  const rename = fsSync.renameSync;
-  const mock = t.mock.method(fsSync, 'renameSync', (from, to) => {
-    if (to !== file || JSON.parse(fsSync.readFileSync(from)).main.sessionId === review.main.sessionId) return rename(from, to);
-    if (phase === 'before') throw Object.assign(new Error('Project save interrupted'), { code: 'EIO' });
-    rename(from, to);
-    f.behavior.toolSelectionError = true; // First Goal binding check after the atomic Project save.
-  });
-  syncBuiltinESMExports();
-  try { await assert.rejects(goal('resume', { newMain: true }), { code: phase === 'before' ? 'EIO' : 'HOST_TOOL_SELECTION_FAILED' }); }
-  finally { mock.mock.restore(); syncBuiltinESMExports(); f.behavior.toolSelectionError = false; }
-  await f.service.dispose(); await f.open();
-  const current = await goal('status'), project = await f.service.status(projectId, origin);
-  assert.deepEqual(current.send, prior.send); assert.deepEqual(current.main, prior.main);
-  assert.deepEqual(current.continuationBudget, prior.continuationBudget);
-  assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.sends.length, sends);
-  if (phase === 'before') {
-    assert.equal(project.main.sessionId, review.main.sessionId);
-    for (const newMain of [false, true]) await assert.rejects(goal('resume', { newMain }), { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' });
-    assert.equal(f.calls.sessions.length, 3); assert.equal(f.calls.sends.length, sends);
-    return;
-  }
-  assert.equal(current.mainHandoff.state, 'committed'); assert.equal(current.mainHandoff.wakeState, 'not-sent');
-  assert.equal(current.mainHandoff.previousSessionId, review.main.sessionId);
-  assert.equal(current.mainHandoff.sessionId, project.main.sessionId); checkDelivery(current, 'interrupted', 'resume');
-  await assert.rejects(goal('resume', { newMain: true }), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
-  await assert.rejects(goal('pause'), { code: 'PROJECT_MAIN_HANDOFF_PENDING' });
-  assert.equal((await goal('status')).generation, prior.generation);
-  assert.equal((await goal('resume')).main.sessionId, project.main.sessionId);
-  await checkReviewRecovery(setup);
-});
-
-test('operator resumes an active project in a new Main without waiting for the old Main', async t => {
-  const f = await fixture(t);
-  const p = await f.create({ problem: 'replacement Main', researchMode: 'focused' });
-  const initial = await f.service.goal('status', { projectId: p.projectId }, origin);
-  assert.equal(initial.state, 'active');
-  const oldContext = f.sdk.sessions.context;
-  f.sdk.sessions.context = input => {
-    assert.notEqual(input.sessionId, initial.main.sessionId, 'must not inspect stuck Main runtime');
-    return oldContext(input);
-  };
-  const tools = new Map();
-  f.sdk.tools.register = async tool => { tools.set(tool.name, tool); return () => {}; };
-  const unused = () => assert.fail('unexpected legacy operation');
-  const legacy = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'recordSubmissionInputRejection', 'invoke'].map(name => [name, unused]));
-  const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
-  const tool = tools.get('math_goal');
-  const response = await tool.execute({ action: 'resume', projectId: p.projectId, newMain: true, context: origin });
-  assert.equal(response.isError, false, JSON.stringify(response));
-  const resumed = await f.service.goal('status', { projectId: p.projectId }, origin);
-  assert.equal(resumed.state, 'active');
-  assert.equal(resumed.goalId, initial.goalId);
-  assert.notEqual(resumed.main.sessionId, initial.main.sessionId);
-  assert.equal(resumed.main.cwd, initial.main.cwd);
-  assert.equal((await f.service.status(p.projectId, origin)).main.sessionId, resumed.main.sessionId);
-  await assert.rejects(f.service.mainGoal('status', { projectId: p.projectId }, p.context), { code: 'PROJECT_MAIN_DENIED' });
-  const newContext = { ...p.context, sessionPath: resumed.main.sessionPath };
-  for (const name of ['math_project_main', 'math_goal_main']) {
-    const statusTool = tools.get(name);
-    const query = context => statusTool.execute({ action: 'status', context });
-    const own = await query(newContext);
-    assert.equal(own.isError, false, JSON.stringify(own));
-    assert.equal(JSON.parse(own.content[0].text).projectId, p.projectId);
-    assert.equal((await query(p.context)).isError, true);
-    assert.equal((await query(origin)).isError, true);
-    const denied = await statusTool.execute({ action: 'stop', projectId: p.projectId, context: p.context });
-    assert.equal(denied.isError, true);
-    assert.equal(denied.details.error.code, 'PROJECT_MAIN_DENIED');
-  }
-  const paddedStatus = { action: 'status', projectId: p.projectId, goalId: resumed.goalId, generation: resumed.generation,
-    auditAt: 0, controlAt: 0, force: false, factIds: ['a'.repeat(16)], narrative: 'status check' };
-  const goalTool = tools.get('math_goal_main');
-  const padded = await goalTool.execute({ ...paddedStatus, context: newContext });
-  assert.equal(padded.isError, false, JSON.stringify(padded));
-  assert.equal(padded.details.goalId, resumed.goalId);
-  assert.equal(padded.details.state, 'active');
-  assert.equal((await goalTool.execute({ ...paddedStatus, context: origin })).isError, true);
-  assert.equal((await goalTool.execute({ ...paddedStatus, action: 'pause', context: origin })).isError, true);
-  const handoffs = () => f.calls.sends.filter(send => send.sessionId === resumed.main.sessionId && /replacement Main session/.test(send.text));
-  for (let i = 0; i < 50 && handoffs().length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(handoffs().length, 1);
-  assert.deepEqual(handoffs()[0].text.match(/Research mode: \w+/g), ['Research mode: focused']);
-  const paused = await goalTool.execute({ ...paddedStatus, action: 'pause', force: true, context: newContext });
-  assert.equal(paused.isError, false, JSON.stringify(paused));
-  assert.equal(paused.details.state, 'paused');
-  assert.equal(f.calls.stops.length, 0);
-  // Only the replacement Main can infer the project for scoped stop actions.
-  const workerStop = await tools.get('math_project_main').execute({ action: 'stop', context: newContext });
-  assert.equal(workerStop.isError, false); assert.equal(workerStop.details.projectId, p.projectId);
-  assert.equal(workerStop.details.worker.stopRequested, true);
-  const goalStop = await goalTool.execute({ action: 'stop', context: newContext });
-  assert.equal(goalStop.isError, false); assert.equal(goalStop.details.goalId, resumed.goalId);
-  assert.equal(goalStop.details.state, 'stopped'); assert.equal(f.calls.stops.length, 0);
-});
-
-test('worker policy is explicit, persisted completely, and forwarded with the genuine main context', async t => {
-  const f = await fixture(t, { roundBoundaryStop: true });
-  const input = { problem: '  opaque configured\r\n', operatorProfile: 'opaque operator\t', workerPolicy: {} };
-  const p = await f.create(input), omitted = await f.create(), legacy = await f.create();
-  assert.deepEqual(p.status.workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS); assert.equal(p.status.workerBridge, 'configured-research-rounds');
-  assert.deepEqual(omitted.status.workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS); assert.equal(omitted.status.workerBridge, 'configured-research-rounds');
-  await f.service.dispose(); await persistLegacy(f, legacy.projectId); await f.open();
-  await f.service.goal('resume', { projectId: p.projectId }, origin);
-  await f.service.goal('resume', { projectId: legacy.projectId }, origin);
-  const legacyStatus = await f.service.status(legacy.projectId, origin);
-  assert.equal(Object.hasOwn(legacyStatus, 'workerPolicy'), false); assert.equal(legacyStatus.workerBridge, 'bounded-three-mathematical-rounds');
-  const base = path.join(f.dataDir, 'research/projects', p.projectId);
-  const meta = JSON.parse(await fs.readFile(path.join(base, 'project.json')));
-  assert.deepEqual(meta.workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS);
-  const storedInput = JSON.parse(await fs.readFile(path.join(base, 'input.json'))); assert.equal(storedInput.problem, input.problem); assert.equal(storedInput.operatorProfile, input.operatorProfile);
-  const cwd = path.join(f.dataDir, 'context/projects', p.projectId, 'main');
-  assert.equal(await fs.readFile(path.join(cwd, 'PROBLEM.md'), 'utf8'), input.problem); assert.equal(await fs.readFile(path.join(cwd, 'OPERATOR.md'), 'utf8'), input.operatorProfile);
-  const prompt = f.calls.sends[0].text;
-  for (const text of ['maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round', 'roundDelaySeconds=5', 'maxConsecutiveFailures=5', 'no total run time cap', 'whole run, not each round', 'math_project_main stop requests a stop at the mathematical round boundary', 'force=true requests immediate termination', 'assign workers via math_assign(subgoalId)']) assert.ok(prompt.includes(text), text);
-  assert.doesNotMatch(prompt, /at most three mathematical rounds/);
-  await assert.rejects(f.service.start({ projectId: p.projectId }, origin), { code: 'PROJECT_OWNER_DENIED' });
-  await f.service.assign({ task: 'opaque task' }, p.context);
-  await f.service.start({ projectId: p.projectId }, p.context);
-  assert.equal(f.calls.starts[0].context, p.context); assert.deepEqual(f.calls.starts[0].input.workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS);
-  assert.equal(Object.hasOwn(f.calls.starts[0].input, 'timeoutSeconds'), false);
-  const requested = await f.service.stop({ projectId: p.projectId }, origin);
-  assert.equal(requested.worker.status.state, 'running'); assert.deepEqual(f.calls.stops.at(-1).options, { force: false });
-  const forced = await f.service.stop({ projectId: p.projectId, force: true }, origin);
-  assert.equal(forced.worker.status.state, 'stopped'); assert.deepEqual(f.calls.stops.at(-1).options, { force: true });
-  await f.service.start({ projectId: p.projectId, timeoutSeconds: 60 }, p.context);
-  assert.equal(f.calls.starts.at(-1).input.timeoutSeconds, 60); assert.equal(f.calls.starts.at(-1).input.workerPolicy.roundTimeoutSeconds, 14400);
-  await f.service.stop({ projectId: p.projectId, force: true }, origin);
-  await f.service.assign({ task: 'opaque legacy task' }, legacy.context); await f.service.start({ projectId: legacy.projectId }, legacy.context);
-  assert.equal(Object.hasOwn(f.calls.starts.at(-1).input, 'workerPolicy'), false); assert.equal(Object.hasOwn(f.calls.starts.at(-1).input, 'timeoutSeconds'), false);
-  assert.equal((await f.service.stop({ projectId: legacy.projectId }, origin)).worker.status.state, 'stopped');
-});
-
-test('dispose forces the configured owned worker without forging a user force request or touching main', async t => {
-  // Parameter/state fixture, not an acceptance test of actual runtime cleanup.
-  const f = await fixture(t, { roundBoundaryStop: true }), p = await f.create({ problem: 'opaque disposal', workerPolicy: {} });
-  await f.service.assign({ task: 'opaque task' }, p.context);
-  const job = await f.service.start({ projectId: p.projectId }, p.context);
-  const requested = await f.service.stop({ projectId: p.projectId }, origin);
-  assert.equal(requested.worker.status.state, 'running'); assert.equal(requested.worker.stopForce, false);
-  assert.deepEqual(f.calls.stops.at(-1).options, { force: false });
-  const disposed = await f.service.dispose();
-  assert.deepEqual(f.calls.stops.at(-1), { projectId: p.projectId, runId: job.runId, options: { force: true } });
-  assert.equal(f.jobs.get(job.runId).state, 'stopped'); assert.equal(disposed.mainSessionsAborted, false);
-  const meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'project.json')));
-  assert.equal(meta.worker.stopForce, false); assert.equal(meta.worker.stopRequested, true);
-  assert.equal(meta.main.sessionId, p.status.main.sessionId); assert.equal(f.calls.sessions.length, 1);
-  // The fixture's sessions.abort/delete methods assert.fail if disposal touches main.
-});
-
-for (const outcome of ['success', 'run-rejection', 'pre-admission-rejection']) test(`dispose forces late ${outcome} compensation without replay or a fake user stop request`, async t => {
-  // Event-gated bridge parameter/state fixture; no actual runtime cleanup claim.
-  const admitted = defer(), gate = defer(); t.after(() => gate.resolve());
-  const behavior = { roundBoundaryStop: true }, f = await fixture(t, behavior);
-  const p = await f.create({ problem: 'opaque late disposal', workerPolicy: {} });
-  await f.service.assign({ task: 'opaque task' }, p.context);
-  let expectedRunId = 'run-1';
-  if (outcome === 'pre-admission-rejection') {
-    const prior = await f.service.start({ projectId: p.projectId }, p.context); expectedRunId = prior.runId;
-    f.jobs.get(prior.runId).state = 'finished'; f.jobs.get(prior.runId).coordinatorActive = false;
-    behavior.admissionGate = gate; behavior.admissionError = 'WORKER_BUSY';
-  } else {
-    behavior.startGate = gate;
-    if (outcome === 'run-rejection') { behavior.startError = true; behavior.knownRun = true; }
-  }
-  behavior.onAdmission = () => admitted.resolve();
-  const starting = f.service.start({ projectId: p.projectId }, p.context);
-  let timer, disposal;
-  try {
-    await Promise.race([admitted.promise, starting.then(() => assert.fail('unexpected early admission completion')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('admission fixture timeout')), 10000); })]);
-    clearTimeout(timer);
-    disposal = f.service.dispose(); // Sets disposed synchronously, before releasing the admitted bridge call.
-    gate.resolve();
-    if (outcome === 'success') assert.equal((await starting).state, 'stopped');
-    else await assert.rejects(starting, { code: outcome === 'run-rejection' ? 'START_UNKNOWN' : 'WORKER_BUSY' });
-    assert.equal((await disposal).mainSessionsAborted, false);
-    assert.ok(f.calls.stops.length > 0);
-    for (const stop of f.calls.stops) assert.deepEqual(stop, { projectId: p.projectId, runId: expectedRunId, options: { force: true } });
-    assert.equal(f.jobs.get(expectedRunId).state, 'stopped'); assert.equal(f.jobs.size, 1);
-    const starts = outcome === 'pre-admission-rejection' ? 2 : 1;
-    assert.equal(f.calls.starts.length, starts);
-    await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_DISPOSED' });
-    assert.equal(f.calls.starts.length, starts);
-    const meta = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'project.json')));
-    assert.equal(meta.worker.lastRun, expectedRunId); assert.equal(meta.worker.stopForce, false); assert.equal(meta.worker.stopRequested, false);
-    assert.equal(meta.main.sessionId, p.status.main.sessionId); assert.equal(f.calls.sessions.length, 1);
-  } finally {
-    clearTimeout(timer); gate.resolve(); await starting.catch(() => {}); if (disposal) await disposal;
-  }
-});
-
-test('partial explicit policy normalizes but neither start nor invalid stop can override policy', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque finite policy', workerPolicy: { maxRounds: 7, roundTimeoutSeconds: 120, roundDelaySeconds: 0.5, maxConsecutiveFailures: 0 } });
-  assert.deepEqual(p.status.workerPolicy, { maxRounds: 7, roundTimeoutSeconds: 120, roundDelaySeconds: 0.5, maxConsecutiveFailures: 0 });
-  assert.match(f.calls.sends[0].text, /maxRounds=7/); assert.match(f.calls.sends[0].text, /failure cutoff disabled/);
-  await assert.rejects(f.service.start({ projectId: p.projectId, workerPolicy: {} }, p.context), { code: 'PROJECT_INVALID_INPUT' });
-  for (const force of [null, 'true', 1, undefined]) await assert.rejects(f.service.stop({ projectId: p.projectId, force }, origin), { code: 'PROJECT_INVALID_INPUT' });
-  const partial = await f.create({ problem: 'opaque partial policy', workerPolicy: { maxRounds: 2 } });
-  assert.deepEqual(partial.status.workerPolicy, { ...RESEARCH_WORKER_POLICY_DEFAULTS, maxRounds: 2 });
-});
-
-test('invalid explicit worker policy fails before any main or setup task is created', async t => {
-  const f = await fixture(t);
-  for (const workerPolicy of [undefined, null, [], true, { maxRounds: -1 }, { maxRounds: 1.5 }, { maxRounds: Number.MAX_SAFE_INTEGER + 1 },
-    { roundTimeoutSeconds: 0 }, { roundTimeoutSeconds: 14400.5 }, { roundDelaySeconds: -1 }, { roundDelaySeconds: Infinity },
-    { roundTimeoutSeconds: MAX_TIMER_SECONDS + 1 }, { maxConsecutiveFailures: -1 }, { unknown: 1 }]) {
-    await assert.rejects(f.service.create({ problem: 'opaque invalid policy', workerPolicy }, origin), error => error.code.startsWith('WORKER_POLICY_'));
-  }
-  assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.sessions.length, 0); assert.equal(f.calls.sends.length, 0);
-});
-
-test('policy recovery preserves legacy bytes and locally rejects incomplete or invalid opt-in records', async t => {
-  const f = await fixture(t), legacy = await f.create(), configured = await f.create({ problem: 'opaque configured restore', workerPolicy: {} }); await f.service.dispose();
-  await persistLegacy(f, legacy.projectId);
-  const file = id => path.join(f.dataDir, 'research/projects', id, 'project.json');
-  const legacyBytes = await fs.readFile(file(legacy.projectId)), goodBytes = await fs.readFile(file(configured.projectId));
-  await f.open(); assert.equal(Object.hasOwn(await f.service.status(legacy.projectId, origin), 'workerPolicy'), false);
-  assert.deepEqual((await f.service.status(configured.projectId, origin)).workerPolicy, RESEARCH_WORKER_POLICY_DEFAULTS);
-  assert.deepEqual(await fs.readFile(file(legacy.projectId)), legacyBytes); assert.deepEqual(await fs.readFile(file(configured.projectId)), goodBytes); await f.service.dispose();
-  for (const workerPolicy of [{}, null, { ...RESEARCH_WORKER_POLICY_DEFAULTS, maxRounds: -1 }, { ...RESEARCH_WORKER_POLICY_DEFAULTS, extra: 'SENTINEL' }]) {
-    const meta = JSON.parse(goodBytes); meta.workerPolicy = workerPolicy; await fs.writeFile(file(configured.projectId), JSON.stringify(meta)); const before = await fs.readFile(file(configured.projectId));
-    await f.open(); await assert.rejects(f.service.status(configured.projectId, origin), { code: 'PROJECT_RECORD_INVALID' });
-    assert.equal((await f.service.status(legacy.projectId, origin)).state, 'ready');
-    assert.deepEqual(await fs.readFile(file(configured.projectId)), before); assert.deepEqual(await fs.readFile(file(legacy.projectId)), legacyBytes);
-    await f.service.dispose();
-  }
-});
-
-test('force stop requested during policy admission is carried to the late confirmed run', async t => {
-  const admitted = defer(), gate = defer(); t.after(() => gate.resolve());
-  const f = await fixture(t, { startGate: gate, onAdmission: () => admitted.resolve(), roundBoundaryStop: true });
-  const p = await f.create({ problem: 'opaque late admission', workerPolicy: {} }); await f.service.assign({ task: 'opaque' }, p.context);
-  const starting = f.service.start({ projectId: p.projectId }, p.context); let timer;
-  try {
-    await Promise.race([admitted.promise, starting.then(() => assert.fail('unexpected early completion')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('admission fixture timeout')), 10000); })]);
-    clearTimeout(timer); await f.service.stop({ projectId: p.projectId, force: true }, origin);
-    gate.resolve(); assert.equal((await starting).state, 'stopped'); assert.deepEqual(f.calls.stops.at(-1).options, { force: true });
-  } finally { clearTimeout(timer); gate.resolve(); await starting.catch(() => {}); }
-});
-
-test('restored assignment metadata projects only known fields and rejects corrupt append locally', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque assign meta', startGoal: false }), healthy = await f.create({ problem: 'opaque healthy meta', startGoal: false });
-  await f.service.assign({ task: 'opaque existing assignment' }, p.context); await f.service.dispose();
-  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), base = JSON.parse(await fs.readFile(file));
-  const extra = structuredClone(base); extra.assignmentHistory.privateText = 'SENTINEL_PRIVATE'; extra.assignmentHistory.assignments[0].task = 'SENTINEL_PRIVATE';
-  extra.worker.status = { submissionDiagnostics: { privateText: 'SENTINEL_PRIVATE' } }; // Stale cached run metadata must also be projected.
-  await fs.writeFile(file, JSON.stringify(extra)); const before = await fs.readFile(file); await f.open();
-  const clean = await f.service.status(p.projectId, origin);
-  assert.equal(clean.assignmentHistory.available, true); assert.equal(clean.assignmentHistory.total, 1);
-  assert.doesNotMatch(JSON.stringify(clean), /SENTINEL_PRIVATE/); assert.equal(clean.worker.status.submissionDiagnostics.history, 'invalid');
-  assert.deepEqual(await fs.readFile(file), before); await f.service.dispose();
-  const variants = [h => { h.total = -1; }, h => { h.omitted = 1; }, h => { h.assignments = 'SENTINEL_PRIVATE'; },
-    h => { h.assignments[0].sha256 = 'SENTINEL_PRIVATE'; }, h => { h.assignments[0].at = 'SENTINEL_PRIVATE'; },
-    h => { h.assignments[0].lastRun = 'SENTINEL private text'; },
-    h => { h.assignments = Array(129).fill(h.assignments[0]); h.total = 129; }, h => { h.coverage = 'SENTINEL_PRIVATE'; }];
-  for (const mutate of variants) {
-    const meta = structuredClone(base); mutate(meta.assignmentHistory); await fs.writeFile(file, JSON.stringify(meta)); const bytes = await fs.readFile(file); await f.open();
-    const status = await f.service.status(p.projectId, origin);
-    assert.equal(status.assignmentHistory.available, false); assert.equal(status.assignmentHistory.history, 'invalid');
-    assert.equal(status.assignmentHistory.recordingComplete, false); assert.equal(Object.hasOwn(status.assignmentHistory, 'total'), false);
-    assert.doesNotMatch(JSON.stringify(status.assignmentHistory), /SENTINEL/);
-    await assert.rejects(f.service.assign({ task: 'opaque rejected append' }, p.context), { code: 'PROJECT_ASSIGNMENT_HISTORY_INVALID' });
-    assert.deepEqual(await fs.readFile(file), bytes);
-    await f.service.assign({ task: 'opaque independent assignment' }, healthy.context);
-    assert.equal((await f.service.status(healthy.projectId, origin)).assignmentHistory.available, true);
-    await f.service.dispose();
-  }
-});
-
-test('assignment history records only confirmed assignment metadata, including reassignment during a job', async t => {
-  const f = await fixture(t), p = await f.create();
-  assert.equal(p.status.assignmentHistory.available, true); assert.equal(p.status.assignmentHistory.total, 0);
-  const first = await f.service.assign({ task: 'SENTINEL_TASK_A' }, p.context);
-  const job = await f.service.start({ projectId: p.projectId }, p.context);
-  const second = await f.service.assign({ task: 'SENTINEL_TASK_B' }, p.context);
-  let history = (await f.service.status(p.projectId, origin)).assignmentHistory;
-  assert.equal(history.total, 2); assert.equal(history.omitted, 0); assert.equal(history.coverage, 'complete');
-  assert.deepEqual(history.assignments.map(a => a.sha256), [first.sha256, second.sha256]); assert.notEqual(first.sha256, second.sha256);
-  assert.deepEqual(history.assignments.map(a => a.lastRun), [null, job.runId]);
-  for (const a of history.assignments) { assert.deepEqual(Object.keys(a).sort(), ['at', 'lastRun', 'sha256']); assert.ok(Number.isSafeInteger(a.at)); }
-  assert.doesNotMatch(JSON.stringify(history), /SENTINEL_TASK/);
-  f.jobs.get(job.runId).state = 'finished'; f.jobs.get(job.runId).coordinatorActive = false;
-  await f.service.start({ projectId: p.projectId }, p.context);
-  assert.equal((await f.service.status(p.projectId, origin)).assignmentHistory.total, 2);
-  await assert.rejects(f.service.assign({ task: '' }, p.context));
-  f.contexts.assignWorkerTask = async () => ({ state: 'unconfirmed' });
-  await assert.rejects(f.service.assign({ task: 'SENTINEL_TASK_C' }, p.context), { code: 'PROJECT_ASSIGNMENT_UNCONFIRMED' });
-  history = (await f.service.status(p.projectId, origin)).assignmentHistory; assert.equal(history.total, 2);
-});
-
-test('assignment history truncates explicitly without imposing an assignment quota', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque history truncate', startGoal: false }); await f.service.dispose();
-  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
-  const meta = JSON.parse(await fs.readFile(file));
-  // Seed only the historical receipts; exercise every boundary step with a real fixture assignment.
-  const seeded = Array.from({ length: 127 }, (_, i) => ({ sha256: (i + 1).toString(16).padStart(64, '0'), at: i + 1, lastRun: null }));
-  meta.assignmentHistory = { available: true, coverage: 'complete', total: 127, omitted: 0, assignments: seeded };
-  await fs.writeFile(file, JSON.stringify(meta)); await f.open();
-
-  const readHistory = async (total, omitted, length) => {
-    const h = (await f.service.status(p.projectId, origin)).assignmentHistory;
-    assert.equal(h.available, true); assert.equal(h.coverage, 'complete'); assert.equal(h.recordingComplete, true);
-    assert.equal(h.total, total); assert.equal(h.omitted, omitted); assert.equal(h.assignments.length, length);
-    return h.assignments;
-  };
-  assert.deepEqual(await readHistory(127, 0, 127), seeded);
-  const seedHashes = seeded.map(a => a.sha256);
-
-  const task = 'opaque repeated assignment';
-  const first = await f.service.assign({ task }, p.context);
-  assert.equal(first.assigned, true);
-  assert.deepEqual((await readHistory(128, 0, 128)).map(a => a.sha256), [...seedHashes, first.sha256]);
-
-  const second = await f.service.assign({ task }, p.context);
-  assert.equal(second.assigned, true); assert.equal(second.sha256, first.sha256);
-  assert.deepEqual((await readHistory(129, 1, 128)).map(a => a.sha256), [...seedHashes.slice(1), first.sha256, second.sha256]);
-
-  const third = await f.service.assign({ task: 'opaque latest assignment' }, p.context);
-  assert.equal(third.assigned, true); assert.notEqual(third.sha256, second.sha256);
-  assert.deepEqual((await readHistory(130, 2, 128)).map(a => a.sha256), [...seedHashes.slice(2), first.sha256, second.sha256, third.sha256]);
-});
-
-test('old project assignment history remains unknown until explicit since-instrumentation assignments', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque old history', startGoal: false }); await f.service.assign({ task: 'opaque historical task' }, p.context); await f.service.dispose();
-  const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json');
-  const meta = JSON.parse(await fs.readFile(file)); delete meta.assignmentHistory; await fs.writeFile(file, JSON.stringify(meta)); await f.open();
-  const old = (await f.service.status(p.projectId, origin)).assignmentHistory;
-  assert.equal(old.available, false); assert.equal(old.coverage, 'unknown'); assert.equal(Object.hasOwn(old, 'total'), false);
-  await f.service.assign({ task: 'opaque new task' }, p.context);
-  const current = (await f.service.status(p.projectId, origin)).assignmentHistory;
-  assert.equal(current.coverage, 'since-instrumentation'); assert.equal(current.total, 1);
-});
-
-test('failed assignment metadata persistence neither appends a confirmed assignment nor claims completeness', async t => {
-  const f = await fixture(t), p = await f.create();
-  const destination = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), rename = fs.rename;
-  let injected = false;
-  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
-    if (to === destination && !injected) {
-      const packet = JSON.parse(await fs.readFile(from));
-      if (packet.worker.assignment.state === 'assigned') { injected = true; throw Object.assign(new Error('opaque persistence error'), { code: 'EIO' }); }
-    }
-    return rename(from, to);
-  }); syncBuiltinESMExports();
-  try { await assert.rejects(f.service.assign({ task: 'opaque failed metadata' }, p.context), { code: 'EIO' }); }
-  finally { mocked.mock.restore(); syncBuiltinESMExports(); }
-  const status = await f.service.status(p.projectId, origin);
-  // Once the follow-up state write succeeds, persistenceFailed clears while assignment remains unknown.
-  assert.equal(injected, true); assert.equal(status.persistenceFailed, false); assert.equal(status.worker.assignment.state, 'unknown');
-  assert.equal(status.assignmentHistory.total, 0); assert.equal(status.assignmentHistory.recordingComplete, false);
+  assert.equal(f.calls.sends.filter(input => input.sessionId === control.main.sessionId).length, 1);
 });
 
 test('fixture cleanup drains an in-flight context write after the setup deadline', { timeout: 15000 }, async t => {
@@ -1911,7 +1088,7 @@ function gateSetupSave(t, f, q, match) {
   syncBuiltinESMExports();
   return { entered: entered.promise, resume: resume.resolve, restore() { mock.mock.restore(); syncBuiltinESMExports(); } };
 }
-const queueSetup = f => f.service.create({ problem: 'Opaque setup abort fixture.' }, origin);
+const queueSetup = f => f.service.create({ startGoal: false, problem: 'Opaque setup abort fixture.' }, origin);
 function dispatchSetup(f, q) {
   const schedule = [...f.schedules.values()].find(row => row.payload.projectId === q.projectId);
   return setupHandler(f).run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: schedule.payload });
@@ -2046,7 +1223,7 @@ test('Project setup abort blocks new session mutations after an in-flight main r
 });
 
 test('Project setup abort fences startup dispatch while a Host receipt is pending on a ready project', { timeout: 5000 }, async t => {
-  const f = await fixture(t), q = await queueSetup(f);
+  const f = await fixture(t, { directorAccess }), q = await f.service.create(automatic, origin);
   const gate = gateSetupSave(t, f, q, meta => meta.state === 'ready' && meta.startup.state === 'pending');
   const requested = defer(), reply = defer(), get = f.sdk.tasks.get;
   try {
@@ -2069,7 +1246,7 @@ test('Project setup abort fences startup dispatch while a Host receipt is pendin
 });
 
 test('Project setup abort does not rewrite ready history after startup dispatch or during settlement', async t => {
-  const f = await fixture(t), q = await queueSetup(f);
+  const f = await fixture(t, { directorAccess }), q = await f.service.create(automatic, origin);
   const sending = defer(), sent = defer(), settling = defer(), settled = defer(), finished = defer();
   const send = f.sdk.sessions.send, complete = f.sdk.tasks.complete;
   f.completions.set(q.projectId, finished);
@@ -2113,84 +1290,50 @@ test('Project setup abort stops trusting a pending task read when disposal start
 });
 
 test('default helper confirms configured model through context despite empty disk model projections', async t => {
-  const f = await fixture(t), p = await f.create(), sessionId = p.status.main.sessionId;
+  const f = await fixture(t, { directorAccess }), p = await f.create(automatic), sessionId = p.main.sessionId;
   assert.equal(p.status.state, 'ready'); assert.equal(p.status.startup.state, 'accepted');
   assert.deepEqual(f.calls.contexts, [{ sessionId }]); assert.equal(f.calls.sends.length, 1);
-  assert.equal(p.status.main.modelReadback.source, 'sessions.context');
-  assert.equal(p.status.main.modelReadback.configurationConfirmed, true);
-  assert.deepEqual(p.status.main.modelReadback.model, { id: 'fixture-model', provider: 'fixture-provider' });
+  assert.equal(p.main.modelReadback.source, 'sessions.context');
+  assert.equal(p.main.modelReadback.configurationConfirmed, true);
+  assert.deepEqual(p.main.modelReadback.model, { id: 'fixture-model', provider: 'fixture-provider' });
   const get = (await f.sdk.sessions.get({ sessionId })).session;
-  const list = (await f.sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId: p.status.main.agentId })).sessions.find(row => row.sessionId === sessionId);
+  const list = (await f.sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId: p.main.agentId })).sessions.find(row => row.sessionId === sessionId);
   for (const row of [get, list]) { assert.equal(row.modelId, null); assert.equal(Object.hasOwn(row, 'modelProvider'), false); }
   for (const side of ['get', 'list']) {
-    assert.equal(p.status.main.modelProjection[side].modelId.state, 'null');
-    assert.equal(p.status.main.modelProjection[side].modelProvider.state, 'missing');
+    assert.equal(p.main.modelProjection[side].modelId.state, 'null');
+    assert.equal(p.main.modelProjection[side].modelProvider.state, 'missing');
   }
   for (const id of ['unknown-session', 'creator-stable']) await assert.rejects(f.sdk.sessions.context({ sessionId: id }), { code: 'SESSION_ACCESS_DENIED' });
 });
 
 test('context readback failure keeps setup failed with readable code and no startup send', async t => {
   const f = await fixture(t, { contextError: true }), p = await f.create();
-  assert.equal(p.status.state, 'unconfirmed'); assert.equal(p.status.main.state, 'unconfirmed');
-  assert.equal(p.status.main.failurePhase, 'model-readback'); assert.equal(p.status.main.modelReadback.state, 'failed');
+  assert.equal(p.status.state, 'unconfirmed'); assert.equal(p.main.state, 'unconfirmed');
+  assert.equal(p.main.failurePhase, 'model-readback'); assert.equal(p.main.modelReadback.state, 'failed');
   assert.equal(p.status.error, 'HOST_CONTEXT_FAILED'); assert.equal(p.status.startup.state, 'not-sent');
   assert.equal(f.calls.contexts.length, 1); assert.equal(f.calls.sends.length, 0);
   assert.equal(f.tasks.get(p.queued.taskId).error, 'Project setup failed: HOST_CONTEXT_FAILED.');
 });
 
-for (const missingNative of ['web_search', 'web_fetch', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close']) test(`missing target ${missingNative} ${['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative) ? 'falls back to worker/verifier lane' : 'retains one unsent main'}`, async t => {
-  const f = await fixture(t, { missingNative }), p = await f.create();
-  assert.equal(f.calls.sessions.length, 1);
-  if (['subagent', 'subagent_reply', 'subagent_message', 'subagent_close'].includes(missingNative)) {
-    assert.equal(p.status.state, 'ready'); assert.equal(p.status.startup.state, 'accepted');
-    assert.deepEqual(p.status.main.toolSelection.exploration, { state: 'unavailable', errorCode: 'APP_HOST_ERROR' });
-    assert.equal(f.calls.sends.length, 1); assert.match(f.calls.sends[0].text, /continue the research without a consultation/);
-    assert.ok(p.status.main.toolSelection.requested.includes('math_assign'));
-    assert.doesNotMatch(f.calls.sends[0].text, /subagent|agentId|thinkingLevel/);
-  } else {
-    assert.equal(p.status.state, 'unconfirmed'); assert.equal(p.status.main.state, 'unconfirmed'); assert.equal(p.status.main.createState, 'confirmed');
-    assert.equal(p.status.main.failurePhase, 'tool-selection'); assert.equal(p.status.error, 'APP_HOST_ERROR'); assert.equal(p.status.startup.state, 'not-sent');
-    assert.equal(p.status.main.sessionId, 'main-1'); assert.equal(f.calls.sends.length, 0); assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.core.length, 0);
-    assert.equal(f.tasks.get(p.queued.taskId).status, 'failed'); assert.equal(p.status.scheduleCleanup.state, 'confirmed');
-  }
+for (const missingNative of ['web_search', 'web_fetch']) test(`Objective Main setup refuses missing ${missingNative} without a kickoff`, async t => {
+  const f = await fixture(t, { missingNative, directorAccess }), p = await f.create(automatic);
+  assert.equal(p.status.state, 'unconfirmed'); assert.equal(p.main.state, 'unconfirmed'); assert.equal(p.main.createState, 'confirmed');
+  assert.equal(p.main.failurePhase, 'tool-selection'); assert.equal(p.status.error, 'APP_HOST_ERROR'); assert.equal(p.status.startup.state, 'not-sent');
+  assert.equal(p.main.sessionId, 'main-1'); assert.equal(f.calls.sends.length + f.calls.starts.length + f.calls.core.length, 0);
+  assert.equal(f.tasks.get(p.queued.taskId).status, 'failed');
+  assert.equal((await readProject(f, p.projectId)).scheduleCleanup.state, 'confirmed');
 });
-
-test('startup adapter names actual tools and bounded capabilities without adding per-job approval', async t => {
-  const f = await fixture(t), p = await f.create();
-  assert.equal(f.calls.sends.length, 1);
-  const message = f.calls.sends[0].text;
-  const goal = await f.service.goal('status', { projectId: p.projectId }, origin);
-  assert.equal(goal.state, 'active'); assert.equal(f.calls.sends[0].sessionId, p.status.main.sessionId);
-  for (const fragment of [`Hana Math project ${p.projectId} | workers: worker-1. Read ./PROBLEM.md, ./OPERATOR.md, and ./PATHS.json.`,
-    'math_subgoal for key mathematical objectives', 'dependsOnSubgoalIds', 'assign workers via math_assign(subgoalId)',
-    'maxRounds=0 (unlimited mathematical rounds)', 'roundTimeoutSeconds=14400 per mathematical round', 'math_project_main stop',
-    'Explorer is unavailable', 'continue the research without a consultation',
-    `Active Goal ${goal.goalId} (gen ${goal.generation}) | due: control=${goal.due.control.at}, audit=${goal.due.audit.at}.`,
-    'assign/start workers, and acknowledge exact due points via math_goal_main']) assert.ok(message.includes(fragment), fragment);
-  assert.match(message, /^[\x20-\x7e\n]+$/);
-  assert.doesNotMatch(message, /danus|per-job approval|at most three turns|one pending candidate per turn|at most three mathematical rounds/i);
-  // The native kickoff is compact; check actual Host selection rather than a CLI tool catalogue in the prompt.
-  const selection = await f.sdk.sessions.getToolSelection({ sessionId: p.status.main.sessionId });
-  assert.equal(selection.effective, 'current');
-  for (const name of ['math_material_read', 'web_search', 'web_fetch', 'current_status', 'loop_control', 'search_arxiv_theorems', 'math_explore',
-    'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_revoke', 'fact_graph_map', 'graph_neighbors',
-    'math_subgoal', 'math_assign', 'math_project_main', 'math_goal_main']) assert.ok(selection.toolNames.includes(name), name);
-  for (const name of ['read', 'math_project', 'math_goal', 'fact_submit', 'exec_command']) assert.equal(selection.toolNames.includes(name), false, name);
-  assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.core.length, 0);
-  const task = f.tasks.get(p.queued.taskId);
-  assert.equal(task.status, 'completed'); assert.equal(typeof task.result, 'object'); assert.equal(task.result.projectId, p.projectId);
-});
-
 test('failed home setup keeps diagnostic identity, never deletes or aborts, and displays a readable failure code', async t => {
   const f = await fixture(t, { toolSelectionError: true }), p = await f.create();
-  assert.equal(p.status.main.sessionId, 'main-1'); assert.equal(p.status.main.state, 'unconfirmed');
-  assert.equal(p.status.main.failurePhase, 'tool-selection'); assert.equal(p.status.state, 'unconfirmed');
+  assert.equal(p.main.sessionId, 'main-1'); assert.equal(p.main.state, 'unconfirmed');
+  assert.equal(p.main.failurePhase, 'tool-selection'); assert.equal(p.status.state, 'unconfirmed');
   const task = f.tasks.get(p.queued.taskId);
   assert.equal(task.status, 'failed'); assert.equal(task.error, 'Project setup failed: HOST_TOOL_SELECTION_FAILED.');
   assert.ok(!task.error.includes('[object Object]')); assert.ok(!task.error.includes('private fixture text'));
   assert.equal(f.calls.sends.length, 0);
-  await f.service.dispose(); f.host.delete(p.status.main.sessionPath); await f.open();
-  const recorded = await f.service.status(p.projectId, origin);
+  await f.service.dispose(); f.host.delete(p.main.sessionPath); await f.open();
+  const recorded = await readProject(f, p.projectId);
+  assert.equal(Object.hasOwn(await f.service.status(p.projectId, origin), 'main'), false);
   assert.equal(recorded.main.sessionId, 'main-1'); assert.equal(recorded.main.state, 'unconfirmed');
   assert.equal(recorded.main.failurePhase, 'tool-selection'); // A recorded locator is not evidence of continued liveness.
   assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.sends.length, 0);
@@ -2210,7 +1353,7 @@ test('real project routing preserves lookup failures after a main locator moves,
   const legacy = { run: unused, status: unused, setupStatus: unused, setToolMode: unused, result: unused, stop: unused, recordSubmissionInputRejection: unused,
     async invoke(...args) { legacyCalls.push(args); return { legacy: true }; } };
   const registration = await registerMathResearch(f.sdk, legacy, f.service); t.after(() => registration.dispose());
-  const invoke = context => tools.get('gm_search').execute({ query: 'opaque fixture', context });
+  const invoke = context => tools.get('search_arxiv_theorems').execute({ query: 'opaque fixture', context });
   const lookupError = Object.assign(new Error('opaque Host inventory failure'), { code: 'OWN_LOOKUP_FAILED' });
   f.behavior.ownListError = lookupError;
   const before = f.calls.lists.length;
@@ -2230,45 +1373,14 @@ test('real project routing preserves lookup failures after a main locator moves,
   assert.equal(cached.isError, true); assert.equal(cached.details.error.code, 'SESSION_ACCESS_DENIED');
   assert.equal(legacyCalls.length, 1);
   delete f.behavior.ownListError;
-  f.behavior.coreReply = { results: [] }; // Read results are not fact-acceptance receipts.
   const routed = await invoke(moved);
-  assert.equal(routed.isError, false); assert.deepEqual(routed.details, { results: [] }); assert.equal(legacyCalls.length, 1);
-  assert.equal((await f.service.status(p.projectId, origin)).main.sessionPath, moved.sessionPath);
+  assert.equal(routed.isError, false); assert.deepEqual(routed.details, { query: 'opaque fixture', results: [] }); assert.equal(legacyCalls.length, 1);
+  assert.equal((await readProject(f, p.projectId)).main.sessionPath, moved.sessionPath);
   assert.equal((await invoke(origin)).details.legacy, true);
   const workerPath = '/fixture/private-legacy-worker.jsonl';
   f.host.set(workerPath, { ...row, sessionId: 'legacy-worker', path: workerPath, namespace: 'app', visibility: 'plugin_private' });
   assert.equal((await invoke({ callToken: 'opaque-worker', sessionPath: workerPath })).details.legacy, true);
   assert.equal(legacyCalls.length, 3);
-});
-
-test('visible saved main controls two fresh jobs with one TASK and survives a new service instance', async t => {
-  const f = await fixture(t), p = await f.create();
-  assert.equal(p.status.state, 'ready'); assert.equal(p.status.startup.state, 'accepted'); assert.equal(f.calls.sessions.length, 1);
-  assert.equal(p.status.main.sessionModel.id, 'fixture-model'); assert.equal(p.status.theoremEstablished, false);
-  assert.equal(p.status.workerBridge, 'configured-research-rounds');
-  const mainDir = path.join(f.dataDir, 'context/projects', p.projectId, 'main');
-  assert.equal(await fs.readFile(path.join(mainDir, 'PROBLEM.md'), 'utf8'), '  opaque 用户输入\r\n');
-  assert.equal(await fs.readFile(path.join(mainDir, 'OPERATOR.md'), 'utf8'), 'opaque 操作者\t');
-  await assert.rejects(fs.lstat(path.join(mainDir, 'TASK.md')), { code: 'ENOENT' });
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_TASK_UNASSIGNED' });
-  await f.service.assign({ task: taskBody }, p.context);
-  const taskFile = path.join(f.dataDir, 'context/projects', p.projectId, 'workers/worker-1/TASK.md');
-  assert.equal(await fs.readFile(taskFile, 'utf8'), taskBody + '\n');
-  const first = await f.service.start({ projectId: p.projectId, timeoutSeconds: 60 }, p.context);
-  assert.equal(f.calls.starts[0].context, p.context); assert.equal(first.workerId, 'worker-1');
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_UNSETTLED' });
-  f.jobs.get(first.runId).state = 'finished'; f.jobs.get(first.runId).coordinatorActive = false;
-  await f.service.dispose(); await f.open();
-  assert.equal(f.calls.sessions.length, 1); assert.equal(f.calls.sends.length, 1);
-  await f.service.goal('resume', { projectId: p.projectId }, origin);
-  const second = await f.service.start({ projectId: p.projectId }, p.context);
-  assert.notEqual(second.runId, first.runId); assert.equal(second.projectId, first.projectId);
-  assert.equal(await fs.readFile(taskFile, 'utf8'), taskBody + '\n');
-  const current = await f.service.status(p.projectId, p.context);
-  assert.equal(current.worker.runs.length, 2);
-  assert.equal(current.workerBridge, 'configured-research-rounds');
-  await f.service.stop({ projectId: p.projectId, force: true }, origin);
-  assert.equal((await f.service.list(origin)).projects.length, 1);
 });
 
 for (const namespace of ['code', 'bridge', 'phone']) test(`${namespace} creator uses only current-session metadata, never history`, async t => {
@@ -2313,7 +1425,7 @@ test('App-owned roles and supplied IDs that disagree with the Host cannot create
   const f = await fixture(t), p = await f.create();
   const before = f.calls.tasks.length;
   for (const ctx of [p.context, ownedRole(f, 'worker'), { ...origin, sessionId: 'owned-worker' }]) {
-    await assert.rejects(f.service.create({ problem: 'opaque' }, ctx), { code: 'PROJECT_CREATOR_DENIED' });
+    await assert.rejects(f.service.create({ startGoal: false, problem: 'opaque' }, ctx), { code: 'PROJECT_CREATOR_DENIED' });
   }
   assert.equal(f.calls.tasks.length, before);
   assert.equal(f.calls.sessions.length, 1);
@@ -2363,7 +1475,7 @@ test('changing a caller while the Host resolves its identity cannot transfer set
       Object.assign(ctx, change);
       return reply;
     };
-    await assert.rejects(f.service.create({ problem: 'opaque' }, ctx), { code: 'PROJECT_CREATOR_DENIED' });
+    await assert.rejects(f.service.create({ startGoal: false, problem: 'opaque' }, ctx), { code: 'PROJECT_CREATOR_DENIED' });
   }
   assert.equal(f.calls.tasks.length, 0); assert.equal(f.calls.schedules.length, 0);
 });
@@ -2377,13 +1489,13 @@ test('valid historical own rows need no agent/cwd and null IDs cannot become rou
   const p = await f.create(); // Session creation fails by fixture, not the legal historical inventory.
   assert.equal(p.status.error, 'HOST_CREATE_UNKNOWN'); assert.equal(f.calls.sessions.length, 1);
   assert.equal(await f.service.handles({ sessionPath: legacy.path }), false);
-  await assert.rejects(f.service.assign({ task: 'opaque' }, { callToken: 'opaque', sessionPath: legacy.path }), { code: 'PROJECT_MAIN_DENIED' });
+  await assert.rejects(f.service.invokeObjective('team', { action: 'status' }, { callToken: 'opaque', sessionPath: legacy.path }), { code: 'PROJECT_MAIN_DENIED' });
   const count = f.calls.tasks.length;
-  await assert.rejects(f.service.create({ problem: 'opaque owned path' }, { callToken: 'opaque', sessionPath: legacy.path }), { code: 'PROJECT_CREATOR_DENIED' });
+  await assert.rejects(f.service.create({ startGoal: false, problem: 'opaque owned path' }, { callToken: 'opaque', sessionPath: legacy.path }), { code: 'PROJECT_CREATOR_DENIED' });
   assert.equal(f.calls.tasks.length, count);
   f.behavior.createError = false;
   const ready = await f.create({ problem: 'opaque fresh project beside historical rows' }); assert.equal(ready.status.state, 'ready');
-  await f.service.assign({ task: 'opaque assignment' }, ready.context);
+  await f.service.invokeObjective('objective_fact_search', { query: 'opaque' }, ready.context);
 });
 
 test('moved Main routing tolerates unrelated malformed rows but rejects ambiguous ID or path in its own agent', async t => {
@@ -2400,7 +1512,7 @@ test('moved Main routing tolerates unrelated malformed rows but rejects ambiguou
   };
   for (extra of [null, { sessionId: 'incomplete', path: '/fixture' }, { ...row, ownerPluginId: 'foreign-app' }]) {
     assert.equal(await f.service.handles(moved), true);
-    await assert.rejects(f.service.create({ problem: 'opaque' }, moved), { code: 'PROJECT_CREATOR_DENIED' });
+    await assert.rejects(f.service.create({ startGoal: false, problem: 'opaque' }, moved), { code: 'PROJECT_CREATOR_DENIED' });
   }
   for (extra of [{ ...row, path: '/fixture/duplicate-id' }, { ...row, sessionId: 'duplicate-path' }]) {
     await assert.rejects(f.service.handles(moved), { code: 'PROJECT_SESSION_LIST_INVALID' });
@@ -2411,54 +1523,11 @@ test('moved Main routing tolerates unrelated malformed rows but rejects ambiguou
   assert.equal(queued.state, 'queued'); assert.equal(f.tasks.get(queued.taskId).parentSessionPath, origin.sessionPath);
 });
 
-for (const rejection of ['WORKER_BUSY', 'RUN_BUSY', 'CONFIGURATION_BUSY', 'RECOVERY_BLOCKED', 'LEGACY_PROJECT_FORBIDDEN', 'DEPENDENCY_MISSING'])
-  test(`confirmed ${rejection} restores the prior worker locator without replay`, async t => {
-    const behavior = {}, f = await fixture(t, behavior), p = await f.create();
-    await f.service.assign({ task: 'opaque B' }, p.context);
-    const first = await f.service.start({ projectId: p.projectId }, p.context);
-    f.jobs.get(first.runId).state = 'finished'; f.jobs.get(first.runId).coordinatorActive = false;
-    behavior.admissionError = rejection;
-    await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: rejection });
-    const status = await f.service.status(p.projectId, origin);
-    assert.equal(status.worker.lastRun, first.runId); assert.equal(status.worker.start.state, 'settled');
-    assert.equal(status.worker.start.error, rejection); assert.deepEqual(status.worker.runs, [first.runId]);
-    assert.equal(f.calls.starts.length, 2); assert.equal(f.jobs.size, 1);
-    await f.service.stop({ projectId: p.projectId }, origin);
-    assert.equal(f.calls.stops.at(-1).runId, first.runId);
-    delete behavior.admissionError;
-    const second = await f.service.start({ projectId: p.projectId }, p.context);
-    assert.notEqual(second.runId, first.runId); assert.equal(f.calls.starts.length, 3);
-  });
-
-test('a busy-shaped rejection with runId retains the actual admitted job', async t => {
-  const f = await fixture(t, { startError: true, knownRun: true, startErrorCode: 'WORKER_BUSY' }), p = await f.create();
-  await f.service.assign({ task: 'opaque B' }, p.context);
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'WORKER_BUSY' });
-  const status = await f.service.status(p.projectId, origin);
-  assert.equal(status.worker.start.state, 'unknown'); assert.equal(status.worker.lastRun, 'run-1');
-  assert.deepEqual(status.worker.runs, ['run-1']);
-  await f.service.stop({ projectId: p.projectId }, origin); assert.equal(f.calls.stops.at(-1).runId, 'run-1');
-});
-
-test('local bounded timeout remains unknown even when the backend later reports an explicit busy refusal', async t => {
-  const gate = defer(), entered = defer(), behavior = { admissionGate: gate, admissionError: 'WORKER_BUSY', onAdmission: () => entered.resolve() };
-  const f = await fixture(t, behavior), p = await f.create();
-  await f.service.assign({ task: 'opaque B' }, p.context);
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const attempt = f.service.start({ projectId: p.projectId }, p.context);
-  const rejected = assert.rejects(attempt, { code: 'PROJECT_CONTROL_TIMEOUT' });
-  await entered.promise; t.mock.timers.tick(10001); await rejected;
-  gate.resolve(); await new Promise(resolve => setImmediate(resolve)); t.mock.timers.reset();
-  assert.equal((await f.service.status(p.projectId, origin)).worker.start.state, 'unknown');
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_UNSETTLED' });
-  assert.equal(f.calls.starts.length, 1);
-});
-
 for (const cleanupFails of [false, true]) test(cleanupFails
   ? 'late first cleanup failure remains visible without rolling back dispatched setup or failing its root task'
   : 'late schedule receipt shares handler cleanup after root admission without failing an accepted main', async t => {
   const entered = defer(), mainGate = defer(), receiptGate = defer(), settling = defer();
-  const f = await fixture(t, { autoDispatch: true, scheduleReceiptGate: receiptGate,
+  const f = await fixture(t, { directorAccess, autoDispatch: true, scheduleReceiptGate: receiptGate,
     handlerWithoutScheduleId: cleanupFails, unscheduleError: cleanupFails });
   t.after(() => { mainGate.resolve(); receiptGate.resolve(); });
   const createMain = f.sdk.sessions.create;
@@ -2470,7 +1539,7 @@ for (const cleanupFails of [false, true]) test(cleanupFails
     if (meta.startup.state === 'accepted') settling.resolve();
     return row;
   };
-  const creating = f.service.create({ problem: 'opaque deterministic unschedule race' }, origin).then(value => ({ value }), error => ({ error }));
+  const creating = f.service.create({ ...automatic, problem: 'opaque deterministic unschedule race' }, origin).then(value => ({ value }), error => ({ error }));
   await entered.promise; // setup already passed root-task active check; main is not ready yet.
   receiptGate.resolve(); const receipt = await creating;
   mainGate.resolve(); await settling.promise;
@@ -2478,7 +1547,7 @@ for (const cleanupFails of [false, true]) test(cleanupFails
   assert.equal((await f.handlers.get(scheduleInput.handlerKey).run({ kind: 'schedule', scheduleId: 'schedule-1', input: scheduleInput.payload })).status, 'ignored');
   const disposed = await f.service.dispose();
   const projectId = receipt.value?.projectId || receipt.error.projectId;
-  const status = await f.service.status(projectId, origin), root = [...f.tasks.values()][0];
+  const status = await readProject(f, projectId), root = [...f.tasks.values()][0];
   t.diagnostic(JSON.stringify({ createError: receipt.error?.code || null, state: status.state, startup: status.startup.state,
     rootTask: root.status, unscheduleCalls: f.calls.unschedules.length, mainStarts: f.calls.sends.length }));
   if (cleanupFails) { assert.equal(receipt.error.code, 'APP_HOST_ERROR'); assert.equal(status.scheduleCleanup.state, 'failed'); assert.equal(status.scheduleCleanup.error, 'APP_HOST_ERROR'); }
@@ -2495,9 +1564,9 @@ test('first handler cleanup rejection is shared and visible, with no setup repla
   const done = defer(); let f;
   f = await fixture(t, { autoDispatch: true, unscheduleError: true,
     onSchedule: row => f.completions.set(row.payload.projectId, done) });
-  const error = await f.service.create({ problem: 'opaque cleanup rejection' }, origin).then(() => assert.fail('must reject'), error => error);
+  const error = await f.service.create({ startGoal: false, problem: 'opaque cleanup rejection' }, origin).then(() => assert.fail('must reject'), error => error);
   assert.equal(error.code, 'APP_HOST_ERROR'); await done.promise;
-  const disposed = await f.service.dispose(), status = await f.service.status(error.projectId, origin);
+  const disposed = await f.service.dispose(), status = await readProject(f, error.projectId);
   assert.equal(status.state, 'unconfirmed'); assert.equal(status.error, 'APP_HOST_ERROR');
   assert.equal(status.scheduleCleanup.state, 'failed'); assert.equal(status.scheduleCleanup.removed, false);
   assert.equal(f.tasks.get(error.taskId).status, 'failed'); assert.equal(disposed.cleanupPending, true);
@@ -2511,7 +1580,7 @@ test('dispose and a late schedule acknowledgement remove once without starting m
   const scheduled = defer(), receiptGate = defer();
   const f = await fixture(t, { onSchedule: scheduled.resolve, scheduleReceiptGate: receiptGate });
   t.after(() => receiptGate.resolve());
-  const creating = f.service.create({ problem: 'opaque late schedule disposal' }, origin).catch(error => error);
+  const creating = f.service.create({ startGoal: false, problem: 'opaque late schedule disposal' }, origin).catch(error => error);
   await scheduled.promise;
   const stopping = f.service.dispose(); receiptGate.resolve();
   const [error, disposed] = await Promise.all([creating, stopping]);
@@ -2527,7 +1596,7 @@ test('concurrent dispose callers share one in-flight schedule deletion', async t
   const entered = defer(), gate = defer();
   const f = await fixture(t, { onUnschedule: entered.resolve, unscheduleGate: gate });
   t.after(() => gate.resolve());
-  const queued = await f.service.create({ problem: 'opaque concurrent disposal' }, origin);
+  const queued = await f.service.create({ startGoal: false, problem: 'opaque concurrent disposal' }, origin);
   const first = f.service.dispose(); await entered.promise;
   const second = f.service.dispose(); gate.resolve();
   const results = await Promise.all([first, second]);
@@ -2537,10 +1606,10 @@ test('concurrent dispose callers share one in-flight schedule deletion', async t
 });
 
 test('create acknowledges queued even when the App schedule starts immediately, without waiting for main creation', async t => {
-  const f = await fixture(t, { autoDispatch: true }), entered = defer(), gate = defer(); t.after(() => gate.resolve());
+  const f = await fixture(t, { directorAccess, autoDispatch: true }), entered = defer(), gate = defer(); t.after(() => gate.resolve());
   const original = f.sdk.sessions.create;
   f.sdk.sessions.create = async input => { entered.resolve(); await gate.promise; return original(input); };
-  const queued = await f.service.create({ problem: 'opaque immediate schedule' }, origin);
+  const queued = await f.service.create({ ...automatic, problem: 'opaque immediate schedule' }, origin);
   assert.deepEqual(Object.keys(queued).sort(), ['projectId', 'state', 'taskId']); assert.equal(queued.state, 'queued');
   const done = defer(); f.completions.set(queued.projectId, done); await entered.promise;
   assert.equal(f.calls.sends.length, 0); gate.resolve(); await done.promise;
@@ -2549,17 +1618,17 @@ test('create acknowledges queued even when the App schedule starts immediately, 
 
 test('creator, foreign same-agent and worker cannot act as bound main; handles never authorizes', async t => {
   const f = await fixture(t), p = await f.create(), q = await f.create({ problem: 'opaque other project' });
-  await assert.rejects(f.service.assign({ task: 'opaque' }, origin), { code: 'PROJECT_MAIN_DENIED' });
-  await assert.rejects(f.service.start({ projectId: p.projectId }, origin), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(f.service.invokeObjective('team', { action: 'status' }, origin), { code: 'PROJECT_MAIN_DENIED' });
+  await assert.rejects(f.service.invokeObjective('goal', { action: 'stop' }, origin), { code: 'PROJECT_MAIN_DENIED' });
   await assert.rejects(f.service.status(p.projectId, q.context), { code: 'PROJECT_OWNER_DENIED' });
   const foreign = { ...f.host.get(p.context.sessionPath), sessionId: 'foreign-main', path: '/fixture/foreign.jsonl' }; f.host.set(foreign.path, foreign);
-  await assert.rejects(f.service.assign({ task: 'opaque' }, { callToken: 'opaque', sessionPath: foreign.path }), { code: 'PROJECT_MAIN_DENIED' });
+  await assert.rejects(f.service.invokeObjective('team', { action: 'status' }, { callToken: 'opaque', sessionPath: foreign.path }), { code: 'PROJECT_MAIN_DENIED' });
   const worker = { ...foreign, sessionId: 'private-worker', path: '/fixture/worker.jsonl', agentId: 'saved-worker', namespace: 'app', visibility: 'plugin_private' }; f.host.set(worker.path, worker);
   await assert.rejects(f.service.stop({ projectId: p.projectId }, { callToken: 'opaque-worker', sessionPath: worker.path }), { code: 'PROJECT_OWNER_DENIED' });
   assert.equal(await f.service.handles({ sessionPath: p.context.sessionPath }), true);
-  await assert.rejects(f.service.assign({ task: 'opaque' }, { sessionPath: p.context.sessionPath }), { code: 'CALLER_UNBOUND' });
+  await assert.rejects(f.service.invokeObjective('team', { action: 'status' }, { sessionPath: p.context.sessionPath }), { code: 'CALLER_UNBOUND' });
   f.agents[0].state = 'deleted';
-  await assert.rejects(f.service.assign({ task: 'opaque' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
+  await assert.rejects(f.service.invokeObjective('team', { action: 'status' }, p.context), { code: 'PROJECT_MAIN_DENIED' });
   assert.equal((await f.service.status(p.projectId, origin)).projectId, p.projectId);
   assert.equal(f.calls.starts.length, 0);
 });
@@ -2568,25 +1637,26 @@ test('main route follows verified stable identity after locator move, not an Age
   const f = await fixture(t), p = await f.create(); const row = f.host.get(p.context.sessionPath); f.host.delete(row.path);
   row.path = '/fixture/moved.jsonl'; f.host.set(row.path, row); const ctx = { ...p.context, sessionPath: row.path };
   assert.equal(await f.service.handles(ctx), true);
-  assert.equal((await f.service.assign({ task: 'opaque moved task' }, ctx)).assigned, true);
-  assert.equal((await f.service.status(p.projectId, ctx)).main.sessionPath, row.path);
+  await f.service.invokeObjective('objective_fact_search', { query: 'moved' }, ctx);
+  assert.equal((await readProject(f, p.projectId)).main.sessionPath, row.path);
 });
 
 test('Core operations retain separate full records, canonical results and mathematical uncertainty across restart', async t => {
   const behavior = {}, f = await fixture(t, behavior), p = await f.create();
-  await f.service.invoke('gm_add', { kind: 'observation', claim: 'opaque fixture' }, p.context);
-  await f.service.invoke('gm_search', { query: 'opaque fixture' }, p.context);
+  await f.service.invokeObjective('objective_fact_prune', { action: 'archive', factIds: ['a'.repeat(16)], reason: 'opaque fixture' }, p.context);
+  await f.service.invokeObjective('objective_fact_search', { query: 'opaque fixture' }, p.context);
   const canonical = await f.service.result({ projectId: p.projectId, factId: 'a'.repeat(16) }, origin);
   assert.deepEqual(canonical, { projectId: p.projectId, fact: { fact_id: 'a'.repeat(16), markdown: 'opaque canonical full fixture', predecessors: [] } });
   const coreDir = path.join(f.dataDir, 'research/projects', p.projectId, 'core');
   assert.equal((await fs.readdir(coreDir)).length, 3);
   const records = await Promise.all((await fs.readdir(coreDir)).map(file => fs.readFile(path.join(coreDir, file), 'utf8').then(JSON.parse)));
   assert.ok(records.every(r => r.revision > 0 && r.role === 'main' && r.author === 'saved-main' && r.pending === false && r.argumentsDigest && r.outcome.result));
-  assert.deepEqual(records.map(r => r.operation).sort(), ['fact_get', 'gm_add', 'gm_search']);
+  assert.deepEqual(records.map(r => r.operation).sort(), ['fact_get', 'objective_fact_prune', 'objective_fact_search']);
   behavior.coreUncertain = true;
-  await assert.rejects(f.service.invoke('gm_add', { kind: 'observation', claim: 'opaque uncertain fixture' }, p.context));
-  const state = await f.service.status(p.projectId, origin); assert.equal(state.coreUnsettled, true);
-  const unknown = state.coreOperations.find(r => r.indeterminate); assert.ok(unknown); assert.equal(unknown.pending, false);
+  await assert.rejects(f.service.invokeObjective('objective_fact_prune', { action: 'archive', factIds: ['a'.repeat(16)], reason: 'opaque uncertain fixture' }, p.context));
+  const unknown = (await Promise.all((await fs.readdir(coreDir)).map(async name => JSON.parse(await fs.readFile(path.join(coreDir, name))))))
+    .find(r => r.outcome.failure?.runtime?.indeterminate);
+  assert.ok(unknown); assert.equal(unknown.pending, false);
   await f.service.dispose(); behavior.coreUncertain = false;
   const uncertainFile = path.join(coreDir, unknown.operationId + '.json');
   const persisted = JSON.parse(await fs.readFile(uncertainFile)); assert.equal(persisted.mathematicalUnsettled, true);
@@ -2594,24 +1664,23 @@ test('Core operations retain separate full records, canonical results and mathem
   await fs.writeFile(uncertainFile, JSON.stringify(persisted));
   await f.open();
   const before = f.calls.factories.length;
-  await assert.rejects(f.service.invoke('gm_search', { query: 'opaque' }, p.context), { code: 'PROJECT_CORE_UNSETTLED' });
+  await assert.rejects(f.service.invokeObjective('objective_fact_search', { query: 'opaque' }, p.context), { code: 'PROJECT_CORE_UNSETTLED' });
   assert.equal(f.calls.factories.length, before);
   await f.service.stop({ projectId: p.projectId }, origin);
   const other = await f.create({ problem: 'opaque independent fixture' });
-  await f.service.invoke('gm_search', { query: 'opaque independent' }, other.context);
+  await f.service.invokeObjective('objective_fact_search', { query: 'opaque independent' }, other.context);
 });
 
-for (const operation of ['fact_get', 'fact_list_page', 'fact_search', 'gm_search']) test(`cleaned ${operation} result loss is not a shared-write fence`, async t => {
+for (const operation of ['fact_get', 'fact_list_page', 'objective_fact_search', 'objective_fact_get']) test(`cleaned ${operation} result loss is not a shared-write fence`, async t => {
   const behavior = { coreUncertain: true }, f = await fixture(t, behavior), p = await f.create();
   const call = () => operation === 'fact_get' ? f.service.result({ projectId: p.projectId, factId: 'a'.repeat(16) }, origin)
     : operation === 'fact_list_page' ? f.service.result({ projectId: p.projectId }, origin)
-      : f.service.invoke(operation, { query: 'opaque read' }, p.context);
+      : f.service.invokeObjective(operation, operation === 'objective_fact_get' ? { factId: 'a'.repeat(16) } : { query: 'opaque read' }, p.context);
   await assert.rejects(call());
-  const status = await f.service.status(p.projectId, origin);
-  assert.equal(status.coreUnsettled, false); assert.equal(status.coreOperations[0].pending, false);
-  assert.equal(status.coreOperations[0].indeterminate, true); assert.equal(status.coreOperations[0].mathematicalUnsettled, false);
+
   const dir = path.join(f.dataDir, 'research/projects', p.projectId, 'core');
   const record = JSON.parse(await fs.readFile(path.join(dir, (await fs.readdir(dir))[0])));
+  assert.equal(record.pending, false);
   assert.equal(record.mathematicalUnsettled, false); assert.equal(record.outcome.failure.runtime.indeterminate, true);
   behavior.coreUncertain = false; await call();
   const stopped = await f.service.dispose(); assert.equal(stopped.mathematicalUnsettled, false);
@@ -2620,9 +1689,10 @@ for (const operation of ['fact_get', 'fact_list_page', 'fact_search', 'gm_search
 
 test('fact_revoke uncertainty remains a project-local mutation fence after confirmed resource cleanup', async t => {
   const behavior = { coreUncertain: true }, f = await fixture(t, behavior), p = await f.create();
-  await assert.rejects(f.service.invoke('fact_revoke', { fact_id: 'a'.repeat(16), reason: 'opaque fixture' }, p.context));
-  const status = await f.service.status(p.projectId, origin); assert.equal(status.coreUnsettled, true);
-  assert.equal(status.coreOperations[0].pending, false); assert.equal(status.coreOperations[0].mathematicalUnsettled, true);
+  await assert.rejects(f.service.invokeObjective('objective_fact_revoke', { action: 'revoke_fact', factId: 'a'.repeat(16), reason: 'opaque fixture' }, p.context));
+  const dir = path.join(f.dataDir, 'research/projects', p.projectId, 'core');
+  const record = JSON.parse(await fs.readFile(path.join(dir, (await fs.readdir(dir))[0])));
+  assert.equal(record.pending, false); assert.equal(record.mathematicalUnsettled, true);
   await f.service.dispose(); behavior.coreUncertain = false; await f.open();
   await assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_CORE_UNSETTLED' });
   const other = await f.create({ problem: 'opaque independent project' });
@@ -2631,7 +1701,7 @@ test('fact_revoke uncertainty remains a project-local mutation fence after confi
 
 for (const mutation of [false, true]) test(`persisted outcome and resource uncertainty are separate (mutation=${mutation})`, async t => {
   const f = await fixture(t), p = await f.create();
-  await f.service.invoke(mutation ? 'gm_add' : 'gm_search', mutation ? { kind: 'observation', claim: 'opaque' } : { query: 'opaque' }, p.context);
+  await f.service.invokeObjective(mutation ? 'objective_fact_prune' : 'objective_fact_search', mutation ? { action: 'archive', factIds: ['a'.repeat(16)], reason: 'opaque' } : { query: 'opaque' }, p.context);
   await f.service.dispose();
   const dir = path.join(f.dataDir, 'research/projects', p.projectId, 'core'), file = path.join(dir, (await fs.readdir(dir))[0]);
   const record = JSON.parse(await fs.readFile(file)); record.outcome = { state: 'pending' }; record.pending = false;
@@ -2681,7 +1751,7 @@ test('native public pages traverse a >1MiB opaque graph and coexist with full ex
   await fs.appendFile(path.join(directory, `${ids[0]}.md`), '\n## intuition\nopaque byte change');
   const stale = await call({ cursor: first.page.nextCursor }); assert.equal(stale.isError, true); assert.equal(stale.details.facts, undefined);
   assert.equal(envelopes.at(-1).error.code, 'fact_page_changed'); assert.ok(!JSON.stringify(stale).includes('private fixture path'));
-  assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.sends.length, 1);
+  assert.equal(f.calls.starts.length + f.calls.sends.length, 0);
 });
 
 test('graph uses authorized index reads only and preserves existing project/Goal/worker behavior', async t => {
@@ -2719,80 +1789,14 @@ test('result envelope preserves full canonical Markdown, projects listings, and 
   }
 });
 
-test('pending mutation outcome blocks after restart even with resource pending false', async t => {
-  const f = await fixture(t), p = await f.create(); await f.service.invoke('gm_add', { kind: 'observation', claim: 'opaque' }, p.context); await f.service.dispose();
-  const dir = path.join(f.dataDir, 'research/projects', p.projectId, 'core'), file = path.join(dir, (await fs.readdir(dir))[0]);
-  const record = JSON.parse(await fs.readFile(file)); record.outcome = { state: 'pending' }; record.pending = false; await fs.writeFile(file, JSON.stringify(record));
-  await f.open(); await assert.rejects(f.service.result({ projectId: p.projectId }, origin), { code: 'PROJECT_CORE_UNSETTLED' });
-});
-
 for (const stage of ['createError', 'sendError']) test(`unknown ${stage} is retained and never retried/replaced on startup`, async t => {
-  const behavior = { [stage]: true }, f = await fixture(t, behavior), p = await f.create();
+  const behavior = { directorAccess, [stage]: true }, f = await fixture(t, behavior), p = await f.create(automatic);
   assert.equal(p.status.error, stage === 'createError' ? 'HOST_CREATE_UNKNOWN' : 'HOST_SEND_UNKNOWN');
   if (stage === 'sendError') assert.equal(p.status.startup.state, 'unknown');
   const creates = f.calls.sessions.length, sends = f.calls.sends.length;
   await f.service.dispose(); behavior[stage] = false; await f.open();
   await f.service.status(p.projectId, origin);
   assert.equal(f.calls.sessions.length, creates); assert.equal(f.calls.sends.length, sends);
-});
-
-test('pending worker admission is persisted before bridge call; unknown failure is not replayed', async t => {
-  const gate = defer(), admitted = defer(); t.after(() => gate.resolve());
-  const behavior = { startGate: gate, startError: true, knownRun: true, onAdmission: () => admitted.resolve() };
-  const f = await fixture(t, behavior), p = await f.create();
-  await f.service.assign({ task: 'opaque B' }, p.context);
-  const pending = f.service.start({ projectId: p.projectId }, p.context);
-  let timer;
-  try {
-    await Promise.race([admitted.promise, pending.then(() => assert.fail('Worker start completed before admission')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Fixture admission barrier timed out')), 10000); })]);
-    clearTimeout(timer);
-    assert.equal(f.calls.starts.length, 1);
-    await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_CONTROL_BUSY' });
-    gate.resolve(); await assert.rejects(pending, { code: 'START_UNKNOWN' });
-    assert.equal((await f.service.status(p.projectId, origin)).worker.lastRun, 'run-1');
-    await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_UNSETTLED' });
-    assert.equal(f.calls.starts.length, 1);
-  } finally {
-    clearTimeout(timer); gate.resolve(); await pending.catch(() => {});
-  }
-});
-
-test('unknown worker start without a run locator stays fenced across restart', async t => {
-  const behavior = { startError: true, knownRun: false }, f = await fixture(t, behavior), p = await f.create({ problem: 'opaque unknown start', startGoal: false });
-  await f.service.assign({ task: 'opaque B' }, p.context);
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'START_UNKNOWN' });
-  await f.service.dispose(); behavior.startError = false; await f.open();
-  await f.service.stop({ projectId: p.projectId }, origin);
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_WORKER_UNSETTLED' });
-  assert.equal(f.calls.starts.length, 1);
-});
-
-test('explicit stop during pending admission stops a late confirmed worker without touching visible main', async t => {
-  const gate = defer(), admitted = defer(); t.after(() => gate.resolve());
-  const f = await fixture(t, { startGate: gate, onAdmission: () => admitted.resolve() }), p = await f.create();
-  await f.service.assign({ task: 'opaque B' }, p.context);
-  const starting = f.service.start({ projectId: p.projectId }, p.context);
-  let timer;
-  try {
-    await Promise.race([admitted.promise, starting.then(() => assert.fail('Worker start completed before admission')),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Fixture admission barrier timed out')), 10000); })]);
-    clearTimeout(timer);
-    assert.equal(f.calls.starts.length, 1);
-    const status = await f.service.stop({ projectId: p.projectId }, origin); assert.equal(status.worker.start.state, 'pending');
-    gate.resolve(); assert.equal((await starting).state, 'stopped'); assert.equal(f.calls.stops.length, 1);
-  } finally {
-    clearTimeout(timer); gate.resolve(); await starting.catch(() => {});
-  }
-});
-
-test('assignment failure never reports assigned or starts a worker', async t => {
-  const f = await fixture(t), p = await f.create();
-  f.contexts.assignWorkerTask = async () => { throw Object.assign(new Error('opaque write failure'), { code: 'EIO' }); };
-  await assert.rejects(f.service.assign({ task: 'opaque B' }, p.context), { code: 'EIO' });
-  assert.equal((await f.service.status(p.projectId, origin)).worker.assignment.state, 'unknown');
-  await assert.rejects(f.service.start({ projectId: p.projectId }, p.context), { code: 'PROJECT_TASK_UNASSIGNED' });
-  assert.equal(f.calls.starts.length, 0);
 });
 
 test('corrupt project metadata does not recreate its main or freeze a new independent project', async t => {
@@ -2806,21 +1810,22 @@ test('corrupt project metadata does not recreate its main or freeze a new indepe
 
 test('create/input and tool selectors cannot override identity; literature uses the existing adapter', async t => {
   const f = await fixture(t);
-  await assert.rejects(f.service.create({ problem: 'opaque', workerTask: 'forbidden' }, origin), { code: 'PROJECT_INVALID_INPUT' });
-  await assert.rejects(f.service.create({ problem: 'opaque', projectId: 'project-import' }, origin), { code: 'PROJECT_INVALID_INPUT' });
+  await assert.rejects(f.service.create({ startGoal: false, problem: 'opaque', workerTask: 'forbidden' }, origin), { code: 'PROJECT_INVALID_INPUT' });
+  await assert.rejects(f.service.create({ startGoal: false, problem: 'opaque', projectId: 'project-import' }, origin), { code: 'PROJECT_INVALID_INPUT' });
   const p = await f.create();
-  await assert.rejects(f.service.invoke('fact_submit', {}, p.context), { code: 'PROJECT_TOOL_DENIED' });
-  await assert.rejects(f.service.invoke('gm_search', { query: 'opaque', projectId: 'project-other' }, p.context));
+  await assert.rejects(f.service.invokeObjective('objective_fact_submit', {}, p.context), { code: 'ROLE_DENIED' });
+  await assert.rejects(f.service.invokeObjective('objective_fact_search', { query: 'opaque', projectId: 'project-other' }, p.context));
   await f.service.invoke('search_arxiv_theorems', { query: 'opaque literature' }, p.context);
   assert.deepEqual(f.calls.literature, [['opaque literature', 10]]);
 });
 
 test('research mode switches across external sessions without interrupting Workers; only changes notify active Main', async t => {
-  const f = await fixture(t);
-  await assert.rejects(f.service.create({ problem: 'invalid', researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
-  const { projectId, context, status } = await f.create({ problem: 'mode', researchMode: 'focused' });
+  const f = await fixture(t, { directorAccess });
+  await addResearcher(f.sdk);
+  await assert.rejects(f.service.create({ startGoal: false, problem: 'invalid', researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
+  const { projectId, context, status } = await f.create({ problem: 'mode', researchers: ['Iris'], capacity: 1, researchMode: 'focused' });
   assert.equal(status.researchMode, 'focused');
-  assert.equal(f.calls.sends[0].text.split(researchModeGuidance('focused', 'startup')).length, 2);
+  assert.match(f.calls.sends[0].text, /Focused:/);
   assert.equal((await f.service.status(undefined, context)).researchMode, 'focused');
   assert.equal((await f.service.list(origin)).projects[0].researchMode, 'focused');
   const dir = path.join(f.dataDir, 'research/projects', projectId);
@@ -2837,8 +1842,8 @@ test('research mode switches across external sessions without interrupting Worke
   await assert.rejects(f.service.setResearchMode({ projectId, researchMode: 'other' }, origin), { code: 'PROJECT_INVALID_INPUT' });
   assert.deepEqual(await f.service.setResearchMode({ projectId, researchMode: 'focused' }, origin),
     { projectId, previousResearchMode: 'focused', researchMode: 'focused', changed: false, notificationQueued: false });
-  await f.service.assign({ task: 'keep running across mode changes' }, context);
-  const { runId } = await f.service.start({ projectId }, context);
+  const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Mode', statement: 'Keep working.' }, context);
+  const { researchers: [{ runId }] } = await assignIris(f, { objectiveId, context });
   assert.deepEqual(await f.service.setResearchMode(change, other),
     { projectId, previousResearchMode: 'focused', researchMode: 'default', changed: true, notificationQueued: true });
   assert.equal(JSON.parse(await disk()).researchMode, 'default');
@@ -2848,7 +1853,7 @@ test('research mode switches across external sessions without interrupting Worke
   assert.equal(f.jobs.get(runId).state, 'running');
   assert.equal(f.calls.starts.length, 1);
   assert.equal(f.calls.stops.length, 0);
-  await assert.rejects(f.service.start({ projectId }, other), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(assignIris(f, { objectiveId, context: other }), { code: 'PROJECT_MAIN_DENIED' });
 });
 
 test('legacy mode reads default without migration, concurrent updates serialize and reopen with the last saved mode', async t => {
@@ -2877,6 +1882,7 @@ test('legacy mode reads default without migration, concurrent updates serialize 
 
 test('a failed research mode write never publishes a tentative mode to readers or a concurrent project save', async t => {
   const f = await fixture(t), { projectId } = await f.create({ problem: 'write failure', startGoal: false });
+  const reference = await f.create({ problem: 'Independent project' });
   await f.service.dispose(); await f.open();
   const file = path.join(f.dataDir, 'research/projects', projectId, 'project.json');
   const entered = defer(), release = defer(), open = fs.open;
@@ -2893,83 +1899,19 @@ test('a failed research mode write never publishes a tentative mode to readers o
     const rejected = assert.rejects(f.service.setResearchMode({ projectId, researchMode: 'focused' }, origin), { code: 'EIO' });
     await entered.promise;
     assert.equal((await f.service.status(projectId, origin)).researchMode, 'default');
-    const otherSave = f.service.setMaxRounds({ projectId, maxRounds: 4 }, origin);
+    const otherSave = assert.rejects(f.service.attachReference({ projectId, referenceProjects: [{ projectId: reference.projectId }] }, origin),
+      { code: 'PROJECT_PERSISTENCE_FAILED' });
     await admissionsTurn(); release.resolve();
     await Promise.all([rejected, otherSave]);
   } finally { release.resolve(); gate.mock.restore(); syncBuiltinESMExports(); }
   const saved = JSON.parse(await fs.readFile(file));
-  assert.equal(saved.workerPolicy.maxRounds, 4);
+  assert.equal(saved.referenceProjects, undefined);
+  assert.equal((await f.service.status(projectId, origin)).persistenceFailed, true);
   assert.equal(saved.researchMode, 'default');
   assert.equal((await f.service.status(projectId, origin)).researchMode, 'default');
 });
 
-test('setMaxRounds updates only configured project maxRounds for subsequent starts, persists across reopen, and enforces external operator/legacy boundaries', async t => {
-  const f = await fixture(t), p = await f.create({
-    problem: 'opaque maxRounds update',
-    workerPolicy: { maxRounds: 4, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 },
-  });
-  const other = await f.create({ problem: 'opaque other project', workerPolicy: { maxRounds: 9 } });
-
-  // Neither Main nor an App-owned worker can change the operator's policy.
-  for (const denied of [p.context, other.context, ownedRole(f, 'worker')]) {
-    await assert.rejects(f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 10 }, denied), { code: 'PROJECT_OWNER_DENIED' });
-  }
-  for (const bad of [{ projectId: p.projectId, maxRounds: -1 }, { projectId: p.projectId, maxRounds: 2.5 }, { projectId: p.projectId, maxRounds: '3' },
-    { projectId: p.projectId, maxRounds: 3, extra: true }]) {
-    await assert.rejects(f.service.setMaxRounds(bad, origin), { code: 'PROJECT_INVALID_INPUT' });
-  }
-
-  // Start run-1 under maxRounds=4, then update to 10 while run-1 is active.
-  await f.service.assign({ task: 'opaque round-1' }, p.context);
-  const run1 = await f.service.start({ projectId: p.projectId }, p.context);
-  assert.equal(run1.workerPolicy.maxRounds, 4);
-  const updated = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 10 }, origin);
-  assert.deepEqual(updated, {
-    projectId: p.projectId,
-    previousMaxRounds: 4,
-    workerPolicy: { maxRounds: 10, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 },
-    workerBridge: 'configured-research-rounds',
-    appliesTo: 'subsequent-worker-starts',
-  });
-  // Active run-1 keeps its captured policy; other project is untouched.
-  const during = await f.service.status(p.projectId, origin);
-  assert.deepEqual(during.workerPolicy, updated.workerPolicy);
-  assert.equal(during.worker.status.workerPolicy.maxRounds, 4);
-  assert.equal((await f.service.status(other.projectId, origin)).workerPolicy.maxRounds, 9);
-
-  // Stop run-1, start run-2: subsequent start picks up maxRounds=10, then update to 0 (unlimited) and verify persistence across reopen.
-  await f.service.stop({ projectId: p.projectId, force: true }, origin);
-  const run2 = await f.service.start({ projectId: p.projectId }, p.context);
-  assert.deepEqual(run2.workerPolicy, { maxRounds: 10, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 });
-  await f.service.stop({ projectId: p.projectId, force: true }, origin);
-
-  const external = { ...origin, sessionPath: '/fixture/other-operator.jsonl' };
-  const unlimited = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 0 }, external);
-  assert.equal(unlimited.previousMaxRounds, 10);
-  assert.equal(unlimited.workerPolicy.maxRounds, 0);
-  assert.equal(unlimited.workerPolicy.roundTimeoutSeconds, 180);
-
-  await f.service.dispose();
-  await f.open();
-  await f.service.goal('resume', { projectId: p.projectId }, origin);
-  const reopened = await f.service.status(p.projectId, origin);
-  assert.deepEqual(reopened.workerPolicy, { maxRounds: 0, roundTimeoutSeconds: 180, roundDelaySeconds: 0.5, maxConsecutiveFailures: 2 });
-  const run3 = await f.service.start({ projectId: p.projectId }, p.context);
-  assert.equal(run3.workerPolicy.maxRounds, 0);
-  assert.equal(run3.workerPolicy.roundTimeoutSeconds, 180);
-
-  // Legacy project without workerPolicy must never be silently upgraded.
-  await f.service.dispose();
-  await persistLegacy(f, other.projectId);
-  const legacyFile = path.join(f.dataDir, 'research/projects', other.projectId, 'project.json');
-  const legacyBefore = await fs.readFile(legacyFile);
-  await f.open();
-  await assert.rejects(f.service.setMaxRounds({ projectId: other.projectId, maxRounds: 0 }, origin), { code: 'PROJECT_LEGACY_POLICY_IMMUTABLE' });
-  assert.equal(Object.hasOwn(await f.service.status(other.projectId, origin), 'workerPolicy'), false);
-  assert.deepEqual(await fs.readFile(legacyFile), legacyBefore);
-});
-
-test('worker assign and start wait cleanly for an in-flight Core read instead of failing with PROJECT_CORE_UNSETTLED', async t => {
+test('Objective team assignment waits for an in-flight Core read instead of failing with PROJECT_CORE_UNSETTLED', async t => {
   const entered = defer(), release = defer();
   t.after(() => release.resolve());
   const behavior = {
@@ -2983,18 +1925,18 @@ test('worker assign and start wait cleanly for an in-flight Core read instead of
     },
   };
   const f = await fixture(t, behavior);
-  const p = await f.create({ problem: 'opaque concurrent read' });
-  await f.service.assign({ task: 'task one' }, p.context);
+  const p = await objectiveProject(f);
 
   // Start an in-flight Core read (simulating a live Research Dashboard poll or parallel Main read).
   const liveRead = f.service.result({ projectId: p.projectId }, origin);
   await entered.promise;
 
   // Concurrent start must wait for the healthy in-flight Core read rather than throwing PROJECT_CORE_UNSETTLED.
-  const startWorker = f.service.start({ projectId: p.projectId }, p.context);
-  await new Promise(resolve => setTimeout(resolve, 15));
+  const startWorker = assignIris(f, p);
+  await admissionsTurn(); assert.equal(f.calls.starts.length, 0);
   release.resolve();
   const [readResult, started] = await Promise.all([liveRead, startWorker]);
   assert.ok(readResult.facts);
-  assert.equal(started.workerId, 'worker-1');
+  assert.equal(started.researchers[0].state, 'started');
+  assert.equal(f.calls.starts[0].input.workerId, p.workerId);
 });

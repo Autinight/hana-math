@@ -1,11 +1,12 @@
 // Wave 1 (v1.1 P0) End-to-End Regression Suite — Agent Interface Engineering Refactor
 // Covers 1A (unified data-compat), 1B (concludingFactId + shared merge preflight + unweakened final merge),
-// 1C (crash-safe idempotency + crash-window fault injection between Worker launch and attachWorkerRun),
+// 1C (crash-safe idempotency + write failure between Worker launch and attachWorkerRun),
 // 1D (five-category structured recoverable errors + redaction), and 1E (single-source ActionRegistry + Strict Schema).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
@@ -28,6 +29,7 @@ import {
 } from '../packages/hana-math/action-registry.mjs';
 import { classifyToolError, ERROR_CATEGORIES } from '../packages/hana-math/error-catalog.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { assignIris, authorizeTeam, branchRefiner, saveIris } from './helpers/objective-proof-project.mjs';
 import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 async function setupMathWorkspace(t, projectId, specs, {
@@ -335,7 +337,33 @@ test('Wave 1A+1B: concludingFactId auto/explicit/ambiguity, legacy compat, unwea
   );
 });
 
-test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL crash-window fault injection between Worker launch and attachWorkerRun', async (t) => {
+// Interrupt only the attachment write after the Host accepted the run.
+async function interruptAttachment(t, f, args, refiner) {
+  const target = path.join(f.dataDir, 'proof-refinement', args.projectId, 'tasks', args.taskId + '.json');
+  const rename = fs.rename;
+  let interrupted = false;
+  const fault = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === target && f.jobs.size && !interrupted) {
+      const task = JSON.parse(await fs.readFile(from));
+      assert.equal(task.activeWorkerRuns[0].runId, [...f.jobs.keys()][0]);
+      interrupted = true;
+      throw Object.assign(new Error('Interrupted task attachment'), { code: 'EIO' });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const receipt = await f.service.refinement(args, refiner, 'math_team_refinement');
+    assert.ok(interrupted);
+    assert.equal(receipt.run.runId, [...f.jobs.keys()][0]);
+    assert.equal(receipt.remaining, 0);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND attachment crash-window fault injection between Worker launch and attachWorkerRun', async (t) => {
   // Part A: Refinement branch/task + Paper create/proposal concurrent & repeated idempotency + key conflict
   const projectId = 'project-wave1-idem';
   const env = await setupMathWorkspace(t, projectId, [
@@ -470,10 +498,7 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   assert.equal(pr2.idempotentReplay, true);
   assert.equal((await paperStore.readProposals(p1.paperId)).length, 1);
 
-  // Part B: Deterministic SIGKILL Crash-Window Fault Injection on REAL createProjectService!
-  // Crash fires right AFTER research.startWorkerRun() returns & persists worker.lastRun,
-  // and BEFORE proofRefinement.attachWorkerRun() runs.
-  let crashOnce = true;
+  // Part B: interrupt the attachment after the project recorded a live run.
   let projCore = null;
   const f = await fixture(t, {
     createCore: () => ({
@@ -483,19 +508,12 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
       },
       async dispose() { return { confirmed: true }; },
     }),
-    onAfterRefinementWorkerLaunch: async () => {
-      if (crashOnce) {
-        crashOnce = false;
-        const err = new Error('Simulated SIGKILL between startWorkerRun and attachWorkerRun');
-        err.code = 'SIMULATED_PROCESS_CRASH';
-        err.simulateProcessCrash = true;
-        throw err;
-      }
-    },
   });
 
   const created = await f.create({ problem: 'Crash-safe refinement worker theorem.', startGoal: false });
   const pid = created.projectId;
+  await saveIris(f);
+  await authorizeTeam(f, pid, ['Iris']);
   const projShared = path.join(f.dataDir, 'context', 'projects', pid, 'shared');
   await fs.mkdir(path.join(projShared, 'fact_graph', 'facts'), { recursive: true });
   await fs.mkdir(path.join(projShared, 'fact_graph', '_revoked'), { recursive: true });
@@ -522,14 +540,10 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   }, origin);
   const crashBranch = startedCrash.branch;
   const crashTask = startedCrash.task;
-  const crashRefinerCtx = {
-    callToken: 'refiner-crash-tok',
-    sessionId: startedCrash.refinerSessionId,
-    sessionPath: startedCrash.refinerSessionPath,
-  };
+  const crashRefinerCtx = await branchRefiner(f, pid, startedCrash.branchId);
 
   const workerCallArgs = {
-    action: 'run_worker',
+    action: 'run_worker', researcher: 'Iris',
     projectId: pid,
     branchId: crashBranch.branchId,
     taskId: crashTask.taskId,
@@ -537,11 +551,7 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
     idempotencyKey: 'idem-crash-worker-001',
   };
 
-  // Attempt 1: launches Worker #1, persists worker.lastRun, then "SIGKILL" crashes BEFORE attachWorkerRun!
-  await assert.rejects(
-    () => f.service.refinement(workerCallArgs, crashRefinerCtx),
-    (err) => err.code === 'SIMULATED_PROCESS_CRASH',
-  );
+  await interruptAttachment(t, f, workerCallArgs, crashRefinerCtx);
   assert.equal(f.calls.starts.length, 1, 'Worker must have launched exactly once before crash');
   const launchedRunId = [...f.jobs.keys()][0];
   assert.ok(launchedRunId, 'Live worker run must exist in Host runtime');
@@ -562,19 +572,16 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   await f.service.dispose();
   f.research.stopProjectWorker = stopWorker;
   assert.equal(f.jobs.get(launchedRunId).state, 'running');
-  delete f.behavior.onAfterRefinementWorkerLaunch;
   await f.open();
 
-  // Attempt 2 (post-restart retry with SAME idempotencyKey):
-  // MUST reconcile the already-running Worker run, heal attachWorkerRun, return recoveredFromCrash: true,
-  // and NEVER launch a second Worker!
-  const recovered = await f.service.refinement(workerCallArgs, crashRefinerCtx);
+  // Replaying the pool receipt recovers the same run without a second launch.
+  const recovered = await f.service.refinement(workerCallArgs, crashRefinerCtx, 'math_team_refinement');
   assert.equal(f.calls.starts.length, 1, 'Post-crash retry MUST NOT launch a duplicate Worker!');
   assert.equal(recovered.run.runId, launchedRunId);
-  assert.equal(recovered.recoveredFromCrash, true);
+  assert.equal(recovered.state, 'started');
   assert.equal(recovered.idempotentReplay, true);
 
-  // Confirm attachWorkerRun was healed on disk!
+  // The task view must identify the same run after restart.
   const taskAfterHeal = await f.service.refinement({
     action: 'task_get',
     projectId: pid,
@@ -583,15 +590,15 @@ test('Wave 1C: crash-safe idempotency for branch/task/paper/proposal AND SIGKILL
   assert.equal(taskAfterHeal.task.activeWorkerRun?.runId, launchedRunId);
 
   // Attempt 3: subsequent retry returns idempotentReplay: true, still 1 Worker total
-  const replay = await f.service.refinement(workerCallArgs, crashRefinerCtx);
+  const replay = await f.service.refinement(workerCallArgs, crashRefinerCtx, 'math_team_refinement');
   assert.equal(f.calls.starts.length, 1);
   assert.equal(replay.run.runId, launchedRunId);
   assert.equal(replay.idempotentReplay, true);
 
-  // Same idempotencyKey with different workerTask -> IDEMPOTENCY_KEY_CONFLICT
+  // Same idempotencyKey with different workerTask -> POOL_DECISION_CONFLICT
   await assert.rejects(
-    () => f.service.refinement({ ...workerCallArgs, workerTask: 'Different instructions' }, crashRefinerCtx),
-    (err) => err.code === 'IDEMPOTENCY_KEY_CONFLICT',
+    () => f.service.refinement({ ...workerCallArgs, workerTask: 'Different instructions' }, crashRefinerCtx, 'math_team_refinement'),
+    (err) => err.code === 'POOL_DECISION_CONFLICT',
   );
   assert.equal(f.calls.starts.length, 1);
 });
@@ -611,8 +618,8 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
     assert.doesNotMatch(hist.message, /recheck|reconcil|apply/i);
   }
 
-  const team = classifyToolError('MAIN_CONTROL_INACTIVE', { toolName: 'math_team_main' });
-  assert.equal(team.recovery.tool, 'math_team_goal');
+  const team = classifyToolError('MAIN_CONTROL_INACTIVE', { toolName: 'team' });
+  assert.equal(team.recovery.tool, 'goal');
   const activeGoal = classifyToolError('REFINEMENT_PROJECT_GOAL_ACTIVE', { args: { projectId: 'project-abc' } });
   assert.equal(activeGoal.category, 'recoverable_state');
   assert.equal(activeGoal.recovery.tool, 'math_goal');
@@ -649,7 +656,7 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
     assert.equal(state.recovery.tool, 'math_project');
     assert.deepEqual(state.recovery.arguments, { projectId: 'project-source' });
   }
-  for (const toolName of ['math_proof_refinement', 'math_refiner', 'math_team_refinement']) {
+  for (const toolName of ['math_proof_refinement', 'math_team_refinement']) {
     const args = { projectId: 'project-source', taskId: 'rt-example', branchId: 'rb-example' };
     for (const code of ['REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE', 'PROOF_TARGET_COVERAGE_INCOMPLETE']) {
       const { category, message, recovery } = classifyToolError(code, { args, toolName });
@@ -671,7 +678,7 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
     sdk,
     { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop },
     {
-      create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, mainGoal: noop,
+      create: noop, list: noop, status: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop,
       refinement: async () => {
         const err = new Error('PRIVATE_HOST_SECRET /Users/secret/path');
         err.code = 'PROJECT_HISTORY_UNCONFIRMED';
@@ -696,7 +703,7 @@ test('Wave 1D: five-category structured recoverable errors & redaction across re
 });
 
 test('recovery for single-purpose tools does not invent an action argument', () => {
-  for (const [code, tool] of [['REFINEMENT_ORCHESTRATOR_ONLY', 'start_refinement'], ['PROJECT_TASK_UNASSIGNED', 'math_assign']]) {
+  for (const [code, tool] of [['REFINEMENT_ORCHESTRATOR_ONLY', 'start_refinement'], ['REFINEMENT_MERGE_REQUIRES_USER_APPROVAL', 'decide_refinement_review']]) {
     const { recovery } = classifyToolError(code);
     assert.equal(recovery.tool, tool);
     assert.equal(Object.hasOwn(recovery, 'action'), false);
@@ -741,7 +748,7 @@ test('Wave 1E: ActionRegistry single-source schemas satisfy recursive Strict Sch
   const reg = await registerMathResearch(
     sdk,
     { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop },
-    { create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, mainGoal: noop, refinement: noop },
+    { create: noop, list: noop, status: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, refinement: noop },
   );
   t.after(() => reg.dispose());
 
@@ -927,7 +934,6 @@ test('QA Retest B1: user-confirmed reviewDigest is cryptographically recomputed 
 test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and earlier SIGKILL windows never duplicate branches/tasks/papers', async (t) => {
   // B2a: Refinement worker run-1 crashes before attachWorkerRun -> same worker legitimately executes normal run-2 ->
   // retry refinement request MUST bind run-1 (NOT run-2!)
-  let crashOnce = true;
   let projCore = null;
   const f = await fixture(t, {
     createCore: () => ({
@@ -937,19 +943,12 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
       },
       async dispose() { return { confirmed: true }; },
     }),
-    onAfterRefinementWorkerLaunch: async () => {
-      if (crashOnce) {
-        crashOnce = false;
-        const err = new Error('Simulated SIGKILL before attach');
-        err.code = 'SIMULATED_PROCESS_CRASH';
-        err.simulateProcessCrash = true;
-        throw err;
-      }
-    },
   });
 
   const created = await f.create({ problem: 'B2 run ownership isolation theorem.', startGoal: false });
   const pid = created.projectId;
+  await saveIris(f);
+  await authorizeTeam(f, pid, ['Iris']);
   const projShared = path.join(f.dataDir, 'context', 'projects', pid, 'shared');
   await fs.mkdir(path.join(projShared, 'fact_graph', 'facts'), { recursive: true });
   await fs.mkdir(path.join(projShared, 'fact_graph', '_revoked'), { recursive: true });
@@ -973,14 +972,10 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
   }, origin);
   const branch = startedB2.branch;
   const task = startedB2.task;
-  const b2RefinerCtx = {
-    callToken: 'refiner-b2-tok',
-    sessionId: startedB2.refinerSessionId,
-    sessionPath: startedB2.refinerSessionPath,
-  };
+  const b2RefinerCtx = await branchRefiner(f, pid, startedB2.branchId);
 
   const refArgs = {
-    action: 'run_worker',
+    action: 'run_worker', researcher: 'Iris',
     projectId: pid,
     branchId: branch.branchId,
     taskId: task.taskId,
@@ -988,8 +983,7 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
     idempotencyKey: 'idem-b2-ownership',
   };
 
-  // Launch run-1 and simulate SIGKILL before attachWorkerRun
-  await assert.rejects(() => f.service.refinement(refArgs, b2RefinerCtx), (e) => e.code === 'SIMULATED_PROCESS_CRASH');
+  await interruptAttachment(t, f, refArgs, b2RefinerCtx);
   assert.equal(f.calls.starts.length, 1);
   const run1Id = [...f.jobs.keys()][0];
 
@@ -999,22 +993,22 @@ test('QA Retest B2: run ownership never mis-binds an unrelated normal run-2, and
 
   // Simulate restart, then legitimately run a normal (Goal) worker run-2 on the SAME worker
   await f.service.dispose();
-  delete f.behavior.onAfterRefinementWorkerLaunch;
   await f.open();
 
   await f.service.goal('start', { projectId: pid, authorized: true }, origin);
-  await f.service.assign({ task: 'Normal goal task for run-2' }, created.context);
-  const normalRun2 = await f.service.start({ projectId: pid, idempotencyKey: 'idem-normal-run2' }, created.context);
-  assert.notEqual(normalRun2.runId, run1Id);
-  f.jobs.get(normalRun2.runId).state = 'stopped';
-  f.jobs.get(normalRun2.runId).coordinatorActive = false;
+  const run2Id = await assignIris(f, created.context, 'Normal goal task for run-2');
+  assert.notEqual(run2Id, run1Id);
+  assert.equal(f.jobs.get(run2Id).workerId, f.jobs.get(run1Id).workerId);
+  f.jobs.get(run2Id).state = 'stopped';
+  f.jobs.get(run2Id).coordinatorActive = false;
   await f.service.goal('pause', { projectId: pid }, origin);
 
   // Now retry the original refinement run_worker (key 'idem-b2-ownership'):
   // MUST bind run-1 (NOT run-2!) and NOT start a 3rd run!
-  const recovered = await f.service.refinement(refArgs, b2RefinerCtx);
-  assert.equal(recovered.run.runId, run1Id, `Must recover original ${run1Id}, NEVER mis-bind unrelated ${normalRun2.runId}`);
-  assert.equal(recovered.recoveredFromCrash, true);
+  const recovered = await f.service.refinement(refArgs, b2RefinerCtx, 'math_team_refinement');
+  assert.equal(recovered.run.runId, run1Id, `Must recover original ${run1Id}, NEVER mis-bind unrelated ${run2Id}`);
+  assert.equal(recovered.state, 'settled');
+  assert.equal(recovered.idempotentReplay, true);
   const replayedTask = await f.service.proofRefinement.getTask({ projectId: pid, taskId: task.taskId });
   assert.deepEqual(replayedTask.task.activeWorkerRuns, [], 'A settled historical run must not be reattached');
   assert.equal(f.calls.starts.length, 2, 'Total worker launches must remain 2 (run-1 + normal run-2)');

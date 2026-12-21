@@ -434,7 +434,6 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     texCompiler: makeMockCompiler(dataDir),
     readCore: async (_pid, op, args) => {
       if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
@@ -797,7 +796,6 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
     sessions: mockSessions,
     readCore: async (_pid, op, args) => {
       if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
@@ -1033,7 +1031,6 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
     sessions: mockSessions,
     readCore: async (_pid, op, args) => {
       if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
@@ -1182,7 +1179,6 @@ test('pivot factIds guard (>=10 closure), review budget cap, source gap investig
     texCompiler: makeMockCompiler(dataDir),
     readCore: async (_pid, op, args) => {
       if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
@@ -1251,29 +1247,33 @@ test('pivot factIds guard (>=10 closure), review budget cap, source gap investig
 
 test('any Hana assistant can discover source projects, inspect terminal facts, check role_status, and create a paper without PROJECT_OWNER_DENIED', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-any-assistant-'));
-  // Seed two top-level projects (one completed, one in-progress) and one delegated subproject
+  // Only the two registered Objective projects can be mounted.
   await fs.mkdir(path.join(dataDir, 'research/projects/project-alpha'), { recursive: true });
   await fs.mkdir(path.join(dataDir, 'research/projects/project-beta'), { recursive: true });
-  await fs.mkdir(path.join(dataDir, 'research/projects/project-sub-1'), { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'research/projects/project-unlisted'), { recursive: true });
   await fs.mkdir(path.join(dataDir, 'context/projects/project-alpha/main'), { recursive: true });
   await fs.mkdir(path.join(dataDir, 'context/projects/project-beta/main'), { recursive: true });
   await fs.mkdir(path.join(dataDir, 'research/main-controls'), { recursive: true });
 
   await fs.writeFile(path.join(dataDir, 'research/projects/project-alpha/project.json'), JSON.stringify({
     projectId: 'project-alpha',
+    schemaVersion: 2, collaboration: 'objective', researchers: [],
     state: 'ready',
     creator: { sessionId: 'secret-creator', sessionPath: '/private/other-creator.jsonl' },
     main: { sessionId: 'secret-main', sessionPath: '/private/main.jsonl' },
   }));
   await fs.writeFile(path.join(dataDir, 'research/projects/project-beta/project.json'), JSON.stringify({
     projectId: 'project-beta',
+    supersedesProjectId: 'project-alpha',
+    workspaceGeneration: 2,
+    schemaVersion: 2, collaboration: 'objective', researchers: [],
     state: 'ready',
     creator: { sessionId: 'secret-creator-2', sessionPath: '/private/other-creator-2.jsonl' },
   }));
-  await fs.writeFile(path.join(dataDir, 'research/projects/project-sub-1/project.json'), JSON.stringify({
-    projectId: 'project-sub-1',
+  await fs.writeFile(path.join(dataDir, 'research/projects/project-unlisted/project.json'), JSON.stringify({
+    projectId: 'project-unlisted',
+    schemaVersion: 2, collaboration: 'objective', researchers: [],
     state: 'ready',
-    parentProjectId: 'project-alpha',
   }));
   await fs.writeFile(path.join(dataDir, 'context/projects/project-alpha/main/PROBLEM.md'), '# Sharp bound for n >= 5\n');
   await fs.writeFile(path.join(dataDir, 'context/projects/project-beta/main/PROBLEM.md'), '# In-progress conjecture\n');
@@ -1303,13 +1303,14 @@ test('any Hana assistant can discover source projects, inspect terminal facts, c
   };
 
   let missingWriter = true;
+  const mountable = new Set(['project-alpha', 'project-beta']);
   const paperService = createPaperService(sdk, {
+    canMountSource: id => mountable.has(id),
     texCompiler: makeMockCompiler(dataDir),
     readCore: async (pid, op, args) => {
       const bag = factsByProject[pid] || {};
       if (op === 'fact_list_page') return fixtureFactPage(Object.values(bag), args, pid);
       if (op === 'fact_get') return bag[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
@@ -1338,12 +1339,17 @@ test('any Hana assistant can discover source projects, inspect terminal facts, c
     assert.equal(rsAfter.ready, true);
     assert.equal(rsAfter.roles.length, 5);
 
-    // 2. list_sources lists top-level projects without exposing creator/main session paths
+    // 2. Discovery and direct access use the same registry without exposing session paths.
     const listed = await paperService.invoke({ action: 'list_sources' }, shirahaCtx);
     assert.equal(listed.ok, true);
     assert.deepEqual(listed.projects.map(p => p.projectId), ['project-alpha', 'project-beta']);
     assert.equal(JSON.stringify(listed).includes('secret-creator'), false);
     assert.equal(JSON.stringify(listed).includes('/private/'), false);
+    await assert.rejects(paperService.invoke({ action: 'inspect_source', projectId: 'project-unlisted' }, shirahaCtx),
+      { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
+    await assert.rejects(paperService.invoke({ action: 'create', sources: [
+      { projectId: 'project-alpha' }, { projectId: 'project-unlisted', headlineFactIds: [hexId(1)] },
+    ] }, shirahaCtx), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
 
     // 3. inspect_source returns completionFactIds and terminalFacts for both completed & in-progress projects
     const alphaInfo = await paperService.invoke({ action: 'inspect_source', projectId: 'project-alpha' }, shirahaCtx);
@@ -1380,6 +1386,10 @@ test('any Hana assistant can discover source projects, inspect terminal facts, c
     assert.equal(created.paperId, 'paper-shiraha-1');
     assert.equal(created.closureSize, 4);
     assert.equal(created.editorSession.sessionId, 'ed-any');
+    mountable.clear();
+    assert.deepEqual((await paperService.listSources()).projects, []);
+    const saved = await paperService.store.readPaperMeta(created.paperId);
+    assert.equal((await paperService.sourceReader.computeClosure(saved.sources)).totalFacts, 4);
 
     // 5. Root Skill exists with valid paper-studio frontmatter
     const skillText = await fs.readFile(new URL('../packages/hana-math/skills/paper-studio/SKILL.md', import.meta.url), 'utf8');
@@ -1527,7 +1537,6 @@ test('real-host SDK contract: auto-upgrades standard role tool_call_mode to full
         return { total_facts: nodes.length, facts: nodes };
       }
       if (op === 'fact_get') return factsBag[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
@@ -1736,7 +1745,6 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
         return { total_facts: nodes.length, facts: nodes };
       }
       if (op === 'fact_get') return factsBag[args.fact_id];
-      if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
       if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },

@@ -11,8 +11,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createProjectLineageService } from '../packages/hana-math/project-lineage-service.mjs';
+import { normalizeProjectLineage } from '../packages/hana-math/data-compat.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { assignIris, authorizeTeam, forkMain, saveIris, startGoal } from './helpers/objective-proof-project.mjs';
 import { buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
 import { padStrictNullableFields } from '../packages/hana-math/action-registry.mjs';
 
@@ -122,7 +124,7 @@ function realCoreAdapter(dataDir) {
   });
 }
 
-async function createSeededSourceProject(t, extraBehavior = {}) {
+async function createSeededSourceProject(t, { deferred = false, ...extraBehavior } = {}) {
   let activeDataDir = null;
   const f = await fixture(t, {
     createCore: () => ({
@@ -141,10 +143,11 @@ async function createSeededSourceProject(t, extraBehavior = {}) {
   });
   activeDataDir = f.dataDir;
 
-  const created = await f.create({ problem: 'Original Goal: prove Theorem C on compact surface Sigma.',
-    ...(extraBehavior.privatePool && { startGoal: false }) });
-  const sourceId = created.projectId;
-  if (!extraBehavior.privatePool) await f.service.goal('pause', { projectId: sourceId }, origin);
+  const { projectId: sourceId, context } = await f.create({ problem: 'Original Goal: prove Theorem C on compact surface Sigma.' });
+  if (!deferred) {
+    await startGoal(f, sourceId);
+    await f.service.goal('pause', { projectId: sourceId }, origin);
+  }
 
   const fidA = await submitVerifiedFact(f.dataDir, sourceId, {
     statement: 'Axiom A: compact surface Sigma has finite topological genus g.',
@@ -176,24 +179,22 @@ async function createSeededSourceProject(t, extraBehavior = {}) {
     setCanonical: true,
   });
 
-  return { f, sourceId, fidA, fidB, fidC, fidU, artifact: ext.artifact };
+  return { f, context, sourceId, fidA, fidB, fidC, fidU, artifact: ext.artifact };
 }
 
 test('T46 a new private generation keeps the question and proof, with its own startup authority', async t => {
   const { f, sourceId: originalId, artifact: original, fidC } =
-    await createSeededSourceProject(t, { privatePool: true, recoveryIdle: true });
+    await createSeededSourceProject(t, { deferred: true, recoveryIdle: true });
   const question = 'Extend Theorem C to a surface with boundary.';
   const { projectId: sourceId } = await f.service.forkFromProof({ mode: 'derive_new_goal',
     sourceProjectId: originalId, sourceArtifactId: original.artifactId, newProblem: question }, origin);
   const { artifact } = await f.service.proofArtifacts.extract({ projectId: sourceId, artifactKind: 'independent_result',
     rootFactIds: [fidC], targetStatement: original.targetStatement });
-  const grant = projectId => f.service.privateProjectSettings('authorize',
-    { projectId, researchers: [], capacity: 1, expectedRevision: 0 }, () => {});
-  await grant(sourceId);
+  await authorizeTeam(f, sourceId);
   const input = { mode: 'supersede_goal', sourceProjectId: sourceId, sourceArtifactId: artifact.artifactId,
     confirmSupersede: true, idempotencyKey: 'generation-two' };
   const fork = options => f.service.forkFromProof({ ...input, ...options }, origin);
-  await assert.rejects(fork({ workers: 2 }), { code: 'POOL_LEGACY_DENIED' });
+  await assert.rejects(fork({ workers: 2 }), { code: 'PROJECT_INVALID_INPUT' });
   await assert.rejects(fork({ startGoal: true }), { code: 'POOL_ROSTER_REQUIRED' });
   const tool = buildWorkflowToolDefinitions({ projects: f.service }).find(d => d.name === 'fork_project_from_proof');
   const invalid = padStrictNullableFields({ ...input, newProblem: 'A different question.' }, tool.parameters);
@@ -210,7 +211,7 @@ test('T46 a new private generation keeps the question and proof, with its own st
   await assert.rejects(start(sourceId), { code: 'PROJECT_SUPERSEDED_READONLY' });
   await assert.rejects(start(projectId), { code: 'POOL_ROSTER_REQUIRED' });
   assert.equal(f.calls.sends.length, 0);
-  await grant(projectId);
+  await authorizeTeam(f, projectId);
   assert.equal((await start(projectId)).state, 'active');
   await t.waitFor(() => assert.equal(f.calls.sends.length, 1));
   const [{ text }] = f.calls.sends;
@@ -220,6 +221,20 @@ test('T46 a new private generation keeps the question and proof, with its own st
   assert.ok(text.includes(artifact.artifactId));
   assert.doesNotMatch(text, /worker-1/);
 });
+
+async function visibleLineages(service) {
+  const { projects } = await service.list(origin);
+  return Promise.all(projects.map(({ projectId }) => service.lineageInfo(projectId, origin)));
+}
+
+async function assertPausedSource(f, projectId) {
+  const { state } = await f.service.goal('status', { projectId }, origin);
+  assert.equal(state, 'paused');
+  const saved = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
+  const lineage = normalizeProjectLineage(saved, { projectId, goalState: state });
+  assert.equal(lineage.lifecycle, 'paused');
+  assert.equal(lineage.supersededByProjectId, null);
+}
 
 test('Phase 2A: single-file atomic lineage commit point enforces single-active invariant across ALL 3 crash windows', async (t) => {
   // Window 1: crash AFTER staging ready, BEFORE single-file atomic lineage commit rename.
@@ -281,14 +296,14 @@ test('Phase 2A: single-file atomic lineage commit point enforces single-active i
 
     await f.service.dispose();
     const reopened = await f.open();
-    const listed = await reopened.list(origin);
-    const nonSupersededInLineage = listed.projects.filter(
+    const listed = await visibleLineages(reopened);
+    const nonSupersededInLineage = listed.filter(
       (p) => p.goalLineageId === sourceId && !['superseded', 'staging', 'archived'].includes(p.lifecycle),
     );
     assert.equal(nonSupersededInLineage.length, 1, 'Exactly ONE active generation after pre-commit crash');
     assert.equal(nonSupersededInLineage[0].projectId, sourceId);
-    assert.equal(nonSupersededInLineage[0].lifecycle, 'paused', 'Pre-commit crash reconcile must preserve paused lifecycle');
-    assert.equal(listed.projects.some((p) => p.projectId === rawStagingId), false, 'Uncommitted staging cleaned up');
+    await assertPausedSource(f, sourceId);
+    assert.equal(listed.some((p) => p.projectId === rawStagingId), false, 'Uncommitted staging cleaned up');
     const lin = await reopened.lineages.read(sourceId);
     assert.equal(lin.activeProjectId, sourceId);
     assert.deepEqual(lin.staging, []);
@@ -343,11 +358,11 @@ test('Phase 2A: single-file atomic lineage commit point enforces single-active i
     // Restart: authoritative lineage file MUST converge new -> active and old -> superseded (strictly 1 active!)
     await f.service.dispose();
     const reopened = await f.open();
-    const listed = await reopened.list(origin);
-    const activeInLineage = listed.projects.filter((p) => p.goalLineageId === sourceId && p.lifecycle === 'active');
+    const listed = await visibleLineages(reopened);
+    const activeInLineage = listed.filter((p) => p.goalLineageId === sourceId && p.lifecycle === 'active');
     assert.equal(activeInLineage.length, 1, 'Strictly 1 active generation after post-commit crash');
     assert.equal(activeInLineage[0].projectId, committedNewId);
-    const oldView = await reopened.status(sourceId, origin);
+    const oldView = await reopened.lineageInfo(sourceId, origin);
     assert.equal(oldView.lifecycle, 'superseded');
     assert.equal(oldView.supersededByProjectId, committedNewId);
 
@@ -399,11 +414,11 @@ test('Phase 2A: single-file atomic lineage commit point enforces single-active i
     // Restart MUST heal old -> superseded so dual-active NEVER occurs!
     await f.service.dispose();
     const reopened = await f.open();
-    const listed = await reopened.list(origin);
-    const activeInLineage = listed.projects.filter((p) => p.goalLineageId === sourceId && p.lifecycle === 'active');
+    const listed = await visibleLineages(reopened);
+    const activeInLineage = listed.filter((p) => p.goalLineageId === sourceId && p.lifecycle === 'active');
     assert.equal(activeInLineage.length, 1);
     assert.equal(activeInLineage[0].projectId, committedNewId);
-    assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'superseded');
+    assert.equal((await reopened.lineageInfo(sourceId, origin)).lifecycle, 'superseded');
   }
 });
 
@@ -534,9 +549,9 @@ test('Phase 2B: supersede_goal enforces stationary/validity/confirm gates, mount
   assert.equal(rolled.rolledBackProjectId, gen2.projectId);
   assert.equal(rolled.restoredProjectId, sourceId);
   assert.equal(rolled.activeWorkspaceGeneration, 1);
-  assert.equal((await f.service.status(sourceId, origin)).lifecycle, 'active');
-  assert.equal((await f.service.status(sourceId, origin)).supersededByProjectId, null);
-  assert.equal((await f.service.status(gen2.projectId, origin)).lifecycle, 'archived');
+  assert.equal((await f.service.lineageInfo(sourceId, origin)).lifecycle, 'active');
+  assert.equal((await f.service.lineageInfo(sourceId, origin)).supersededByProjectId, null);
+  assert.equal((await f.service.lineageInfo(gen2.projectId, origin)).lifecycle, 'archived');
 
   // A delayed receipt belongs to the archived generation even after a pointer change.
   const other = await f.service.proofArtifacts.extract({
@@ -661,7 +676,7 @@ test('Phase 2B: branch fork forces immutable snapshot Artifact (Canonical untouc
     mode: 'supersede_goal',
     confirmSupersede: true,
   }, origin);
-  assert.equal((await f.service.status(sourceId, origin)).lifecycle, 'superseded');
+  assert.equal((await f.service.lineageInfo(sourceId, origin)).lifecycle, 'superseded');
   const supersededMetaSnapshot = await fs.readFile(path.join(f.dataDir, 'research', 'projects', sourceId, 'project.json'), 'utf8');
 
   const derivedFromSuperseded = await f.service.forkFromProof({
@@ -676,7 +691,7 @@ test('Phase 2B: branch fork forces immutable snapshot Artifact (Canonical untouc
   assert.equal(derivedFromSuperseded.mountedSeedCount, 3);
   // Superseded source remains untouched and still superseded by gen2!
   assert.equal(await fs.readFile(path.join(f.dataDir, 'research', 'projects', sourceId, 'project.json'), 'utf8'), supersededMetaSnapshot);
-  assert.equal((await f.service.status(sourceId, origin)).supersededByProjectId, gen2.projectId);
+  assert.equal((await f.service.lineageInfo(sourceId, origin)).supersededByProjectId, gen2.projectId);
 });
 
 test('Phase 2A unit: ProjectLineageService rejects concurrent stale commits and corrupt lineage JSON', async (t) => {
@@ -775,8 +790,8 @@ test('Phase 2 QA Closure R1: crash recovery -> rollback -> retry original idempo
   // 2) Restart -> reconciles Gen 2 active, Gen 1 superseded
   await f.service.dispose();
   const reopened = await f.open();
-  assert.equal((await reopened.status(committedGen2Id, origin)).lifecycle, 'active');
-  assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'superseded');
+  assert.equal((await reopened.lineageInfo(committedGen2Id, origin)).lifecycle, 'active');
+  assert.equal((await reopened.lineageInfo(sourceId, origin)).lifecycle, 'superseded');
 
   // 3) User rolls back Gen 2 BEFORE original idempotencyKey is retried
   const rb = await reopened.rollbackSuccession({
@@ -785,8 +800,8 @@ test('Phase 2 QA Closure R1: crash recovery -> rollback -> retry original idempo
     reason: 'Rollback before retry',
   }, origin);
   assert.equal(rb.restoredProjectId, sourceId);
-  assert.equal((await reopened.status(committedGen2Id, origin)).lifecycle, 'archived');
-  assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'active');
+  assert.equal((await reopened.lineageInfo(committedGen2Id, origin)).lifecycle, 'archived');
+  assert.equal((await reopened.lineageInfo(sourceId, origin)).lifecycle, 'active');
 
   // 4) Retry original request with SAME idempotencyKey:
   // MUST adopt committedGen2Id, MUST NOT delete archived Gen 2 from disk, MUST NOT create Gen 3!
@@ -806,8 +821,8 @@ test('Phase 2 QA Closure R1: crash recovery -> rollback -> retry original idempo
   const gen2DiskPath = path.join(f.dataDir, 'research', 'projects', committedGen2Id, 'project.json');
   const gen2Disk = JSON.parse(await fs.readFile(gen2DiskPath, 'utf8'));
   assert.equal(gen2Disk.lifecycle, 'archived');
-  assert.equal((await reopened.status(committedGen2Id, origin)).lifecycle, 'archived');
-  assert.equal((await reopened.status(sourceId, origin)).lifecycle, 'active');
+  assert.equal((await reopened.lineageInfo(committedGen2Id, origin)).lifecycle, 'archived');
+  assert.equal((await reopened.lineageInfo(sourceId, origin)).lifecycle, 'active');
   const lin = await reopened.lineages.read(sourceId);
   assert.equal(lin.generations.length, 2, 'Lineage must still have exactly 2 generations (no rogue Gen 3)');
   assert.equal(lin.activeProjectId, sourceId);
@@ -816,14 +831,16 @@ test('Phase 2 QA Closure R1: crash recovery -> rollback -> retry original idempo
 });
 
 test('Phase 2 QA Closure R2: stopped and settled Worker does NOT falsely block supersede_goal or rollbackSuccession (while running Worker still blocks)', async (t) => {
-  const { f, sourceId, artifact } = await createSeededSourceProject(t);
-  const srcStatus = await f.service.status(sourceId, origin);
-  const mainCtx = { callToken: 'opaque-main-token', sessionPath: srcStatus.main.sessionPath };
-
-  // Assign & start a real Worker run on sourceId -> running Worker MUST block supersede_goal!
-  await f.service.assign({ task: 'Verify auxiliary bound' }, mainCtx);
-  const started = await f.service.start({ projectId: sourceId }, mainCtx);
-  assert.equal(started.state, 'running');
+  const { f, sourceId, artifact, context } = await createSeededSourceProject(t, { deferred: true });
+  await saveIris(f);
+  const runThenPause = async (projectId, mainCtx, task) => {
+    await startGoal(f, projectId, ['Iris']);
+    const runId = await assignIris(f, mainCtx, task);
+    await f.service.goal('pause', { projectId }, origin);
+    assert.equal(f.jobs.get(runId).state, 'running');
+    return runId;
+  };
+  const runId = await runThenPause(sourceId, context, 'Verify auxiliary bound');
   await assert.rejects(
     () => f.service.forkFromProof({
       sourceProjectId: sourceId,
@@ -834,11 +851,10 @@ test('Phase 2 QA Closure R2: stopped and settled Worker does NOT falsely block s
     (err) => err.code === 'PROJECT_SUCCESSION_SOURCE_BUSY',
   );
 
-  // Stop & settle the Worker (worker.start.state === 'settled', worker.runs === ['run-1'])
-  await f.service.stop({ projectId: sourceId, force: true }, origin);
-  const afterStop = await f.service.status(sourceId, origin);
-  assert.equal(afterStop.worker.start.state, 'settled');
-  assert.ok(afterStop.worker.runs.length >= 1);
+  const afterStop = await f.service.stop({ projectId: sourceId, force: true }, origin);
+  assert.equal(f.jobs.get(runId).state, 'stopped');
+  assert.equal(afterStop.remaining, 1);
+  assert.equal(afterStop.researchers[0].status, 'available');
 
   // Now supersede_goal MUST SUCCEED!
   const gen2 = await f.service.forkFromProof({
@@ -850,10 +866,7 @@ test('Phase 2 QA Closure R2: stopped and settled Worker does NOT falsely block s
   assert.equal(gen2.workspaceGeneration, 2);
 
   // Also test R2 on rollbackSuccession: run & stop/settle a 0-fact Worker on Gen 2, then rollback MUST SUCCEED!
-  const gen2Status = await f.service.status(gen2.projectId, origin);
-  const gen2MainCtx = { callToken: 'opaque-main-token-g2', sessionPath: gen2Status.main.sessionPath };
-  await f.service.assign({ task: 'Exploratory read-only check' }, gen2MainCtx);
-  await f.service.start({ projectId: gen2.projectId }, gen2MainCtx);
+  await runThenPause(gen2.projectId, await forkMain(f, gen2.projectId), 'Exploratory read-only check');
   await assert.rejects(
     () => f.service.rollbackSuccession({ projectId: gen2.projectId, confirmRollback: true }, origin),
     (err) => err.code === 'PROJECT_ROLLBACK_BUSY',
@@ -896,20 +909,13 @@ test('Phase 2 QA Closure R3: revoking source Fact before final commit blocks BOT
       (err) => err.code === 'FORK_ARTIFACT_INVALID',
     );
     // Source remains paused & NOT superseded; bootstrap lineage file cleaned up; no second project became active!
-    const srcAfterR3 = await f.service.status(sourceId, origin);
-    assert.equal(srcAfterR3.lifecycle, 'paused');
-    assert.equal(srcAfterR3.supersededByProjectId, null);
-    assert.equal((await f.service.goal('status', { projectId: sourceId }, origin)).state, 'paused');
+    await assertPausedSource(f, sourceId);
     assert.equal(await f.service.lineages.read(sourceId), null, 'Aborted Gen 1 bootstrap lineage file must be cleaned up');
     assert.equal((await f.service.list(origin)).projects.length, 1);
 
-    // R3 restart check: reopening service MUST keep lifecycle === 'paused' and Goal === 'paused' (never drift to 'active'!)
     await f.service.dispose();
     const reopenedR3 = await f.open();
-    const srcAfterRestart = await reopenedR3.status(sourceId, origin);
-    assert.equal(srcAfterRestart.lifecycle, 'paused', 'Failed supersede_goal must NOT flip paused project to active after restart');
-    assert.equal(srcAfterRestart.supersededByProjectId, null);
-    assert.equal((await reopenedR3.goal('status', { projectId: sourceId }, origin)).state, 'paused');
+    await assertPausedSource(f, sourceId);
 
     // Even when a lineage file IS retained on disk (e.g., pre-commit crash leaving lineage file behind),
     // startup reconcile MUST preserve a paused active generation's lifecycle instead of overwriting it to 'active'!
@@ -922,10 +928,8 @@ test('Phase 2 QA Closure R3: revoking source Fact before final commit blocks BOT
       sourceContentHash: artifact.contentHash,
     });
     await reopenedR3.dispose();
-    const reopenedWithLineage = await f.open();
-    assert.equal((await reopenedWithLineage.status(sourceId, origin)).lifecycle, 'paused',
-      'Startup reconcile must preserve paused lifecycle on active generation even when lineage file exists');
-    assert.equal((await reopenedWithLineage.goal('status', { projectId: sourceId }, origin)).state, 'paused');
+    await f.open();
+    await assertPausedSource(f, sourceId);
   }
 
   // Part B: derive_new_goal — source Fact revoked right before staging -> active promotion!
@@ -1027,7 +1031,7 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
   );
 
   // R5: Single truncated project.json, JSON literal `null`, & contradictory record skipped;
-  // legacy missing project.json preserved; real OS I/O errors (EIO) MUST propagate (never swallowed)!
+  // Missing project records cannot authorize sources. Real I/O errors must propagate.
   const truncDir = path.join(f.dataDir, 'research', 'projects', 'project-truncated-01');
   await fs.mkdir(truncDir, { recursive: true });
   await fs.writeFile(path.join(truncDir, 'project.json'), '{"schemaVersion":1,"projectId":"project-truncated-01",', 'utf8');
@@ -1046,7 +1050,7 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
     projectKind: 'primary',
   }), 'utf8');
 
-  // Legacy bare directory with missing project.json (ENOENT) remains backward-compatible
+  // A bare workspace does not prove project identity.
   const bareDir = path.join(f.dataDir, 'research', 'projects', 'project-legacy-bare-01');
   await fs.mkdir(bareDir, { recursive: true });
   const bareMain = path.join(f.dataDir, 'context', 'projects', 'project-legacy-bare-01', 'main');
@@ -1054,16 +1058,14 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
   await fs.writeFile(path.join(bareMain, 'PROBLEM.md'), 'Legacy bare problem statement.', 'utf8');
 
   const readQuery = createProjectReadQuery({ dataDir: f.dataDir });
-  for (const includeSubprojects of [false, true]) {
-    const listed = await readQuery.listProjects({ includeSubprojects });
-    const ids = new Set(listed.projects.map((p) => p.projectId));
-    assert.equal(ids.has(sourceId), true);
-    assert.equal(ids.has(first.projectId), true);
-    assert.equal(ids.has('project-legacy-bare-01'), true, 'Genuinely missing project.json (ENOENT) preserves legacy compat');
-    assert.equal(ids.has('project-truncated-01'), false, 'Truncated project.json must be skipped cleanly');
-    assert.equal(ids.has('project-null-literal-01'), false, 'JSON literal null project.json must be skipped in both modes');
-    assert.equal(ids.has('project-contradictory-01'), false, 'Contradictory project.json must be skipped cleanly');
-  }
+  const listed = await readQuery.listProjects();
+  const ids = new Set(listed.projects.map((p) => p.projectId));
+  assert.equal(ids.has(sourceId), true);
+  assert.equal(ids.has(first.projectId), true);
+  assert.equal(ids.has('project-legacy-bare-01'), false, 'Missing project.json must not authorize a source');
+  assert.equal(ids.has('project-truncated-01'), false, 'Truncated project.json must be skipped cleanly');
+  assert.equal(ids.has('project-null-literal-01'), false, 'JSON literal null project.json must be skipped');
+  assert.equal(ids.has('project-contradictory-01'), false, 'Contradictory project.json must be skipped cleanly');
 
   // Inject real EIO on project.json read -> MUST reject with EIO (never silently drop valid projects!)
   const eioOnMeta = createProjectReadQuery({
@@ -1079,7 +1081,7 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
     },
   });
   await assert.rejects(
-    () => eioOnMeta.listProjects({ includeSubprojects: false }),
+    () => eioOnMeta.listProjects(),
     (err) => err.code === 'EIO',
     'EIO reading project.json must propagate to caller',
   );
@@ -1098,7 +1100,7 @@ test('Phase 2 QA Closure R4 & R5: idempotency key rejects modified snapshotTitle
     },
   });
   await assert.rejects(
-    () => eioOnGoal.listProjects({ includeSubprojects: true }),
+    () => eioOnGoal.listProjects(),
     (err) => err.code === 'EIO',
     'EIO reading goal control record must propagate to caller',
   );

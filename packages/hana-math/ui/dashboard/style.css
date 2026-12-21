@@ -72,6 +72,18 @@ body:has(#landing-state[data-monitor-state="idle"]) .main > .tab.active { displa
 .worker-chip + .worker-chip { border-top: 1px solid var(--border); }
 .worker-chip > :last-child { justify-self: end; font-size: 12px; max-width: 16ch; }
 .worker-state { font-size: 12px; color: var(--text-secondary); }
+.objective { padding-top: 12px; font-size: 14px; overflow-wrap: anywhere; }
+.objective + .objective { border-top: 1px solid var(--border); margin-top: 10px; }
+.objective-head, .proof-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.objective-head { justify-content: space-between; margin-bottom: 6px; }
+.objective .worker-chip { grid-template-columns: 7px minmax(0, 1fr) auto auto; }
+.objective .worker-chip > :last-child { grid-column: auto; }
+.objective .leader { --tone: var(--accent-strong); }
+.note-link { min-width: 0; text-align: left; color: var(--accent-strong); overflow-wrap: anywhere; font-size: 13px; }
+.note-link:hover { text-decoration: underline; }
+.discussion-title { border-top: 1px solid var(--border); padding: 16px 24px; margin: 0; font-size: 14px; color: var(--text-secondary); }
+.proof-choices { margin: 18px 0 8px; }
+.fact-title { font-size: 16px; margin: 0; }
 .dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
 .chips { display: flex; flex-wrap: wrap; gap: 10px 22px; }
 .chips .chip { display: inline-flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; font-size: 13px; }
@@ -205,7 +217,7 @@ button.tag:hover { border-color: currentColor; }
   #inspect-close { display: block; color: var(--accent-strong); padding: 10px var(--gutter); text-align: start; background: var(--bg-primary); border-bottom: 1px solid var(--border); }
   #tab-memory.active { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .subtabs { position: static; display: flex; overflow-x: auto; }
-  .subtab { flex: none; }
+  .subtab { flex: none; max-width: 80%; }
   .ov-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 660px) {

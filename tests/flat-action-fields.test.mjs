@@ -12,7 +12,7 @@ async function fixture(t) {
   const method = (name, result = {}) => async (...args) => { calls.push([name, ...args]); return result; };
   const research = Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection']
     .map(name => [name, method(`research.${name}`)]));
-  const projects = Object.fromEntries(['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'invoke', 'goal', 'mainGoal', 'operatorSave', 'recheck', 'reconcileRuns', 'resumeSetup']
+  const projects = Object.fromEntries(['create', 'list', 'status', 'stop', 'result', 'invoke', 'goal', 'invokeObjective', 'operatorSave', 'recheck', 'reconcileRuns', 'resumeSetup']
     .map(name => [name, method(`project.${name}`)]));
   projects.handles = method('project.handles', true);
   const registration = await registerMathResearch({ dataDir: normalize(tmpdir()), tools: { async register(tool) {
@@ -24,7 +24,7 @@ async function fixture(t) {
 
 test('flat tools describe the operations they publish and omit unlisted actions', async t => {
   const { tools } = await fixture(t);
-  for (const name of ['math_research', 'math_project', 'math_legacy_workers', 'math_subgoal', 'math_goal']) {
+  for (const name of ['math_research', 'math_project', 'team', 'math_timed_subgoal', 'math_goal']) {
     const { parameters } = tools.get(name);
     assert.equal(parameters.additionalProperties, false, name);
     assert.equal(Object.hasOwn(parameters, 'oneOf'), false, name);
@@ -39,7 +39,7 @@ test('reads discard unrelated payload but forward selected scope and Host contex
   for (const [name, input, expected] of [
     ['math_research', { action: 'status', runId: RUN, problem: 'Example problem', workerTask: 'Example task', factId: '' }, ['research.status', RUN]],
     ['math_project', { action: 'status', projectId: PROJECT, problem: 'Example problem', researcher: null, answers: {} }, ['project.status', PROJECT]],
-    ['math_subgoal', { action: 'list', status: 'active', title: 'Example title', message: 'Example message', factIds: [] }, ['project.invoke', 'math_subgoal', { action: 'list', status: 'active' }]],
+    ['math_timed_subgoal', { action: 'list', status: 'active', title: 'Example title', description: 'Example description' }, ['research.invoke', 'math_timed_subgoal', { action: 'list', status: 'active' }]],
     ['math_goal', { action: 'status', projectId: PROJECT, newMain: false, force: false }, ['project.goal', 'status', { projectId: PROJECT }]],
   ]) {
     const snapshot = structuredClone(input);
@@ -55,7 +55,7 @@ test('writes discard only neutral extras and preserve fields used by the action'
   for (const [name, input, expected] of [
     ['math_research', { action: 'run', problem: 'Fixture', runId: '', limit: null }, ['research.run', { problem: 'Fixture' }]],
     ['math_project', { action: 'create', problem: 'Fixture', startGoal: false, force: false, answers: {}, runIds: [] }, ['project.create', { problem: 'Fixture', startGoal: false }]],
-    ['math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID], message: '', force: false }, ['project.invoke', 'math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID] }]],
+    ['math_timed_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID], description: null, status: null }, ['research.invoke', 'math_timed_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID] }]],
     ['math_goal', { action: 'resume', projectId: PROJECT, newMain: true, authorized: false, force: false }, ['project.goal', 'resume', { projectId: PROJECT, newMain: true }]],
     ['math_project', { action: 'reconcile_runs', projectId: PROJECT, mode: 'apply', runIds: [RUN], operatorProfile: '' }, ['project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }]],
   ]) {
@@ -72,10 +72,10 @@ test('Main rejects complete recovery requests without suggesting them; math_proj
     ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }],
   ]) {
     const before = calls.length;
-    const denied = await execute('math_project_main', { action, ...args });
+    const denied = await execute('team', { action, ...args });
     assert.equal(denied.isError, true);
     assert.equal(denied.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-    assert.equal(denied.details.error.example.action, 'status');
+    assert.equal(tools.get('team').parameters.properties.action.enum.includes(action), false);
     assert.doesNotMatch(JSON.stringify(denied.details.error), /recheck|reconcile_runs|runIds?|"mode"/);
     assert.equal(calls.length, before);
     assert.ok(tools.get('math_project').parameters.properties.action.enum.includes(action));
@@ -89,20 +89,20 @@ test('unknown keys, missing requirements, and explicit scope or write conflicts 
   for (const [name, input] of [
     ['math_research', { action: 'status', runId: RUN, workerId: null }],
     ['math_project', { action: 'status', projectId: PROJECT, callToken: '' }],
-    ...['runId', 'runIds', 'mode', 'run_id', 'run_ids'].map(field => ['math_project_main', { action: 'status', projectId: PROJECT, [field]: null }]),
-    ['math_subgoal', { action: 'list', parentSubgoalId: null }],
+    ...['runId', 'runIds', 'mode', 'run_id', 'run_ids'].map(field => ['team', { action: 'status', [field]: null }]),
+    ['math_timed_subgoal', { action: 'list', parentSubgoalId: null }],
     ['math_goal', { action: 'status', projectId: PROJECT, workerId: null }],
     ['math_research', { action: 'status', problem: 'Not a runId' }],
     ['math_project', { action: 'start', runId: null }],
     ['math_project', { action: 'status', problem: 'Example problem' }],
-    ['math_subgoal', { action: 'get', title: 'Not a subgoalId' }],
+    ['math_timed_subgoal', { action: 'get', title: 'Not a subgoalId' }],
     ['math_goal', { action: 'start', projectId: PROJECT, force: false }],
     ['math_goal', { action: 'start', projectId: PROJECT, authorized: false }],
     ['math_research', { action: 'status', runId: RUN, factId: FID }],
     ['math_project', { action: 'status', projectId: PROJECT, workerId: 'worker-1' }],
     ['math_project', { action: 'status', workerId: 'worker-1' }],
     ['math_project', { action: 'operator_read', answers: { name: 'Not a read argument' } }],
-    ['math_subgoal', { action: 'list', subgoalId: 'sg-fixture' }],
+    ['math_timed_subgoal', { action: 'list', subgoalId: 'sg-fixture' }],
     ['math_goal', { action: 'status', projectId: PROJECT, generation: 1 }],
     ['math_research', { action: 'run', problem: 'Fixture', runId: RUN }],
     ...[
@@ -111,7 +111,7 @@ test('unknown keys, missing requirements, and explicit scope or write conflicts 
       { submissionId: 'submission-fixture' }, { reportId: 'report-fixture' }, { paperId: 'paper-fixture' },
       { referenceProjects: [{ projectId: 'project-reference' }] }, { referenceProjectIds: ['project-reference'] },
     ].map(extra => ['math_project', { action: 'resume_setup', projectId: PROJECT, ...extra }]),
-    ['math_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID], force: true }],
+    ['math_timed_subgoal', { action: 'solve', subgoalId: 'sg-fixture', factIds: [FID], force: true }],
     ...[{ newMain: true }, { authorized: true }, { restartAuthorization: { resume: 'none' } }, { goalId: 'goal-fixture' }]
       .map(extra => ['math_goal', { action: 'pause', projectId: PROJECT, ...extra }]),
   ]) {

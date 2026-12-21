@@ -3,7 +3,6 @@ import { isProxy } from 'node:util/types';
 
 // A public display label, never a title inferred from TASK.md or proof text.
 export const DEFAULT_WORKER_DISPLAY_TITLE = '证明任务';
-export const WORKER_DISPLAY_TITLE_GUIDANCE = 'Optional displayTitle is a separate public background-task title (for example, Catenoid curvature). Use one line of at most 24 Unicode code points: letters, numbers, combining marks, ordinary spaces or hyphens. Do not include private instructions, proofs, paths or links. Omitted or unsuitable titles use the generic label; reassignment never inherits a title.';
 
 export function workerDisplayTitle(value) {
   if (typeof value !== 'string' || value.length > 48 || [...value].length > 24
@@ -45,6 +44,17 @@ export function normalizeWorkerDispatch(input) {
   }
   return output;
 }
+function sameCatalogData(a, b, ancestors = new Set()) {
+  if (a === null || typeof a !== 'object') return Object.is(a, b);
+  if (!b || typeof b !== 'object' || isProxy(a) || isProxy(b) || ancestors.has(a)) return false;
+  const keys = Object.keys(a);
+  if (Array.isArray(a) ? !plainArray(a) || !plainArray(b) || a.length !== b.length
+    : !dataObject(a, keys, []) || !dataObject(b, keys, keys)) return false;
+  ancestors.add(a);
+  const same = keys.every(key => sameCatalogData(a[key], b[key], ancestors));
+  ancestors.delete(a);
+  return same;
+}
 export function validateWorkerSelection(input, catalog) {
   const selection = normalizeWorkerDispatch(input);
   const { model } = selection;
@@ -55,7 +65,7 @@ export function validateWorkerSelection(input, catalog) {
     if (!row || typeof row !== 'object' || isProxy(row)) continue;
     if (Object.getOwnPropertyDescriptor(row, 'provider')?.value !== model.provider
       || Object.getOwnPropertyDescriptor(row, 'id')?.value !== model.id) continue;
-    if (selected) fail('INVALID_MODEL_CATALOG');
+    if (selected && !sameCatalogData(selected, row)) fail('INVALID_MODEL_CATALOG');
     selected = row;
   }
   if (!selected) fail('MODEL_NOT_AVAILABLE');

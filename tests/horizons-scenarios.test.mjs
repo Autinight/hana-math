@@ -1,3 +1,4 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
@@ -15,6 +16,7 @@ const question = '与其逐个排除坏尺度，不如问：每坏一次，面�
 
 async function fixture(t) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-scenarios-'));
+  await objectiveProjects(dataDir, projectId);
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const archive = createHorizonArchive({ dataDir });
   const handoffs = createHorizonHandoffs({ dataDir, archive });

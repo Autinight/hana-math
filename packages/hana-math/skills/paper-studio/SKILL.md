@@ -12,7 +12,7 @@ An illustrative readiness query uses `math_paper`. It starts no drafting.
 ```json
 {
   "action": "role_status",
-  "projectId": null, "includeSubprojects": null, "paperId": null, "title": null,
+  "projectId": null, "paperId": null, "title": null,
   "brief": null, "autoDraft": null, "idempotencyKey": null, "sources": null,
   "proposalId": null, "authorized": null, "baseArtifactId": null, "branchName": null,
   "reason": null, "theme": null, "revisionScope": null, "instructions": null,

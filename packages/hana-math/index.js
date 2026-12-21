@@ -62,13 +62,18 @@ export default defineApp(async sdk => {
     await boot.own(() => toolMetrics.dispose());
     await boot.own(() => instance.dispose());
     await boot.own(() => view.dispose());
+    const sessions = createResearchSessions(sdk);
+    const sessionOwner = await boot.own(() => sessions.dispose());
+    const requestHook = await sdk.hooks.onDecision('provider/before-request', sessions.beforeProviderRequest)
+      .catch(async error => { await sdk.logger.warn(`Worker tool projection unavailable: ${error.code}`); });
+    if (requestHook) await boot.own(() => requestHook.disposeAsync());
     const services = await registerMathContext(boot.guardedSdk, { projects: bridge.projects, probes: delegate(() => probes), readReadiness: boot.readReadiness, toolMetrics });
     await boot.registerHandlers();
     await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers), toolMetrics, horizons);
     if (!view.supported) await sdk.logger.warn('Math live dashboard disabled: Host documents API unavailable.');
     await view.registerTool();
     await registerMathResearch(instrumentedSdk, delegate(() => research), delegate(() => projects), {
-      papers: delegate(() => papers), horizons: dialogue,
+      papers: delegate(() => papers),
     });
     const externalPaper = method => async (args, context) => {
       await bridge.projects.authorizeOperator(context);
@@ -102,8 +107,7 @@ export default defineApp(async sdk => {
       probes = createContextProbe(runtimeSdk, services.contexts, { deferHistoricalWork });
       await boot.own(() => probes.dispose());
       await probes.recoveryReady; assertPreparing();
-      const literature = createLiteratureService(runtimeSdk), sessions = createResearchSessions(runtimeSdk);
-      const sessionOwner = await boot.own(() => sessions.dispose());
+      const literature = createLiteratureService(runtimeSdk);
       assertPreparing();
       research = await createResearchService(runtimeSdk, { contexts: services.contexts, profiles: services.profiles,
         createCore: instance.createCore, sessions, literature, onRecoveryProgress: boot.onRecoveryProgress, deferHistoricalWork });
@@ -125,6 +129,7 @@ export default defineApp(async sdk => {
         texCompiler,
         literature,
         proofArtifacts: projects.proofArtifacts,
+        canMountSource: projects.canMountPaperSource,
         proofRefinement: projects.proofRefinement,
         startRefinementFromProposal: (payload) => projects.startRefinementFromProposal(payload),
       });

@@ -3,6 +3,7 @@ import { readSnapshot, writeSnapshot } from './storage.mjs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isAuthor } from './actors.mjs';
+import { horizonProject } from './sources.mjs';
 import { hashRequestPayload, IDEMPOTENCY_KEY_RE } from '../idempotency-store.mjs';
 
 const ids = {
@@ -371,21 +372,35 @@ async function commit(file, state, guard) {
   }
 }
 
-async function transact(file, actor, input, guard, verifySource) {
+// Project membership is a read projection, not a migration. Only direct mathematical
+// dependencies propagate it; a link to a retired asset cannot hide an independent one.
+async function currentArchive(dataDir, state) {
+  const retired = new Set();
+  for (const id of new Set(Object.values(state.records).flatMap(record => record.projectIds))) {
+    if (!await horizonProject(dataDir, id)) retired.add(id);
+  }
+  if (!retired.size) return state;
+  const records = Object.fromEntries(Object.entries(state.records).filter(([, record]) =>
+    !projects(state, record).some(id => retired.has(id))));
+  const included = item => Object.values(ids).every(key => !item[key] || Object.hasOwn(records, item[key]));
+  return { records, links: state.links.filter(included),
+    receipts: Object.fromEntries(Object.entries(state.receipts).filter(([, item]) => included(item.receipt))) };
+}
+
+async function transact(file, dataDir, actor, input, guard, verifySource) {
   const state = await load(file);
+  const active = await currentArchive(dataDir, state);
+  for (const id of [...Object.values(ids).map(key => input[key]), input.correctsNominationId, ...sources(input)]) {
+    if (id) lookup(active, id);
+  }
   const key = hashRequestPayload([actor.role, actor.agentId, actor.projectId ?? null, input.idempotencyKey]);
   // Main's Goal is captured on first write, not supplied by the caller.
   const { originGoalId, ...request } = input;
   const hash = hashRequestPayload(request);
   const prior = state.receipts[key];
   if (prior) {
-    if (prior.hash !== hash) {
-      // Older nomination receipts hashed the Goal stored on the original record.
-      const firstGoal = input.action === 'nominate' && state.records[prior.receipt.nominationId]?.originGoalId;
-      if (!firstGoal || prior.hash !== hashRequestPayload({ ...request, originGoalId: firstGoal })) {
-        fail('IDEMPOTENCY_CONFLICT', 'Key already used for another request.');
-      }
-    }
+    if (!active.receipts[key]) fail('NOT_FOUND', 'Record unavailable.');
+    if (prior.hash !== hash) fail('IDEMPOTENCY_CONFLICT', 'Key already used for another request.');
     await checkGuard(guard);
     return prior.receipt;
   }
@@ -399,6 +414,10 @@ async function transact(file, actor, input, guard, verifySource) {
 export function createHorizonArchive({ dataDir } = {}) {
   requireInput(typeof dataDir === 'string' && path.isAbsolute(dataDir), 'dataDir');
   const file = path.join(dataDir, 'horizons', 'archive.json');
+  const readCurrent = async () => currentArchive(dataDir, await load(file));
+  async function requireProject(projectId) {
+    if (!await horizonProject(dataDir, projectId)) fail('NOT_FOUND', 'Project unavailable.');
+  }
   async function locked(action) {
     const run = (locks.get(file) ?? Promise.resolve()).then(action);
     const tail = run.then(() => {}, () => {});
@@ -407,15 +426,16 @@ export function createHorizonArchive({ dataDir } = {}) {
     finally { if (locks.get(file) === tail) locks.delete(file); }
   }
   return {
+    requireProject,
     async read(rawActor, rawInput) {
       const actor = parseActor(rawActor);
       const input = parseInput(actor, rawInput, reads);
-      const state = await load(file);
+      const state = await readCurrent();
       return input.action === 'search' ? search(state, actor, input) : detail(state, idOf(input));
     },
     async openSnapshot(rawActor) {
       const actor = parseActor(rawActor);
-      const state = await load(file);
+      const state = await readCurrent();
       return {
         get(rawInput) {
           const input = parseInput(actor, rawInput, reads);
@@ -426,7 +446,7 @@ export function createHorizonArchive({ dataDir } = {}) {
     async pendingCorrections(rawActor) {
       const actor = parseActor(rawActor);
       if (actor.role === 'main') fail('DENIED', 'Only shared summaries are available.');
-      const state = await load(file);
+      const state = await readCurrent();
       return Object.values(state.records).filter(r => r.kind === 'nomination' && r.correctsNominationId
         && current(r).status === 'Pending')
         .map(r => ({ kind: r.kind, id: r.nominationId, version: current(r).version, cause: 'nomination_corrected' }));
@@ -436,15 +456,17 @@ export function createHorizonArchive({ dataDir } = {}) {
       const input = parseInput(actor, rawInput, writes);
       requireInput(typeof guard === 'function', 'guard');
       requireInput(verifySource === undefined || typeof verifySource === 'function', 'verifySource');
-      return locked(() => transact(file, actor, input, guard, verifySource));
+      const refs = [actor.projectId, input.originProjectId, ...(input.claims ?? []).flatMap(c => c.proofs.map(p => p.projectId))];
+      for (const id of new Set(refs)) if (id) await requireProject(id);
+      return locked(() => transact(file, dataDir, actor, input, guard, verifySource));
     },
     async backup() {
       const { makeBackup } = await import('./transfer.mjs');
-      return makeBackup(await load(file));
+      return makeBackup(await readCurrent());
     },
     async restore(payload, guard, recheck) {
       const { parseBackup } = await import('./transfer.mjs');
-      const state = parseBackup(payload);
+      const state = await currentArchive(dataDir, parseBackup(payload));
       const records = Object.values(state.records);
       let needsReview = 0;
       for (const record of records) {

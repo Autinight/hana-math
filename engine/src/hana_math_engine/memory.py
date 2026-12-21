@@ -145,6 +145,13 @@ def bm25_scores(
     return scores
 
 
+def bm25_rank(query: str, ids: List[str], document: Callable[[str], str]) -> List[str]:
+    """Rank matching IDs, preserving the caller's order for equal scores."""
+    scores = bm25_scores(query, [tokenize(document(key)) for key in ids])
+    ranked = sorted(zip(ids, scores), key=lambda pair: -pair[1])
+    return [key for key, score in ranked if score > 0]
+
+
 def _collect_string_values(value: Any, out: List[str], *, skip_top_keys: frozenset[str] = frozenset(), depth: int = 0) -> None:
     if depth > 6:
         return

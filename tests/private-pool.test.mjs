@@ -113,54 +113,24 @@ test('A06 settings can retain a model offline and cannot transfer a selection to
   assert.equal((await f.pool.roster('one')).researchers[0].romanName, 'Lina');
 });
 
-test('X02 selection never expands from a parent change, omissions, suspended ancestor or name reuse', async t => {
+test('capacity and suspensions only affect the project whose roster was authorized', async t => {
   const f = await fixture(t);
   await f.add('Iris'); await f.add('Rowan');
   for (const n of [0, -1, null, false, '1', 0.5]) await assert.rejects(f.grant('a', [], n), { code: 'POOL_INVALID_CAPACITY' });
   await f.grant('a', ['Iris']);
-  const child = { ...operator, actor: 'delegate', parentProjectId: 'a' };
-  await assert.rejects(f.grant('b', ['Rowan'], 4, 0, child), { code: 'POOL_NAME_UNAVAILABLE' });
-  await assert.rejects(f.grant('b', ['Iris'], 3, 0, child), { code: 'POOL_CAPACITY_SHARED' });
-  await f.grant('b', ['Iris'], 4, 0, child);
-  await f.grant('c', [], 4, 0, child);
-  await f.grant('d', ['Iris'], 4, 0, { ...child, parentProjectId: 'b' });
-  await f.pool.authorize({ projectId: 'a', expectedRevision: 1, researchers: ['Iris', 'Rowan'], capacity: 5, suspended: ['Iris'] }, operator);
-  assert.deepEqual((await f.pool.roster('c')).researchers, []);
-  assert.equal((await f.pool.roster('b')).researchers.length, 1);
-  assert.equal((await f.pool.roster('d')).researchers[0].status, 'suspended');
-  assert.equal((await f.pool.roster('d')).capacity, 5);
-  const inherited = (await f.pool.roster('d', { operator: true })).researchers[0];
-  assert.equal(inherited.locallySuspended, false);
-  assert.equal(inherited.status, 'suspended');
-  await f.grant('a', ['Rowan'], 5, 2);
-  await assert.rejects(f.grant('e', ['Iris'], 5, 0, child), { code: 'POOL_NAME_UNAVAILABLE' });
-  await f.grant('a', ['Iris', 'Rowan'], 5, 3);
-  for (const pid of ['b', 'c', 'd']) assert.deepEqual((await f.pool.roster(pid)).researchers, []);
-  await assert.rejects(f.grant('b', [], 5, (await f.pool.roster('b')).revision, child), { code: 'POOL_ACCESS_DENIED' });
-});
-
-test('inherited suspensions reach descendants once and respect their own suspensions', async t => {
-  const f = await fixture(t);
-  await f.add('Iris');
-  await f.grant('parent', ['Iris']);
-  const child = { ...operator, actor: 'delegate', parentProjectId: 'parent' };
-  await f.grant('child', ['Iris'], 4, 0, child);
-  await f.grant('grandchild', ['Iris'], 4, 0, { ...child, parentProjectId: 'child' });
-  await f.grant('solo', [], 4, 0, child);
+  await assert.rejects(f.grant('b', ['Iris'], 4, 0, { ...operator, actor: 'delegate', parentProjectId: 'a' }), { code: 'POOL_ACCESS_DENIED' });
+  await f.grant('b', ['Iris']);
   const changed = [];
-  t.after(f.pool.subscribe(({ projectId }) => changed.push(projectId)));
-  await f.pool.authorize({ projectId: 'parent', researchers: ['Iris'], suspended: ['Iris'], expectedRevision: 1, capacity: 4 }, operator);
-  assert.deepEqual(changed.splice(0), ['parent', 'child', 'grandchild']);
-  assert.equal((await f.pool.roster('grandchild')).revision, 2);
-  await f.pool.authorize({ projectId: 'grandchild', researchers: ['Iris'], suspended: ['Iris'], expectedRevision: 2 },
-    { ...operator, parentProjectId: 'child' });
-  await f.grant('parent', ['Iris'], 4, 2);
-  assert.deepEqual(changed, ['parent', 'child']);
-  assert.equal((await f.pool.roster('child')).revision, 3);
-  assert.equal((await f.pool.roster('solo')).revision, 1);
-  const grandchild = await f.pool.roster('grandchild');
-  assert.equal(grandchild.revision, 3);
-  assert.equal(grandchild.researchers[0].status, 'suspended');
+  t.after(f.pool.subscribe(({ projectId, reason }) => changed.push([projectId, reason])));
+  await f.pool.authorize({ projectId: 'a', expectedRevision: 1, researchers: ['Iris', 'Rowan'], capacity: 5, suspended: ['Iris'] }, operator);
+  const roster = await f.pool.roster('a', { operator: true });
+  assert.equal(roster.researchers[0].locallySuspended, true);
+  assert.equal(roster.researchers[0].status, 'suspended');
+  await f.grant('b', ['Iris'], 6, 1);
+  const other = await f.pool.roster('b');
+  assert.equal(other.capacity, 6);
+  assert.deepEqual(other.researchers.map(r => [r.romanName, r.status]), [['Iris', 'available']]);
+  assert.deepEqual(changed, [['a', 'roster'], ['b', 'capacity']]);
 });
 
 test('J06 fail closed on malformed, unknown or tampered configuration', async t => {

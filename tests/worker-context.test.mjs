@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { branchLease } from './helpers/branch-lease.mjs';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
 import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
@@ -40,7 +41,10 @@ function refused(value, code) {
   assert.doesNotMatch(JSON.stringify(value), /synthetic-context-|canonical guidance fixture|This actual assignment/);
 }
 
-async function fixture(t) {
+async function fixture(t, { branch = false } = {}) {
+  const toolName = branch ? 'math_branch_context' : TOOL;
+  const listeners = new Set();
+  let timedAssignment;
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-context-')));
   const dataDir = path.join(root, 'data'), packageRoot = path.join(root, 'package');
   const available = new Map(), sessions = new Map(), selections = new Map(), tasks = new Map(), runtime = new Map();
@@ -94,7 +98,7 @@ async function fixture(t) {
         calls.set.push({ sessionId, toolNames: [...toolNames] });
         const native = ['read', 'web_search', 'web_fetch'];
         assert.ok(toolNames.every(name => available.has(name) || native.includes(name)));
-        const receipt = { sessionId, toolNames: toolNames.map(name => name === TOOL ? alias : name), pendingToolNames: null, effective: 'current' };
+        const receipt = { sessionId, toolNames: toolNames.map(name => name === toolName ? alias : name), pendingToolNames: null, effective: 'current' };
         selections.set(sessionId, receipt); return clone(receipt);
       },
       async getToolSelection({ sessionId }) {
@@ -103,12 +107,21 @@ async function fixture(t) {
         return clone(hooks.selection?.(receipt) ?? receipt);
       },
       async send({ sessionId }) {
-        const row = sessions.get(sessionId); sent.resolve(row);
+        const row = sessions.get(sessionId);
+        if (row.agentId === 'saved-main') {
+          const reply = await available.get('math_timed_assign').execute({ task: timedAssignment,
+            context: { sessionPath: row.path, callToken: 'synthetic-main-token' } });
+          good(reply);
+          setImmediate(() => {
+            for (const notify of listeners) notify({ type: 'agent_end', sessionId,
+              messages: [{ role: 'assistant', content: 'Assigned.', stopReason: 'stop' }] }, row.path);
+          });
+        } else sent.resolve(row);
         return { accepted: true, sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
       },
       async abort({ sessionId }) { return { ok: true, aborted: true, sessionId }; },
     },
-    bus: { async subscribe() { return Object.assign(() => {}, { ready: Promise.resolve() }); } },
+    bus: { async subscribe(notify) { listeners.add(notify); return Object.assign(() => listeners.delete(notify), { ready: Promise.resolve() }); } },
     tasks: {
       async registerHandler(_, value) { handler = value; return () => { handler = null; }; },
       async create(value) {
@@ -157,7 +170,7 @@ async function fixture(t) {
   const profiles = {
     async getRoleModel(role) { return { source: 'saved-role', role, agentId: `saved-${role}`, model }; },
     async getRoleToolStatus(role) {
-      return { role, agentId: `saved-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: hooks.disabled ? [TOOL] : [] };
+      return { role, agentId: `saved-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: hooks.disabled ? [toolName] : [] };
     },
   };
   if (managedExchange) owner = createAppResearchCore(port, { packageRoot });
@@ -167,21 +180,25 @@ async function fixture(t) {
     sessions: createResearchSessions(port), literature: { search: () => assert.fail('Offline read') } });
   registration = await registerMathResearch(port, service);
   async function start(task = assignment) {
-    const prepared = await contexts.prepare({ projectId: 'synthetic-own', problem: 'Synthetic mathematics problem.',
-      operatorProfile: 'Synthetic profile', workerTask: 'Not the current assignment' });
-    assert.equal(prepared.state, 'ready');
-    const { projectId } = prepared, workerId = 'worker-2';
-    const workspace = await contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
-    await contexts.assignWorkerTask({ projectId, workerId, task });
-    const job = await service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
+    timedAssignment = task;
+    const input = { problem: 'Synthetic mathematics problem.', operatorProfile: 'Synthetic profile', workerTask: 'Not the current assignment' };
+    let job;
+    if (branch) {
+      const { projectId } = await contexts.prepare({ projectId: 'synthetic-own', ...input });
+      const lease = await branchLease({ sdk: port, agents, model, contexts, service, projectId, actor: 'creator', assignment: task,
+        refinementScope: { branchId: 'branch-a', taskId: 'task-a', allowedFactIds: ['a'.repeat(16)] } });
+      job = await service.startWorkerRun({ projectId, workerId: lease.workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin, lease.options);
+    } else job = await service.run(input, origin);
     const kickoff = await handler.run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: clone(schedule.payload) });
     assert.equal(kickoff.runId, job.runId);
+    const status = () => branch ? service.projectWorkerStatus(job.projectId, job.runId) : service.status(job.runId, origin);
     const session = await within(Promise.race([sent.promise, terminal.promise.then(async () => {
-      assert.fail(JSON.stringify(await service.projectWorkerStatus(projectId, job.runId)));
+      assert.fail(JSON.stringify(await status()));
     })]));
-    return { projectId, job, session, workspace, context: Object.freeze({ sessionPath: session.path, callToken: 'synthetic-worker-token' }) };
+    const { projectId } = await status();
+    return { projectId, job, session, workspace: { cwd: session.cwd }, context: Object.freeze({ sessionPath: session.path, callToken: 'synthetic-worker-token' }) };
   }
-  const tool = (args, context) => available.get(TOOL).execute({ ...args, context });
+  const tool = (args, context) => available.get(toolName).execute({ ...args, context });
   const write = (project, relative, bytes) => fs.writeFile(path.join(dataDir, 'context/projects', project, 'shared', relative), bytes);
   return { start, tool, write, hooks, calls, available, selections, tasks, dataDir, service, contexts };
 }
@@ -224,8 +241,8 @@ test('registered handler reads confirmed TASK.md, appended guidance, and one glo
   const coreTask = [...f.tasks.values()].find(row => row.metadata.researchTaskKind === 'core-execution');
   for (const { input, request } of f.calls.core) {
     assert.equal(input.taskId, coreTask.taskId);
-    assert.deepEqual(request.context, { projectId, runId: job.runId, role: 'worker', author: 'worker-2', workerId: 'worker-2' });
-    if (managedExchange) await assert.rejects(fs.stat(input.cwd), { code: 'ENOENT' });
+    assert.deepEqual(request.context, { projectId, runId: job.runId, role: 'worker', author: 'saved-worker' });
+    await fs.stat(input.cwd);
   }
   await f.write(projectId, 'fact_graph/glossary.json', '{"R":null}');
   refused(await f.tool({ section: 'glossary', symbol: 'not-present' }, context), 'RESEARCH_RUNTIME_REJECTED');
@@ -293,19 +310,28 @@ test('strict schema, inactive identities, selection, exposure and task mismatch 
   assert.equal(f.tasks.size, 2);
 });
 
-test('graceful stop allows in-round worker reads while force stop and authority revocation withhold settled reads', options, async t => {
-  const f = await fixture(t), { projectId, job, context } = await f.start();
+test('graceful branch stop leaves the round running but denies new private reads', options, async t => {
+  const f = await fixture(t, { branch: true }), { projectId, job, context } = await f.start();
+  assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
+  const graceful = await f.service.stopProjectWorker(projectId, job.runId);
+  assert.equal(graceful.stopRequested, true);
+  assert.equal(graceful.state, 'running');
+  refused(await f.tool({ section: 'assignment' }, context), 'POOL_STOP_REQUESTED');
+  refused(await f.tool({ section: 'glossary', symbol: 'R' }, context), 'POOL_STOP_REQUESTED');
+  refused(await f.available.get('fact_get').execute({ fact_id: 'a'.repeat(16), context }), 'POOL_STOP_REQUESTED');
+  assert.equal(f.calls.core.length, 0);
+  assert.equal(f.tasks.size, 2);
+});
+
+test('force stop and authority revocation withhold settled branch reads', options, async t => {
+  const f = await fixture(t, { branch: true }), { projectId, job, context } = await f.start();
   const fid = 'a'.repeat(16);
   const factMarkdown = `---\nfact_id: ${fid}\nproblem_id: ${projectId}\nauthor: saved-worker\npredecessors: []\nglossary_introduces: {}\nexternal_refs: []\n---\n\n## statement\nFixture statement.\n\n## proof\nFixture proof.\n`;
   await fs.mkdir(path.join(f.dataDir, 'context/projects', projectId, 'shared/fact_graph/facts'), { recursive: true });
   await f.write(projectId, `fact_graph/facts/${fid}.md`, factMarkdown);
 
-  // Graceful stop lets the current round finish: math_worker_context and fact_get stay available
-  const graceful = await f.service.stopProjectWorker(projectId, job.runId);
-  assert.equal(graceful.stopRequested, true);
-  assert.equal(graceful.state, 'running');
   assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
-  assert.deepEqual(good(await f.tool({ section: 'guidance' }, context)), { section: 'guidance', entry: null });
+  assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: 'R' }, context)), { section: 'glossary', symbol: 'R', project: null, global: 'The field of real numbers.' });
   const factReply = good(await f.available.get('fact_get').execute({ fact_id: fid, context }));
   assert.equal(factReply.fact_id, fid);
   assert.equal(factReply.markdown, factMarkdown);
@@ -314,7 +340,7 @@ test('graceful stop allows in-round worker reads while force stop and authority 
   for (const kind of ['selection', 'exposure', 'force-stop']) {
     const entered = deferred(), resume = deferred();
     f.hooks.afterCore = async () => { entered.resolve(); await resume.promise; };
-    const pending = f.tool({ section: 'guidance' }, context);
+    const pending = f.tool({ section: 'glossary', symbol: 'R' }, context);
     try {
       await within(entered.promise);
       if (kind === 'selection') f.hooks.selection = row => ({ ...row, toolNames: row.toolNames.filter(name => name !== alias) });

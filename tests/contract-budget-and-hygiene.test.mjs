@@ -1,4 +1,6 @@
 import { verificationPrompt } from '../packages/hana-math/verification-report.mjs';
+import { objectiveRole } from '../packages/hana-math/objective-tools.mjs';
+import { objectiveSessionInstructions } from '../packages/hana-math/profile-service.mjs';
 import templates from '../packages/hana-math/messages.generated.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { EXPLORE_APP_READ_TOOLS } from '../packages/hana-math/explorer-service.mjs';
+import { researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 import { buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
@@ -21,7 +23,6 @@ const ROLE_CARD_BUDGETS = Object.freeze({
   refiner: 2400,
   worker: 2400,
   verifier: 2200,
-  explorer: 1100,
   'paper-editor': 3200,
   'paper-writer': 2200,
   'paper-referee': 1400,
@@ -40,7 +41,7 @@ function walkFiles(dir) {
   return out;
 }
 
-test('all 10 role cards meet strict byte budgets, preserve core invariants, and have zero legacy residue', () => {
+test('current role cards meet strict byte budgets, preserve core invariants, and have zero legacy residue', () => {
   let totalAgentsBytes = 0;
   const profileSrc = fs.readFileSync(path.join(pkgRoot, 'profile-service.mjs'), 'utf8');
   const sha256Trim = (s) => createHash('sha256').update(String(s ?? '').replace(/\r\n/g, '\n').trim()).digest('hex');
@@ -52,7 +53,8 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
     totalAgentsBytes += agentsBytes;
     assert.ok(agentsBytes <= maxBytes, `role ${role} prompts.agents ${agentsBytes}B exceeds budget ${maxBytes}B`);
     assert.doesNotMatch(JSON.stringify(card.prompts), /\p{Script=Han}/u, `Built-in ${role} instructions must be in English`);
-    const [, writing, standards] = card.prompts.agents.split('\n\n');
+    assert.ok(card.prompts.agents.endsWith('\n'));
+    const [, writing, standards] = card.prompts.agents.slice(0, -1).split('\n\n');
     assert.equal(writing, 'Write all mathematical notation in TeX.\nIn Markdown, use $...$ inline and $$...$$ for displays.');
     assert.equal(card.prompts.agents.split(writing).length, 2);
     if (role.startsWith('paper-')) assert.match(standards, /Write internal communications in English/);
@@ -75,6 +77,14 @@ test('all 10 role cards meet strict byte budgets, preserve core invariants, and 
   assert.equal(verifierCard.skills, undefined);
   assert.match(verifierCard.prompts.agents, /Judge the claim as stated\./);
   assert.match(verifierCard.prompts.agents, /Never supply an omitted argument/);
+  const verifier = objectiveRole('verifier');
+  assert.equal(verifierCard.prompts.identity, verifier.identity);
+  const citation = objectiveSessionInstructions('verifier');
+  assert.ok(verifierCard.prompts.agents.includes(verifier.duty));
+  assert.ok(verifier.common.endsWith(citation) && !verifierCard.prompts.agents.includes(citation));
+  for (const line of verifier.common.split('\n').filter(Boolean)) {
+    assert.equal((verifierCard.prompts.agents + citation).split(line).length, 2);
+  }
   const prompts = templates;
   for (const [variant, expected] of [['V1', 'math_verification_report'], ['V2', 'math_coverage_report']]) {
     const fields = Object.fromEntries([...prompts[variant][0].matchAll(/\{\{(\w+)\}\}/g)].map(([, k]) => [k, 'fixture']));
@@ -115,10 +125,11 @@ test('no Danus artifacts or legacy code remain in engine or package', () => {
   }
 });
 
-test('Explorer tool surface is strictly read-only and isolated from write subgoal tool', () => {
-  assert.ok(EXPLORE_APP_READ_TOOLS.includes('math_subgoal_read'));
-  for (const forbidden of ['math_subgoal', 'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search', 'math_assign', 'math_explore', 'math_project', 'math_goal', 'math_goal_main']) {
-    assert.equal(EXPLORE_APP_READ_TOOLS.includes(forbidden), false, `explorer must never receive ${forbidden}`);
+test('Objective Worker reads the graph without Main controls or proof selection', () => {
+  const worker = researchAppToolNames('worker', { objective: true });
+  assert.ok(worker.includes('worker_fact_graph'));
+  for (const name of ['fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'goal', 'team', 'math_project', 'math_goal']) {
+    assert.equal(worker.includes(name), false, name);
   }
 });
 
@@ -132,14 +143,14 @@ test('registered research + paper tool descriptions meet strict byte budgets, En
   };
   const noop = () => {};
   const researchService = { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop };
-  const projects = { create: noop, list: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, mainGoal: noop };
+  const projects = { create: noop, list: noop, status: noop, stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, invokeObjective: noop };
   const reg = await registerMathResearch(sdk, researchService, projects);
   await reg.dispose();
 
   const main = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'roles/main/card.json'), 'utf8'));
-  const subgoal = registered.find(tool => tool.name === 'math_subgoal');
-  for (const prompt of [main.prompts.agents, subgoal.description]) {
-    assert.doesNotMatch(prompt, /\d+\s*[-–]\s*\d+ (?:verified )?facts each/i, 'Subgoals have no Fact quota');
+  const objective = registered.find(tool => tool.name === 'objective');
+  for (const prompt of [main.prompts.agents, objective.description]) {
+    assert.doesNotMatch(prompt, /\d+\s*[-–]\s*\d+ (?:verified )?facts each/i, 'Objectives have no Fact quota');
   }
 
   const paperDefs = buildPaperToolDefinitions({ handlers: {}, paperService: {} });

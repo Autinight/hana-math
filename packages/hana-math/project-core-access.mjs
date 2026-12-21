@@ -9,6 +9,7 @@ import { runtimeFailureInfo, runtimeManagedIpcRefusal, takeProjectReadScratch, t
 import { GRAPH_FACT_LIMIT, GRAPH_EDGE_LIMIT } from './project-graph.mjs';
 import { isCanonicalFact, validateFactPage } from './fact-page.mjs';
 import { validGraphProvenance } from './ui/dashboard/graph-provenance.mjs';
+import { validDashboardNode } from './ui/dashboard/snapshot.mjs';
 
 const settledReadScratch = new WeakMap(), settledDashboardExchange = new WeakMap(), recyclableReads = new WeakMap();
 // Only the consumer of this instance's exact result can retire its Host task.
@@ -59,7 +60,7 @@ export function projectCoreManagedIpcRefusal(error) { return reportedIpcRefusals
 const APP = 'hana-math', CONTROL_MS = 15000, CALL_MS = 25000, CLEANUP_MS = 15000, RECYCLE_MS = 3000;
 const MAX_JSON = 1 << 20;
 const DASHBOARD_OPERATION = 'dashboard_factgraph', DASHBOARD_MEMORY = 'dashboard_memory';
-const RECYCLABLE_READS = new Set(['fact_get', 'fact_list_page', DASHBOARD_MEMORY, DASHBOARD_OPERATION]);
+const RECYCLABLE_READS = new Set(['fact_get', 'fact_list_page', 'objective_memory_search', DASHBOARD_MEMORY, DASHBOARD_OPERATION]);
 // Ordinary onState acknowledgements still work, but cannot authorize recycling.
 export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core operation');
 // Canonical shape: nine JSON values per fact, four per dependency (reference
@@ -111,35 +112,18 @@ function argumentsOf(operation, args) {
   check(OPS.has(operation), 'PROJECT_CORE_FORBIDDEN_OPERATION');
   const value = jsonCopy(args); check(object(value), 'PROJECT_CORE_INVALID_INPUT');
   const spec = {
-    gm_add: [['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim']],
-    gm_search: [['cursor', 'query', 'limit_per_kind', 'kinds', 'include_verified', 'include_folded'], ['query']],
-    gm_recent: [['limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified', 'include_folded'], []],
-    gm_get: [['cursor', 'id'], ['id']],
     fact_search: [['cursor', 'query', 'limit'], ['query']],
-    fact_revoke: [['fact_id', 'reason'], ['fact_id', 'reason']], fact_prune: [['fact_ids', 'reason', 'replaced_by'], ['fact_ids', 'reason']], fact_unprune: [['fact_ids', 'reason'], ['fact_ids', 'reason']], fact_get: [['fact_id'], ['fact_id']], fact_list: [[], []], fact_list_page: [['cursor', 'limit'], []],
-    subgoal_list: [['status'], []], subgoal_get: [['subgoalId'], ['subgoalId']],
-    subgoal_create: [['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['title']],
-    subgoal_update: [['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['subgoalId']],
-    subgoal_solve: [['subgoalId', 'factIds'], ['subgoalId', 'factIds']],
-    subgoal_abandon: [['subgoalId', 'reason'], ['subgoalId', 'reason']],
-    subgoal_reopen: [['subgoalId', 'reason'], ['subgoalId', 'reason']],
-    subgoal_delegate: [['subgoalId', 'delegatedProjectId', 'objective'], ['subgoalId', 'delegatedProjectId']],
-    subgoal_undelegate: [['subgoalId', 'targetStatus', 'reason'], ['subgoalId', 'targetStatus', 'reason']],
-    subproject_prepare_seeds: [['factIds'], ['factIds']],
-    subproject_mount_seeds: [['parentProjectId', 'seeds', 'glossary'], ['parentProjectId', 'seeds']],
-    subproject_export_bundle: [['factIds'], ['factIds']],
-    subproject_import_bundle: [['subgoalId', 'mode', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256'], ['subgoalId', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256']],
-    subproject_provenance: [[], []],
+    objective_fact_get: [['factId', 'proofId', 'section', 'cursor'], ['factId']],
+    objective_fact_search: [['query', 'limit', 'cursor'], ['query']],
+    objective_memory_search: [['objectiveId', 'query', 'cursor'], ['objectiveId', 'query']],
+    objective_fact_graph: [['action', 'factId', 'factIds', 'proofId', 'depth', 'left', 'right', 'mode', 'cursor'], ['action']],
+    objective_fact_prune: [['action', 'factIds', 'reason', 'query', 'limit', 'cursor'], ['action']],
+    objective_fact_revoke: [['action', 'factId', 'proofId', 'reason'], ['action', 'factId']],
+    fact_get: [['fact_id', 'proof_id'], ['fact_id']], fact_list: [[], []], fact_list_page: [['cursor', 'limit'], []],
     seed_mount_closure: [['sourceProjectId', 'sourceArtifactId', 'sourceContentHash', 'rootFactIds', 'facts', 'glossary'], ['sourceProjectId', 'sourceArtifactId', 'sourceContentHash', 'rootFactIds', 'facts']],
     seed_invalidate: [['factId', 'reason', 'evidenceSummary'], ['factId', 'reason']],
     seed_status: [[], []],
-    fact_graph_map: [['mode', 'cursor', 'include_solved_subgoals'], []],
-    graph_neighbors: [['view', 'cursor', 'anchorId', 'depth', 'include_folded', 'include_verified'], ['anchorId']],
-    fact_closure: [['mode', 'cursor', 'fact_ids'], ['fact_ids']],
-    fact_diff: [['left', 'right'], ['left', 'right']],
-    fact_prune_preview: [['fact_ids'], ['fact_ids']],
-    fact_frontier: [['cursor', 'limit'], []],
-    fact_pruned_search: [['cursor', 'query', 'limit', 'fact_id'], []],
+    graph_neighbors: [['view', 'cursor', 'anchorId', 'depth'], ['anchorId']],
     proof_artifact_extract: [['rootFactIds', 'artifactKind', 'targetStatement'], ['rootFactIds', 'artifactKind', 'targetStatement']],
     proof_artifact_check_validity: [['closureFactIds', 'factDigests'], ['closureFactIds']],
     proof_fact_evidence: [['factId'], ['factId']],
@@ -250,6 +234,7 @@ function dashboardResult(value, projectId, terminal, input = {}) {
       && object(page) && hasCorePageKeys && validExtra && validSubgoalOverlay(page) && validProvenanceOverlay(page)
       && (!Object.hasOwn(page, 'pruned_count') || (Number.isSafeInteger(page.pruned_count) && page.pruned_count >= 0))
       && Array.isArray(page.nodes) && page.nodes.length === page.returned
+      && page.nodes.every(node => validDashboardNode(node, { index: true }))
       && Number.isSafeInteger(page.total_nodes) && page.total_nodes >= 0 && page.total_nodes <= GRAPH_FACT_LIMIT
       && Number.isSafeInteger(page.total_edges) && page.total_edges >= 0 && page.total_edges <= GRAPH_EDGE_LIMIT
       && Number.isSafeInteger(page.offset) && page.offset >= 0
@@ -263,10 +248,7 @@ function dashboardResult(value, projectId, terminal, input = {}) {
     const detail = result?.fact;
     dashboardEnvelope(result, projectId, terminal, ['asOf', 'fact', 'projectId']);
     check(typeof result.asOf === 'string' && /^[a-f0-9]{64}$/.test(result.asOf)
-      && object(detail) && Object.keys(detail).sort().join(',') === 'author,depth,id,intuition,predecessors,problem_id,proof,statement'
-      && typeof detail.id === 'string' && /^[a-f0-9]{16}$/.test(detail.id)
-      && typeof detail.statement === 'string' && typeof detail.proof === 'string'
-      && Array.isArray(detail.predecessors), 'PROJECT_CORE_INVALID_RESULT');
+      && validDashboardNode(detail), 'PROJECT_CORE_INVALID_RESULT');
     return result;
   }
   const graph = result?.graph;
@@ -281,6 +263,8 @@ function dashboardResult(value, projectId, terminal, input = {}) {
     && validSubgoalOverlay(graph) && validProvenanceOverlay(graph)
     && (!Object.hasOwn(graph, 'pruned_count') || (Number.isSafeInteger(graph.pruned_count) && graph.pruned_count >= 0))
     && Array.isArray(graph.nodes) && graph.nodes.length <= GRAPH_FACT_LIMIT
+    && graph.nodes.every(node => object(node) && (!['title', 'proofs', 'activeProofId'].some(k => Object.hasOwn(node, k))
+      || validDashboardNode(node)))
     && Array.isArray(graph.edges) && graph.edges.length <= GRAPH_EDGE_LIMIT
     && Number.isSafeInteger(graph.max_depth) && graph.max_depth >= 0, 'PROJECT_CORE_INVALID_RESULT');
   return result;
@@ -619,8 +603,8 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
               : operation === PROJECT_FACT_DIGEST_BATCH ? finalizeDigestResult(value, input.fact_ids) : jsonCopy(value);
           } catch (cause) { throw fail('PROJECT_CORE_INVALID_RESULT', cause); }
           rawValue = value;
-          // Shared prose is returned to the trusted caller, not persisted or exposed via Core operation state.
-          if (memory || viewGuard) { transientValue = result; s.meta.outcome = { state: 'succeeded' }; }
+          // Keep shared prose and transient search rankings out of Core operation state.
+          if (memory || viewGuard || operation === 'objective_memory_search') { transientValue = result; s.meta.outcome = { state: 'succeeded' }; }
           else s.meta.outcome = { state: 'succeeded', result };
           touch(s); return result;
         }).catch((cause) => { s.coreError = cause; s.meta.outcome = { state: 'failed', failure: diagnostic(cause, 'PROJECT_CORE_CALL_FAILED') }; touch(s); throw cause; }));
@@ -648,7 +632,7 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
         && s.meta.taskStatus === 'completed' && s.meta.cleanup.confirmed;
       // A terminal or pruned task releases resources, but only completion authorizes a target.
       if (s.finalizeRead && !completed) throw reported(s, fail('PROJECT_CORE_SETTLEMENT_FAILED'));
-      const value = copyOperation(operation, memory || viewGuard ? transientValue : s.meta.outcome.result);
+      const value = copyOperation(operation, transientValue ?? s.meta.outcome.result);
       const recyclable = s.temporaryCompletion && s.durableRevision === s.meta.revision;
       const valid = completed && !s.persistenceFailedOnce && (!captureScratch || recyclable) && validExchangeResult(operation, projectId, input, value);
       if (captureScratch && completed && object(value)) {

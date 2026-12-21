@@ -8,6 +8,8 @@ import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js'
 import { validateWorkerSelection } from './worker-selection.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
+import { workerToolRequest } from './objective-tools.mjs';
+import { matchesWorkerTools, sameToolNames } from './worker-context.mjs';
 
 const APP = 'hana-math';
 const CONTROL_MS = 10000;
@@ -28,6 +30,11 @@ const SDK_OPERATIONS = new Set([
 ]);
 const PHASES = new Set(['queued', 'model-catalog', 'tool-catalog', 'session-create', 'binding', 'tool-selection', 'subscribe', 'send', 'awaiting-agent-end', 'awaiting-feedback', 'finalizing', 'completed', 'failed', 'stopped', 'timed-out']);
 const SEND_STATES = new Set(['not-sent', 'pending', 'accepted', 'rejected', 'unconfirmed']);
+const SESSION_INFO_REASONS = new Set([
+  'get.invalid', 'get.missing', 'list.invalid', 'list.missing', 'list.duplicate', 'list.kind', 'list.lifecycle',
+  ...['sessionId', 'ownerPluginId', 'visibility', 'namespace', 'agentId', 'cwd', 'path'].flatMap(key => [`get.${key}`, `list.${key}`]),
+  ...['agentId', 'cwd', 'path', 'kind', 'lifecycle'].map(key => `binding.${key}`),
+]);
 const STOP_REASONS = new Set(['stop', 'length', 'toolUse', 'error', 'aborted']);
 function own(value, key) { return object(value) ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined; }
 function codeOf(error) { return safeCode(own(error, 'code')) || 'HOST_OPERATION_FAILED'; }
@@ -43,8 +50,10 @@ export function researchSessionDiagnostics(value) {
   const modelPart = (v) => text(v, 256) && v.trim().length > 0 && v.isWellFormed()
     && !/[\x7f-\x9f\\]/.test(v) && !v.includes('://') && !/^(?:\/|\.\.?\/|[A-Za-z]:\/)/.test(v.trim());
   const provider = own(actual, 'provider'), id = own(actual, 'id');
+  const sessionInfoReason = member(SESSION_INFO_REASONS, own(value, 'sessionInfoReason'));
   return { agentId: typeof agentId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(agentId) ? agentId : null,
     error: safeCode(own(value, 'error')), sendState: member(SEND_STATES, own(value, 'sendState')),
+    ...(sessionInfoReason && { sessionInfoReason }),
     modelStopReason: member(STOP_REASONS, own(value, 'modelStopReason')), phase: member(PHASES, own(value, 'phase')),
     failurePhase: member(PHASES, own(value, 'failurePhase')), sdkError: researchSdkErrorInfo(own(value, 'sdkError')),
     // A create receipt is not evidence that inference began or succeeded.
@@ -57,12 +66,17 @@ export function researchSessionDiagnostics(value) {
 }
 function ok(value) { check(value && value.ok !== false && !value.error, 'HOST_OPERATION_FAILED'); return value; }
 function deferred() { let resolve; const promise = new Promise((yes) => { resolve = yes; }); return { promise, resolve }; }
-function confirmTools(value, sessionId, requested) {
+function confirmTools(value, sessionId, requested, previous) {
   ok(value);
-  check(value.sessionId === sessionId && value.effective === 'current' && value.pendingToolNames === null && Array.isArray(value.toolNames)
-    && value.toolNames.length === requested.length && new Set(value.toolNames).size === value.toolNames.length
-    && requested.filter(isNativeResearchTool).every((name) => value.toolNames.includes(name))
-    && value.toolNames.every((name) => text(name) && !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
+  const deferred = value.effective === 'next-turn';
+  const target = deferred ? value.pendingToolNames : value.toolNames;
+  check(value.sessionId === sessionId && (deferred
+    ? previous && sameToolNames(value.toolNames, previous.pendingToolNames ?? previous.resolved)
+    : value.effective === 'current' && value.pendingToolNames === null)
+    && Array.isArray(target) && target.length === requested.length && new Set(target).size === target.length
+    && requested.filter(isNativeResearchTool).every(name => target.includes(name))
+    && target.every(name => text(name) && !UNSAFE_TOOLS.has(name.toLowerCase())), 'TOOL_SELECTION_UNCONFIRMED');
+  return { requested: [...requested], resolved: [...value.toolNames], effective: value.effective, pendingToolNames: deferred ? [...target] : null };
 }
 async function bounded(promise) {
   let timer;
@@ -123,17 +137,22 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
   if (!allowUnconfirmedSend) check(!record.sendPending && record.sendState !== 'unconfirmed', 'SEND_UNCONFIRMED');
   return { abortOutcome: 'idle-confirmed', sessionPath: session.path };
 }
+function validateTools(names) {
+  check(Array.isArray(names) && names.length > 0 && names.length <= 32 && new Set(names).size === names.length
+    && names.every((name) => text(name, 128) && /^[A-Za-z][A-Za-z0-9_-]*$/.test(name) && !UNSAFE_TOOLS.has(name.toLowerCase())), 'INVALID_TOOL_SELECTION');
+}
 function validate(input) {
   check(object(input), 'INVALID_INPUT');
-  check(['main', 'worker', 'verifier', 'explorer', 'report-writer', 'reference-auditor', 'reference-verifier', 'paper-reviser',
+  check(['main', 'worker', 'verifier', 'report-writer', 'reference-auditor', 'reference-verifier', 'paper-reviser',
     'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader'].includes(input.role), 'INVALID_ROLE');
-  check(input.turnMode === undefined || input.turnMode === 'controlled' && ['worker', 'explorer'].includes(input.role), 'INVALID_TURN_MODE');
+  check(input.turnMode === undefined || input.turnMode === 'controlled' && input.role === 'worker', 'INVALID_TURN_MODE');
   const selection = input.selection;
   check(object(selection) && text(selection.agentId, 128) && object(selection.model) && text(selection.model.provider) && text(selection.model.id), 'INVALID_SELECTION');
   check(!Object.hasOwn(selection, 'thinkingLevel') || text(selection.thinkingLevel) && selection.thinkingLevel.trim().length > 0 && selection.thinkingLevel !== 'auto', 'INVALID_THINKING_LEVEL');
   check(typeof input.cwd === 'string' && path.isAbsolute(input.cwd) && path.normalize(input.cwd) === input.cwd && !/[\x00-\x1f]/.test(input.cwd), 'INVALID_CWD');
   check(typeof input.prompt === 'string' && input.prompt.trim() && !input.prompt.includes('\0') && Buffer.byteLength(input.prompt) <= 512 * 1024, 'INVALID_PROMPT');
-  check(Number.isSafeInteger(input.deadlineAt) && input.deadlineAt > 0, 'INVALID_DEADLINE');
+  check(Number.isSafeInteger(input.deadlineAt) && input.deadlineAt > 0
+    || input.deadlineAt === null && input.role === 'worker' && input.turnMode === 'controlled', 'INVALID_DEADLINE');
   check(input.onTurnStarted === undefined || typeof input.onTurnStarted === 'function', 'INVALID_CALLBACK');
   check(input.allowEmptyTurn === undefined || typeof input.allowEmptyTurn === 'function', 'INVALID_CALLBACK');
   check(input.beforeSend === undefined || typeof input.beforeSend === 'function', 'INVALID_CALLBACK');
@@ -148,8 +167,7 @@ function validate(input) {
     // Empty tools are permitted only for explicit isolated report writers.
     check(['report-writer', 'reference-auditor', 'paper-reviser'].includes(input.role) ? input.toolless === true && input.turnMode === undefined : input.toolless === undefined, 'INVALID_TOOL_SELECTION');
     if (input.toolless === true) check(Array.isArray(names) && names.length === 0, 'INVALID_TOOL_SELECTION');
-    else check(Array.isArray(names) && names.length > 0 && names.length <= 32 && new Set(names).size === names.length
-      && names.every((name) => text(name, 128) && /^[A-Za-z][A-Za-z0-9_-]*$/.test(name) && !UNSAFE_TOOLS.has(name.toLowerCase())), 'INVALID_TOOL_SELECTION');
+    else validateTools(names);
   }
   return { role: input.role, selection: { agentId: selection.agentId, model: { provider: selection.model.provider, id: selection.model.id },
     ...(Object.hasOwn(selection, 'thinkingLevel') ? { thinkingLevel: selection.thinkingLevel } : {}) }, cwd: input.cwd,
@@ -181,7 +199,7 @@ export function createResearchSessions(sdk) {
   function phase(run, name) { run.record.phase = name; run.record.phaseTimestamps[name] = Date.now(); }
   function ensure(run) {
     check(ACTIVE.has(run.record.state) && !disposed, 'STOPPED');
-    check(Date.now() < run.input.deadlineAt, 'DEADLINE_EXCEEDED');
+    check(run.input.deadlineAt === null || Date.now() < run.input.deadlineAt, 'DEADLINE_EXCEEDED');
   }
   // Serialize callback invocations, not just their bounded waits. If a callback
   // resolves late, the next callback takes a fresh snapshot rather than overwriting
@@ -253,6 +271,13 @@ export function createResearchSessions(sdk) {
       run.record.failurePhase = state === 'completed' ? null : member(PHASES, run.record.phase);
       run.record.sdkError = cause instanceof AppSdkError ? researchSdkErrorInfo(cause) : null;
       run.record.state = state; run.record.error = cause ? codeOf(cause) : null;
+      // A rejected preflight never issued a send. Publish that fact before
+      // abort and nextTurn(), not just in setup's eventual finally block.
+      if (run.input.beforeSend && run.turn.id === 1 && !run.sendInvoked && run.record.failurePhase === 'send') {
+        run.record.sendPending = false; run.record.sendState = 'not-sent';
+        const reason = member(SESSION_INFO_REASONS, own(cause, 'sessionInfoReason'));
+        if (run.record.error === 'SESSION_INFO_INVALID' && reason) run.record.sessionInfoReason = reason;
+      }
       if (cause) error(run, 'execution', cause);
     }
     run.record.finalizing = true; phase(run, 'finalizing'); clearTimeout(run.timer); run.halt.resolve();
@@ -307,20 +332,27 @@ export function createResearchSessions(sdk) {
     if (data.type === 'message_end') { const value = assistant(data.message); if (value) run.lastAssistant = value; return; }
     if (data.type !== 'agent_end') return;
     if (data.willRetry === true) { run.record.retryEvents += 1; if (!await notify(run)) throw failure('UPDATE_FAILED'); return; }
+    // A busy send can cross agent_end and be accepted as a fresh Host prompt.
+    // In that case the new start owns the end awaited by this controller.
+    if (generation.steering) await generation.steering;
+    if (generation !== run.turn || !ACTIVE.has(run.record.state)) return;
     const messages = data.messages;
     const result = Array.isArray(messages) ? assistant(messages.filter((message) => message?.role === 'assistant').at(-1)) : run.lastAssistant;
     if (run.input.controlled) run.record.turnEnded = true;
     else run.record.roundEnded = true;
     run.record.finalText = result?.text ?? ''; run.record.modelStopReason = result?.stopReason ?? null;
-    if (result?.stopReason === 'error') await finish(run, 'failed', failure('MODEL_TURN_FAILED'));
-    else if (result?.stopReason === 'aborted') await finish(run, 'stopped', failure('HOST_TURN_ABORTED'));
-    else if (!result?.text.trim() && !(run.input.controlled && result?.stopReason === 'stop' && run.input.allowEmptyTurn?.())) await finish(run, 'failed', failure('FINAL_ASSISTANT_MISSING'));
+    // Only a definite agent_end pauses an unbounded Worker after a model failure.
+    // A rejected send, an abort or an unconfirmed end still closes the handle.
+    const empty = !result?.text.trim() && !(result?.stopReason === 'stop' && run.input.allowEmptyTurn?.());
+    const issue = result?.stopReason === 'error' ? 'MODEL_TURN_FAILED' : empty ? 'FINAL_ASSISTANT_MISSING' : null;
+    if (result?.stopReason === 'aborted') await finish(run, 'stopped', failure('HOST_TURN_ABORTED'));
+    else if (issue && !(run.input.deadlineAt === null && ['stop', 'error'].includes(result?.stopReason))) await finish(run, 'failed', failure(issue));
     else if (run.input.controlled) {
       phase(run, 'awaiting-feedback');
       if (!await notify(run)) throw failure('UPDATE_FAILED');
       if (ACTIVE.has(run.record.state) && generation === run.turn) {
         generation.ready = true;
-        generation.ended.resolve(snapshot(run));
+        generation.ended.resolve({ ...snapshot(run), ...(issue && { turnFailure: issue }) });
       }
     } else await finish(run, 'completed');
   }
@@ -339,6 +371,39 @@ export function createResearchSessions(sdk) {
       if (ACTIVE.has(run.record.state)) await finish(run, 'failed', cause);
     });
   }
+  function acceptedBySession(run, receipt) {
+    return receipt?.accepted === true && receipt.ok !== false && !receipt.error
+      && receipt.sessionPath === run.record.sessionPath && (!receipt.sessionId || receipt.sessionId === run.record.sessionId)
+      && (!receipt.sessionRef || (receipt.sessionRef.sessionId === run.record.sessionId && receipt.sessionRef.sessionPath === run.record.sessionPath));
+  }
+  async function steer(run, prompt) {
+    const turn = run.turn;
+    ensure(run);
+    if (turn.ending) return false;
+    await Promise.race([turn.accepted.promise, run.halt.promise]);
+    ensure(run);
+    check(turn.started && run.record.sendState === 'accepted', 'MODEL_TURN_NOT_STARTED');
+    if (turn.ending) return false;
+    if (run.input.beforeSend) {
+      const ready = await step(run, () => run.input.beforeSend(copy(run.record.toolSelection), 'steer'));
+      if (turn.ending || ready === false) return false; // No SDK call. Use the same input on resume.
+    }
+    ensure(run);
+    run.record.sendPending = true;
+    const delivery = (async () => {
+      try {
+        const receipt = await sdk.sessions.send({ sessionId: run.record.sessionId, deliverAs: 'steer', text: prompt });
+        check(acceptedBySession(run, receipt), 'SEND_NOT_ACCEPTED');
+        return true;
+      } finally {
+        run.record.sendPending = false;
+        if (!ACTIVE.has(run.record.state) || disposed) await abort(run, true);
+      }
+    })();
+    turn.steering = tracked(run, delivery);
+    try { return await delivery; }
+    finally { delete turn.steering; }
+  }
   async function send(run, prompt) {
     if (run.input.beforeSend) await step(run, () => run.input.beforeSend(copy(run.record.toolSelection)));
     await step(run, () => {
@@ -347,9 +412,7 @@ export function createResearchSessions(sdk) {
         return sdk.sessions.send({ sessionId: run.record.sessionId, text: prompt });
       }).then(async (receipt) => {
         run.record.sendPending = false;
-        const accepted = receipt?.accepted === true && receipt.ok !== false && !receipt.error
-          && receipt.sessionPath === run.record.sessionPath && (!receipt.sessionId || receipt.sessionId === run.record.sessionId)
-          && (!receipt.sessionRef || (receipt.sessionRef.sessionId === run.record.sessionId && receipt.sessionRef.sessionPath === run.record.sessionPath));
+        const accepted = acceptedBySession(run, receipt);
         const rejected = receipt?.accepted === false && receipt.sessionPath === run.record.sessionPath
           && (!receipt.sessionId || receipt.sessionId === run.record.sessionId);
         run.record.sendState = accepted ? 'accepted' : rejected ? 'rejected' : 'unconfirmed';
@@ -364,8 +427,46 @@ export function createResearchSessions(sdk) {
       });
     });
   }
-  function resume(run, prompt) {
+  async function selectTools(run, toolNames, initial) {
+    await checkpoint(run, 'tool-selection');
+    const sessionId = run.record.sessionId;
+    const setActiveTools = (input, options) => step(run, () => sdk.sessions.setActiveTools(input), undefined, options);
+    const getToolSelection = input => step(run, () => sdk.sessions.getToolSelection(input));
+    const previous = initial ? null : run.record.toolSelection;
+    const ordered = previous ? [...previous.requested.filter(name => toolNames.includes(name)),
+      ...toolNames.filter(name => !previous.requested.includes(name))] : [...toolNames];
+    let selected, reapplied = false;
+    try {
+      selected = await setActiveTools({ sessionId, toolNames: ordered }, {
+        onError: (cause) => {
+          if (!(initial && toolNames.length > 0 && isPreparedToolSelectionError(cause))) error(run, 'operation', cause);
+        },
+      });
+    } catch (cause) {
+      if (!initial) throw cause;
+      selected = await recoverFreshToolSelection(cause, { sessionId, toolNames }, { setActiveTools, getToolSelection });
+      reapplied = true;
+    }
+    const selection = confirmTools(selected, sessionId, ordered, previous);
+    if (run.input.toolless || !initial || requestsNativeLiterature(toolNames) || reapplied) {
+      const current = await getToolSelection({ sessionId });
+      check(matchesWorkerTools(sessionId, current, selection, !initial), 'TOOL_SELECTION_UNCONFIRMED');
+      if (current.effective === 'current' && selection.effective === 'next-turn') {
+        selection.resolved = selection.pendingToolNames;
+        selection.pendingToolNames = null;
+        selection.effective = 'current';
+      }
+    }
+    run.record.toolSelection = selection;
+    run.record.requestedToolNames = [...toolNames];
+  }
+  function resume(run, prompt, tools) {
     paused(run);
+    if (tools !== undefined) {
+      check(run.input.role === 'worker', 'INVALID_TOOL_SELECTION');
+      validateTools(tools);
+      tools = [...tools];
+    }
     check(typeof prompt === 'string' && prompt.trim() && !prompt.includes('\0') && Buffer.byteLength(prompt) <= 512 * 1024, 'INVALID_PROMPT');
     // Reserve synchronously before any persistence/SDK await. Receipt-time event
     // envelopes retain the old generation even if their queue drains later.
@@ -376,6 +477,8 @@ export function createResearchSessions(sdk) {
     run.record.sendState = 'pending'; run.record.sendPending = true;
     const job = (async () => {
       try {
+        if (tools && (tools.length !== run.record.requestedToolNames.length
+          || tools.some((name, i) => name !== run.record.requestedToolNames[i]))) await selectTools(run, tools, false);
         await checkpoint(run, 'send');
         await send(run, prompt); ensure(run);
         phase(run, 'awaiting-agent-end');
@@ -411,7 +514,6 @@ export function createResearchSessions(sdk) {
         check(validModels.some((model) => model.provider === run.record.model.provider && model.id === run.record.model.id), 'MODEL_NOT_AVAILABLE');
       }
       const researchTools = run.input.toolNames.filter((name) => !isNativeResearchTool(name));
-      const nativeLiterature = requestsNativeLiterature(run.input.toolNames);
       if (researchTools.length) {
         await checkpoint(run, 'tool-catalog');
         const tools = await step(run, () => sdk.tools.list({ scope: 'own' }));
@@ -431,34 +533,7 @@ export function createResearchSessions(sdk) {
         sendState: run.record.sendState, sendPending: run.record.sendPending }), (receipt) => {
         check(receipt !== false && receipt?.ok !== false, 'BINDING_FAILED'); run.record.bound = true; return receipt;
       });
-      await checkpoint(run, 'tool-selection');
-      const sessionId = run.record.sessionId, toolNames = run.input.toolNames;
-      const setActiveTools = (input, options) => step(run, () => sdk.sessions.setActiveTools(input), undefined, options);
-      const getToolSelection = input => step(run, () => sdk.sessions.getToolSelection(input));
-      let selected, reapplied = false;
-      try {
-        selected = await setActiveTools({ sessionId, toolNames: [...toolNames] }, {
-          onError: (cause) => {
-            if (!(toolNames.length > 0 && isPreparedToolSelectionError(cause))) error(run, 'operation', cause);
-          },
-        });
-      } catch (cause) {
-        selected = await recoverFreshToolSelection(cause, { sessionId, toolNames }, { setActiveTools, getToolSelection });
-        reapplied = true;
-      }
-      confirmTools(selected, sessionId, toolNames);
-      if (run.input.toolless) {
-        const current = await getToolSelection({ sessionId });
-        confirmTools(current, sessionId, []);
-        check(current.toolNames.length === 0, 'TOOL_SELECTION_UNCONFIRMED');
-        selected = current;
-      } else if (nativeLiterature || reapplied) {
-        const current = await getToolSelection({ sessionId });
-        confirmTools(current, sessionId, toolNames);
-        check(current.toolNames.every((name) => selected.toolNames.includes(name)), 'TOOL_SELECTION_UNCONFIRMED');
-        selected = current;
-      }
-      run.record.toolSelection = { requested: [...run.input.toolNames], resolved: [...selected.toolNames], effective: selected.effective, pendingToolNames: selected.pendingToolNames };
+      await selectTools(run, run.input.toolNames, true);
       await checkpoint(run, 'subscribe');
       await step(run, () => sdk.bus.subscribe((data, sourcePath) => {
         // Ignored errors must not replace the serial queue: a later ordinary
@@ -473,7 +548,12 @@ export function createResearchSessions(sdk) {
         if (run.input.controlled) {
           if (!ACTIVE.has(run.record.state) || !data || sourcePath !== run.record.sessionPath
             || Object.hasOwn(data, 'sessionId') && data.sessionId !== run.record.sessionId) return;
-          if (data.type === 'agent_start') {
+          if (data.type === 'agent_start' || data.type === 'turn_start') {
+            if (data.type === 'agent_start' && generation.ending && generation.steering) {
+              run.turn = { ...generation, ending: false, steering: null };
+              run.lastAssistant = null;
+              return;
+            }
             if (run.sendInvoked && !generation.ending) {
               generation.started = true;
               recordTurnStart(run, generation);
@@ -481,14 +561,16 @@ export function createResearchSessions(sdk) {
             return;
           }
           if (data.type !== 'error' && !(data.type === 'turn_end' && data.aborted === true)) {
-            if (!run.sendInvoked || generation.ending || generation.id > 1 && !generation.started) return;
+            if (!run.sendInvoked || generation.ending) return;
+            if (run.input.deadlineAt !== null && generation.id > 1 && !generation.started) return;
             if (data.type === 'agent_end' && data.willRetry !== true) generation.ending = true;
           }
         }
         const delivery = (data?.type === 'turn_end' && data.aborted === true) || data?.type === 'error'
           ? event(run, data, sourcePath, generation) : run.events.then(() => event(run, data, sourcePath, generation));
         run.events = delivery.catch(async (cause) => { if (ACTIVE.has(run.record.state)) await finish(run, 'failed', cause); });
-      }, { sessionPath: run.record.sessionPath, types: [...(run.input.controlled ? ['agent_start'] : []), 'agent_end', 'message_end', 'turn_end', 'error'] }), async (handle) => {
+      }, { sessionPath: run.record.sessionPath, types: [...(run.input.controlled ? ['agent_start'] : []),
+        ...(run.input.deadlineAt === null ? ['turn_start'] : []), 'agent_end', 'message_end', 'turn_end', 'error'] }), async (handle) => {
         if (typeof handle !== 'function') { run.cleanupFailed = true; throw failure('SUBSCRIPTION_INVALID'); }
         run.subscription = handle;
         if (!ACTIVE.has(run.record.state)) await unsubscribe(run, handle);
@@ -541,13 +623,14 @@ export function createResearchSessions(sdk) {
       ...(value.controlled ? { modelTurn: 1, turnEnded: false } : {}) },
       pending: new Set(), updates: new Set(), followups: new Set(), closedSubscriptions: new Set(), failedSubscriptions: new Set(), notifications: Promise.resolve(), aborting: Promise.resolve(), events: Promise.resolve(),
       turn: modelTurn(1), resuming: false, halt: deferred(), done: deferred(), finishing: null, subscription: null, sendInvoked: false, cleanupFailed: false };
-    runs.add(run); arm(run);
+    runs.add(run); if (value.deadlineAt !== null) arm(run);
     run.background = Promise.resolve().then(() => setup(run));
     run.background.catch((cause) => finish(run, 'failed', cause)).catch(() => {});
     return { done: run.done.promise, snapshot: () => snapshot(run), stop: async () => { await finish(run, 'stopped', failure('EXPLICIT_STOP')); return snapshot(run); },
       ...(value.controlled ? {
         nextTurn: () => (ACTIVE.has(run.record.state) ? run.turn.ended.promise : run.done.promise).then(copy),
-        resume: async (prompt) => resume(run, prompt),
+        steer: prompt => steer(run, prompt),
+        resume: async (prompt, tools) => resume(run, prompt, tools),
         complete: async () => { paused(run); run.record.roundEnded = true; await finish(run, 'completed'); return snapshot(run); },
       } : {}) };
   }
@@ -564,5 +647,17 @@ export function createResearchSessions(sdk) {
       .map(item => ({ operation: item.operation, code: item.code })));
     return { disposed: true, errors, cleanupPending: errors.length > 0 || snapshots.some(record => record.cleanupPending) };
   }
-  return { start, dispose };
+  // Use the confirmed selection of this turn, including a change of Leader.
+  function beforeProviderRequest(request) {
+    const { sessionId, sessionPath } = request.session;
+    if (disposed || !(sessionId || sessionPath)) return;
+    for (const { record } of runs) {
+      if (sessionId ? sessionId !== record.sessionId : sessionPath !== record.sessionPath) continue;
+      if (record.role === 'worker' && record.bound && ACTIVE.has(record.state)
+        && record.toolSelection?.requested.includes('objective')) {
+        return workerToolRequest(request.payload, record.toolSelection);
+      }
+    }
+  }
+  return { start, dispose, beforeProviderRequest };
 }

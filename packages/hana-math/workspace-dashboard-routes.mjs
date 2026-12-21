@@ -23,7 +23,7 @@ function sanitizeProjects(list) {
   for (const item of list) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
     if (!projectId(item.projectId) || seen.has(item.projectId)) return undefined;
-    if (item.role !== 'parent' && item.role !== 'subproject') return undefined;
+    if (item.role !== 'parent') return undefined;
     if (typeof item.label !== 'string' || !item.label.trim() || item.label.length > 96) return undefined;
     if (!PROJECT_STATES.has(item.state)) return undefined;
     if (Object.hasOwn(item, 'subgoalId') && !subgoalId(item.subgoalId)) return undefined;

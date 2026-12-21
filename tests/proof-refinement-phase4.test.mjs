@@ -873,28 +873,25 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
   }
 });
 
-async function proposalLaunch(t, { localOnly = false, privatePool = false } = {}) {
-  const directorAccess = privatePool ? { withStaffingDirector(_ctx, run) { return run({ agentId: 'director', revision: 1 }, async () => true); } } : undefined;
+async function proposalLaunch(t, { localOnly = false } = {}) {
+  const directorAccess = { withStaffingDirector(_ctx, run) { return run({ agentId: 'director', revision: 1 }, async () => true); } };
   const f = await fixture(t, {
     deferHistoricalWork: true,
-    ...(privatePool ? { privatePool: true, recoveryIdle: true, directorAccess } : {}),
+    privatePool: true, recoveryIdle: true, directorAccess,
     createCore: () => ({
       call: ({ projectId }, operation, args) => callCore(projectId, operation, args),
       async dispose() { return { confirmed: true }; },
     }),
   });
   const callCore = proofCoreCaller(f.dataDir, 'control-p4', 'phase4-test');
-  let irisProfile = null;
-  if (privatePool) {
-    const pool = createPrivatePool(f.sdk);
-    irisProfile = await pool.saveProfile({
-      expectedRevision: 0,
-      changes: { romanName: 'Iris', displayName: '不公开', model: { provider: 'fixture-provider', id: 'fixture-model' }, cost: 1 },
-    }, { actor: 'operator', guard() {} });
-  }
+  const pool = createPrivatePool(f.sdk);
+  const irisProfile = await pool.saveProfile({
+    expectedRevision: 0,
+    changes: { romanName: 'Iris', displayName: '不公开', model: { provider: 'fixture-provider', id: 'fixture-model' }, cost: 1 },
+  }, { actor: 'operator', guard() {} });
   const { projectId } = await f.create({
     problem: 'A synthetic proof', startGoal: false,
-    ...(privatePool ? { researchers: ['Iris'], capacity: 4 } : {}),
+    researchers: ['Iris'], capacity: 4,
   });
   const statement = 'Synthetic inequality.';
   const { root } = seedFacts(path.join(f.dataDir, 'context', 'projects', projectId, 'shared'), projectId, [{ key: 'root', statement }]);
@@ -1042,7 +1039,7 @@ test('Proposal launch: lost session receipt and lost final paper checkpoint neve
 });
 
 test('Proposal launch: v2 crash recovery after session_bound redacts person-* workerIds on returned task', async t => {
-  const x = await proposalLaunch(t, { privatePool: true });
+  const x = await proposalLaunch(t);
   const { saveProposals } = x.store;
   x.store.saveProposals = async (id, proposals) => {
     if (proposals[0].refinementLink?.launchStatus === 'started') throw new Error('paper checkpoint unavailable');
@@ -1356,10 +1353,9 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
     const origSubgoals = baseQuery.subgoals;
     const origGmRecent = baseQuery.gmRecent;
     let gmRecentCalls = 0;
-    baseQuery.factBatchGet = async ({ projectId: pid, factIds, expandEncapsulated }) => ({
+    baseQuery.factBatchGet = async ({ projectId: pid, factIds }) => ({
       projectId: pid,
       facts: factIds.map((fid) => ({ fact_id: fid })),
-      expandEncapsulated,
     });
     baseQuery.subgoals = async ({ projectId: pid, status, subgoalId }) => ({
       projectId: pid,
@@ -1374,20 +1370,20 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
 
     try {
       for (const pad of [{}, allNullGraph]) {
-        // 1) paper_source_graph.get + expandEncapsulated: true -> ALLOWED
+        // 1) paper_source_graph.get -> ALLOWED
         const resGet = await paperSourceGraphTool.execute(
-          { ...pad, action: 'get', projectId, factId: ids.R_old, expandEncapsulated: true },
+          { ...pad, action: 'get', projectId, factId: ids.R_old },
           editorCtx,
         );
-        assert.equal(resGet.isError, undefined, `paper_source_graph.get(expandEncapsulated:true) must succeed: ${JSON.stringify(resGet.details)}`);
+        assert.equal(resGet.isError, undefined, `paper_source_graph.get must succeed: ${JSON.stringify(resGet.details)}`);
 
-        // 2) paper_source_graph.batch_get + expandEncapsulated: true -> ALLOWED
+        // 2) paper_source_graph.batch_get -> ALLOWED
         const resBatch = await paperSourceGraphTool.execute(
-          { ...pad, action: 'batch_get', projectId, factIds: [ids.R_old], expandEncapsulated: true },
+          { ...pad, action: 'batch_get', projectId, factIds: [ids.R_old] },
           editorCtx,
         );
-        assert.equal(resBatch.isError, undefined, `paper_source_graph.batch_get(expandEncapsulated:true) must succeed: ${JSON.stringify(resBatch.details)}`);
-        assert.equal(resBatch.details.expandEncapsulated, true);
+        assert.equal(resBatch.isError, undefined, `paper_source_graph.batch_get must succeed: ${JSON.stringify(resBatch.details)}`);
+        assert.deepEqual(resBatch.details.facts.map(row => row.fact_id), [ids.R_old]);
 
         // 3) paper_source_graph.skeleton + expandEncapsulated: true -> REJECTED
         const resSkel = await paperSourceGraphTool.execute(

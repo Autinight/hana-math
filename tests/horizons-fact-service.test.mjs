@@ -107,7 +107,7 @@ async function realCore(t) {
     const dir = path.join(f.dataDir, 'research/projects', id);
     await fs.mkdir(dir, { recursive: true });
     const supersededByProjectId = lifecycle === 'superseded' ? 'project-next' : null;
-    await fs.writeFile(path.join(dir, 'project.json'), JSON.stringify({ projectId: id, lifecycle, supersededByProjectId, derivedFrom }));
+    await fs.writeFile(path.join(dir, 'project.json'), JSON.stringify({ projectId: id, schemaVersion: 2, collaboration: 'objective', researchers: [], lifecycle, supersededByProjectId, derivedFrom }));
   }
   const svc = f.service.proofArtifacts;
   const extract = async (id, root) => (await svc.extract({ projectId: id, rootFactIds: [root], artifactKind: 'independent_result', targetStatement: 'Synthetic result.' })).artifact;

@@ -36,7 +36,6 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
       dataDir,
       readCore: async (_pid, op, args) => {
         if (op === 'fact_get') return makeFact(args.fact_id, 'Main theorem.');
-        if (op === 'subproject_provenance') return { parentProjectId: null, seedFactIds: [], imports: [] };
         if (op === 'gm_recent') return { entries: [{ id: F1, kind: 'obstacle', claim_preview: 'Barrier' }] };
         if (op === 'fact_graph_map') return { nodes: [{ id: F1 }], subgoals: [] };
         throw new Error(`unexpected op ${op}`);

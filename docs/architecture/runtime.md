@@ -1,6 +1,6 @@
 # 共享运行时：从工具调用到写入回执
 
-[文档索引](../README.md) · [开发与验证](../development.md)
+**1.1.7 实现基线。** [文档索引](../README.md) · [开发与验证](../development.md) · [新版授权与投递](../design/context-delivery.md)
 
 Hana Host 管会话和任务，App 核对调用者并协调研究流程，Python Core 管事实和记忆。排查一次失败，先找最后一个已经确认的动作：工具有没有送到模型，调用有没有到服务，写入有没有提交，回执有没有送回。四处需要的证据不同。
 
@@ -40,7 +40,7 @@ Hana Host 管会话和任务，App 核对调用者并协调研究流程，Python
 
 按[错误分类](../../packages/hana-math/error-catalog.mjs)处理：输入错误改参数，权限拒绝查绑定，需要用户决定时停止，内部错误查脱敏错误码。可恢复状态不一定允许原样重发，还要看 `retryable` 和可选的 `recovery`。`math_context(tool_metrics)` 可查[脱敏指标](../../packages/hana-math/tool-metrics.mjs)，不记录参数、正文或凭据，也看不到宿主在调用前的拒绝。
 
-- **App 业务写入**：接入[幂等存储](../../packages/hana-math/idempotency-store.mjs)且传入 `idempotencyKey` 时，先在 `idempotency/` 原子写入 `in_progress` 意图。同一作用域内同键异参报冲突；已完成则返回原结果，未完成先由业务服务核实实际副作用。例如[启动 Worker](../../packages/hana-math/project/worker-slots.mjs)按键和运行归属认领已启动的运行，超时后迟到的失败回执若带运行编号也要登记。见[崩溃注入](../../tests/agent-ergonomics-wave1.test.mjs)和[迟到回执测试](../../tests/phase5-wave5c-stability.test.mjs)。
+- **App 业务写入**：接入[幂等存储](../../packages/hana-math/idempotency-store.mjs)且传入 `idempotencyKey` 时，先在 `idempotency/` 原子写入 `in_progress` 意图。同一作用域内同键异参报冲突；已完成则返回原结果，未完成先由业务服务核实实际副作用。例如[启动 Worker](../../packages/hana-math/project/private-dispatch.mjs)按键和运行归属认领已启动的运行，超时后迟到的失败回执若带运行编号也要登记。见[崩溃注入](../../tests/agent-ergonomics-wave1.test.mjs)和[迟到回执测试](../../tests/phase5-wave5c-stability.test.mjs)。
 - **Core 写入**：`requestId` 标识一次底层请求，不是业务幂等键。Python 在项目锁内向 `context/projects/<id>/research/control/` 写请求日志。同编号、同指纹且已 `ended` 才回放原响应；只有 `started` 时返回 `indeterminate`，不能换编号盲重试。见[部分写入与失败回放](../../engine/tests/test_prepublication_refusal.py)。
 
 ## 修改 App 与 Python 之间的协议

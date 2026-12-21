@@ -261,6 +261,7 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
       sourceAvailable: false,
     },
     factDigests: artifact.proofManifest?.factDigests || {},
+    proofIds: artifact.proofManifest?.proofIds,
   };
 
   const graphDependencies = {
@@ -272,6 +273,7 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
     maxDepth: artifact.proofManifest?.maxDepth ?? 0,
     nodes: facts.map((f) => ({
       factId: f.factId,
+      proofId: f.proofId,
       depth: f.depth ?? 0,
       isRoot: (artifact.rootFactIds || []).includes(f.factId),
       predecessors: f.predecessors || [],
@@ -295,7 +297,7 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
   putText('graph/dependencies.json', `${JSON.stringify(graphDependencies, null, 2)}\n`);
   putText('verification/provenance.json', `${JSON.stringify(provenance, null, 2)}\n`);
   for (const fact of facts) {
-    putText(`facts/${fact.factId}.md`, renderFactMd(fact));
+    putText(`facts/${fact.factId}.md`, fact.rawMarkdown ?? renderFactMd(fact));
   }
 
   const fileChecksums = {};

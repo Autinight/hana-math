@@ -1,9 +1,11 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 // Software fixtures only. No real agent, host credential, model, or research workspace.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonReviews } from '../packages/hana-math/horizons/reviews.mjs';
 import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
@@ -31,6 +33,7 @@ const local = { appId: 'hana-math', agentId: null, document: null, principal: {
 
 async function setup(t, extra = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'horizons-integration-'));
+  await objectiveProjects(dataDir, projectId, 'project-ab', 'project-other', 'project-destination');
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const tools = new Map(), endpoints = new Map(), storage = new Map();
   let acting = 'math-a';
@@ -40,7 +43,8 @@ async function setup(t, extra = {}) {
     routes: { register: async register => register({ get: (p, f) => endpoints.set(`GET ${p}`, f), post: (p, f) => endpoints.set(`POST ${p}`, f) }) } };
   const access = createHorizonAccess(sdk), archive = createHorizonArchive(sdk);
   const reviews = createHorizonReviews({ dataDir, proofRefinement: extra.proofRefinement });
-  const services = { ...extra, projects: { authorizeOperator, ...extra.projects }, access, archive, reviews,
+  const pool = createPrivatePool(sdk);
+  const services = { ...extra, pool, projects: { authorizeOperator, ...extra.projects }, access, archive, reviews,
     sources: createHorizonSources({ dataDir }), alerts: createHorizonAlerts({ dataDir, archive }) };
   services.handoffs = createHorizonHandoffs({ ...services, dataDir, checkSources: (...args) => checkedSources(services, ...args) });
   await registerPanel(sdk, null, null, null, null, null, services);
@@ -64,7 +68,7 @@ async function setup(t, extra = {}) {
     assert.equal(out.details?.error?.code, expectCode, JSON.stringify(out.details));
     return out.details;
   };
-  return { route, endpoints, bind, call, tools, archive, sdk, switchAgent: id => { acting = id; } };
+  return { route, endpoints, bind, call, tools, archive, sdk, pool, switchAgent: id => { acting = id; } };
 }
 
 test('ordinary assistants manage the same notes before and after Director rotation without impersonating the binding', async t => {
@@ -220,13 +224,13 @@ test('strict schema allows independent and unsupported claims but never accepts 
   assert.equal(source.validity, 'valid');
 });
 
-for (const role of ['operator', 'director']) test(`${role} can create and start from a checked candidate without settings approval`, async t => {
+for (const role of ['operator', 'director']) test(`${role} can create from a checked candidate and start only with a matching project grant`, async t => {
   const destination = 'project-destination', taskId = 'fixture-setup', problem = '对一般边界分量数，合并树是否存在？';
   let created = 0, started = 0;
-  const { bind, call, route, endpoints, switchAgent } = await setup(t, { projects: {
+  const { bind, call, route, endpoints, switchAgent, pool } = await setup(t, { projects: {
     async create(input, context, save) {
       created++;
-      assert.deepEqual(input, { problem, workers: 2, startGoal: false });
+      assert.deepEqual(input, { problem, startGoal: false });
       const receipt = { projectId: destination, taskId, state: 'queued' };
       await save(receipt);
       return receipt;
@@ -234,7 +238,7 @@ for (const role of ['operator', 'director']) test(`${role} can create and start 
     async horizonReceipt(id) {
       assert.equal(id, destination);
       return { projectId: destination, taskId, state: 'ready', startup: { state: 'skipped' }, startGoal: false,
-        workers: 2, problem, goalState: started ? 'active' : 'unmanaged', referenceProjectIds: [] };
+        problem, goalState: started ? 'active' : 'unmanaged', referenceProjectIds: [] };
     },
     async goal(action, data) {
       assert.equal(action, 'start'); assert.deepEqual(data, { projectId: destination, authorized: true });
@@ -246,7 +250,7 @@ for (const role of ['operator', 'director']) test(`${role} can create and start 
   const { candidateGoalId } = await call('_curate', { action: 'candidate', body: problem, reason: '研究一般情形',
     sourceInspirationIds: [inspirationId], idempotencyKey: 'q' });
   for (const method of ['GET', 'POST']) assert.equal(endpoints.has(method + ' /settings/horizons/handoffs'), false);
-  const prepare = { action: 'prepare', candidateGoalId, expectedVersion: 1, workers: 2, mode: 'create', idempotencyKey: 'h' };
+  const prepare = { action: 'prepare', candidateGoalId, expectedVersion: 1, researchers: [], capacity: 2, mode: 'create', idempotencyKey: 'h' };
   const { handoffId, state } = await call('_handoff', prepare);
   assert.equal(state, 'prepared');
   assert.equal(created, 0);
@@ -254,7 +258,10 @@ for (const role of ['operator', 'director']) test(`${role} can create and start 
   assert.equal((await call('_handoff', { action: 'execute', handoffId })).state, 'ready');
   assert.equal((await call('', { action: 'get', inspirationId })).handoffs[0].projectId, destination);
   assert.equal((await call('_handoff', { action: 'links', projectId: destination })).items[0].candidateGoalId, candidateGoalId);
+  await call('_handoff', { action: 'start', handoffId }, 'HORIZONS_ROSTER_REQUIRED');
   assert.equal(started, 0);
+  await pool.authorize({ projectId: destination, researchers: [], capacity: 2, expectedRevision: 0 },
+    { actor: 'operator', guard() {}, recheck() {} });
   await bind(role === 'director' ? 1 : 0, operator.agentId);
   switchAgent(operator.agentId);
   assert.notEqual((await call('_handoff', prepare)).handoffId, handoffId);
@@ -275,11 +282,12 @@ test('links recover prepared and queued handoffs across sessions without disclos
   const { call, switchAgent } = await setup(t, { projects: {
     async create() { return { projectId: destination, taskId }; },
     async horizonReceipt() {
-      return { projectId: destination, taskId, state: 'preparing', problem, workers: 2, startGoal: false, referenceProjectIds: [] };
+      return { projectId: destination, taskId, state: 'preparing', problem, startGoal: false, referenceProjectIds: [] };
     },
   } });
   const { candidateGoalId } = await call('_curate', { action: 'candidate', body: problem, reason: 'Private motivation', idempotencyKey: 'q' });
-  const prepared = await call('_handoff', { action: 'prepare', candidateGoalId, expectedVersion: 1, mode: 'create', workers: 2, idempotencyKey: 'h' });
+  const prepared = await call('_handoff', { action: 'prepare', candidateGoalId, expectedVersion: 1, mode: 'create',
+    researchers: [], capacity: 2, idempotencyKey: 'h' });
   switchAgent('math-b');
   const links = await call('_handoff', { action: 'links', candidateGoalId });
   assert.deepEqual(links.items, [{ handoffId: prepared.handoffId, candidateGoalId, version: 1, mode: 'create', state: 'prepared' }]);
@@ -397,7 +405,7 @@ test('restore rechecks the target workspace and never treats old verification as
 });
 
 test('activity summaries omit search terms and proposed content, even on denial', () => {
-  for (const [tool, action] of [['math_horizons', 'search'], ['math_horizons_write', 'create'], ['math_horizons_dialogue', 'ask']]) {
+  for (const [tool, action] of [['math_horizons', 'search'], ['math_horizons_write', 'create'], ['math_horizons_contact', 'ask']]) {
     const result = attachToolUiSummary(tool, { action, query: 'private query', body: 'private text' },
       { details: { error: { code: 'HORIZONS_ACCESS_DENIED' } }, isError: true });
     assert.ok(result.details.summary.includes(action));

@@ -27,6 +27,6 @@ test('interview validates both saved answers and patches; no implicit authority,
   assert.throws(() => updateOperatorAnswers({ unknown: 'legacy field' }, {}), code);
   assert.equal(accessed, false);
   const all = Object.fromEntries(operatorFields.map(key => [key, key === 'spendWarningUsd' ? 15.5 : 'sample']));
-  assert.equal(renderOperatorProfile(all).split('\n').filter(line => line.startsWith('- ')).length, 6);
+  assert.equal(renderOperatorProfile(all).split('\n').filter(line => line.startsWith('- ')).length, operatorFields.length);
   assert.equal(renderOperatorProfile(updateOperatorAnswers(all, Object.fromEntries(operatorFields.map(key => [key, null])))), null);
 });

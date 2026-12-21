@@ -6,6 +6,8 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { RUN_RESOURCE_FLAGS, resourceBlockedFlag, runSettlementState, stopScope, combineSettlement } from '../packages/hana-math/worker-stop-reconciliation.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const turn = () => new Promise(setImmediate);
 const clean = () => ({ state: 'stopped', ...Object.fromEntries(RUN_RESOURCE_FLAGS.map(key => [key, false])), pendingMutationCount: 0, unsettledMutation: false });
@@ -21,10 +23,31 @@ async function startGoal(f, p) {
   const result = await f.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 1 }, origin);
   for (let i = 0; i < 6; i++) await turn(); return result;
 }
+const scopeOf = async (f, p) => JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/main-controls', p.projectId + '.json'))).workerStopScope;
 async function assigned(t, behavior = {}) {
-  const f = await fixture(t, { roundBoundaryStop: true, ...behavior }), p = await f.create({ problem: 'opaque worker stop', startGoal: false });
-  await f.service.assign({ task: 'opaque stop scope fixture' }, p.context); await startGoal(f, p);
-  return { f, p };
+  const f = await fixture(t, { recoveryIdle: true, ...behavior }), p = await f.create({ problem: 'opaque worker stop', startGoal: false });
+  const pool = createPrivatePool(f.sdk), researchers = ['Iris', 'Rowan'], ids = {};
+  for (const romanName of researchers) {
+    const row = await pool.saveProfile({ expectedRevision: 0, changes: { romanName, displayName: romanName, cost: 1,
+      model: { provider: 'fixture-provider', id: 'fixture-model' } } }, { actor: 'operator', guard() {} });
+    ids[romanName] = row.profileId;
+  }
+  await f.service.privateProjectSettings('authorize', { projectId: p.projectId, researchers, capacity: 2, expectedRevision: 0 }, () => {});
+  await startGoal(f, p);
+  const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Stop', statement: 'Check A.' }, p.context);
+  const start = async (name = 'Iris') => {
+    const team = await f.service.invokeObjective('team', { action: 'assign', researchers: [name], objectiveId }, p.context);
+    return team.researchers[0];
+  };
+  const stop = f.research.stopProjectWorker;
+  f.research.stopProjectWorker = async (projectId, runId, options) => {
+    if (options.force) return stop(projectId, runId, options);
+    f.calls.stops.push({ projectId, runId, options });
+    const job = f.jobs.get(runId);
+    job.stopRequested = true;
+    return structuredClone(job);
+  };
+  return { f, p, ids, start };
 }
 
 test('workerStop settlement requires every resource flag, not merely a terminal state', () => {
@@ -46,24 +69,26 @@ test('workerStop resourceBlocked normalizes only existing metadata semantics and
   assert.equal(resourceBlockedFlag(undefined), false); assert.equal(resourceBlockedFlag(false), false);
   assert.equal(resourceBlockedFlag({ code: 'RESEARCH_RESOURCE_BLOCKED', private: 'not-projected' }), true);
   for (const value of [null, true, 1, 'blocked', {}, []]) assert.equal(resourceBlockedFlag(value), 'unknown');
-  const input = { generation: 2, targets: [{ workerId: 'worker-1', runId: 'run-old', complete: true }] };
-  const bound = stopScope(input, 2); input.targets[0].runId = 'run-new';
+  const workerId = 'person-' + 'a'.repeat(32);
+  const input = { generation: 2, targets: [{ workerId, runId: 'run-old', complete: true }] };
+  const bound = stopScope(input, 2, true); input.targets[0].runId = 'run-new';
   assert.equal(bound.targets[0].runId, 'run-old'); assert.ok(Object.isFrozen(bound.targets[0]));
-  assert.equal(stopScope(input, 3), null);
-  assert.equal(stopScope({ generation: 2, targets: [] }, 2), null);
-  assert.equal(stopScope({ generation: 2, targets: [{ workerId: 'worker-1', runId: null }] }, 2), null);
-  for (const workerId of ['worker-8', 'worker-7\n', 'prefix-worker-7', ['worker-7']]) {
-    assert.equal(stopScope({ generation: 2, targets: [{ workerId, runId: null, complete: true }] }, 2), null);
+  assert.equal(stopScope(input, 3, true), null);
+  assert.deepEqual(stopScope({ generation: 2, targets: [] }, 2, true).targets, []);
+  assert.equal(stopScope({ generation: 2, targets: [{ workerId, runId: null }] }, 2, true), null);
+  for (const id of ['worker-1', workerId + '\n', 'prefix-' + workerId, [workerId]]) {
+    assert.equal(stopScope({ generation: 2, targets: [{ workerId: id, runId: null, complete: true }] }, 2, true), null);
   }
 });
 
 test('workerStop captures all stop targets including explicit no-run, and status/doctor observe without writes or side effects', async t => {
-  const f = await fixture(t, { multiWorker: true, roundBoundaryStop: true }), p = await f.create({ problem: 'opaque all-worker stop', workers: 7, startGoal: false });
-  await f.service.assign({ task: 'opaque target', workerId: 'worker-7' }, p.context); await startGoal(f, p);
-  const run = await f.service.start({ projectId: p.projectId, workerId: 'worker-7' }, p.context);
+  const { f, p, start, ids } = await assigned(t, { admissionError: 'WORKER_BUSY' });
+  assert.equal((await start('Rowan')).state, 'not-started');
+  f.behavior.admissionError = null;
+  const run = await start();
   const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
-  const targets = Array.from({ length: 7 }, (_, i) => ({ workerId: `worker-${i + 1}`, runId: i === 6 ? run.runId : null, complete: true }));
-  assert.deepEqual(stopped.workerStopScope, { generation: stopped.workerStop.generation, targets });
+  const targets = [{ workerId: ids.Rowan, runId: null, complete: true }, { workerId: ids.Iris, runId: run.runId, complete: true }];
+  assert.deepEqual(await scopeOf(f, p), { generation: stopped.workerStop.generation, targets });
   assert.equal(stopped.workerStop.cleanupPending, true); assert.equal(stopped.workerStopReconciliation.state, 'pending');
   Object.assign(f.jobs.get(run.runId), clean());
   const before = await bytes(f.dataDir), counts = Object.fromEntries(Object.entries(f.calls).map(([key, calls]) => [key, calls.length]));
@@ -75,10 +100,12 @@ test('workerStop captures all stop targets including explicit no-run, and status
   try {
     const current = await goalStatus(f, p), report = await f.service.doctor({ projectId: p.projectId }, p.context);
     assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(current.workerStopReconciliation.source, 'loaded-memory');
-    assert.deepEqual(current.workerStop, stopped.workerStop); assert.deepEqual(current.workerStopScope, stopped.workerStopScope);
+    assert.deepEqual(current.workerStop, stopped.workerStop); assert.equal(Object.hasOwn(current, 'workerStopScope'), false);
     assert.deepEqual(current.continuationBudget, stopped.continuationBudget);
-    assert.deepEqual(report.goal.workerStopReconciliation, current.workerStopReconciliation);
-    assert.deepEqual(current.workerStopReconciliation.targets.map(({ workerId, runId, complete }) => ({ workerId, runId, complete })), targets);
+    assert.equal(report.goal.cleanupPending, false);
+    assert.deepEqual(current.workerStopReconciliation.targets.map(({ runId, complete }) => ({ runId, complete })),
+      targets.map(({ runId, complete }) => ({ runId, complete })));
+    assert.doesNotMatch(JSON.stringify(current), /person-|workerId/);
     assert.doesNotMatch(JSON.stringify(report), /sessionPath|provider|callToken|TASK|private/);
     assert.deepEqual(await bytes(f.dataDir), before);
     for (const key of ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories']) assert.equal(f.calls[key].length, counts[key], key);
@@ -86,16 +113,22 @@ test('workerStop captures all stop targets including explicit no-run, and status
 });
 
 test('workerStop bound-main complete verifies canonical facts through Project Core and reconciles the exact run after cleanup', async t => {
-  const { f, p } = await assigned(t), run = await f.service.start({ projectId: p.projectId }, p.context), goal = await goalStatus(f, p);
-  const completed = await f.service.mainGoal('complete', { projectId: p.projectId, goalId: goal.goalId, generation: goal.generation, factIds: ['a'.repeat(16)] }, p.context);
+  const { f, p, ids, start } = await assigned(t, {
+    coreCall: (binding, op, args, root) => proofCoreCaller(root, 'stop-completion')(binding.projectId, op, args),
+  });
+  const run = await start();
+  const { root } = seedFacts(path.join(f.dataDir, 'context', 'projects', p.projectId, 'shared'), p.projectId,
+    [{ key: 'root', statement: 'A verified result.' }]);
+  const completed = await f.service.invokeObjective('goal', { action: 'complete', factIds: [root] }, p.context);
   assert.equal(completed.state, 'completed'); assert.equal(completed.workerStop.cleanupPending, true);
-  assert.deepEqual(f.calls.core.filter(call => call.operation === 'fact_get').map(call => call.args), [{ fact_id: 'a'.repeat(16) }]);
-  assert.deepEqual(completed.workerStopScope.targets, [{ workerId: 'worker-1', runId: run.runId, complete: true }]);
+  assert.deepEqual(completed.completion.factIds, [root]);
+  const scope = await scopeOf(f, p);
+  assert.deepEqual(scope.targets, [{ workerId: ids.Iris, runId: run.runId, complete: true }]);
   assert.equal(completed.workerStopReconciliation.state, 'pending'); Object.assign(f.jobs.get(run.runId), clean());
-  const before = await bytes(f.dataDir), current = await f.service.mainGoal('status', { projectId: p.projectId }, p.context);
+  const before = await bytes(f.dataDir), current = await f.service.invokeObjective('goal', { action: 'status' }, p.context);
   assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(current.workerStopReconciliation.source, 'loaded-memory');
   assert.deepEqual(current.workerStop, completed.workerStop); assert.equal(current.workerStop.cleanupPending, true);
-  assert.deepEqual(current.workerStopScope, completed.workerStopScope); assert.deepEqual(await bytes(f.dataDir), before);
+  assert.deepEqual(await scopeOf(f, p), scope); assert.deepEqual(await bytes(f.dataDir), before);
 });
 
 test('Goal doctor reports pending cleanup and sends separately from a quiet pause', async t => {
@@ -105,7 +138,7 @@ test('Goal doctor reports pending cleanup and sends separately from a quiet paus
   f.behavior.unscheduleGate = gate;
   const paused = f.service.goal('pause', { projectId }, origin);
   const doctor = () => f.service.doctor({ projectId }, origin);
-  const blocked = report => report.issues.some(issue => issue.code === 'PROJECT_DOCTOR_GOAL_UNSETTLED');
+  const blocked = report => report.issues.includes('PROJECT_DOCTOR_GOAL_UNSETTLED');
   try {
     await entered.promise;
     assert.equal(blocked(await doctor()), true);
@@ -127,66 +160,66 @@ test('Goal doctor reports pending cleanup and sends separately from a quiet paus
 
 test('workerStop an unrelated pending Project Core job does not make a known worker run scope incomplete', async t => {
   const entered = defer(), release = defer(); t.after(() => release.resolve());
-  const { f, p } = await assigned(t, { coreCall: async (_binding, operation, args) => {
+  const { f, p, start, ids } = await assigned(t, { coreCall: async (_binding, operation, args) => {
     assert.equal(operation, 'fact_get'); entered.resolve(); await release.promise;
     return { fact_id: args.fact_id, markdown: 'opaque unrelated canonical fixture', predecessors: [] };
   } });
-  const run = await f.service.start({ projectId: p.projectId }, p.context);
+  const run = await start();
   const unrelated = f.service.result({ projectId: p.projectId, factId: 'b'.repeat(16) }, p.context); await entered.promise;
   try {
-    assert.equal((await f.service.doctor({ projectId: p.projectId }, p.context)).project.jobsPending, true);
-    const stopped = await f.service.mainGoal('stop', { projectId: p.projectId }, p.context);
+    assert.ok((await f.service.doctor({ projectId: p.projectId }, p.context)).issues.includes('PROJECT_CORE_UNSETTLED'));
+    const stopped = await f.service.invokeObjective('goal', { action: 'stop' }, p.context);
     assert.equal(stopped.workerStop.cleanupPending, true);
-    assert.deepEqual(stopped.workerStopScope.targets, [{ workerId: 'worker-1', runId: run.runId, complete: true }]);
+    assert.deepEqual((await scopeOf(f, p)).targets, [{ workerId: ids.Iris, runId: run.runId, complete: true }]);
     const job = f.jobs.get(run.runId); Object.assign(job, clean(), { coreTaskSettlementPending: true });
     assert.equal((await goalStatus(f, p)).workerStopReconciliation.state, 'pending', 'Known targets still require every run resource clear');
     Object.assign(job, clean()); const before = await bytes(f.dataDir), current = await goalStatus(f, p);
     assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(current.workerStopReconciliation.source, 'loaded-memory');
     assert.deepEqual(current.workerStop, stopped.workerStop); assert.equal(current.workerStop.cleanupPending, true);
     const report = await f.service.doctor({ projectId: p.projectId }, p.context);
-    assert.equal(report.project.jobsPending, true); assert.equal(report.ready, false, 'Unrelated Core work still blocks project readiness');
-    assert.deepEqual(report.goal.workerStopReconciliation, current.workerStopReconciliation); assert.deepEqual(await bytes(f.dataDir), before);
+    assert.ok(report.issues.includes('PROJECT_CORE_UNSETTLED')); assert.equal(report.ready, false, 'Unrelated Core work still blocks project readiness');
+    assert.equal(report.goal.cleanupPending, false); assert.deepEqual(await bytes(f.dataDir), before);
   } finally { release.resolve(); await unrelated; }
 });
 
 test('workerStop old scope stays bound after resume and a new active run; a second stop captures only the new target', async t => {
-  const { f, p } = await assigned(t), first = await f.service.start({ projectId: p.projectId }, p.context);
-  const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin), frozenBytes = JSON.stringify(stopped.workerStopScope);
+  const { f, p, start } = await assigned(t), first = await start();
+  const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin), frozenBytes = JSON.stringify((await scopeOf(f, p)));
   Object.assign(f.jobs.get(first.runId), clean());
   await f.service.goal('resume', { projectId: p.projectId }, origin);
   const entered = defer(), release = defer(); t.after(() => release.resolve());
   f.behavior.onAdmission = () => entered.resolve(); f.behavior.startGate = release;
-  const starting = f.service.start({ projectId: p.projectId }, p.context); await entered.promise;
+  const starting = start(); await entered.promise;
   assert.equal((await goalStatus(f, p)).workerStopReconciliation.state, 'settled', 'A new pending start must not contaminate the old run scope');
   release.resolve(); const second = await starting, historical = await goalStatus(f, p);
   assert.equal(historical.workerStopReconciliation.state, 'settled'); assert.equal(historical.workerStopReconciliation.generation, stopped.workerStop.generation);
   assert.equal(historical.workerStopReconciliation.targets[0].runId, first.runId); assert.equal(f.jobs.get(second.runId).state, 'running');
-  assert.equal(JSON.stringify(historical.workerStopScope), frozenBytes);
+  assert.equal(JSON.stringify((await scopeOf(f, p))), frozenBytes);
   const stoppedAgain = await f.service.goal('stop', { projectId: p.projectId }, origin);
-  assert.equal(stoppedAgain.workerStopScope.generation, stoppedAgain.workerStop.generation);
-  assert.equal(stoppedAgain.workerStopScope.targets[0].runId, second.runId); assert.equal(stoppedAgain.workerStopReconciliation.state, 'pending');
+  assert.equal((await scopeOf(f, p)).generation, stoppedAgain.workerStop.generation);
+  assert.equal((await scopeOf(f, p)).targets[0].runId, second.runId); assert.equal(stoppedAgain.workerStopReconciliation.state, 'pending');
 });
 
 for (const window of ['before-admission', 'after-admission']) test(`workerStop inflight start ${window} scope stays incomplete and never backfills the late run`, async t => {
   const entered = defer(), release = defer(); t.after(() => release.resolve());
   const behavior = { onAdmission: () => entered.resolve(), ...(window === 'before-admission' ? { admissionGate: release, checkLateAdmission: true } : { startGate: release }) };
-  const { f, p } = await assigned(t, behavior), starting = f.service.start({ projectId: p.projectId }, p.context);
+  const { f, p, start, ids } = await assigned(t, behavior), starting = start();
   await entered.promise;
   const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
-  const scopeBytes = JSON.stringify(stopped.workerStopScope);
-  assert.deepEqual(stopped.workerStopScope.targets, [{ workerId: 'worker-1', runId: null, complete: false }]);
+  const scopeBytes = JSON.stringify((await scopeOf(f, p)));
+  assert.deepEqual((await scopeOf(f, p)).targets, [{ workerId: ids.Iris, runId: null, complete: false }]);
   assert.equal(stopped.workerStopReconciliation.state, 'unknown'); release.resolve();
-  if (window === 'before-admission') { await assert.rejects(starting, { code: 'MAIN_CONTROL_WORK_DENIED' }); assert.equal(f.jobs.size, 0); }
+  if (window === 'before-admission') { assert.equal((await starting).code, 'MAIN_CONTROL_WORK_DENIED'); assert.equal(f.jobs.size, 0); }
   else {
     const late = await starting; assert.equal(f.jobs.size, 1); assert.ok(f.calls.stops.some(call => call.runId === late.runId));
     Object.assign(f.jobs.get(late.runId), clean());
   }
   const after = await goalStatus(f, p);
-  assert.equal(JSON.stringify(after.workerStopScope), scopeBytes); assert.equal(after.workerStopReconciliation.state, 'unknown');
+  assert.equal(JSON.stringify((await scopeOf(f, p))), scopeBytes); assert.equal(after.workerStopReconciliation.state, 'unknown');
 });
 
 test('workerStop doctor and stop settlement both include the four additional resource flags and preserve missing-field unknowns', async t => {
-  const { f, p } = await assigned(t), run = await f.service.start({ projectId: p.projectId }, p.context);
+  const { f, p, start } = await assigned(t), run = await start();
   await f.service.goal('stop', { projectId: p.projectId }, origin); const job = f.jobs.get(run.runId); Object.assign(job, clean());
   const original = f.research.projectWorkerDiagnostic;
   for (const key of ['resourceBlocked', 'taskCreatePending', 'taskSettlementPending', 'schedulePending']) {
@@ -200,58 +233,62 @@ test('workerStop doctor and stop settlement both include the four additional res
     assert.equal(unknown.runs[0][key], 'unknown'); assert.notEqual(unknown.ready, true, key);
     f.research.projectWorkerDiagnostic = original;
   }
-  f.research.projectWorkerDiagnostic = (...args) => ({ ...original(...args), workerId: 'worker-2' });
+  f.research.projectWorkerDiagnostic = (...args) => ({ ...original(...args), workerId: 'person-' + 'b'.repeat(32) });
   assert.equal((await goalStatus(f, p)).workerStopReconciliation.state, 'unknown');
   f.research.projectWorkerDiagnostic = async (...args) => original(...args);
   assert.equal((await goalStatus(f, p)).workerStopReconciliation.state, 'unknown');
   f.research.projectWorkerDiagnostic = original;
 });
 
-for (const scope of ['missing', 'null', 'malformed']) for (const cleanupPending of [true, false]) test(`workerStop legacy ${scope} scope cleanupPending=${cleanupPending} preserves receipt and does not migrate`, async t => {
+for (const scope of ['missing', 'null', 'malformed']) for (const cleanupPending of [true, false]) test(`workerStop loaded ${scope} scope cleanupPending=${cleanupPending} preserves receipt and does not migrate`, async t => {
   const { f, p } = await assigned(t);
   await f.service.goal('stop', { projectId: p.projectId }, origin); await f.service.dispose();
   const file = path.join(f.dataDir, 'research/main-controls', `${p.projectId}.json`), record = JSON.parse(await fs.readFile(file));
   if (scope === 'missing') delete record.workerStopScope;
-  else record.workerStopScope = scope === 'null' ? null : { generation: record.workerStop.generation, targets: [] };
+  else record.workerStopScope = scope === 'null' ? null : { generation: record.workerStop.generation, targets: [{}] };
   record.workerStop.cleanupPending = cleanupPending; await fs.writeFile(file, JSON.stringify(record)); await f.open();
   const before = await bytes(f.dataDir), result = await goalStatus(f, p), doctor = await f.service.doctor({ projectId: p.projectId }, p.context);
-  assert.equal(Object.hasOwn(result, 'workerStopScope'), scope !== 'missing');
-  if (scope !== 'missing') assert.deepEqual(result.workerStopScope, record.workerStopScope);
+  assert.equal(Object.hasOwn(result, 'workerStopScope'), false);
+  assert.deepEqual(await scopeOf(f, p), record.workerStopScope);
   const settled = scope !== 'malformed' && cleanupPending === false;
   assert.equal(result.workerStopReconciliation.state, settled ? 'settled' : 'unknown');
   assert.equal(result.workerStopReconciliation.source, settled ? 'receipt' : 'unknown');
-  assert.deepEqual(result.workerStop, record.workerStop); assert.deepEqual(doctor.goal.workerStopReconciliation, result.workerStopReconciliation);
+  assert.deepEqual(result.workerStop, record.workerStop);
+  assert.deepEqual(result.workerStopReconciliation.reasons, settled ? [] : ['WORKER_STOP_UNBOUND_SCOPE']);
+  assert.equal(doctor.goal.cleanupPending, false, 'The Goal alarm and send have drained independently of worker evidence');
   assert.deepEqual(await bytes(f.dataDir), before);
 });
 
 test('workerStop a loaded scope rejects an unconfirmed same-run start and guards project references around observation', async t => {
-  const { f, p } = await assigned(t), run = await f.service.start({ projectId: p.projectId }, p.context);
+  const { f, p, start } = await assigned(t), run = await start();
   await f.service.goal('stop', { projectId: p.projectId }, origin); Object.assign(f.jobs.get(run.runId), clean());
   await f.service.dispose();
   const file = path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'), record = JSON.parse(await fs.readFile(file));
-  record.worker.start = { state: 'unknown', runId: run.runId }; await fs.writeFile(file, JSON.stringify(record));
+  record.researchers[0].start = { state: 'unknown', runId: run.runId }; await fs.writeFile(file, JSON.stringify(record));
   let loaded; const parse = JSON.parse, decoder = t.mock.method(JSON, 'parse', (...args) => {
-    const value = parse(...args); if (value?.projectId === p.projectId && value.worker && value.main) loaded = value; return value;
+    const value = parse(...args); if (value?.projectId === p.projectId && value.researchers && value.main) loaded = value; return value;
   });
   try { await f.open(); } finally { decoder.mock.restore(); }
   const unknown = await goalStatus(f, p); assert.equal(unknown.workerStopReconciliation.state, 'unknown');
   assert.deepEqual(unknown.workerStopReconciliation.targets[0].reasons, ['WORKER_STOP_START_UNCONFIRMED']);
-  loaded.worker.start = { state: 'settled', runId: run.runId };
+  loaded.researchers[0].start = { state: 'settled', runId: run.runId };
   const original = f.research.projectWorkerDiagnostic;
-  f.research.projectWorkerDiagnostic = (...args) => { const value = original(...args); loaded.worker.lastRun = null; return value; };
+  f.research.projectWorkerDiagnostic = (...args) => { const value = original(...args); loaded.researchers[0].lastRun = null; return value; };
   const changed = await goalStatus(f, p); assert.equal(changed.workerStopReconciliation.state, 'unknown');
   assert.deepEqual(changed.workerStopReconciliation.reasons, ['WORKER_STOP_OBSERVATION_FAILED']);
   f.research.projectWorkerDiagnostic = original;
 });
 
 test('workerStop Goal status keeps a legacy locator unchanged; the ordinary write route still migrates it', async t => {
-  const f = await fixture(t), p = await f.create({ problem: 'opaque worker stop', startGoal: false }); await startGoal(f, p);
+  const { f, p } = await assigned(t);
   await f.service.goal('pause', { projectId: p.projectId }, origin);
   const row = f.host.get(p.context.sessionPath), moved = '/fixture/stop-status-moved.jsonl';
   f.host.delete(p.context.sessionPath); f.host.set(moved, { ...row, path: moved }); const ctx = { ...p.context, sessionPath: moved };
   const before = await bytes(f.dataDir), observed = await goalStatus(f, p, ctx);
-  assert.equal(observed.main.sessionPath, p.context.sessionPath); assert.deepEqual(await bytes(f.dataDir), before);
-  assert.equal((await f.service.mainGoal('status', { projectId: p.projectId }, ctx)).main.sessionPath, p.context.sessionPath);
-  assert.deepEqual(await bytes(f.dataDir), before);
-  assert.equal((await f.service.status(p.projectId, ctx)).main.sessionPath, moved);
+  const savedPath = async () => JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', p.projectId, 'project.json'))).main.sessionPath;
+  assert.equal(observed.state, 'paused'); assert.deepEqual(await bytes(f.dataDir), before);
+  assert.equal((await f.service.invokeObjective('goal', { action: 'status' }, ctx)).state, 'paused');
+  assert.equal(await savedPath(), p.context.sessionPath); assert.deepEqual(await bytes(f.dataDir), before);
+  await f.service.status(p.projectId, ctx);
+  assert.equal(await savedPath(), moved);
 });

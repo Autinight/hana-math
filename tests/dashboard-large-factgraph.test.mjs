@@ -11,6 +11,7 @@ import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs'
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 import { createAppResearchCore, validProjectDashboardReadArguments } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { authorizeTeam } from './helpers/dashboard-objective.mjs';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
@@ -210,9 +211,8 @@ test('M-07 ProjectService dashboard view streams 3157 facts and 8616 edges via p
 
   // The active grant caches the complete payload including its version. A same-size
   // edit in place does not change the directory stamp and must still miss the cache.
-  f.research.projectWorkerMonitor = () => ({ state: 'active' });
-  await f.service.assign({ task: 'Synthetic fixture', workerId: 'worker-1' }, p.context);
-  await f.service.start({ projectId: p.projectId, workerId: 'worker-1' }, p.context);
+  await authorizeTeam(f, p);
+  await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
   const dashboard = f.service.workspaceDashboard, scope = await dashboard.current(() => true);
   assert.equal(scope.state, 'active');
   const read = route => dashboard.read(dashboardSelection(route), scope.generation, () => true);

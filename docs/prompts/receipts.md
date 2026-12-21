@@ -49,7 +49,7 @@
 | 收到迟到记录 | This receipt belongs to {{originalOperation}}. It does not change the outcome of a later assignment. |
 | 停止被受理 | A stop was requested for {{scope}}. Final settlement remains unconfirmed. |
 | 停止目标变化 | The original target is no longer current. Check the intended work before requesting a new stop. |
-| T01、T02、T06 的 `result` 指定 `factId` 且已暂存附件，替换目录成功句 | The full record for Fact {{factId}} was staged as {{fileId}} for this session. |
+| T01、T06 的 `result` 指定 `factId` 且已暂存附件，替换目录成功句 | The full record for Fact {{factId}} was staged as {{fileId}} for this session. |
 | 同一请求只有正文读取证据 | Fact {{factId}} was read. The session attachment is unconfirmed. |
 | 附件暂存有据 | {{fileName}} was staged for this session as {{fileId}}. |
 | 已归档，无附件回执 | The record is archived. No session attachment was confirmed. |
@@ -73,8 +73,6 @@
 | 同范围另有完整条目，有 `nextCursor` | More entries are available. Keep the selection fixed and pass nextCursor as cursor. |
 | 同范围另有完整条目，有 `nextOffset` | Continue the same selection at offset {{nextOffset}}. |
 | 支持 offset，同一观察仍有记录且本页非空 | {{returned}} entries returned out of {{total}}. Advance the offset by {{returned}} for this selection. |
-| T18 公共笔记目录 | Use next_before_id as before_id for the next older notes. |
-| T13 或 T36 的笔记目录，返回 next_before_id 时 | Use next_before_id as beforeId for older notes from the same source. |
 | 本条未完，支持同版续读 | This record continues. Append the next fragment in order using {{nextCursor}} as cursor with the same selection. |
 | 多页最后一段 | This is the last fragment of this version. Include the preceding fragments in order. |
 | 目录观察变化 | The result observation changed. Discard the earlier pages and begin a new list. |
@@ -89,13 +87,11 @@
 
 | 接口 | 位置与续读方式 |
 |---|---|
-| T01、T02、T06 的 `result` | `asOf` 是同一观察的标识。列表的 `cursor` 和取单条的 `factId` 二选一，最终附件另验。`allFactsIncluded` 只说明目录覆盖 |
-| T08 | `offset` 按本批实际返回的笔记条数移动。单篇 `cursor` 只用于 `read`。检索节选给从头读的定位，不接续节选 |
-| T13、T18、T19、T36 | T18 目录 `before_id`，T13、T36 目录 `beforeId`。`next_before_id` 均不作正文游标。长文凭据重验授权 |
-| [T21](tools/knowledge.md#t21-fact_get) | 短文整篇不变。长文首调即有 `markdownFragment`、`hasMore: true`、`nextCursor`，同号同版顺次拼到 `nextCursor: null`。`complete` 只表示单页即整篇。`cursor: "start"` 用于显式起页或旧版整篇超限后起页，不用于接续首段 |
-| [T23](tools/graph.md#t23-fact_graph_map)、[T26](tools/graph.md#t26-fact_closure) | 缺省即 `structure`，可直接查 `full`。续页保持实际模式、原筛选或根集、图版本及授权。未完的命题也要续读；换模式另查，不拼旧页 |
+| T01、T06 的 `result` | `asOf` 是同一观察的标识。列表的 `cursor` 和取单条的 `factId` 二选一，最终附件另验。`allFactsIncluded` 只说明目录覆盖 |
+| [T21](objective.md#tool-fact_get) | 传 `factId` 默认读取正式陈述。长文用实返 `nextCursor` 续读，保留原查询，不混用版本。 |
+| [证明图](objective.md#tool-fact_graph) | 续页保持动作、筛选和图版本。换版后重新查询。 |
 | [V3 退稿](research.md#v3-反馈) | 摘要、全部问题与位置、建议不依赖分类。超限明确未完，只给该 Worker 获准的同次完整反馈读回；不可用时明说，不借用笔记目录或 Fact 位置 |
-| T07、T11–T13、T15、T22、T24、T25、T30、T35–T37、T49、T52 等 | 只有接入分页后才用同版续读模板。T37 已有按行范围读，若单行仍超限须有相应续读支持。图查询复核锚点、视图和授权。T27 保留统计加截断提示 |
+| T13、T15、T22、T35–T37、T49、T52 等 | 只有接入分页后才用同版续读模板。T37 已有按行范围读，若单行仍超限须有相应续读支持。图查询复核锚点、视图和授权。 |
 | T33、T34 | 目录游标与原筛选范围配套。不能拿任务列表的位置续读证明 |
 | T49、T52 的目录 | `offset` 与本次过滤对应。扫描不全不推算总数，不把 `nextOffset` 误作内容凭据 |
 | 原生查源 | 仅按本次工具提供的字符位置和上限继续，不能用字节偏移充当字符位置 |

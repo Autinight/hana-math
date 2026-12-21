@@ -15,6 +15,7 @@ import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-
 import { createAppResearchCore, createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { decodeSnapshot } from '../packages/hana-math/ui/dashboard/snapshot.mjs';
 import { liveChannels, livePaths } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
+import { directorAccess, authorizeTeam } from './helpers/dashboard-objective.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const run = promisify(execFile);
@@ -23,38 +24,24 @@ const python = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
 const posixOnly = { skip: process.platform === 'win32', timeout: 30000 };
 const managed = process.platform === 'darwin' && process.arch === 'arm64';
 
-const SEED_SCRIPT = String.raw`import json, sys, uuid
+const SEED_SCRIPT = String.raw`import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from hana_math_engine.core.factgraph import FactGraph
 from hana_math_engine.core.global_memory import GlobalMemory
-from hana_math_engine import research
 
 data_dir = Path(sys.argv[2])
 project_id = sys.argv[3]
 shared = data_dir / 'context/projects' / project_id / 'shared'
 shared.mkdir(parents=True, exist_ok=True)
 fg, gm = FactGraph(shared), GlobalMemory(shared)
-f1 = fg.add(problem_id=project_id, author='worker-1', statement='Synthetic base lemma $x^2 \\ge 0$', proof='Trivial proof for f1.')
-f2 = fg.add(problem_id=project_id, author='worker-2', statement='Synthetic corollary', proof='Follows from f1.', predecessors=[f1])
-e1 = gm.append('conclusion', 'Draft theorem for sg-step-1', 'Full proof draft 1', 'worker-1', links={'subgoal': 'sg-step-1'})
-e2 = gm.append('conclusion', 'Open candidate for sg-step-2', 'Draft proof 2', 'worker-2', links={'subgoal': 'sg-step-2'})
+f1 = fg.add(problem_id=project_id, author='Iris', statement='Synthetic base lemma $x^2 \\ge 0$', proof='Trivial proof for f1.')
+f2 = fg.add(problem_id=project_id, author='Sage', statement='Synthetic corollary', proof='Follows from f1.', predecessors=[f1])
+e1 = gm.append('conclusion', 'Draft theorem for sg-step-1', 'Full proof draft 1', 'Iris', links={'subgoal': 'sg-step-1'})
+e2 = gm.append('conclusion', 'Open candidate for sg-step-2', 'Draft proof 2', 'Sage', links={'subgoal': 'sg-step-2'})
 gm.append('verification', 'Verified f1', 'Approved', 'verifier', verdict='correct', fact_id=f1)
 gm.set_status(e1, 'verified', fact_id=f1)
 
-def call(op, args):
-    reply = research.dispatch(data_dir, {
-        'schemaVersion': 1, 'requestId': str(uuid.uuid4()), 'operation': op, 'arguments': args,
-        'context': {'projectId': project_id, 'runId': f'control-{uuid.uuid4()}', 'author': 'saved-main', 'role': 'main'},
-    })
-    assert reply['ok'], reply
-    return reply['result']
-
-call('subgoal_create', {'subgoalId': 'sg-step-1', 'title': 'Base step', 'description': 'Prove f1'})
-call('subgoal_create', {'subgoalId': 'sg-step-2', 'title': 'Main deduction', 'description': 'Build on f1 & sg-step-1', 'dependsOnFactIds': [f1], 'dependsOnSubgoalIds': ['sg-step-1']})
-call('subgoal_create', {'subgoalId': 'sg-dead', 'title': 'Dead branch'})
-call('subgoal_solve', {'subgoalId': 'sg-step-1', 'factIds': [f1]})
-call('subgoal_abandon', {'subgoalId': 'sg-dead', 'reason': 'Counterexample found'})
 print(json.dumps({'f1': f1, 'f2': f2, 'e1': e1, 'e2': e2}))`;
 
 async function seededDashboard(t) {
@@ -76,7 +63,7 @@ async function seededDashboard(t) {
   let f, appCore;
   const receipts = new Map();
   f = await fixture(t, {
-    multiWorker: true,
+    directorAccess,
     createCore({ taskId }) {
       return appCore ? appCore.createCore({ taskId }) : createResearchRuntime(f.sdk, { taskId, packageRoot: pkg, platform: 'darwin', arch: 'arm64' });
     },
@@ -100,7 +87,7 @@ async function seededDashboard(t) {
     watch() { assert.fail('Terminal fixture receipt needs no watch'); },
   };
 
-  const p = await f.create({ problem: 'Synthetic 2E problem', workers: 2 });
+  const p = await f.create({ problem: 'Synthetic 2E problem', researchers: [], capacity: 1 });
   const seeded = JSON.parse((await run(python, ['-I', '-S', '-B', '-c', SEED_SCRIPT, path.join(pkg, 'engine/src'), f.dataDir, p.projectId], { timeout: 15000 })).stdout);
   return { f, p, seeded };
 }
@@ -116,6 +103,7 @@ test('active successor can open its inherited graph, then overview and memory on
     sourceProjectId: p.projectId, sourceArtifactId: artifact.artifactId,
     mode: 'supersede_goal', confirmSupersede: true, idempotencyKey: 'dashboard-successor',
   }, origin);
+  await authorizeTeam(f, { projectId });
   await f.service.goal('start', { projectId, authorized: true }, origin);
   const dashboard = f.service.workspaceDashboard;
   const scope = await dashboard.current(() => true);
@@ -135,51 +123,31 @@ test('active successor can open its inherited graph, then overview and memory on
   assert.deepEqual(memory.channels.map(c => c.kind), liveChannels);
 });
 
-test('Phase 2E end-to-end: live dashboard views (overview + worker bindings, factgraph overlay, merged _status) & .hanamathgraph compat with real Python Core', posixOnly, async (t) => {
+test('Phase 2E end-to-end: live dashboard views (Objective overview, factgraph, merged _status) & .hanamathgraph compat with real Python Core', posixOnly, async (t) => {
   const { f, p, seeded } = await seededDashboard(t);
 
-  // Bind worker-1 to active subgoal sg-step-2; leave worker-2 unassigned
-  await f.service.assign({ workerId: 'worker-1', task: 'Work on sg-step-2', subgoalId: 'sg-step-2' }, p.context);
-
+  const { objectiveId } = await f.service.invokeObjective('objective', {
+    action: 'create', title: 'Base step', statement: 'Prove the base lemma.',
+  }, p.context);
   const reader = await f.service.authorizeDashboardView({ projectId: p.projectId }, origin);
 
-  // 1. Overview exposes subgoal_counts + workers binding projection + full channel_counts & verdicts
   const ov1 = await reader({ view: 'overview' }, () => true);
-  assert.deepEqual(ov1.subgoal_counts, { active: 1, solved: 1, abandoned: 1, delegated: 0, total: 3 });
-  assert.deepEqual(ov1.workers, [
-    { workerId: 'worker-1', state: 'idle', subgoalId: 'sg-step-2' },
-    { workerId: 'worker-2', state: 'idle', subgoalId: null },
-  ]);
+  assert.deepEqual(ov1.collaboration.objectives.map(o => o.objectiveId), [objectiveId]);
+  assert.equal(ov1.workers, undefined);
+  assert.equal(ov1.team, undefined);
   assert.equal(ov1.researchMode, 'default');
   await f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, origin);
   const switched = await reader({ view: 'overview' }, () => true);
   assert.equal(switched.researchMode, 'focused');
-  assert.deepEqual(switched.workers, ov1.workers);
+  assert.deepEqual(switched.collaboration, ov1.collaboration);
   assert.equal(ov1.verdicts.correct, 1);
   assert.equal(ov1.channel_counts.conclusion, 2);
 
-  // Unbinding worker-1 reflects immediately on next overview poll
-  await f.service.assign({ workerId: 'worker-1', task: 'Global work', subgoalId: null }, p.context);
-  const ov2 = await reader({ view: 'overview' }, () => true);
-  assert.deepEqual(ov2.workers, [
-    { workerId: 'worker-1', state: 'idle', subgoalId: null },
-    { workerId: 'worker-2', state: 'idle', subgoalId: null },
-  ]);
-
-  // 2. Fact Graph returns solid verified facts + flat DAG subgoal overlay
   const fg = await reader({ view: 'factgraph' }, () => true);
   assert.equal(fg.nodes.length, 2);
   assert.equal(fg.edges.length, 1);
-  assert.equal(fg.subgoals.length, 3);
-  const sgById = new Map(fg.subgoals.map(s => [s.id, s]));
-  assert.equal(sgById.get('sg-step-1').status, 'solved');
-  assert.equal(sgById.get('sg-step-2').status, 'active');
-  assert.equal(sgById.get('sg-dead').status, 'abandoned');
-  assert.ok(fg.subgoal_edges.some(e => e.kind === 'fact_to_subgoal' && e.source === seeded.f1 && e.target === 'sg-step-2'));
-  assert.ok(fg.subgoal_edges.some(e => e.kind === 'subgoal_to_subgoal' && e.source === 'sg-step-1' && e.target === 'sg-step-2'));
-  assert.ok(fg.subgoal_edges.some(e => e.kind === 'subgoal_solved_by' && e.source === 'sg-step-1' && e.target === seeded.f1));
+  assert.deepEqual(fg.edges, [{ source: seeded.f1, target: seeded.f2 }]);
 
-  // 3. Global Memory channel merges _status.jsonl (verified + fact_id) and exposes links.subgoal
   const ch = await reader({ view: 'channel', kind: 'conclusion' }, () => true);
   assert.equal(ch.count, 2);
   const e1 = ch.entries.find(e => e.id === seeded.e1);
@@ -190,15 +158,16 @@ test('Phase 2E end-to-end: live dashboard views (overview + worker bindings, fac
   assert.equal(e2.status, 'unverified');
   assert.deepEqual(e2.links, { subgoal: 'sg-step-2' });
 
-  // 4. Offline .hanamathgraph export remains schemaVersion 1 verified-facts-only & passes decodeSnapshot()
+  // Export binds the Objective snapshot to the verified facts.
   const snap = await f.service.dashboardSnapshot({ projectId: p.projectId }, origin);
   const decoded = decodeSnapshot({ encoding: 'base64', content: snap.bytes.toString('base64') });
   assert.equal(decoded.projectId, p.projectId);
   assert.equal(decoded.graph.nodes.length, 2);
+  assert.deepEqual(decoded.collaboration, ov1.collaboration);
   assert.equal(Object.hasOwn(decoded.graph, 'subgoals'), false);
 });
 
-test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, workers, subgoals, and subgoal_edges and rejects tampering', async (t) => {
+test('Legacy snapshot compatibility: WorkspaceSnapshotArchive validates archived subgoal_counts, subgoals, and subgoal_edges and rejects tampering', async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-2e-archive-')));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const store = createContextStore(dir);
@@ -229,13 +198,12 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   const roles = ['result', 'result', 'result', 'result', 'judgment', 'judgment', 'deadend', 'deadend', 'verify', 'strategy', 'strategy'];
   const panels = {
     '/api/overview': {
-      project: meta.projectId, researchMode: 'focused', facts: 1, facts_with_predecessors: 0, facts_by_author: { 'worker-1': 1 },
+      project: meta.projectId, researchMode: 'focused', facts: 1, facts_with_predecessors: 0, facts_by_author: { 'Iris': 1 },
       channel_counts: channelCounts, verdicts: {}, updated_at: endedAt / 1000,
       subgoal_counts: { active: 1, solved: 1, abandoned: 0, delegated: 0, total: 2 },
-      workers: [{ workerId: 'worker-1', state: 'idle', subgoalId: 'sg-2' }],
     },
     '/api/factgraph': {
-      nodes: [{ id: f1, author: 'worker-1', problem_id: meta.projectId, statement: 'Stmt', proof: 'Proof', intuition: '', predecessors: [], depth: 0 }],
+      nodes: [{ id: f1, author: 'Iris', problem_id: meta.projectId, statement: 'Stmt', proof: 'Proof', intuition: '', predecessors: [], depth: 0 }],
       edges: [], max_depth: 0, subgoals, subgoal_edges,
       provenance: { parentProjectId: 'project-source', seedFactIds: [f1], imports: [],
         seedMode: 'closure_dag', invalidatedSeedFactIds: [f1] },
@@ -251,7 +219,6 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   const ov = reloaded.read(ticket, { view: 'overview' }, () => true);
   assert.equal(ov.researchMode, 'focused');
   assert.deepEqual(ov.subgoal_counts, { active: 1, solved: 1, abandoned: 0, delegated: 0, total: 2 });
-  assert.deepEqual(ov.workers, [{ workerId: 'worker-1', state: 'idle', subgoalId: 'sg-2' }]);
   const fg = reloaded.read(ticket, { view: 'factgraph' }, () => true);
   assert.equal(fg.subgoals.length, 2);
   assert.deepEqual(fg.provenance, panels['/api/factgraph'].provenance);
@@ -272,7 +239,7 @@ test('Phase 2E WorkspaceSnapshotArchive validates archived subgoal_counts, worke
   );
 });
 
-test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact Graph DAG toggles + detail, Global Memory verified badge + subgoal filter', async (t) => {
+test('Objective team, costs and Leader in overview; archived graph and memory overlays remain readable', async (t) => {
   // Lightweight synthetic DOM supporting selectors, classes, checkboxes, and events
   class FakeNode {
     constructor(tag = 'div') {
@@ -303,7 +270,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
     get className() { return this._className; }
     set className(v) { this._className = String(v || ''); }
     get textContent() {
-      return this.children.length ? this.children.map(c => typeof c === 'string' ? c : c.textContent).join('') : this._text;
+      return this._text + this.children.map(c => typeof c === 'string' ? c : c.textContent).join('');
     }
     set textContent(v) { this.children = []; this._text = v == null ? '' : String(v); }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
@@ -423,17 +390,18 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   const ws = mountWorkspaceDashboard((tab, ch) => selectedCalls.push([tab, ch]));
   const scope = { state: 'active', projectId: 'project-ui', generation: 'gen-1' };
 
-  // 1. Overview renders 4th Subgoals card + Worker subgoal bindings panel
+  // 1. Overview groups members by Objective, with available points and Leader.
   const overview = {
     scope, tab: 'overview', changes: { data: true, channel: false, entries: false },
     data: {
-      project: 'project-ui', facts: 2, facts_with_predecessors: 1, pruned_facts: 3, facts_by_author: { 'worker-1': 2 },
+      project: 'project-ui', facts: 2, facts_with_predecessors: 1, pruned_facts: 3, facts_by_author: { 'Iris': 2 },
       channel_counts: { conclusion: 2, plan: 1 }, verdicts: { correct: 2, wrong: 1 }, updated_at: 1760000000,
-      subgoal_counts: { active: 1, solved: 1, abandoned: 1, delegated: 0, total: 3 },
-      workers: [
-        { workerId: 'worker-1', state: 'active', subgoalId: 'sg-step-2' },
-        { workerId: 'worker-2', state: 'idle', subgoalId: null },
-      ],
+      collaboration: { projectNotes: '', objectives: [{ objectiveId: 'obj-1', title: 'Base step',
+        statement: 'Prove the base lemma.', members: ['Iris'], leader: 'Iris', memory: [] }] },
+      team: { capacity: 3, remaining: 1, members: [
+        { romanName: 'Iris', state: 'active', cost: 2 },
+        { romanName: 'Sage', state: 'idle', cost: 1 },
+      ] },
     },
   };
   const mode = byId.get('#ov-research-mode');
@@ -445,17 +413,17 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
     assert.equal(mode.textContent, name);
   }
   const cards = byId.get('#ov-cards').children;
-  assert.equal(cards.length, 4);
+  assert.equal(cards.length, 3);
   assert.equal(cards[0].textContent.startsWith('已核验事实'), true);
   assert.match(cards[0].textContent, /已核验事实2有前驱 1 · 剪枝 3/);
   assert.match(cards[2].textContent, /核验结果3正确 2 · 未通过 1/);
   assert.match(byId.get('#ov-verdicts').textContent, /未通过 1/);
-  assert.match(cards[3].textContent, /子目标3进行中 1 · 已解决 1 · 已放弃 1 · 已委派 0/);
+  assert.match(cards[1].textContent, /研究课题1有成员 1 · 交流 0 条/);
   assert.equal(byId.get('#ov-workers-panel').hidden, false);
-  const workerChips = byId.get('#ov-workers').children;
-  assert.equal(workerChips.length, 2);
-  assert.match(workerChips[0].textContent, /worker-1运行中sg-step-2/);
-  assert.match(workerChips[1].textContent, /worker-2空闲未分配/);
+  const [points, objective, others] = byId.get('#ov-workers').children;
+  assert.equal(points.textContent, '私有池 · 可用点数 1 / 3');
+  assert.match(objective.textContent, /Base step.*Iris.*占用 2 点.*运行中Leader/);
+  assert.match(others.textContent, /其他研究员.*Sage.*需 1 点.*空闲/);
 
   // 1b. Clicking #project-badge copies the canonical projectId without mutating textContent
   const copiedTexts = [];
@@ -481,7 +449,7 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   // 2. Fact Graph shows solid facts + active subgoal by default; toggles reveal solved/abandoned; click opens subgoal detail
   const f1 = '0123456789abcdef';
   const graphData = {
-    nodes: [{ id: f1, author: 'worker-1', problem_id: 'project-ui', statement: 'Base', proof: 'Proof', intuition: '', predecessors: [], depth: 0 }],
+    nodes: [{ id: f1, author: 'Iris', problem_id: 'project-ui', statement: 'Base', proof: 'Proof', intuition: '', predecessors: [], depth: 0 }],
     edges: [], max_depth: 0,
     subgoals: [
       { id: 'sg-step-1', title: 'Solved base', status: 'solved', description: 'Done', dependsOnFactIds: [], dependsOnSubgoalIds: [], solvedFactIds: [f1], abandonedReason: null, delegatedProjectId: null, reopenCount: 0, depth: 0, createdAt: '', updatedAt: '' },
@@ -540,8 +508,8 @@ test('Phase 2E dashboard UI (app.js): Overview subgoals + worker bindings, Fact 
   // 3. Global Memory renders merged verified status badge, subgoal tags, and interactive subgoal filtering
   navLinks[2].onclick(); // switch to memory tab
   const memEntries = [
-    { id: '1111111111111111', author: 'worker-1', status: 'verified', fact_id: f1, links: { subgoal: 'sg-step-1' }, timestamp_utc: '2026-01-01T00:00:01Z', claim: 'Claim one', evidence: '' },
-    { id: '2222222222222222', author: 'worker-2', status: 'unverified', fact_id: null, links: { subgoal: 'sg-step-2' }, timestamp_utc: '2026-01-01T00:00:02Z', claim: 'Claim two', evidence: '' },
+    { id: '1111111111111111', author: 'Iris', status: 'verified', fact_id: f1, links: { subgoal: 'sg-step-1' }, timestamp_utc: '2026-01-01T00:00:01Z', claim: 'Claim one', evidence: '' },
+    { id: '2222222222222222', author: 'Sage', status: 'unverified', fact_id: null, links: { subgoal: 'sg-step-2' }, timestamp_utc: '2026-01-01T00:00:02Z', claim: 'Claim two', evidence: '' },
   ];
   ws.render({
     scope, tab: 'memory', channel: 'conclusion',

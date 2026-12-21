@@ -1,5 +1,5 @@
-import { readPage, graphResultMatches, notePosition } from './read-result.mjs';
-import { memoryKinds as SEARCH_KINDS } from '../tool-contracts.mjs';
+import { readPage } from './read-result.mjs';
+import { readPages } from '../read-pages.mjs';
 import { factSections } from '../fact-sections.mjs';
 import { isProxy } from 'node:util/types';
 import { runtimeDiagnostics } from '../runtime/research-runtime.mjs';
@@ -9,8 +9,7 @@ import { contextId } from '../context-service.mjs';
 import { resourceBlockedFlag } from '../worker-stop-reconciliation.mjs';
 import { VERIFICATION_REASONS } from '../verification-report.mjs';
 import { validTerminalEnd } from '../terminal-dashboard-read.mjs';
-import { isCanonicalFact, MODEL_TOOL_TEXT_BYTES, factGetResult } from '../fact-page.mjs';
-import { WORKER_CONTEXT_CORE } from '../worker-context.mjs';
+import { isCanonicalFact } from '../fact-page.mjs';
 
 export const HANDLER = 'math-research-once';
 export const CORE_TASK_KIND = 'core-execution';
@@ -24,8 +23,8 @@ export const dashboardWriteNonce = /^mutation-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-
 export const CONTROL_MS = 10000;
 export const WORKER_READ_CALL_MS = 25000;
 export const WORKER_READ_ONLY_OPS = new Set([
-  'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get',
-  'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE,
+  'objective_fact_get', 'objective_fact_search', 'objective_fact_graph', 'objective_memory_search',
+  'fact_search', 'fact_get',
 ]);
 const MAX_JSON = 1 << 20;
 export const ACTIVE = new Set(['queued', 'running']);
@@ -35,15 +34,7 @@ export const SETUP_CAPABILITIES = [
   'app/runtime.execute', 'app/tools.expose-to-model', 'app/tasks.manage',
   'app/session.start-turn', 'app/session.switch-model', 'app/session.tools.configure', 'app/session.stage-file',
 ];
-export const SHARED_MUTATIONS = new Set([
-  'gm_add', 'fact_submit', 'fact_revoke',
-  'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon', 'subgoal_reopen',
-]);
-export const MUTATIONS = new Set([...SHARED_MUTATIONS, 'local_memory_append']);
-export const WORKER_OBSERVATIONS = new Set([
-  'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map',
-  'graph_neighbors', 'fact_closure', 'fact_diff', 'subgoal_list', 'subgoal_get', 'local_memory_read', 'local_memory_search',
-]);
+export const MUTATIONS = new Set(['fact_submit']);
 export const FID = /^[a-f0-9]{16}$/;
 export const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 export const SHA = /^[a-f0-9]{64}$/;
@@ -116,98 +107,26 @@ export function canonical(v) {
 const exactKeys = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 export const matchesId = (re, value) => typeof value === 'string' && re.exec(value)?.[0] === value;
 const positiveScore = (value) => Number.isFinite(value) && value > 0;
-const gmSummaryMatches = (entry, expectedKind = null) => exactKeys(entry, ['id', 'kind', 'author', 'timestamp_utc', 'status', 'fact_id', 'links', 'claim_preview'])
-  && matchesId(FID, entry.id)
-  && (expectedKind !== null ? entry.kind === expectedKind : SEARCH_KINDS.includes(entry.kind))
-  && typeof entry.author === 'string' && typeof entry.timestamp_utc === 'string' && typeof entry.status === 'string'
-  && (entry.fact_id === null || matchesId(FID, entry.fact_id))
-  && object(entry.links) && typeof entry.claim_preview === 'string';
-
-// Pure eligibility checks on the exact trusted Core result, not on a tool DTO.
 export function workerObservationMatches(operation, args, raw) {
-  const page = readPage(operation, args, raw);
-  if (!page) return false;
-  const { data: value, fragment } = page;
-  if (operation === 'local_memory_read') {
-    // Python deliberately preserves arbitrary upstream note.record objects.
-    return exactKeys(value, ['entries', 'total', 'offset', 'limit', 'returned', 'has_more', ...(value.has_more ? ['nextOffset'] : [])])
-      && (!value.has_more || value.nextOffset === value.offset + value.returned)
-      && value.has_more === (value.total > value.offset + value.returned)
-      && (args.cursor != null || value.offset === (args.offset ?? 0))
-      && value.limit === (args.limit ?? 20)
-      && Array.isArray(value.entries) && value.entries.every(object)
-      && Number.isInteger(value.total) && value.total >= 0
-      && Number.isInteger(value.offset) && value.offset >= 0
-      && Number.isInteger(value.limit) && value.limit >= 1
-      && Number.isInteger(value.returned) && value.returned === (fragment ? 1 : value.entries.length) && value.returned <= value.limit
-      && (!fragment || !value.entries.length && fragment.index === value.total - value.offset - 1)
-      && typeof value.has_more === 'boolean';
-  }
-  if (operation === 'local_memory_search') {
-    return typeof args.query === 'string' && value?.query === args.query
-      && exactKeys(value, ['query', 'count', 'results']) && Array.isArray(value.results)
-      && value.count === value.results.length && value.count <= (args.limit ?? 10)
-      && value.results.every(row => object(row) && positiveScore(row.score) && typeof row.timestamp_utc === 'string'
-        && (row.excerptOnly === true
-          ? exactKeys(row, ['score', 'timestamp_utc', 'matchExcerpt', 'excerptOnly', 'startCursor'])
-            && typeof row.matchExcerpt === 'string' && !!row.matchExcerpt && notePosition(row.startCursor)
-            && row.startCursor.split('_')[1] === '0'
-          : exactKeys(row, ['score', 'timestamp_utc', 'entry']) && object(row.entry)));
-  }
-  if (operation === 'gm_recent') {
-    if (!exactKeys(value, ['entries', 'total', 'returned', 'has_more', 'next_before_id'])) return false;
-    if (!Array.isArray(value.entries) || value.returned !== value.entries.length || value.returned > (args.limit ?? 20)) return false;
-    if (!Number.isInteger(value.total) || value.total < 0 || typeof value.has_more !== 'boolean') return false;
-    if (value.next_before_id !== null && !matchesId(FID, value.next_before_id)) return false;
-    return value.entries.every((entry) => gmSummaryMatches(entry));
-  }
-  if (operation === 'gm_get') {
-    if (fragment) return exactKeys(value, []);
-    if (!exactKeys(value, ['entry']) || !object(value.entry)) return false;
-    const e = value.entry;
-    return exactKeys(e, ['id', 'kind', 'author', 'timestamp_utc', 'claim', 'evidence', 'verifiable', 'status', 'fact_id', 'links', 'glossary'])
-      && matchesId(FID, e.id) && e.id === args.id && SEARCH_KINDS.includes(e.kind)
-      && typeof e.author === 'string' && typeof e.timestamp_utc === 'string'
-      && typeof e.claim === 'string' && typeof e.evidence === 'string'
-      && typeof e.verifiable === 'boolean' && typeof e.status === 'string'
-      && (e.fact_id === null || matchesId(FID, e.fact_id)) && object(e.links) && object(e.glossary);
-  }
-  if (['fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff'].includes(operation))
-    return graphResultMatches(operation, args, page);
-  if (operation === 'subgoal_list') {
-    if (!exactKeys(value, ['subgoals', 'counts', 'truncated'])) return false;
-    const countKeys = ['active', 'solved', 'abandoned', 'delegated', 'total'];
-    return Array.isArray(value.subgoals) && value.subgoals.every(object)
-      && exactKeys(value.counts, countKeys) && countKeys.every((k) => Number.isInteger(value.counts[k]) && value.counts[k] >= 0)
-      && typeof value.truncated === 'boolean';
-  }
-  if (operation === 'subgoal_get') {
-    return exactKeys(value, ['subgoal']) && object(value.subgoal)
-      && typeof value.subgoal.subgoalId === 'string' && value.subgoal.subgoalId === args.subgoalId;
-  }
-  if (typeof args.query !== 'string' || value?.query !== args.query) return false;
-  if (operation === 'fact_search') return exactKeys(value, ['query', 'results']) && Array.isArray(value.results)
-    && value.results.length <= (args.limit ?? 10) && value.results.every((row) => exactKeys(row, ['fact_id', 'score', 'statement'])
+  const value = readPage(operation, args, raw)?.data;
+  if (operation === 'objective_memory_search') return exactKeys(value, ['results']) && Array.isArray(value.results)
+    && value.results.every(key => matchesId(/^m-[a-f0-9-]+$/, key));
+  return operation === 'fact_search' && value?.query === args.query
+    && exactKeys(value, ['query', 'results']) && Array.isArray(value.results)
+    && value.results.length <= (args.limit ?? 10) && value.results.every(row => exactKeys(row, ['fact_id', 'score', 'statement'])
       && matchesId(FID, row.fact_id) && positiveScore(row.score) && typeof row.statement === 'string');
-  if (operation !== 'gm_search' || !exactKeys(value, ['query', 'results_by_kind'])) return false;
-  if (args.kinds != null && !Array.isArray(args.kinds)) return false;
-  const kinds = [...new Set(args.kinds?.length ? args.kinds : SEARCH_KINDS)]; // Core treats [] / null as all kinds.
-  return kinds.every((kind) => SEARCH_KINDS.includes(kind)) && exactKeys(value.results_by_kind, kinds)
-    && kinds.every((kind) => {
-      const group = value.results_by_kind[kind];
-      return exactKeys(group, ['count', 'results']) && Array.isArray(group.results) && group.count === group.results.length
-        && group.count <= (args.limit_per_kind ?? 10) && group.results.every((row) => exactKeys(row, ['score', 'entry'])
-          && positiveScore(row.score) && gmSummaryMatches(row.entry, kind));
-    });
 }
 
 export function passedPreparationMatches(args, value) {
-  return exactKeys(value, ['candidateDigest', 'predecessorDigests', 'precheck']) && matchesId(SHA, value.candidateDigest)
-    && (args.predecessors == null || Array.isArray(args.predecessors))
-    && exactKeys(value.predecessorDigests, [...new Set(args.predecessors ?? [])])
+  const predecessors = args.predecessors ?? [];
+  return exactKeys(value, ['candidateDigest', 'predecessorDigests', 'precheck', ...(Object.hasOwn(value, 'statement') ? ['statement'] : []), ...(Object.hasOwn(value, 'title') ? ['title'] : [])])
+    && matchesId(SHA, value.candidateDigest) && Array.isArray(predecessors)
+    && exactKeys(value.predecessorDigests, [...new Set(predecessors)])
     && Object.values(value.predecessorDigests).every((digest) => matchesId(SHA, digest))
     && exactKeys(value.precheck, ['passed', 'status', 'detail']) && value.precheck.passed === true
-    && value.precheck.status === null && value.precheck.detail === null;
+    && value.precheck.status === null && value.precheck.detail === null
+    && (!Object.hasOwn(value, 'statement') || typeof value.statement === 'string' && value.statement.trim())
+    && (!Object.hasOwn(value, 'title') || typeof value.title === 'string' && value.title.trim());
 }
 
 export function canonicalLookupMatches(value, factId) {
@@ -221,8 +140,7 @@ export function checkedWorkerLookup(value, projectId, request) {
   const headerEnd = markdown.indexOf('\n---\n');
   const header = markdown.slice(4, headerEnd).split('\n');
   const body = markdown.slice(headerEnd + 5);
-  try { factSections(markdown, value.fact_id); }
-  catch { check(false, 'CORE_RESULT_INVALID'); }
+  const { statement, proof, intuition } = factSections(markdown, value.fact_id);
   check(markdown.isWellFormed() && !markdown.includes('\0') && markdown.endsWith('\n')
     && predecessors.length <= 128 && new Set(predecessors).size === predecessors.length
     && header.filter((line) => line.trimStart().startsWith('fact_id:')).length === 1
@@ -230,7 +148,14 @@ export function checkedWorkerLookup(value, projectId, request) {
     && header.includes(`predecessors: [${predecessors.join(', ')}]`)
     && body.startsWith('\n## statement\n'), 'CORE_RESULT_INVALID');
   encoded(value);
-  return factGetResult(value, projectId, request);
+  const { factId, section = 'statement', proofId } = request.selection;
+  const activeId = header.find(line => line.startsWith('proof_id: '))?.slice(10);
+  check(!proofId || activeId === proofId, 'FACT_NOT_FOUND');
+  const identity = { factId, ...(activeId && { proofId: activeId }) };
+  const parts = { statement: { factId, statement }, proof: { ...identity, proof, predecessors },
+    intuition: { ...identity, intuition }, proofs: { factId, proofs: [{ ...identity, predecessors, active: true }] },
+    full: { ...identity, statement, proof, predecessors, intuition } };
+  return readPages(['fact_get', projectId], request.selection, () => parts[section]);
 }
 
 export function report(value) {
@@ -313,23 +238,10 @@ export async function bounded(promise, ms = CONTROL_MS) {
 
 export function ok(value) { check(value && value.ok !== false && !value.error, 'HOST_OPERATION_FAILED'); return value; }
 export const coreBinding = (b) => ({
-  projectId: b.projectId, runId: b.runId, role: b.role, author: b.romanName ?? b.author,
+  projectId: b.projectId, runId: b.runId, role: b.role,
+  author: b.romanName ?? b.author,
   ...(b.role === 'worker' && b.workerId !== undefined ? { workerId: b.workerId } : {}),
 });
-
-export function stampWorkerGmAddArgs(args, subgoalId) {
-  if (!subgoalId || !object(args)) return args;
-  const links = args.links;
-  if (links !== undefined && links !== null && !object(links)) return args;
-  if (object(links) && Object.hasOwn(links, 'subgoal')) {
-    if (links.subgoal === null) return args;
-    if (typeof links.subgoal === 'string' && SUBGOAL_ID.test(links.subgoal.trim())) {
-      const trimmed = links.subgoal.trim();
-      return trimmed === links.subgoal ? args : { ...args, links: { ...links, subgoal: trimmed } };
-    }
-  }
-  return { ...args, links: { ...(object(links) ? links : {}), subgoal: subgoalId } };
-}
 
 export function candidatePending(meta) { return Object.hasOwn(meta, 'candidateSettlement') && meta.candidateSettlement !== null; }
 
@@ -531,9 +443,12 @@ export function candidateOwner(r, sub) {
   };
 }
 
+// A live note or message has its own durable intent and does not modify the
+// Fact graph. A failed or recovered intent has no live writer and still fences.
+export const liveTeamWrites = new WeakSet();
 export function candidateFencesClear(r) {
   check(!r.persistenceFailed && !r.meta.indeterminate && !r.meta.cleanupPending && !r.meta.runtimeCleanupPending
-    && !r.meta.resourceBlocked && !r.recoveryUnsettled && r.meta.pendingMutations.length === 0, 'CANDIDATE_OTHER_FENCE');
+    && !r.meta.resourceBlocked && !r.recoveryUnsettled && r.meta.pendingMutations.every(m => liveTeamWrites.has(m)), 'CANDIDATE_OTHER_FENCE');
 }
 
 export function validateRecoveryRuntime(meta) {
@@ -590,7 +505,7 @@ function naturallyCompletedSession(s) {
   if (s.abortOutcome !== 'not-requested' || s.state !== 'completed' || s.phase !== 'completed' || s.sendState !== 'accepted'
     || s.setupPending !== false || s.finalizing !== false || s.modelStopReason !== 'stop'
     || s.error !== null || s.failurePhase !== null || s.sdkError !== null) return false;
-  // Project workers use controlled turns even on the legacy execution policy.
+  // Project workers use controlled turns for both Objective and refinement.
   if (s.role === 'worker') return Number.isSafeInteger(s.modelTurn) && s.modelTurn > 0 && s.turnEnded === true;
   return s.role === 'verifier' && !Object.hasOwn(s, 'modelTurn') && !Object.hasOwn(s, 'turnEnded');
 }
@@ -609,28 +524,41 @@ function submissionSettled(sub) {
   return ['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state);
 }
 
-// Project a single registered tail only. verifySubmission persists its fence
-// before fact_submit; closeCandidate clears it atomically with a terminal state.
-export function terminalWorkerMeta(r) {
-  const m = r.meta, sub = m.submissions.at(-1);
-  if (m.mode !== 'project-worker' || m.state !== 'stopped' || m.error?.code !== 'EXPLICIT_STOP'
-    || m.error.indeterminate !== false || m.error.cleanup?.confirmed === false || !cleanWorkerTerminal(m)
-    || !['pending', 'verifying'].includes(sub?.state) || r.candidateOwner || r.unsettledMutation) return m;
+// verifySubmission persists its fence before fact_submit; closeCandidate clears
+// it atomically with a terminal state. Only the submitting Worker owns the tail.
+export function unregisteredTail(r, sub = r.meta.submissions.at(-1)) {
+  const m = r.meta;
+  if (m.mode !== 'project-worker' || m.error?.indeterminate !== false || m.error.cleanup?.confirmed === false
+    || !cleanWorkerTerminal(m) || !['pending', 'verifying'].includes(sub?.state) || r.candidateOwner || r.unsettledMutation) return null;
   const id = sub.submissionId;
   if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
-    || !r.deferredHistory && r.roundSubmission !== id
     || sub.candidateFile !== pathOf(r, `submissions/${id}/candidate.json`)
     || m.sessions.findLast((s) => s.role === 'worker')?.sessionId !== sub.workerSessionId
     || m.submissions.some((s) => s !== sub && s?.submissionId === id)
-    || ['resultFile', 'factId', 'operationalFailure'].some((key) => Object.hasOwn(sub, key))) return m;
-  const verifier = m.sessions.at(-1);
-  if (sub.reportWriting && sub.reportWritten !== true
-    || sub.state === 'verifying' && (sub.reportFile !== verifierReportPath(r, id)
-      || r.deferredHistory && (verifier?.role !== 'verifier' || verifier.submissionId !== id))) return m;
-  const legacyPreSubmit = !sub.reportWritten && !sub.reportWriting
-    && (sub.state === 'pending' || verifier?.state === 'stopped');
-  if (!Object.hasOwn(m, 'candidateSettlement') && !legacyPreSubmit) return m;
-  return { ...m, submissions: m.submissions.with(-1, { ...sub, state: 'interrupted' }) };
+    || ['resultFile', 'factId', 'operationalFailure'].some((key) => Object.hasOwn(sub, key))) return null;
+  return sub;
+}
+
+export function terminalWorkerMeta(r) {
+  const m = r.meta;
+  if (m.state !== 'stopped' || m.error?.code !== 'EXPLICIT_STOP') return m;
+  const objective = m.privateAssignment?.objectiveId;
+  let changed = false;
+  const submissions = m.submissions.map(sub => {
+    if (submissionSettled(sub) || !unregisteredTail(r, sub)) return sub;
+    const id = sub.submissionId;
+    if (objective ? sub.assignmentVersion !== m.assignmentVersion
+      : sub !== m.submissions.at(-1) || !r.deferredHistory && r.roundSubmission !== id) return sub;
+    const verifier = m.sessions.findLast(s => s.role === 'verifier' && s.submissionId === id);
+    if (sub.reportWriting && !sub.reportWritten || sub.state === 'verifying'
+      && (sub.reportFile !== verifierReportPath(r, id) || r.deferredHistory && !verifier)) return sub;
+    const legacyPreSubmit = !sub.reportWritten && !sub.reportWriting
+      && (sub.state === 'pending' || verifier?.state === 'stopped');
+    if (!Object.hasOwn(m, 'candidateSettlement') && !legacyPreSubmit) return sub;
+    changed = true;
+    return { ...sub, state: 'interrupted' };
+  });
+  return changed ? { ...m, submissions } : m;
 }
 
 export function workerSubmissions(r) {

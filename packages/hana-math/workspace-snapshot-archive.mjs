@@ -7,6 +7,7 @@ import { dashboardSelection } from './dashboard-request.mjs';
 import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { validTerminalEnd } from './terminal-dashboard-read.mjs';
 import { validGraphProvenance } from './ui/dashboard/graph-provenance.mjs';
+import { validCollaboration, validDashboardNode } from './ui/dashboard/snapshot.mjs';
 import { exact, liveChannels, livePaths } from './ui/dashboard/live-protocol.mjs';
 
 const BASE = 'context/workspace-snapshot', MANIFEST = `${BASE}/latest.json`, STAGED = `${BASE}/ready.json`;
@@ -103,18 +104,8 @@ function validGraph(g) {
   const nodes = new Map(), outgoing = new Map(), remaining = new Map(), best = new Map(), authors = new Map();
   let withPredecessors = 0, edgeCount = 0;
   for (const n of g.nodes) {
-    if (isIndex) {
-      need(fields(n, ['id', 'author', 'depth', 'statement', 'predecessors', 'detailLoaded'])
-        && n.detailLoaded === false && match(FACT, n.id) && !nodes.has(n.id)
-        && text(n.author) && n.author.length && text(n.statement)
-        && count(n.depth) && Array.isArray(n.predecessors) && n.predecessors.length <= 128
-        && n.predecessors.every(p => match(FACT, p)) && new Set(n.predecessors).size === n.predecessors.length);
-    } else {
-      need(fields(n, ['id', 'author', 'problem_id', 'statement', 'proof', 'intuition', 'predecessors', 'depth'])
-        && match(FACT, n.id) && !nodes.has(n.id) && [n.author, n.problem_id, n.statement, n.proof].every(s => text(s) && s.length)
-        && text(n.intuition) && count(n.depth) && Array.isArray(n.predecessors) && n.predecessors.length <= 128
-        && n.predecessors.every(p => match(FACT, p)) && new Set(n.predecessors).size === n.predecessors.length);
-    }
+    need(validDashboardNode(n, { index: isIndex, detailLoaded: isIndex }) && !nodes.has(n.id)
+      && n.author.length && (isIndex || n.problem_id.length));
     nodes.set(n.id, n); outgoing.set(n.id, new Set()); increment(authors, n.author);
     remaining.set(n.id, n.predecessors.length); best.set(n.id, 0);
     if (n.predecessors.length) withPredecessors++;
@@ -217,20 +208,27 @@ function validEntry(row, kind) {
     }
   }
 }
-function validateTeam(team) {
+function validateTeam(team, collaboration) {
   if (team === null) return;
   need(fields(team, ['remaining', 'capacity', 'members']) && Array.isArray(team.members));
   if (team.capacity === null) return need(team.remaining === null && team.members.length === 0);
   need(count(team.capacity) && team.capacity > 0 && count(team.remaining) && team.remaining <= team.capacity);
-  const names = new Set();
+  const names = new Set(), keys = ['romanName', 'displayName', 'state', 'accepting', 'cost', 'subgoalId'];
+  if (collaboration) keys.push('objectiveId', 'leader', 'status');
   for (const member of team.members) {
-    need(fields(member, ['romanName', 'displayName', 'state', 'accepting', 'cost', 'subgoalId'])
+    need(fields(member, keys)
       && text(member.romanName) && member.romanName.length && !names.has(member.romanName)
       && (member.displayName === null || text(member.displayName))
-      && ['idle', 'active', 'accepted', 'verifying', 'requested', 'delivered', 'cleanup', 'settled', 'unknown'].includes(member.state)
+      && (['idle', 'active', 'accepted', 'verifying', 'requested', 'delivered', 'cleanup', 'settled', 'unknown'].includes(member.state)
+        || collaboration && member.state === 'standby')
       && (member.accepting === null || typeof member.accepting === 'boolean')
       && (member.cost === null || count(member.cost) && member.cost > 0)
       && (member.subgoalId === null || match(SUBGOAL, member.subgoalId)));
+    if (collaboration) {
+      const row = collaboration.objectives.find(o => o.members.includes(member.romanName));
+      need(member.status === member.state && member.objectiveId === (row?.objectiveId ?? null)
+        && member.leader === (row?.leader === member.romanName));
+    }
     names.add(member.romanName);
   }
 }
@@ -244,10 +242,14 @@ function validatePanels(panels, meta) {
   const hasWorkers = record(o) && Object.hasOwn(o, 'workers');
   if (hasSubgoalCounts) overviewKeys.push('subgoal_counts');
   if (hasPrunedFacts) overviewKeys.push('pruned_facts');
+  if (record(o) && Object.hasOwn(o, 'collaboration')) {
+    need(!hasWorkers && validCollaboration(o.collaboration));
+    overviewKeys.push('collaboration');
+  }
   if (hasWorkers) overviewKeys.push('workers');
   else if (record(o) && Object.hasOwn(o, 'team')) {
     overviewKeys.push('team');
-    validateTeam(o.team);
+    validateTeam(o.team, o.collaboration);
   }
   if (record(o) && Object.hasOwn(o, 'researchMode')) {
     need(o.researchMode === 'default' || o.researchMode === 'focused');

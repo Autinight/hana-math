@@ -10,12 +10,12 @@
 | [T50](#t50-math_horizons_write) | `math_horizons_write` | 外部助手、已核实的 Director | Save or revise an idea or research direction, add an annotation, or connect the two. Sharing exposes only the current summary to project Mains. |
 | [T51](#t51-math_horizons_curate) | `math_horizons_curate` | 外部助手、已核实的 Director | Review project nominations and develop candidate questions from selected material. These archive decisions do not create projects. |
 | [T52](#t52-math_horizons_sources) | `math_horizons_sources` | 外部助手、已核实的 Director | Trace a lead to its original project, inspect a discovery review or check a specific Fact or proof version. Record what became of an individual contribution. |
-| [T53](#t53-math_horizons_dialogue) | `math_horizons_dialogue` | 外部助手、已核实的 Director，查答复限原会话 | Ask the current Main a question or send a research instruction. Read the reply from the original session. Use math_goal for Goal control. |
+| [T53](#t53-math_horizons_contact) | `math_horizons_contact` | 外部助手、已核实的 Director，查答复限原会话 | Ask the current Main a question or send a research instruction. Read the reply from the original session. Use math_goal for Goal control. |
 | [T54](#t54-math_horizons_handoff) | `math_horizons_handoff` | 外部助手、已核实的 Director | Turn an open candidate into a project. Creating the workspace and starting its Goal are separate decisions. Use links to recover an earlier handoff across sessions. |
 
 ## T49 math_horizons
 
-本页六项均为严格声明。按[档案与署名](../../architecture/horizons.md)识别实际外部调用者。T50–T54 的写入键按原署名去重，不接受自报身份。同键不保证跨署名去重。身份变化先在现有权限内查原记录，查不到就保留未知，不换身份重发。T53 限原会话，T54 可跨会话用 `links` 找回交接。Main 只能走 [T02](control.md#t02-math_project_main) 的局部入口。检索只给节选，`get` 逐项重核当前主张，历史版本不因此重获有效性。明示取不到提醒、来源或交接时仍可给已读档案。
+本页六项均为严格声明。按[档案与署名](../../architecture/horizons.md)识别实际外部调用者。T50–T54 的写入键按原署名去重，不接受自报身份。同键不保证跨署名去重。身份变化先在现有权限内查原记录，查不到就保留未知，不换身份重发。T53 限原会话，T54 可跨会话用 `links` 找回交接。普通持久 Main 不获外部工具，只固定选用 [T53 回信](#t53-math_horizons_dialogue)。检索只给节选，`get` 逐项重核当前主张，历史版本不因此重获有效性。明示取不到提醒、来源或交接时仍可给已读档案。
 
 ### B1 动作与取值
 
@@ -236,64 +236,63 @@
 | `math_horizons_sources` | 仅剪枝且核对成功 | The Fact is archived. Its recorded dependencies passed this check. The active graph was unchanged. |
 | `math_horizons_sources` | 主张与目标等价性未确定 | The version matches its pin. Whether its statement implies a different claim still requires mathematical justification. |
 
-## T53 math_horizons_dialogue
+## T53 math_horizons_contact
 
-发信不接受自报身份或目标会话。Main 收件用 [D1](../main.md#d1-研究视野来信)，答复写入 T02。回信通知只含 `requestId`、`status` 与下一步，正文仅在原会话获准核对时给。受理、存入、通知、任务结算和实际执行分列。
+发信不接受自报身份或目标会话。Main 收件用 [D1](../main.md#d1-研究视野来信)，答复见 [T53 回信](#t53-math_horizons_dialogue)。回信通知只含 `requestId`、`status` 与下一步，正文仅在原会话获准核对时给。受理、存入、通知、任务结算和实际执行分列。
 
 ### B1 动作与取值
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_horizons_dialogue` | `ask` | `projectId`、`mode`、`body`、`idempotencyKey` | Send one request to this project’s current Main. Use a new request for a distinct follow-up. |
-| `math_horizons_dialogue` | `check` | `requestId`，限原发起会话 | Check the original request and read any recorded reply from its addressee. |
-| `math_horizons_dialogue` | `mode` = `discussion` | `mode` | Ask for an assessment without changing the research plan. |
-| `math_horizons_dialogue` | `mode` = `instruction` | `mode` | Give a direction within existing project authority and ask what was actually carried out. |
+| `math_horizons_contact` | `ask` | `projectId`、`mode`、`body`、`idempotencyKey` | Send one request to this project’s current Main. Use a new request for a distinct follow-up. |
+| `math_horizons_contact` | `check` | `requestId`，限原发起会话 | Check the original request and read any recorded reply from its addressee. |
+| `math_horizons_contact` | `mode` = `discussion` | `mode` | Ask for an assessment without changing the research plan. |
+| `math_horizons_contact` | `mode` = `instruction` | `mode` | Give a direction within existing project authority and ask what was actually carried out. |
 
 ### B2 参数
 
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
-| `math_horizons_dialogue` | `action` | 字符串 | 是 | Send one request or check it by its original ID. |
-| `math_horizons_dialogue` | `projectId` | 字符串 | 是·可空 | For ask, identify the project whose current Main should receive this request. |
-| `math_horizons_dialogue` | `mode` | 字符串 | 是·可空 | Choose discussion for advice or instruction for a requested research action. |
-| `math_horizons_dialogue` | `body` | 字符串 | 是·可空 | Give the mathematical question or concrete direction, including the necessary context for a follow-up. |
-| `math_horizons_dialogue` | `requestId` | 字符串 | 是·可空 | For check, copy the full request ID from the receipt or reply notice. |
-| `math_horizons_dialogue` | `idempotencyKey` | 字符串 | 是·可空 | For ask, a unique key for this write; reuse it only when retrying the identical request. |
+| `math_horizons_contact` | `action` | 字符串 | 是 | Send one request or check it by its original ID. |
+| `math_horizons_contact` | `projectId` | 字符串 | 是·可空 | For ask, identify the project whose current Main should receive this request. |
+| `math_horizons_contact` | `mode` | 字符串 | 是·可空 | Choose discussion for advice or instruction for a requested research action. |
+| `math_horizons_contact` | `body` | 字符串 | 是·可空 | Give the mathematical question or concrete direction, including the necessary context for a follow-up. |
+| `math_horizons_contact` | `requestId` | 字符串 | 是·可空 | For check, copy the full request ID from the receipt or reply notice. |
+| `math_horizons_contact` | `idempotencyKey` | 字符串 | 是·可空 | For ask, a unique key for this write; reuse it only when retrying the identical request. |
 
 ### C 情境回执
 
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
-| `math_horizons_dialogue` | `ask` 成功 | Request {{requestId}} was accepted for delivery. The Main’s reply and any action remain unconfirmed. |
-| `math_horizons_dialogue` | `ask` · 投递不明 | Delivery of {{requestId}} is unconfirmed. Check this request from the original session without sending it again. |
-| `math_horizons_dialogue` | `check` 成功 | Request {{requestId}} has state {{status}}. {{replyIfAvailable}} |
-| `math_horizons_dialogue` | `check` · 非原会话或署名失效 | The reply is available only to the authorized requester in the original session. |
-| `math_horizons_dialogue` | 回信通知正文 `next`，没有回信内容 | A reply was recorded. Use math_horizons_dialogue with action check and the supplied requestId in this session. |
-| `math_horizons_dialogue` | `replied` 且有正文 | Reply to {{requestId}} from the original addressee follows. {{reply}} |
-| `math_horizons_dialogue` | `replied` 但通知不明 | The reply was saved. Delivery of the notice remains unconfirmed. |
-| `math_horizons_dialogue` | `retired` | The addressed Main is no longer current. This request was retired without forwarding it to a successor. |
-| `math_horizons_dialogue` | `failed` 且确认未发送 | The request was not sent. Verify that a current Main can receive it before making a new request. |
-| `math_horizons_dialogue` | 旧任务清理未结 | Cleanup of the original reply task is still pending. Check that same request if necessary. |
+| `math_horizons_contact` | `ask` 成功 | Request {{requestId}} was accepted for delivery. The Main’s reply and any action remain unconfirmed. |
+| `math_horizons_contact` | `ask` · 投递不明 | Delivery of {{requestId}} is unconfirmed. Check this request from the original session without sending it again. |
+| `math_horizons_contact` | `check` 成功 | Request {{requestId}} has state {{status}}. {{replyIfAvailable}} |
+| `math_horizons_contact` | `check` · 非原会话或署名失效 | The reply is available only to the authorized requester in the original session. |
+| `math_horizons_contact` | 回信通知正文 `next`，没有回信内容 | A reply was recorded. Use math_horizons_contact with action check and the supplied requestId in this session. |
+| `math_horizons_contact` | `replied` 且有正文 | Reply to {{requestId}} from the original addressee follows. {{reply}} |
+| `math_horizons_contact` | `replied` 但通知不明 | The reply was saved. Delivery of the notice remains unconfirmed. |
+| `math_horizons_contact` | `retired` | The addressed Main is no longer current. This request was retired without forwarding it to a successor. |
+| `math_horizons_contact` | `failed` 且确认未发送 | The request was not sent. Verify that a current Main can receive it before making a new request. |
+| `math_horizons_contact` | 旧任务清理未结 | Cleanup of the original reply task is still pending. Check that same request if necessary. |
+
+## T53 math_horizons_dialogue
+
+`reply` 是 Main 的固定入口，仅收件 Main 能答复有效来信，传原 `requestId` 和 `body`，不传项目、收件人或外部写入键。换任不转发。回信保存不等于通知送达。见[合成回信](../calls.md#t53-math_horizons_dialogue)。
+
+[注册器](../../../packages/hana-math/horizons/tools.mjs)单独声明 Main 回信；文案库内部的 `math_horizons_dialogue` 键供外部 `math_horizons_contact` 组装 `ask` 和 `check`，不是选工具的依据。
 
 ## T54 math_horizons_handoff
 
-`workers` 为现行兼容项目的 Worker 数。新模式的 [`prepare`](../calls.md#t54-math_horizons_handoff) 用 `researchers` 和 `capacity`，不传 `workers`。准备、建项和启动均核对[同一授权名单与 Capacity](../roster.md)，不把人数、来源项目或交接记录换算为授权。普通助手保留原交接权限，但不能借准备、重放或换绑扩大名单。新增人员只走 T58 的可信入口。`execute` 和 `start` 只凭原 `handoffId` 定位，仍须调用者获权及当前证据。独立启动按用户已有明确授权办理，不以准备或建项代替启动授权，也不要求再次确认。`check` 可能更新核对状态，不建新项目也不请求启动。继续原题用 [T46](proof.md#t46-fork_project_from_proof)。
-
-### 按条件替换
-
-| 适用条件或替换位置 | 英文文案 |
-|---|---|
-| 新模式替换 prepare | Pin the open question, source evidence and the exact roster and Capacity already authorized for this project. Preparing a handoff cannot add researchers or authorize a Goal start. |
-| 新模式替换 start | Start a ready, idle project when user-authorized. This action rechecks the candidate, sources, roster and Capacity against the handoff. |
+[`prepare`](../calls.md#t54-math_horizons_handoff) 用 `researchers` 和 `capacity`。准备、建项和启动均核对[同一授权名单与 Capacity](../roster.md)，不把人数、来源项目或交接记录换算为授权。普通助手保留原交接权限，但不能借准备、重放或换绑扩大名单。新增人员只走 T58 的可信入口。`execute` 和 `start` 只凭原 `handoffId` 定位，仍须调用者获权及当前证据。独立启动按用户已有明确授权办理，不以准备或建项代替启动授权，也不要求再次确认。`check` 可能更新核对状态，不建新项目也不请求启动。继续原题用 [T46](proof.md#t46-fork_project_from_proof)。
 
 ### B1 动作与取值
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_horizons_handoff` | `prepare` | `candidateGoalId`、`expectedVersion`、`mode`、`workers`、`idempotencyKey`，按模式给来源 | Fix the open question, source versions, claim status, project type and Worker count for this handoff without requesting project creation. |
+| `math_horizons_handoff` | `prepare` | `candidateGoalId`、`expectedVersion`、`mode`、`researchers`、`capacity`、`idempotencyKey`，按模式给来源 | Pin the open question, source evidence and the exact roster and Capacity already authorized for this project. Preparing a handoff cannot add researchers or authorize a Goal start. |
 | `math_horizons_handoff` | `execute` | `handoffId` | Create the prepared project or reconcile its existing receipt, without requesting a Goal start. |
 | `math_horizons_handoff` | `check` | `handoffId` | Reconcile the original project request, its proof binding when applicable and the observed project state. |
-| `math_horizons_handoff` | `start` | `handoffId`，已就绪，须独立启动指示 | With the user’s authorization to start, recheck the candidate and sources and start the ready, idle project. |
+| `math_horizons_handoff` | `start` | `handoffId`，已就绪，须独立启动指示 | Start a ready, idle project when user-authorized. This action rechecks the candidate, sources, roster and Capacity against the handoff. |
 | `math_horizons_handoff` | `links` | `candidateGoalId`、`projectId` 二选一 | Recover handoff IDs across sessions. Use the candidate ID to include unfinished requests with no confirmed project link. |
 | `math_horizons_handoff` | `mode` = `create` | `mode`，可选 `referenceProjectIds` | Create an independent workspace. Reference projects provide reading material only. |
 | `math_horizons_handoff` | `mode` = `derive_new_goal` | `mode`、`sourceProjectId`、`sourceArtifactId`、`contentHash` | Derive a different problem with the verified closure of one pinned proof as its read-only basis. |
@@ -312,7 +311,6 @@
 | `math_horizons_handoff` | `sourceArtifactId` | 字符串 | 是·可空 | For derivation, the exact proof version to mount. |
 | `math_horizons_handoff` | `contentHash` | 字符串 | 是·可空 | For derivation, the complete 64-character lowercase hexadecimal hash of that same version. |
 | `math_horizons_handoff` | `idempotencyKey` | 字符串 | 是·可空 | For prepare, a unique key for this write; reuse it only when retrying the identical request. |
-| `math_horizons_handoff` | `workers` | 整数 | 是·可空 | For prepare, select 1–7 Workers under the existing project configuration. |
 | `math_horizons_handoff` | `referenceProjectIds` | 字符串数组 | 是·可空 | For create only, select up to eight distinct projects for read-only reference. Leave null for none. |
 
 ### C 情境回执
@@ -341,7 +339,7 @@
 | `math_horizons_handoff` | 收到迟到回执 | The receipt belongs to candidate version {{version}}. It records an earlier link and cannot authorize a start for the changed candidate. |
 | `math_horizons_handoff` | 来源或主张状态漂移 | The source selection or evidence changed. Reassess it before preparing another handoff. |
 | `math_horizons_handoff` | 项目不空闲 | The linked project already has activity or a Goal. Check its current state before taking further action. |
-| `math_horizons_handoff` | 新模式试图增员 | This handoff cannot add researchers. Only Austin using the trusted management interface or the verified Director can expand the roster. |
+| `math_horizons_handoff` | 试图增员 | This handoff cannot add researchers. Only Austin using the trusted management interface or the verified Director can expand the roster. |
 | `math_horizons_handoff` | 新模式授权变化 | The authorized roster or Capacity no longer matches this handoff. Recheck the authorization before proceeding. |
 
 [交接回执](../../../packages/hana-math/horizons/handoffs.mjs)按实际返回的 `state` 选句。`prepare` 同署名同键命中原单可返回后续状态；`execute` 已有项目编号时核对原项目，不是再建一项。两者与 `check` 先报原单状态，`projectReceipt` 只列实际返回的 `projectId`、`taskId`，再按需追加一条匹配的状态说明。只有 `prepared` 可报未建项；`started` 是当时启动成功的记录，不证明现在仍在运行。未知或旧状态照报，不推定未启动。

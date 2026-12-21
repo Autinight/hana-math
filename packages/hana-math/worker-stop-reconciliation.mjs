@@ -1,5 +1,5 @@
 // Pure, scalar-only settlement evidence shared by Goal stop diagnostics and doctor.
-import { isProjectWorkerCount, isProjectWorkerId, isResearcherId } from './project-workers.mjs';
+import { isResearcherId } from './project-workers.mjs';
 
 export const RUN_RESOURCE_FLAGS = Object.freeze(['resourceBlocked', 'taskCreatePending', 'taskSettlementPending', 'schedulePending',
   'cleanupPending', 'runtimeCleanupPending', 'indeterminate', 'finalizing', 'coreTaskCreatePending', 'coreTaskSettlementPending',
@@ -35,11 +35,11 @@ export function combineSettlement(values) {
   return !values.length || values.includes('unknown') ? 'unknown' : values.includes('pending') ? 'pending' : 'settled';
 }
 // Copy/freeze, never repair or migrate an incomplete or malformed scope.
-export function stopScope(value, generation, privatePool = false) {
+export function stopScope(value, generation) {
   if (!Number.isSafeInteger(generation) || generation < 1 || !exact(value, ['generation', 'targets']) || own(value, 'generation') !== generation) return null;
   const targets = own(value, 'targets');
-  if (!Array.isArray(targets) || !privatePool && !isProjectWorkerCount(targets.length) || !targets.every(target => exact(target, ['workerId', 'runId', 'complete'])
-    && (privatePool ? isResearcherId : isProjectWorkerId)(own(target, 'workerId')) && (own(target, 'runId') === null || typeof own(target, 'runId') === 'string' && run.test(own(target, 'runId')))
+  if (!Array.isArray(targets) || !targets.every(target => exact(target, ['workerId', 'runId', 'complete'])
+    && isResearcherId(own(target, 'workerId')) && (own(target, 'runId') === null || typeof own(target, 'runId') === 'string' && run.test(own(target, 'runId')))
     && typeof own(target, 'complete') === 'boolean') || new Set(targets.map(target => target.workerId)).size !== targets.length
     || new Set(targets.filter(target => target.runId !== null).map(target => target.runId)).size !== targets.filter(target => target.runId !== null).length) return null;
   return Object.freeze({ generation, targets: Object.freeze(targets.map(target => Object.freeze({ workerId: target.workerId, runId: target.runId, complete: target.complete }))) });

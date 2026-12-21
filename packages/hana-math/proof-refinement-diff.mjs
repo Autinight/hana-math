@@ -335,6 +335,7 @@ export function computeProofDiff({
   const addedIds = candidateClosure.filter((fid) => !baseSet.has(fid));
 
   const retained = [];
+  const rewritten = [];
   const rewired = [];
   for (const fid of candidateClosure) {
     if (!baseSet.has(fid)) continue;
@@ -343,8 +344,14 @@ export function computeProofDiff({
     const oldPreds = [...(oldF?.predecessors || [])].sort();
     const newPreds = [...(newF?.predecessors || [])].sort();
     const samePreds = oldPreds.length === newPreds.length && oldPreds.every((p, idx) => p === newPreds[idx]);
+    const oldProofId = oldF?.proofId ?? baseArtifact.proofManifest.proofIds?.[fid];
+    const newProofId = newF?.proofId ?? candidateExtracted.proofManifest.proofIds?.[fid];
+    const changedProof = oldProofId !== newProofId || (typeof oldF?.proof === 'string'
+      && typeof newF?.proof === 'string' && oldF.proof !== newF.proof);
     if (samePreds) {
-      retained.push({
+      const group = changedProof ? rewritten : retained;
+      group.push({
+        ...(changedProof ? { oldProofId, newProofId } : {}),
         factId: fid,
         statement: newF?.statement || oldF?.statement || '',
         predecessors: newF?.predecessors || [],
@@ -458,11 +465,13 @@ export function computeProofDiff({
     prunedCount: removed.length,
     replacedCount: replaced.length,
     retainedCount: retained.length,
+    rewrittenCount: rewritten.length,
     rewiredCount: rewired.length,
   };
 
   // Refinement Graph overlay (nodes + edges across Cl_{V0} ∪ Cl_{V1})
   const unionFactIds = [...new Set([...baseClosure, ...candidateClosure])];
+  const rewrittenSet = new Set(rewritten.map(x => x.factId));
   const rewiredSet = new Set(rewired.map((x) => x.factId));
   const graphNodes = unionFactIds.map((fid) => {
     const inBase = baseSet.has(fid);
@@ -472,6 +481,7 @@ export function computeProofDiff({
     if (!inBase && inCand) diffRole = replacedNewSet.has(fid) ? 'replaced' : 'added';
     else if (inBase && !inCand) diffRole = 'pruned';
     else if (rewiredSet.has(fid)) diffRole = 'rewired';
+    else if (rewrittenSet.has(fid)) diffRole = 'rewritten';
     return {
       factId: fid,
       statement: f?.statement || '',
@@ -542,6 +552,7 @@ export function computeProofDiff({
       removed,
       replaced,
       retained,
+      rewritten,
       rewired,
       strengthened,
       weakened,

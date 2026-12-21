@@ -102,6 +102,7 @@ export function createPaperService(sdk, {
   readQuery = null,
   paperStore = null,
   sourceReader = null,
+  canMountSource = null,
   proofArtifacts = null,
   proofRefinement = null,
   startRefinementFromProposal = null,
@@ -407,9 +408,17 @@ export function createPaperService(sdk, {
     };
   }
 
-  /** Pipeline A: create paper workspace, auto-seed from sources, spawn home paper-editor, kick off V1 drafting. */
+  // The live project registry governs new mounts, not reads of a saved manuscript.
+  function checkSource(projectId) {
+    check(!canMountSource || canMountSource(projectId), 'PAPER_QUERY_PROJECT_FORBIDDEN', 'Source project is unavailable');
+  }
+
   async function create(args = {}, ctx = null) {
     check(isPlainObject(args), 'PAPER_INVALID_INPUT', 'create arguments must be an object');
+    if (Array.isArray(args.sources)) for (const src of args.sources) {
+      check(src?.proofPins === undefined, 'PAPER_INVALID_INPUT', 'Project proof pins are determined at creation');
+      checkSource(src?.projectId);
+    }
 
     // Preflight paper-editor role and full tool mode BEFORE writing workspace files to disk,
     // preventing orphaned workspaces when role configuration is missing or blocked.
@@ -461,7 +470,7 @@ export function createPaperService(sdk, {
 
         let init = null;
         if (missingScaffold || needsEditor) {
-          init = await reader.initializeFromSources(args.sources);
+          init = await reader.initializeFromSources(existing.sources);
         }
         if (missingScaffold) {
           existing = await store.ensurePaperScaffold(existing.paperId, {
@@ -507,7 +516,7 @@ export function createPaperService(sdk, {
             pipeline: 'draft',
           });
           if (needsKickoff) {
-            if (!init) init = await reader.initializeFromSources(args.sources);
+            if (!init) init = await reader.initializeFromSources(existing.sources);
             const kickoff = draftPrompt(existing, init.skeleton.totalFacts);
             await sendEditorMessage(sdk, editorSession, kickoff);
             existing = await store.writePaperMeta(existing.paperId, {
@@ -838,9 +847,9 @@ export function createPaperService(sdk, {
     return { ok: true, paperId: updated.paperId, archived: updated.archived };
   }
 
-  async function listSources(args = {}) {
+  async function listSources() {
     check(typeof query.listProjects === 'function', 'PAPER_QUERY_UNAVAILABLE', 'Source project listing is unavailable');
-    const res = await query.listProjects({ includeSubprojects: Boolean(args?.includeSubprojects) });
+    const res = await query.listProjects({ canMountSource });
     return { ok: true, ...res };
   }
 
@@ -848,7 +857,9 @@ export function createPaperService(sdk, {
     check(isPlainObject(args) && typeof args.projectId === 'string' && args.projectId.trim(),
       'PAPER_INVALID_INPUT', 'projectId is required for inspect_source');
     check(typeof query.inspectProject === 'function', 'PAPER_QUERY_UNAVAILABLE', 'Source project inspection is unavailable');
-    const res = await query.inspectProject({ projectId: args.projectId.trim() });
+    const projectId = args.projectId.trim();
+    checkSource(projectId);
+    const res = await query.inspectProject({ projectId });
     return { ok: true, ...res };
   }
 
@@ -1197,9 +1208,9 @@ export function createPaperService(sdk, {
    * records non-destructive revocation alerts in REVOCATION_ALERTS.json (never modifying frozen vN snapshots),
    * and returns the exact list of affected papers.
    */
-  async function scanRevocationImpact({ projectId, revokedFactIds = [], reason = '' } = {}) {
+  async function scanRevocationImpact({ projectId, revokedFactIds = [], invalidProofs = [], reason = '' } = {}) {
     const revSet = new Set(Array.isArray(revokedFactIds) ? revokedFactIds : []);
-    if (!projectId || revSet.size === 0) {
+    if (!projectId || !revSet.size && !invalidProofs.length) {
       return { projectId: projectId || null, affectedPapers: [] };
     }
     const papers = await store.listPapers({ includeArchived: true });
@@ -1212,6 +1223,8 @@ export function createPaperService(sdk, {
 
       const hitArtifacts = [];
       const hitHeadlines = [];
+      const hitProofs = {};
+      const hitDependencies = [];
       for (const src of matchingSources) {
         if (src.artifactId && proofArtifacts && typeof proofArtifacts.get === 'function') {
           try {
@@ -1221,14 +1234,14 @@ export function createPaperService(sdk, {
               refreshValidity: true,
             });
             const closureHit = (artifact.proofManifest?.closureFactIds || []).filter((fid) => revSet.has(fid));
-            const liveRevoked = artifact.currentValidity?.revokedFactIds || [];
-            const affectedIds = [...new Set([...closureHit, ...liveRevoked])];
-            if (artifact.currentValidity?.status === 'invalid' || affectedIds.length > 0) {
+            const pins = invalidProofs.filter(({ factId, proofId }) => artifact.proofManifest?.proofIds?.[factId] === proofId);
+            if (pins.length || closureHit.length) {
               hitArtifacts.push({
                 artifactId: src.artifactId,
                 artifactDisplayVersion: src.artifactDisplayVersion || artifact.displayVersion,
                 artifactContentHash: src.artifactContentHash || artifact.contentHash,
-                revokedFactIds: affectedIds,
+                revokedFactIds: closureHit,
+                ...(pins.length && { revokedProofs: Object.fromEntries(pins.map(ref => [ref.factId, ref.proofId])) }),
                 currentValidity: artifact.currentValidity,
               });
             }
@@ -1243,17 +1256,28 @@ export function createPaperService(sdk, {
           for (const fid of src.headlineFactIds || []) {
             if (revSet.has(fid)) hitHeadlines.push(fid);
           }
+          if (src.proofPins) {
+            for (const { factId, proofId } of invalidProofs) {
+              if (src.proofPins[factId]?.proofId === proofId) hitProofs[factId] = proofId;
+            }
+            for (const fid of revSet) if (src.proofPins[fid] && !hitHeadlines.includes(fid)) hitDependencies.push(fid);
+          }
         }
       }
 
-      if (hitArtifacts.length > 0 || hitHeadlines.length > 0) {
+      if (hitArtifacts.length || hitHeadlines.length || hitDependencies.length || Object.keys(hitProofs).length) {
+        const impact = {
+          affectedArtifacts: hitArtifacts,
+          affectedHeadlineFactIds: hitHeadlines,
+          ...(hitDependencies.length && { affectedDependencyFactIds: hitDependencies }),
+          ...(Object.keys(hitProofs).length && { revokedProofs: hitProofs }),
+        };
         const alert = {
           alertId: `rev-alert-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`,
           projectId,
           revokedFactIds: [...revSet],
           reason: typeof reason === 'string' ? reason.slice(0, 1024) : '',
-          affectedArtifacts: hitArtifacts,
-          affectedHeadlineFactIds: hitHeadlines,
+          ...impact,
           recordedAt: now,
           historicalVersionsPreserved: true,
         };
@@ -1265,8 +1289,7 @@ export function createPaperService(sdk, {
           title: meta.title,
           currentVersion: meta.currentVersion,
           latestVersion: meta.latestVersion,
-          affectedArtifacts: hitArtifacts,
-          affectedHeadlineFactIds: hitHeadlines,
+          ...impact,
           alertId: alert.alertId,
         });
       }
@@ -1277,7 +1300,7 @@ export function createPaperService(sdk, {
 
   async function invoke(args, ctx) {
     check(isPlainObject(args) && typeof args.action === 'string', 'PAPER_INVALID_INPUT', 'action is required');
-    if (args.action === 'list_sources') return listSources(args);
+    if (args.action === 'list_sources') return listSources();
     if (args.action === 'inspect_source') return inspectSource(args);
     if (args.action === 'role_status') return roleStatus();
     if (args.action === 'create') return create(args, ctx);

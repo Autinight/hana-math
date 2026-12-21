@@ -9,7 +9,6 @@ import { createManagedReadOwner, managedReadOwnerFor, managedDashboardReadOwnerF
 import { beforeExchangeCreate, afterExchangeCreate, exchangeFiles, retireOwnedExchange } from './owned-core-exchange.mjs';
 import { PYTHON_VERSION, pythonLaunch, matchesPythonRuntime, windowsAbsolute, sameWindowsPath, insideRoot,
   withWindowsFile, openWindowsExclusive } from './python-launch.mjs';
-import { WORKER_CONTEXT_CORE, validWorkerContextInput } from '../worker-context.mjs';
 import { isResearcherId, isResearcherName } from '../project-workers.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -104,18 +103,16 @@ function acquireRuntimeSlot(gate, interrupted) {
 }
 export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
 export const PROJECT_CORE_OPERATIONS = Object.freeze([
-  'gm_add', 'gm_search', 'gm_recent', 'gm_get',
-  'fact_search', 'fact_revoke', 'fact_prune', 'fact_unprune', 'fact_list', 'fact_list_page', 'fact_get',
-  'subgoal_list', 'subgoal_get', 'subgoal_create', 'subgoal_update', 'subgoal_solve', 'subgoal_abandon',
-  'subgoal_reopen', 'subgoal_delegate', 'subgoal_undelegate',
-  'subproject_prepare_seeds', 'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_import_bundle', 'subproject_provenance',
+  'fact_search', 'fact_list', 'fact_list_page', 'fact_get',
+  'objective_fact_get', 'objective_fact_search', 'objective_fact_graph', 'objective_fact_prune', 'objective_fact_revoke',
+  'objective_memory_search',
   'seed_mount_closure', 'seed_invalidate', 'seed_status',
-  'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search',
+  'graph_neighbors',
   'proof_artifact_extract', 'proof_artifact_check_validity', 'proof_fact_evidence',
 ]);
 const OPS = new Set([
   ...PROJECT_CORE_OPERATIONS, 'prepare_submission', 'fact_submit', PROJECT_FACT_DIGEST_BATCH,
-  'dashboard_factgraph', 'dashboard_memory', 'local_memory_append', 'local_memory_read', 'local_memory_search', WORKER_CONTEXT_CORE,
+  'dashboard_factgraph', 'dashboard_memory',
 ]);
 
 // Only Creator finalize mints these inputs; copying/JSON cannot recreate the brand.
@@ -211,13 +208,13 @@ const completedReadScratch = new WeakMap(), completedDashboardBusy = new WeakMap
 const dashboardOptions = new WeakSet(), dashboardMemoryOptions = new WeakSet(), dashboardViewOptions = new WeakMap();
 const projectExchangeCalls = new WeakSet(), workerExchangeCalls = new WeakSet(), completedExchanges = new WeakMap();
 const refinementScopeOptions = new WeakMap();
-const projectWorkerResultCalls = new WeakMap();
-export function projectWorkerResultOptions(binding, operation) {
-  const options = Object.freeze({});
-  projectWorkerResultCalls.set(options, { binding, operation });
-  return options;
+const workerExchangeOps = new Set(['fact_submit', 'fact_search', 'prepare_submission', 'fact_get', 'objective_memory_search']);
+// The graph operation is shared with Main's switch_proof write. Only these
+// Worker actions may acquire an exchange for read retirement.
+export function isObjectiveWorkerRead(op, args) {
+  if (op === 'objective_fact_graph') return ['map', 'dependencies', 'dependents', 'closure', 'frontier', 'diff'].includes(args.action);
+  return (op === 'objective_fact_get' || op === 'objective_fact_search') && !Object.hasOwn(args, 'action');
 }
-const workerExchangeOps = new Set(['gm_add', 'fact_submit', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'fact_closure', 'fact_diff', 'local_memory_read', 'local_memory_search', 'prepare_submission', 'fact_get', WORKER_CONTEXT_CORE]);
 export function projectExchangeOptions(signal, refinementScope = null) {
   const options = Object.freeze({ signal });
   projectExchangeCalls.add(options);
@@ -733,7 +730,7 @@ const SDK_CAPABILITIES = new Set(['app/runtime.execute', 'app/runtime.network', 
 // Diagnostic codes only. Host 1.5.48-beta RuntimeErrorCode is defined in
 // bundle/index.js:171552–171570 and task scope checks at 176740–176755;
 // none of these diagnostic identifiers expand the no-spawn proof below.
-const SDK_CODES = new Set(['APP_TASK_SCOPE_INVALID', 'APP_CALL_TOKEN_INVALID', 'APP_CAPABILITY_DENIED', 'CAPABILITY_DENIED', 'APP_HOST_ERROR', 'APP_SDK_CONTEXT_REQUIRED', 'APP_SDK_HOST_UNSUPPORTED', 'RPC_TIMEOUT', 'RPC_ABORTED', 'BUS_REQUEST_ABORTED', 'APP_RUNTIME_IPC_TIMEOUT',
+const SDK_CODES = new Set(['APP_TASK_SCOPE_INVALID', 'APP_CALL_TOKEN_INVALID', 'app_resource_call_token_invalid', 'APP_CAPABILITY_DENIED', 'CAPABILITY_DENIED', 'APP_HOST_ERROR', 'APP_SDK_CONTEXT_REQUIRED', 'APP_SDK_HOST_UNSUPPORTED', 'RPC_TIMEOUT', 'RPC_ABORTED', 'BUS_REQUEST_ABORTED', 'APP_RUNTIME_IPC_TIMEOUT',
   'APP_RUNTIME_CAPABILITY_DENIED', 'APP_RUNTIME_NETWORK_DENIED', 'APP_RUNTIME_NATIVE_DENIED', 'APP_RUNTIME_LOCAL_MACHINE_DENIED',
   'APP_RUNTIME_DISPOSED', 'APP_RUNTIME_SANDBOX_UNAVAILABLE', 'APP_RUNTIME_LOOPBACK_UNSUPPORTED', 'APP_RUNTIME_INVALID_INPUT',
   'APP_RUNTIME_SCOPE_DENIED', 'APP_RUNTIME_CONCURRENCY_LIMIT', 'APP_RUNTIME_NOT_FOUND', 'APP_RUNTIME_NOT_READY',
@@ -1340,9 +1337,6 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       if (view && (view.operation !== operation || !prepareDashboardRead)) throw fault('INVALID_REQUEST', 'Dashboard view requires a managed read owner');
       const dashboard = operation === 'dashboard_factgraph' || operation === 'dashboard_memory';
       const finalizeDigests = operation === PROJECT_FACT_DIGEST_BATCH;
-      if (operation === WORKER_CONTEXT_CORE && (taskId === undefined || binding.role !== 'worker'
-        || !validWorkerContextInput(args) || args.section === 'assignment'))
-        throw fault('INVALID_REQUEST', 'Invalid active worker context read');
       if (finalizeDigests && (!isProjectFactDigestBatchArguments(binding.projectId, args) || !projectExchangeCalls.has(options)
         || taskId === undefined || binding.role !== 'main' || !CONTROL_ID.test(binding.runId)))
         throw fault('INVALID_REQUEST', 'Invalid internal finalize digest read');
@@ -1395,14 +1389,12 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
       if (typeof withExclusiveReadScratch === 'function') s.withScratchLifetime = (action, expected) => inScratchLifetime(s.dataRoot, action, expected);
       else if (prepareRead) s.frameProjectId = binding.projectId;
     }
-    const readout = projectWorkerResultCalls.get(options);
-    const readoutExchange = taskId === undefined && readout?.binding === binding && readout.operation === operation
-      && binding.role === 'main' && ['fact_list_page', 'fact_get'].includes(operation);
     const dashboardExchange = operation === 'dashboard_factgraph' && dashboardOptions.has(options) && Object.keys(args).length === 0
       || operation === 'dashboard_memory' && dashboardMemoryOptions.has(options) && args.view === 'overview';
-    if (ownsNewExchange && !s.frameProjectId && !s.withScratchLifetime && (readoutExchange || taskId !== undefined
+    if (ownsNewExchange && !s.frameProjectId && !s.withScratchLifetime && taskId !== undefined
       && ((projectExchangeCalls.has(options) || dashboardExchange) && binding.role === 'main' && CONTROL_ID.test(binding.runId)
-        || workerExchangeCalls.has(options) && binding.role === 'worker' && binding.workerId && workerExchangeOps.has(operation))))
+        || workerExchangeCalls.has(options) && binding.role === 'worker' && binding.workerId
+          && (workerExchangeOps.has(operation) || isObjectiveWorkerRead(operation, args))))
       s.freshExchange = ownsNewExchange;
     s.interrupted.catch(() => {});
     s.cancel = (e) => { if (!s.cancelled) { s.cancelled = e; reject(e); } };

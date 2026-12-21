@@ -1,16 +1,16 @@
 # 研究视野（Research Horizons）
 
-[文档索引](../README.md) · [开发环境](../development.md)
+**1.1.7 实现基线。** 以下说明用于查找独立档案、受信身份和项目关联路径。新版不沿用依赖旧项目的条目，范围见[实施路线](../roadmap.md#现行边界)。
 
 研究视野保存跨项目的数学材料。灵感可以只是一句疑问或一个构造，野望描述值得长期探索的方向。两者无需项目或提名即可独立建档、检索和修订。它们可以多对多关联；解除一条关联不删除正文或其他联系。收录不表示已证，选题也不等于立项。
 
 ## 档案归属与助手身份
 
-[全局档案](../../packages/hana-math/horizons/archive.mjs)位于 App 数据目录的 `horizons/archive.json`，不属于某个项目、会话或 Director。普通外部助手和 Director 共用[六个工具](../../packages/hana-math/horizons/tools.mjs)：`math_horizons` 查档，`math_horizons_write` 编辑，`math_horizons_curate` 审阅提名和整理候选，`math_horizons_sources` 查来源，`math_horizons_dialogue` 联系 Main，`math_horizons_handoff` 交接选题。
+[全局档案](../../packages/hana-math/horizons/archive.mjs)位于 App 数据目录的 `horizons/archive.json`，不属于某个项目、会话或 Director。普通外部助手和 Director 共用[六个工具](../../packages/hana-math/horizons/tools.mjs)：`math_horizons` 查档，`math_horizons_write` 编辑，`math_horizons_curate` 审阅提名和整理候选，`math_horizons_sources` 查来源，`math_horizons_contact` 联系 Main，`math_horizons_handoff` 交接选题。
 
 [绑定](../../packages/hana-math/horizons/access.mjs)与授权项目名单分开。普通助手可以整理档案，不能扩大项目授权。只有通过可信入口确认的当前 Director 可经 `math_staffing` 代为保存指定名单。换绑不转移历史署名或原任务。`horizons/access.json` 只存助手标识、绑定代次和凭证摘要。工具调用时由宿主的 `storage.agent()` 隐式定位调用者，核对凭证、当前代次和助手资格，不接受自报身份。换任不改历史署名，原助手保留普通权限。已按 Director 身份受理的操作失败后，不换身份重试。
 
-项目 Main 只通过 `math_team_main`（旧项目用 `math_project_main`） 定向搜索当前版明确共享的摘要、提名或更正、读本项目精炼回顾和回信。未绑定也能提名；写入失败须报告未确认，不阻塞交卷或结清。审阅可采纳、合并、暂缓或拒绝；合并同时核对提名与灵感版本，保留原文、来源和理由。[回顾](../../packages/hana-math/horizons/reviews.mjs)逐项收录或跳过，启动时只补读已有进度的项目，新项目按需读。
+在 [2.0.3 的协作流程](objective.md)中，Main 固定选用 `math_horizons_dialogue`，其 `reply` 只能答复发给本人的有效请求。外部助手和 Director 通过独立研究视野工具查阅档案、处理审阅和追溯来源。审阅可采纳、合并、暂缓或拒绝；合并同时核对提名与灵感版本，保留原文、来源和理由。[回顾](../../packages/hana-math/horizons/reviews.mjs)逐项收录或跳过，启动时只补读已有进度的项目，新项目按需读。
 
 ## 从线索核对证据
 

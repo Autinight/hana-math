@@ -1,7 +1,8 @@
+import { MAX_TARGET_STATEMENT_BYTES } from './tool-contracts.mjs';
 import { toolDeclaration } from './tool-text.mjs';
+import { objectiveTools, objectiveInput, objectiveScope } from './objective-tools.mjs';
 import { researchOperations } from './research-bindings.mjs';
-import { localSubgoalSchema, teamTools, teamInput, teamReceipt, names as privateNames, capacity } from './team-tools.mjs';
-import { teamBase, memoryKinds as KINDS, localMemoryActions, subgoalReadActions } from './tool-contracts.mjs';
+import { teamTools, teamInput, names as privateNames, capacity } from './team-tools.mjs';
 import lines from './lines.generated.mjs';
 import { line } from './messages.mjs';
 import { readActionPages, readPages, readCursorSchema } from './read-pages.mjs';
@@ -13,30 +14,16 @@ import { isProxy } from 'node:util/types';
 import { createContextStore } from './context-service.mjs';
 import { runtimeDiagnostics, runtimeRejectionInfo } from './runtime/research-runtime.mjs';
 import { retireDeliveredRead } from './runtime/settled-read-delivery.mjs';
-import { normalizeResearchWorkerPolicy, MAX_TIMER_SECONDS } from './worker-policy.mjs';
-import { MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS, MAX_WORKER_LABEL_CHARS, PROJECT_WORKER_IDS, isProjectWorkerCount, isProjectWorkerId, isWorkerRoster, normalizeWorkerLabelsInput } from './project-workers.mjs';
-import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES, FACT_GET_CURSOR } from './fact-page.mjs';
-import { normalizeWorkerDispatch } from './worker-selection.mjs';
+import { MAX_TIMER_SECONDS } from './worker-policy.mjs';
+import { factPageOptions, validateFactPage, MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { operatorFields, updateOperatorAnswers } from './operator-interview.mjs';
-import { WORKER_CONTEXT_TOOL, WORKER_CONTEXT_SECTIONS, WORKER_CONTEXT_SYMBOL_LIMIT, validWorkerContextInput } from './worker-context.mjs';
 import {
   MAX_PROJECT_REFERENCES,
   REFERENCE_READ_TOOL,
-  REFERENCE_READ_ACTIONS,
-  referenceKinds,
   normalizeReferenceProjects,
   detachReferenceProjects,
-  validateReferenceReadInput,
 } from './project-references.mjs';
-import {
-  EXPLORE_TOOL,
-  EXPLORE_ACTIONS,
-  EXPLORE_APP_READ_TOOLS,
-  MIN_EXPLORE_TIMEOUT_SECONDS,
-  MAX_EXPLORE_TIMEOUT_SECONDS,
-  validateExploreInput,
-} from './explorer-service.mjs';
-import { normalizeToolInput, exampleForTool, MAIN_TOOLS } from './tool-normalizer.mjs';
+import { normalizeToolInput, exampleForTool } from './tool-normalizer.mjs';
 import { VERIFICATION_REASONS } from './verification-report.mjs';
 import { REFINER_READ_TOOLS } from './refiner-session.mjs';
 import { checkRefinerTransition, REFINER_TASK_STATUSES } from './refinement/primitives.mjs';
@@ -46,12 +33,6 @@ import { defineActionTool, validateAgainstRawSchema } from './action-registry.mj
 const TEXT = 256 * 1024, SMALL = 4096, TOTAL = 1024 * 1024, ITEMS = 128;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, FID = /^[a-f0-9]{16}$/;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
-const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/, ANCHOR_ID = /^(?:sg-[a-z0-9][a-z0-9-]{0,60}|[a-f0-9]{16})$/;
-const SUBGOAL_STATUSES = ['active', 'solved', 'abandoned', 'delegated'];
-const HANDOFF_STATUSES = ['completed', 'blocked', 'needs_split'];
-const SUBGOAL_ACTIONS = ['create', 'update', 'solve', 'abandon', 'reopen', 'list', 'get',
-  'delegate', 'subproject_status', 'subproject_message', 'subproject_extend', 'subproject_resume', 'subproject_merge', 'subproject_abort'];
-const VERIFIED_DEFAULTS = new Set(KINDS.slice(0, 4));
 const plain = (v) => v !== null && typeof v === 'object' && !isProxy(v) && !Array.isArray(v) && [null, Object.prototype].includes(Object.getPrototypeOf(v));
 const error = (code) => Object.assign(new Error(code), { code });
 const validationHints = new WeakMap();
@@ -97,14 +78,13 @@ function allowEmptyTransportField(spec, key) {
   } else if (spec.type === 'array' && spec.minItems) delete spec.minItems;
   else if (key === 'authorized' && spec.const === true) { delete spec.const; spec.type = 'boolean'; }
 }
-// Preserve explicit selectors and controls even on reads. Dropping e.g. workerId
-// from project.status would turn a scoped request into an all-worker observation.
+// Preserve explicit selectors and controls even on reads.
 const explicitActionFields = new Set([
-  'projectId', 'runId', 'runIds', 'workerId', 'researcher', 'researchers', 'capacity', 'goalId', 'generation', 'subgoalId', 'factId', 'factIds',
-  'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds', 'dependsOnFactIds',
-  'dependsOnSubgoalIds', 'extraSeedFactIds', 'cursor', 'offset', 'limit', 'query', 'fields', 'status', 'role', 'model',
+  'projectId', 'runId', 'runIds', 'researcher', 'researchers', 'capacity', 'factId', 'factIds',
+  'submissionId', 'paperId', 'reportId', 'referenceProjects', 'referenceProjectIds',
+  'cursor', 'limit', 'query', 'fields', 'status', 'role',
   'force', 'authorized', 'newMain', 'startGoal', 'researchMode', 'restartAuthorization', 'mode', 'toolMode', 'timeoutSeconds',
-  'maxAutomaticContinues', 'controlAt', 'auditAt', 'operatorProfile', 'answers', 'workerPolicy', 'workerLabels', 'enabledWorkerIds',
+  'operatorProfile', 'answers',
 ]);
 function neutralActionField(key, value, schema) {
   if (value === null) return true;
@@ -113,10 +93,10 @@ function neutralActionField(key, value, schema) {
     || (Array.isArray(schema.type) && schema.type.includes(type))
     || schema.anyOf?.some(option => option.type === type || (Array.isArray(option.type) && option.type.includes(type)));
   if (value === '') return hasType('string');
-  // An empty dispatch roster explicitly pauses all slots; never ignore it on another action.
-  if (Array.isArray(value)) return !['enabledWorkerIds', 'researchers', 'suspended'].includes(key) && value.length === 0 && hasType('array');
+  // An empty roster is explicit, even on another action.
+  if (Array.isArray(value)) return key !== 'researchers' && value.length === 0 && hasType('array');
   // Empty authorization/policy objects are still explicit configuration attempts.
-  return key !== 'restartAuthorization' && key !== 'workerPolicy' && plain(value)
+  return key !== 'restartAuthorization' && plain(value)
     && Object.keys(value).length === 0 && hasType('object');
 }
 function validateActionFields(toolName, input, allowed, required, schema) {
@@ -192,37 +172,10 @@ function invocation(value) {
   // authority or a replacement context; the service still authorizes every call.
   return { input: jsonValue(Object.fromEntries(entries)), context };
 }
-function glossary(value, fieldName = 'glossary') {
-  if (value === null) return;
-  const objHint = `Invalid ${fieldName}: must be null or a plain JSON object mapping symbol keys to single-line definitions.`;
-  const keyHint = `Invalid ${fieldName} key: keys must be 1..128 chars without colons or control/newline characters.`;
-  const valHint = `Invalid ${fieldName} value: must be a non-empty single-line string (<=4096 bytes) without control/newline characters.`;
-  check(plain(value), 'RESEARCH_TOOL_INVALID_INPUT', objHint);
-  for (const [key, val] of Object.entries(value)) {
-    string(key, 128, true, keyHint); string(val, SMALL, true, valHint);
-    check(key === key.trim() && !key.includes(':') && !/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(key), 'RESEARCH_TOOL_INVALID_INPUT', keyHint);
-    check(!/[\x00-\x1f\x7f\x85\u2028\u2029]/.test(val) && !val.trim().startsWith('#'), 'RESEARCH_TOOL_INVALID_INPUT', valHint);
-    if (val !== val.trim()) value[key] = val.trim();
-  }
-}
 const optional = (input, key, validate) => { if (Object.hasOwn(input, key)) validate(input[key]); };
-const nullable = (validate) => (value) => { if (value !== null) validate(value); };
 const pageOptions = input => Object.fromEntries(['cursor', 'limit'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
-const corePagedReads = new Set(['gm_search', 'gm_get', 'fact_search', 'fact_graph_map', 'graph_neighbors',
-  'fact_closure', 'fact_frontier', 'fact_pruned_search']);
-const graphViews = ['all', 'dependencies', 'dependents', 'notes'];
-const graphModes = ['structure', 'full'];
-function validate(name, input, projects = false, declaration, publishedName = name) {
-  const actionFields = (allowed, required) => validateActionFields(publishedName, input, allowed, required, declaration ?? actionSchemas[name]);
-  if (corePagedReads.has(name)) {
-    if (input.cursor === null) delete input.cursor;
-    optional(input, 'cursor', value => check(typeof value === 'string' && /^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(value),
-      'RESEARCH_TOOL_INVALID_INPUT', 'Use the returned cursor with the same query or omit it to start again.'));
-  }
-  if (name === 'fact_graph_map' || name === 'fact_closure') {
-    if (input.mode === null) delete input.mode;
-    optional(input, 'mode', v => check(graphModes.includes(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Choose structure or full.'));
-  }
+function validate(name, input, projects = false) {
+  const actionFields = (allowed, required) => validateActionFields(name, input, allowed, required, actionSchemas[name]);
   if (name === 'math_research') {
     const actions = { run: ['problem', 'operatorProfile', 'workerTask', 'timeoutSeconds'], status: readAction('runId'), result: readAction('runId', 'factId', 'cursor', 'limit'), stop: ['runId'], setup_status: readAction('runId'), set_tool_mode: ['runId', 'role', 'toolMode'] };
     check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
@@ -239,43 +192,22 @@ function validate(name, input, projects = false, declaration, publishedName = na
         check(['minimal', 'light', 'standard', 'full'].includes(input.toolMode));
       }
     }
-  } else if (name === 'math_goal' || name === 'math_goal_main') {
+  } else if (name === 'math_goal') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const actions = { start: ['authorized', 'maxAutomaticContinues', 'restartAuthorization'], resume: name === 'math_goal_main' ? [] : ['maxAutomaticContinues', 'newMain'], status: [], pause: [], stop: ['force'],
-      acknowledge: ['goalId', 'generation', 'controlAt', 'auditAt'], wait: ['goalId', 'generation'],
-      continue_work: ['goalId', 'generation'], complete: ['goalId', 'generation', 'factIds', 'narrative'] };
-    check((name === 'math_goal_main' ? MAIN_GOAL_ACTIONS : goalSchema.properties.action.enum).includes(input.action));
-    const exact = ['acknowledge', 'wait', 'continue_work', 'complete'].includes(input.action);
-    const boundStatus = name === 'math_goal_main' && input.action === 'status';
-    if (name === 'math_goal_main') {
-      // A provider can populate every declared field. Only the selected action consumes it.
-      for (const key of ['goalId', 'generation', 'controlAt', 'auditAt', 'force', 'factIds', 'narrative']) {
-        if (!actions[input.action].includes(key)) delete input[key];
-      }
-      for (const key of ['controlAt', 'auditAt', 'force', 'narrative']) if (input[key] === null) delete input[key];
-    }
+    const actions = { start: ['authorized', 'restartAuthorization'], resume: ['newMain'], status: [], pause: [], stop: ['force'] };
+    check(goalSchema.properties.action.enum.includes(input.action));
     const allowed = ['projectId', ...actions[input.action]];
-    const required = ['action', ...(boundStatus ? [] : ['projectId']),
-      ...(exact ? ['goalId', 'generation'] : []), ...(input.action === 'start' ? ['authorized'] : []), ...(input.action === 'complete' ? ['factIds'] : [])];
+    const required = ['action', 'projectId', ...(input.action === 'start' ? ['authorized'] : [])];
     actionFields(input.action === 'status' ? readAction(...allowed) : allowed, required);
     optional(input, 'projectId', value => { id(value); check(/^project-/.test(value)); });
-    if (exact) { id(input.goalId); check(/^goal-/.test(input.goalId)); integer(input.generation, 1, Number.MAX_SAFE_INTEGER); }
     if (input.action === 'start') check(input.authorized === true);
     if (Object.hasOwn(input, 'restartAuthorization')) {
       const value = input.restartAuthorization;
       check(plain(value) && Reflect.ownKeys(value).length === 1 && Object.getOwnPropertyDescriptor(value, 'resume')?.enumerable === true
         && ['none', 'preserve-budget'].includes(Object.getOwnPropertyDescriptor(value, 'resume')?.value));
     }
-    optional(input, 'maxAutomaticContinues', value => integer(value, 0, Number.MAX_SAFE_INTEGER));
     optional(input, 'newMain', value => check(typeof value === 'boolean'));
     optional(input, 'force', value => check(typeof value === 'boolean'));
-    for (const key of ['controlAt', 'auditAt']) optional(input, key, value => integer(value, 0, Number.MAX_SAFE_INTEGER));
-    if (input.action === 'acknowledge') check(Object.hasOwn(input, 'controlAt') || Object.hasOwn(input, 'auditAt'));
-    if (input.action === 'complete') {
-      check(Array.isArray(input.factIds) && input.factIds.length > 0 && input.factIds.length <= 64 && new Set(input.factIds).size === input.factIds.length);
-      input.factIds.forEach(fid);
-      optional(input, 'narrative', value => string(value, 64 * 1024, true));
-    }
   } else if (Object.hasOwn(refinementTools, name)) {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
     const registry = refinementTools[name];
@@ -296,9 +228,8 @@ function validate(name, input, projects = false, declaration, publishedName = na
     optional(input, 'planId', v => check(typeof v === 'string' && /^rp-[a-f0-9]{64}$/.test(v)));
     optional(input, 'branchId', id);
     optional(input, 'taskId', id);
-    optional(input, 'workerId', v => check(isProjectWorkerId(v)));
     optional(input, 'runId', id);
-    optional(input, 'idempotencyKey', v => check(typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/.test(v), 'RESEARCH_TOOL_INVALID_INPUT'));
+    optional(input, 'idempotencyKey', v => check(typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v), 'RESEARCH_TOOL_INVALID_INPUT'));
     optional(input, 'name', v => string(v, 160, true));
     optional(input, 'objective', v => string(v, 4096, true));
     optional(input, 'reason', v => string(v, 2048, false));
@@ -378,18 +309,14 @@ function validate(name, input, projects = false, declaration, publishedName = na
       if (input.layer.toUpperCase() === 'L4') {
         string(input.query, 512, true);
         optional(input, 'limit', v => integer(v, 1, 50));
-        optional(input, 'searchKind', v => check(['facts', 'memory'].includes(v)));
       }
     }
     if (input.action === 'branch_memory_add') {
       check(['insight', 'dead_end', 'obstacle', 'handoff', 'note'].includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT');
     }
-    if (input.action === 'run_worker') {
-      normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(k => Object.hasOwn(input, k)).map(k => [k, input[k]])));
-    }
     if (input.action === 'prepare_review') {
       optional(input, 'concludingFactId', fid);
-      optional(input, 'targetStatement', v => string(v, 32768, true));
+      optional(input, 'targetStatement', v => string(v, MAX_TARGET_STATEMENT_BYTES, true));
       optional(input, 'commentary', v => string(v, 16384, false));
       optional(input, 'replacementMap', v => {
         check(Array.isArray(v) && v.length <= 128, 'RESEARCH_TOOL_INVALID_INPUT');
@@ -413,25 +340,12 @@ function validate(name, input, projects = false, declaration, publishedName = na
       check(['no_error', 'confirmed_error'].includes(input.outcome), 'RESEARCH_TOOL_INVALID_INPUT');
       optional(input, 'confirmRevoke', v => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT'));
     }
-  } else if (Object.hasOwn(projectTools, name)) {
+  } else if (name === 'math_project') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const horizon = name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, input.action);
-    const actions = horizon ? MAIN_HORIZONS : projectTools[name].actionSpecs;
-    check(typeof input.action === 'string' && Object.hasOwn(actions, input.action),
-      'RESEARCH_TOOL_INVALID_INPUT',
-      name === 'math_project_main' ? `Invalid math_project_main input: action must be one of ${MAIN_PROJECT_ACTIONS.join(', ')}.` : null);
-    const spec = actions[input.action];
+    check(typeof input.action === 'string' && Object.hasOwn(projectTool.actionSpecs, input.action));
+    const spec = projectTool.actionSpecs[input.action];
     const allowedSpec = spec.sideEffects ? [...spec.fields] : readAction(...spec.fields);
-    if (name === 'math_project_main') {
-      // Providers using strict tool schemas (e.g. GPT) populate every declared field.
-      // Mirror math_goal_main: discard declared fields not used by the selected action and null optionals.
-      for (const key of Object.keys(mainProjectSchema.properties)) {
-        if (key === 'action') continue;
-        if (!spec.fields.includes(key) || input[key] === null || key === 'cursor' && input[key] === '') delete input[key];
-      }
-    }
-    const required = spec.required;
-    actionFields(allowedSpec, required);
+    actionFields(allowedSpec, spec.required);
     optional(input, 'researchMode', v => check(v === 'default' || v === 'focused'));
     if (input.action === 'resume_setup') check(typeof input.projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(input.projectId));
     if (input.action === 'operator_save') {
@@ -441,42 +355,12 @@ function validate(name, input, projects = false, declaration, publishedName = na
       string(input.problem, 128 * 1024, true); optional(input, 'title', (v) => string(v, 160, true)); optional(input, 'operatorProfile', (v) => string(v, 128 * 1024, true));
       optional(input, 'researchers', v => check(Array.isArray(v) && v.every(n => typeof n === 'string' && n.trim()) && new Set(v).size === v.length));
       optional(input, 'capacity', v => check(Number.isSafeInteger(v) && v > 0, 'POOL_INVALID_CAPACITY'));
-      optional(input, 'workerPolicy', normalizeResearchWorkerPolicy);
       optional(input, 'startGoal', v => check(typeof v === 'boolean'));
       optional(input, 'referenceProjects', v => normalizeReferenceProjects(v, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' }));
-    } else if (input.action === 'configure_workers') {
-      id(input.projectId);
-      if (input.workers === null) delete input.workers;
-      if (input.workerLabels === null) delete input.workerLabels;
-      if (input.enabledWorkerIds === null) delete input.enabledWorkerIds;
-      check(Object.hasOwn(input, 'workers') || Object.hasOwn(input, 'workerLabels') || Object.hasOwn(input, 'enabledWorkerIds'),
-        'RESEARCH_TOOL_INVALID_INPUT', 'configure_workers requires workers (1..7, append-only), workerLabels or enabledWorkerIds.');
-      optional(input, 'workers', v => check(isProjectWorkerCount(v)));
-      optional(input, 'enabledWorkerIds', ids => check(isWorkerRoster(ids, input.workers),
-        'RESEARCH_TOOL_INVALID_INPUT', 'enabledWorkerIds must list distinct slot IDs (worker-1..N); [] pauses new dispatch.'));
-      if (Object.hasOwn(input, 'workerLabels')) {
-        try { normalizeWorkerLabelsInput(input.workerLabels, input.workers ?? MAX_PROJECT_WORKERS); }
-        catch (cause) { failInput(cause?.message || 'Invalid workerLabels.'); }
-      }
     } else {
       optional(input, 'projectId', id);
-      optional(input, 'workerId', v => check(isProjectWorkerId(v)));
       optional(input, 'researcher', v => string(v, 64, true));
       optional(input, 'factId', fid);
-      if (horizon) {
-        optional(input, 'kind', v => check(['inspiration', 'aspiration'].includes(v)));
-        optional(input, 'query', v => string(v, 512, true));
-        optional(input, 'body', v => string(v, 65536, true));
-        optional(input, 'source', v => string(v, 4096, true));
-        optional(input, 'reviewId', v => check(typeof v === 'string' && /^dr-[a-f0-9]{12}$/.test(v)));
-        optional(input, 'correctsNominationId', v => check(typeof v === 'string' && /^nomination-[a-f0-9]{32}$/.test(v)));
-        if (Array.isArray(input.factIds) && !input.factIds.length) delete input.factIds;
-        optional(input, 'offset', v => integer(v, 0, 1000000));
-        optional(input, 'limit', v => integer(v, 1, 64));
-        optional(input, 'idempotencyKey', v => check(typeof v === 'string' && !Object.hasOwn(Object.prototype, v)));
-        optional(input, 'requestId', v => check(typeof v === 'string' && /^hd-[a-f0-9]{64}$/.test(v)));
-      }
-      if (input.action === 'set_max_rounds') integer(input.maxRounds, 0, Number.MAX_SAFE_INTEGER);
       if (input.action === 'attach_reference') normalizeReferenceProjects(input.referenceProjects, { selfProjectId: input.projectId, errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
       if (input.action === 'detach_reference') detachReferenceProjects([], input.referenceProjectIds, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
       if (input.action === 'reconcile_runs') {
@@ -485,11 +369,6 @@ function validate(name, input, projects = false, declaration, publishedName = na
           check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length);
           Array.from(v).forEach(item => check(typeof item === 'string' && /^run-[a-z0-9][a-z0-9-]{0,59}$/.test(item)));
         });
-      }
-      if (input.action === 'start') normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
-      if (input.action === 'worker_models') {
-        optional(input, 'offset', v => integer(v, 0, Number.MAX_SAFE_INTEGER));
-        optional(input, 'limit', v => integer(v, 1, 64));
       }
       if (input.action === 'list') {
         optional(input, 'query', v => string(v, 256, false));
@@ -501,293 +380,16 @@ function validate(name, input, projects = false, declaration, publishedName = na
       }
       if (input.action === 'result') factPageOptions(pageOptions(input), { factId: input.factId, projectId: input.projectId, code: 'RESEARCH_TOOL_INVALID_INPUT' });
       optional(input, 'runId', id);
-      optional(input, 'idempotencyKey', v => check(typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v)));
       optional(input, 'submissionId', id);
       optional(input, 'reportId', v => check(typeof v === 'string' && /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)));
-      optional(input, 'timeoutSeconds', v => integer(v, 60, 900)); optional(input, 'force', v => check(typeof v === 'boolean'));
+      optional(input, 'force', v => check(typeof v === 'boolean'));
       optional(input, 'paperId', id);
       optional(input, 'factIds', v => {
-        check(Array.isArray(v) && v.length > 0 && v.length <= (horizon ? 32 : 64) && new Set(v).size === v.length);
+        check(Array.isArray(v) && v.length > 0 && v.length <= 64 && new Set(v).size === v.length);
         v.forEach(fid);
       });
       optional(input, 'language', v => check(typeof v === 'string' && v.trim().length > 0 && v.length <= 64 && LANGUAGE_NAME.test(v)));
     }
-  } else if (name === 'gm_add') {
-    fields(input, ['kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'], ['kind', 'claim'],
-      'Invalid gm_add input: allowed fields are kind (required), claim (required), evidence (string or null), verifiable (boolean or null), glossary (object or null), links (object or null).');
-    check(KINDS.includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT',
-      input.kind === 'plan'
-        ? `Invalid gm_add input: "plan" channel is retired; use kind="direction" for route or decomposition proposals, or math_subgoal (main only) to manage formal subgoals. Allowed kinds: ${KINDS.join(', ')}.`
-        : `Invalid gm_add input: kind must be one of ${KINDS.join(', ')}.`);
-    string(input.claim, TEXT, true, 'Invalid gm_add input: claim must be a non-empty string.');
-    if (input.evidence === null) input.evidence = '';
-    optional(input, 'evidence', (v) => string(v, TEXT, false, 'Invalid gm_add input: evidence must be a string or null.'));
-    optional(input, 'verifiable', nullable((v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: verifiable must be a boolean or null.')));
-    optional(input, 'glossary', (v) => glossary(v, 'glossary'));
-    optional(input, 'links', nullable((v) => {
-      check(plain(v), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid gm_add input: links must be null or a plain JSON object.');
-      if (Object.hasOwn(v, 'subgoal') && v.subgoal !== null) {
-        check(typeof v.subgoal === 'string' && SUBGOAL_ID.test(v.subgoal), 'RESEARCH_TOOL_INVALID_INPUT',
-          'Invalid gm_add input: links.subgoal must be a valid sg-* subgoalId or null (never free-text).');
-      }
-    }));
-    if (input.verifiable ?? VERIFIED_DEFAULTS.has(input.kind)) {
-      string(input.evidence, TEXT, true,
-        'Invalid gm_add input: verifiable kinds (conclusion, example, counterexample, proof_attempt, or verifiable:true) require non-empty string evidence; pass verifiable:false only for non-verifiable judgments.');
-    }
-  } else if (name === MATERIAL_READ) {
-    fields(input, ['path', 'cursor'], ['path']);
-    string(input.path, 128, true);
-    optional(input, 'cursor', nullable(value => check(typeof value === 'string' && value.length <= readCursorSchema.maxLength
-      && new RegExp(readCursorSchema.pattern).test(value), 'RESEARCH_TOOL_INVALID_INPUT')));
-  } else if (name === WORKER_CONTEXT_TOOL) {
-    if (input.cursor === null) delete input.cursor;
-    if (input.submissionId === null) delete input.submissionId;
-    if (input.section !== 'glossary' && (input.symbol == null || input.symbol === '')) delete input.symbol;
-    check(validWorkerContextInput(input), 'RESEARCH_TOOL_INVALID_INPUT',
-      `Select a listed ${publishedName} section. A review needs its submissionId and a glossary entry needs its symbol.`);
-  } else if (name === 'gm_search' || name === 'fact_search') {
-    const limit = name === 'gm_search' ? 'limit_per_kind' : 'limit';
-    const searchHint = name === 'gm_search'
-      ? `Invalid gm_search input: allowed fields are query (required string <=4096 bytes), kinds (optional array of ${KINDS.join(', ')} or null; verification is audit-only and excluded), limit_per_kind (optional integer 1..128 or null), include_verified (optional boolean or null), include_folded (optional boolean or null).`
-      : 'Invalid fact_search input: allowed fields are query (required string <=4096 bytes), limit (optional integer 1..128 or null).';
-    fields(input, name === 'gm_search' ? ['query', limit, 'kinds', 'include_verified', 'include_folded', 'cursor'] : ['query', limit, 'cursor'], ['query'], searchHint);
-    string(input.query, SMALL, false, searchHint);
-    if (input[limit] === null) delete input[limit];
-    optional(input, limit, (v) => integer(v, 1, ITEMS, searchHint));
-    optional(input, 'kinds', nullable((v) => check(Array.isArray(v) && v.every((kind) => KINDS.includes(kind)), 'RESEARCH_TOOL_INVALID_INPUT', searchHint)));
-    if (name === 'gm_search') {
-      if (input.include_verified === null) delete input.include_verified;
-      optional(input, 'include_verified', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', searchHint));
-      if (input.include_folded === null) delete input.include_folded;
-      optional(input, 'include_folded', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', searchHint));
-    }
-  } else if (name === 'gm_recent') {
-    const recentHint = `Invalid gm_recent input: allowed optional fields are limit (integer 1..50 or null), kinds (array of ${KINDS.join(', ')} or null), author (non-empty string <=128 bytes or null), subgoal (non-empty string <=128 bytes or null), before_id (16-hex ID or null), include_verified (boolean or null), include_folded (boolean or null).`;
-    fields(input, ['limit', 'kinds', 'author', 'subgoal', 'before_id', 'include_verified', 'include_folded'], [], recentHint);
-    if (input.limit === null) delete input.limit;
-    optional(input, 'limit', (v) => integer(v, 1, 50, recentHint));
-    optional(input, 'kinds', nullable((v) => check(Array.isArray(v) && v.every((kind) => KINDS.includes(kind)), 'RESEARCH_TOOL_INVALID_INPUT', recentHint)));
-    if (input.author === null) delete input.author;
-    optional(input, 'author', (v) => string(v, 128, true, recentHint));
-    if (input.subgoal === null) delete input.subgoal;
-    optional(input, 'subgoal', (v) => string(v, 128, true, recentHint));
-    if (input.before_id === null) delete input.before_id;
-    optional(input, 'before_id', (v) => fid(v, recentHint));
-    if (input.include_verified === null) delete input.include_verified;
-    optional(input, 'include_verified', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', recentHint));
-    if (input.include_folded === null) delete input.include_folded;
-    optional(input, 'include_folded', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', recentHint));
-  } else if (name === 'gm_get') {
-    const gmGetHint = 'Invalid gm_get input: provide a 16-character lowercase hex id and optionally its continuation cursor.';
-    fields(input, ['id', 'cursor'], ['id'], gmGetHint); fid(input.id, gmGetHint);
-  } else if (name === 'fact_graph_map') {
-    const mapHint = 'Choose structure or full and use the continuation position from that view.';
-    fields(input, ['include_solved_subgoals', 'mode', 'cursor'], [], mapHint);
-    if (input.include_solved_subgoals === null) delete input.include_solved_subgoals;
-    optional(input, 'include_solved_subgoals', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', mapHint));
-  } else if (name === 'graph_neighbors') {
-    const navHint = 'Provide a visible anchorId and a positive integer depth. Use only the views and filters listed for this graph.';
-    fields(input, ['anchorId', 'depth', 'include_folded', 'include_verified', 'view', 'cursor'], ['anchorId'], navHint);
-    if (input.view === null) delete input.view;
-    optional(input, 'view', v => check(graphViews.includes(v), 'RESEARCH_TOOL_INVALID_INPUT',
-      'Choose all, dependencies, dependents or notes.'));
-    check(typeof input.anchorId === 'string' && ANCHOR_ID.test(input.anchorId), 'RESEARCH_TOOL_INVALID_INPUT', navHint);
-    if (input.depth === null) delete input.depth;
-    optional(input, 'depth', (v) => check(Number.isSafeInteger(v) && v > 0, 'RESEARCH_TOOL_INVALID_INPUT', navHint));
-    if (input.include_folded === null) delete input.include_folded;
-    optional(input, 'include_folded', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', navHint));
-    if (input.include_verified === null) delete input.include_verified;
-    optional(input, 'include_verified', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', navHint));
-  } else if (name === REFERENCE_READ_TOOL) {
-    try {
-      const normalized = validateReferenceReadInput(input, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
-      for (const key of Object.keys(input)) delete input[key];
-      Object.assign(input, normalized);
-    } catch (cause) {
-      failInput(typeof cause?.message === 'string' && cause.message !== 'RESEARCH_TOOL_INVALID_INPUT'
-        ? cause.message
-        : `Invalid ${REFERENCE_READ_TOOL} input: action must be one of ${REFERENCE_READ_ACTIONS.join(', ')}.`);
-    }
-  } else if (name === EXPLORE_TOOL) {
-    try {
-      const normalized = validateExploreInput(input, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
-      for (const key of Object.keys(input)) delete input[key];
-      Object.assign(input, normalized);
-    } catch (cause) {
-      failInput(typeof cause?.message === 'string' && cause.message !== 'RESEARCH_TOOL_INVALID_INPUT'
-        ? cause.message
-        : `Invalid ${EXPLORE_TOOL} input: action must be one of ${EXPLORE_ACTIONS.join(', ')}.`);
-    }
-  } else if (name === 'math_subgoal_read') {
-    const sgReadHint = 'Invalid math_subgoal_read input: use {action:"list", status?} or {action:"get", subgoalId:"sg-..."}.';
-    check(subgoalReadActions.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgReadHint);
-    const subgoalIdCheck = (v) => check(typeof v === 'string' && SUBGOAL_ID.test(v), 'RESEARCH_TOOL_INVALID_INPUT', sgReadHint);
-    if (input.action === 'list') {
-      if (input.status === null) delete input.status;
-      if (input.subgoalId === null || input.subgoalId === '') delete input.subgoalId;
-      fields(input, ['action', 'status'], ['action'], sgReadHint);
-      optional(input, 'status', (v) => check(typeof v === 'string' && SUBGOAL_STATUSES.includes(v), 'RESEARCH_TOOL_INVALID_INPUT', sgReadHint));
-    } else {
-      if (input.status === null || input.status === '') delete input.status;
-      fields(input, ['action', 'subgoalId'], ['action', 'subgoalId'], sgReadHint);
-      subgoalIdCheck(input.subgoalId);
-    }
-  } else if (name === 'math_subgoal') {
-    const sgHint = 'Use a listed action and a flat sg-* objective ID. Check the required fields for that action. Nested objectives are unavailable.';
-    check(typeof input.action === 'string' && SUBGOAL_ACTIONS.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-    const subgoalIdCheck = (v) => check(typeof v === 'string' && SUBGOAL_ID.test(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-    const uniqueSubgoalIds = (v) => check(Array.isArray(v) && v.length <= ITEMS && v.every(item => typeof item === 'string' && SUBGOAL_ID.test(item)) && new Set(v).size === v.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-    if (input.action === 'list') {
-      if (input.status === null) delete input.status;
-      actionFields(readAction('status'), ['action']);
-      optional(input, 'status', (v) => check(typeof v === 'string' && SUBGOAL_STATUSES.includes(v), 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
-    } else if (input.action === 'get') {
-      actionFields(readAction('subgoalId'), ['action', 'subgoalId']);
-      subgoalIdCheck(input.subgoalId);
-    } else if (input.action === 'create') {
-      actionFields(['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'title']);
-      string(input.title, 256, true, sgHint);
-      if (input.subgoalId === null) delete input.subgoalId;
-      optional(input, 'subgoalId', subgoalIdCheck);
-      if (input.description === null) delete input.description;
-      optional(input, 'description', (v) => string(v, 16384, false, sgHint));
-      if (input.dependsOnFactIds === null) delete input.dependsOnFactIds;
-      optional(input, 'dependsOnFactIds', (v) => predecessors(v, sgHint));
-      if (input.dependsOnSubgoalIds === null) delete input.dependsOnSubgoalIds;
-      optional(input, 'dependsOnSubgoalIds', uniqueSubgoalIds);
-    } else if (input.action === 'update') {
-      actionFields(['subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'], ['action', 'subgoalId']);
-      subgoalIdCheck(input.subgoalId);
-      for (const key of ['title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds']) if (input[key] === null) delete input[key];
-      check(['title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'].some(k => Object.hasOwn(input, k)), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-      optional(input, 'title', (v) => string(v, 256, true, sgHint));
-      optional(input, 'description', (v) => string(v, 16384, false, sgHint));
-      optional(input, 'dependsOnFactIds', (v) => predecessors(v, sgHint));
-      optional(input, 'dependsOnSubgoalIds', uniqueSubgoalIds);
-    } else if (input.action === 'solve') {
-      actionFields(['subgoalId', 'factIds'], ['action', 'subgoalId', 'factIds']);
-      subgoalIdCheck(input.subgoalId);
-      check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
-        && input.factIds.every(item => typeof item === 'string' && FID.test(item))
-        && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-    } else if (input.action === 'delegate') {
-      actionFields(['subgoalId', 'extraSeedFactIds', declaration ? 'researchers' : 'workers', 'maxRounds', 'maxAutomaticContinues', 'brief'], ['action', 'subgoalId']);
-      subgoalIdCheck(input.subgoalId);
-      if (declaration) check(Array.isArray(input.researchers), 'POOL_ROSTER_REQUIRED');
-      if (input.extraSeedFactIds === null) delete input.extraSeedFactIds;
-      optional(input, 'extraSeedFactIds', (v) => predecessors(v, sgHint));
-      if (input.workers === null) delete input.workers;
-      optional(input, 'workers', (v) => integer(v, 1, 4, sgHint));
-      if (input.maxRounds === null) delete input.maxRounds;
-      optional(input, 'maxRounds', (v) => integer(v, 1, 32, sgHint));
-      if (input.maxAutomaticContinues === null) delete input.maxAutomaticContinues;
-      optional(input, 'maxAutomaticContinues', (v) => integer(v, 1, 64, sgHint));
-      if (input.brief === null) delete input.brief;
-      optional(input, 'brief', (v) => string(v, 16384, false, sgHint));
-    } else if (input.action === 'subproject_status') {
-      if (input.subgoalId === null) delete input.subgoalId;
-      actionFields(readAction('subgoalId'), ['action']);
-      optional(input, 'subgoalId', subgoalIdCheck);
-    } else if (input.action === 'subproject_message') {
-      actionFields(['subgoalId', 'message'], ['action', 'subgoalId', 'message']);
-      subgoalIdCheck(input.subgoalId);
-      string(input.message, 16384, true, sgHint);
-    } else if (input.action === 'subproject_extend') {
-      actionFields(['subgoalId', 'addAutomaticContinues', 'maxRounds'], ['action', 'subgoalId']);
-      subgoalIdCheck(input.subgoalId);
-      if (input.addAutomaticContinues === null) delete input.addAutomaticContinues;
-      if (input.maxRounds === null) delete input.maxRounds;
-      check(Object.hasOwn(input, 'addAutomaticContinues') || Object.hasOwn(input, 'maxRounds'), 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-      optional(input, 'addAutomaticContinues', (v) => integer(v, 1, 24, sgHint));
-      optional(input, 'maxRounds', (v) => integer(v, 1, 32, sgHint));
-    } else if (input.action === 'subproject_resume') {
-      actionFields(['subgoalId', 'maxAutomaticContinues'], ['action', 'subgoalId']);
-      subgoalIdCheck(input.subgoalId);
-      if (input.maxAutomaticContinues === null) delete input.maxAutomaticContinues;
-      optional(input, 'maxAutomaticContinues', (v) => integer(v, 1, 64, sgHint));
-    } else if (input.action === 'subproject_merge') {
-      actionFields(['subgoalId', 'factIds', 'mode'], ['action', 'subgoalId', 'factIds']);
-      subgoalIdCheck(input.subgoalId);
-      check(Array.isArray(input.factIds) && input.factIds.length >= 1 && input.factIds.length <= 64
-        && input.factIds.every(item => typeof item === 'string' && FID.test(item))
-        && new Set(input.factIds).size === input.factIds.length, 'RESEARCH_TOOL_INVALID_INPUT', sgHint);
-      if (input.mode === null) delete input.mode;
-      optional(input, 'mode', (v) => check(v === 'encapsulated' || v === 'closure', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
-    } else if (input.action === 'subproject_abort') {
-      actionFields(['subgoalId', 'outcome', 'reason', 'force'], ['action', 'subgoalId', 'reason']);
-      subgoalIdCheck(input.subgoalId);
-      string(input.reason, 2048, true, sgHint);
-      if (input.outcome === null) delete input.outcome;
-      optional(input, 'outcome', (v) => check(v === 'reclaim' || v === 'abandon', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
-      if (input.force === null) delete input.force;
-      optional(input, 'force', (v) => check(typeof v === 'boolean', 'RESEARCH_TOOL_INVALID_INPUT', sgHint));
-    } else {
-      actionFields(['subgoalId', 'reason'], ['action', 'subgoalId', 'reason']);
-      subgoalIdCheck(input.subgoalId);
-      string(input.reason, 2048, true, sgHint);
-    }
-  } else if (name === 'fact_submit') {
-    fields(input, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof'],
-      'Invalid submission. allowed fields are statement (required), proof (required), predecessors (array of 16-hex IDs or null), glossary_introduces (object or null), intuition (string or null), source_id (string or null), external_refs (array of plain objects or null).');
-    string(input.statement, TEXT, true, 'Invalid submission. statement must be a non-empty string.');
-    string(input.proof, TEXT, true, 'Invalid submission. proof must be a non-empty string.');
-    if (Array.isArray(input.predecessors)) input.predecessors = [...new Set(input.predecessors)];
-    optional(input, 'predecessors', nullable((v) => predecessors(v, 'Invalid submission. predecessors must be null or an array of 16-character lowercase hex fact IDs.')));
-    optional(input, 'glossary_introduces', (v) => glossary(v, 'glossary_introduces'));
-    if (input.intuition === null) input.intuition = '';
-    optional(input, 'intuition', (v) => string(v, TEXT, false, 'Invalid submission. intuition must be a string or null.'));
-    optional(input, 'source_id', nullable((v) => string(v, SMALL, false, 'Invalid submission. source_id must be null or a string (<=4096 bytes) referencing a global-memory finding ID.')));
-    optional(input, 'external_refs', nullable((v) => check(Array.isArray(v) && v.every(plain), 'RESEARCH_TOOL_INVALID_INPUT', 'Invalid submission. external_refs must be null or an array of plain JSON objects (not bare strings).')));
-  } else if (name === 'fact_get') {
-    const getHint = 'Invalid fact_get input: use a 16-character lowercase hex fact_id and optional cursor (null, "start" or nextCursor).';
-    fields(input, ['fact_id', 'cursor'], ['fact_id'], getHint); fid(input.fact_id, getHint);
-    if (input.cursor === null) delete input.cursor;
-    optional(input, 'cursor', v => check(typeof v === 'string' && FACT_GET_CURSOR.test(v), 'RESEARCH_TOOL_INVALID_INPUT', getHint));
-  } else if (name === 'fact_revoke') {
-    fields(input, ['fact_id', 'reason']); fid(input.fact_id); string(input.reason, SMALL, true);
-  } else if (name === 'fact_prune') {
-    fields(input, ['fact_ids', 'reason', 'replaced_by'], ['fact_ids', 'reason']);
-    check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
-    input.fact_ids.forEach((id) => fid(id));
-    string(input.reason, SMALL, true);
-    if (input.replaced_by === null) delete input.replaced_by;
-    else if (input.replaced_by !== undefined) {
-      check(Array.isArray(input.replaced_by) && input.replaced_by.length <= 32, 'RESEARCH_TOOL_INVALID_INPUT');
-      input.replaced_by.forEach((id) => fid(id));
-    }
-  } else if (name === 'fact_unprune') {
-    fields(input, ['fact_ids', 'reason'], ['fact_ids', 'reason']);
-    check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
-    input.fact_ids.forEach((id) => fid(id));
-    string(input.reason, SMALL, true);
-  } else if (name === 'fact_closure' || name === 'fact_prune_preview') {
-    fields(input, name === 'fact_closure' ? ['fact_ids', 'mode', 'cursor'] : ['fact_ids'], ['fact_ids']);
-    check(Array.isArray(input.fact_ids) && input.fact_ids.length >= 1 && input.fact_ids.length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
-    input.fact_ids.forEach((id) => fid(id));
-    check(new Set(input.fact_ids).size === input.fact_ids.length, 'RESEARCH_TOOL_INVALID_INPUT');
-  } else if (name === 'fact_diff') {
-    fields(input, ['left', 'right'], ['left', 'right']);
-    for (const side of ['left', 'right']) {
-      check(Array.isArray(input[side]) && input[side].length >= 1 && input[side].length <= 64, 'RESEARCH_TOOL_INVALID_INPUT');
-      input[side].forEach((id) => fid(id));
-      check(new Set(input[side]).size === input[side].length, 'RESEARCH_TOOL_INVALID_INPUT');
-    }
-  } else if (name === 'fact_frontier') {
-    fields(input, ['limit', 'cursor'], []);
-    if (input.limit === null) delete input.limit;
-    optional(input, 'limit', (v) => integer(v, 1, 128));
-  } else if (name === 'fact_pruned_search') {
-    fields(input, ['query', 'limit', 'fact_id', 'cursor'], []);
-    if (input.fact_id === null) delete input.fact_id;
-    if (input.fact_id !== undefined) {
-      fid(input.fact_id);
-      check(input.query == null && input.limit == null, 'RESEARCH_TOOL_INVALID_INPUT', 'Use the full archived fact_id alone.');
-    }
-    if (input.query === null) delete input.query;
-    if (input.limit === null) delete input.limit;
-    optional(input, 'query', (v) => string(v, SMALL, false));
-    optional(input, 'limit', (v) => integer(v, 1, 50));
   } else if (name === 'search_arxiv_theorems') {
     const arxivHint = 'Invalid search_arxiv_theorems input: allowed fields are query (required non-empty string <=16384 bytes) and optional num_results (integer 1..100 or null) and cursor.';
     if (input.cursor === null) delete input.cursor;
@@ -796,59 +398,6 @@ function validate(name, input, projects = false, declaration, publishedName = na
     fields(input, ['query', 'num_results', 'cursor'], ['query'], arxivHint); string(input.query, 16384, true, arxivHint);
     if (input.num_results === null) delete input.num_results;
     optional(input, 'num_results', (v) => integer(v, 1, 100, arxivHint));
-  } else if (name === 'math_assign') {
-    fields(input, projects ? ['task', 'workerId', 'model', 'thinkingLevel', 'displayTitle', 'subgoalId', 'idempotencyKey'] : ['task', 'subgoalId'], ['task']); string(input.task, 128 * 1024, true);
-    if (projects) {
-      for (const key of ['workerId', 'model', 'thinkingLevel', 'displayTitle', 'idempotencyKey']) {
-        if (input[key] === null) delete input[key];
-      }
-      optional(input, 'workerId', v => check(isProjectWorkerId(v)));
-      optional(input, 'displayTitle', value => check(typeof value === 'string'));
-      optional(input, 'subgoalId', value => check(value === null || (typeof value === 'string' && /^sg-[a-z0-9][a-z0-9-]{0,60}$/.test(value))));
-      optional(input, 'idempotencyKey', v => check(typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/.test(v), 'RESEARCH_TOOL_INVALID_INPUT'));
-      normalizeWorkerDispatch(Object.fromEntries(['model', 'thinkingLevel'].filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
-    } else if (Object.hasOwn(input, 'subgoalId')) {
-      check(input.subgoalId === null, 'RESEARCH_TOOL_INVALID_INPUT');
-      delete input.subgoalId;
-    }
-  } else if (name === 'math_local_memory') {
-    const memHint = 'Use read with a limit of 1–100 and an offset, or a cursor alone. Use search with a query and a limit of 1–50. Use append with text.';
-    check(localMemoryActions.includes(input.action), 'RESEARCH_TOOL_INVALID_INPUT', memHint);
-    for (const key of ['offset', 'text', 'query', 'cursor', 'limit']) if (input[key] === null) delete input[key];
-    if (input.action === 'read') {
-      if (input.cursor !== undefined) {
-        fields(input, ['action', 'cursor'], ['action', 'cursor'], memHint);
-        check(typeof input.cursor === 'string' && /^n[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$/.test(input.cursor),
-          'RESEARCH_TOOL_INVALID_INPUT', memHint);
-      } else {
-        fields(input, ['action', 'limit', 'offset'], ['action'], memHint);
-        optional(input, 'limit', (v) => integer(v, 1, 100, memHint));
-        optional(input, 'offset', (v) => integer(v, 0, Number.MAX_SAFE_INTEGER, memHint));
-      }
-    } else if (input.action === 'search') {
-      fields(input, ['action', 'query', 'limit'], ['action', 'query'], memHint);
-      string(input.query, SMALL, true, memHint);
-      optional(input, 'limit', (v) => integer(v, 1, 50, memHint));
-    } else {
-      fields(input, ['action', 'text'], ['action', 'text'], memHint);
-      string(input.text, TEXT, true, memHint);
-    }
-  } else if (name === 'math_worker_handoff') {
-    const handoffHint = 'Invalid math_worker_handoff input: provide {status:"completed"|"blocked"|"needs_split", summary:"...", fact_ids?:["<16-hex>"]}. status="completed" requires non-empty fact_ids of verified facts.';
-    fields(input, ['status', 'summary', 'fact_ids'], ['status', 'summary'], handoffHint);
-    check(typeof input.status === 'string' && HANDOFF_STATUSES.includes(input.status), 'RESEARCH_TOOL_INVALID_INPUT', handoffHint);
-    string(input.summary, TEXT, true, handoffHint);
-    if (input.fact_ids === null || input.fact_ids === undefined) {
-      delete input.fact_ids;
-    } else {
-      check(Array.isArray(input.fact_ids) && input.fact_ids.length <= 32 && new Set(input.fact_ids).size === input.fact_ids.length,
-        'RESEARCH_TOOL_INVALID_INPUT', handoffHint);
-      input.fact_ids.forEach(item => fid(item, handoffHint));
-    }
-    if (input.status === 'completed') {
-      check(Array.isArray(input.fact_ids) && input.fact_ids.length > 0, 'RESEARCH_TOOL_INVALID_INPUT',
-        'Invalid math_worker_handoff input: status="completed" requires non-empty fact_ids citing verified project facts; wait for proof registration or use status="blocked"/"needs_split".');
-    }
   } else if (name === 'math_verification_report') {
     const reportHint = 'Provide {verification_report:{summary, critical_errors?, gaps?}, verdict:"correct"|"wrong", repair_hints?}. Each issue: {location, issue, reason?:"incorrect"|"incomplete"|"unresolved"|null}.';
     fields(input, ['verification_report', 'verdict', 'repair_hints'], ['verification_report', 'verdict'], reportHint);
@@ -881,130 +430,21 @@ const list = (items) => ({ type: 'array', maxItems: ITEMS, items });
 const int = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const fidSchema = { type: 'string', pattern: FID.source };
 const idSchema = { type: 'string', pattern: ID.source };
-const dictionary = { type: 'object', maxProperties: ITEMS, additionalProperties: true };
-const glossarySchema = nil({ type: 'object', maxProperties: ITEMS, propertyNames: { type: 'string', maxLength: 128, pattern: '^[^:\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]+$' }, additionalProperties: str(SMALL, true) });
 const runProperties = { action: { const: 'run' }, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
 const pagingProperties = { cursor: { type: 'string', minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9_-]+$' }, limit: int(1, 64) };
 // A single nullable enum avoids the Host validator coercing '', 0 or false to null in anyOf.
 const reportIssue = obj({ location: str(SMALL, true), issue: str(TEXT, true),
   reason: { type: ['string', 'null'], enum: [...VERIFICATION_REASONS, null] },
 }, ['location', 'issue']);
-const contextSymbol = { type: ['string', 'null'], maxLength: WORKER_CONTEXT_SYMBOL_LIMIT };
-const sgIdSchema = { type: 'string', pattern: SUBGOAL_ID.source };
-const anchorIdSchema = { type: 'string', pattern: ANCHOR_ID.source };
-const subgoalStatusSchema = { type: 'string', enum: SUBGOAL_STATUSES };
-const factIdListSchema = list(fidSchema);
-const subgoalIdListSchema = list(sgIdSchema);
-const coreCursor = { type: ['string', 'null'], pattern: '^p[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$' };
-const graphMode = { type: ['string', 'null'], enum: [...graphModes, null] };
 const schemas = {
   math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
-  gm_add: obj({ kind: { type: 'string', enum: KINDS }, claim: str(TEXT, true), evidence: nil(str()), verifiable: { type: ['boolean', 'null'] }, glossary: glossarySchema, links: nil(dictionary) }, ['kind', 'claim']),
-  [WORKER_CONTEXT_TOOL]: obj({ cursor: readCursorSchema, submissionId: nil({ type: 'string', pattern: '^submission-[0-9a-f-]{36}$' }), section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS }, symbol: contextSymbol }, ['section']),
-  gm_search: obj({ cursor: coreCursor, query: str(SMALL), kinds: nil(list({ type: 'string', enum: KINDS })), limit_per_kind: nil(int(1, ITEMS)), include_verified: { type: ['boolean', 'null'] }, include_folded: { type: ['boolean', 'null'] } }, ['query']),
-  gm_recent: obj({ limit: nil(int(1, 50)), kinds: nil(list({ type: 'string', enum: KINDS })), author: nil(str(128, true)), subgoal: nil(str(128, true)), before_id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }), include_verified: { type: ['boolean', 'null'] }, include_folded: { type: ['boolean', 'null'] } }, []),
-  gm_get: obj({ cursor: coreCursor, id: { ...fidSchema, minLength: 16, maxLength: 16 } }, ['id']),
-  fact_graph_map: obj({ cursor: coreCursor, mode: graphMode, include_solved_subgoals: { type: ['boolean', 'null'] } }, []),
-  graph_neighbors: obj({ cursor: coreCursor, anchorId: anchorIdSchema, view: { type: ['string', 'null'], enum: [...graphViews, null] }, depth: { type: ['integer', 'null'], minimum: 1 }, include_folded: { type: ['boolean', 'null'] }, include_verified: { type: ['boolean', 'null'] } }, ['anchorId']),
-  math_subgoal_read: obj({
-    action: { type: 'string', enum: subgoalReadActions },
-    subgoalId: nil(sgIdSchema),
-    status: nil(subgoalStatusSchema),
-  }, ['action']),
-  math_subgoal: obj({ action: { type: 'string', enum: SUBGOAL_ACTIONS }, subgoalId: nil(sgIdSchema), title: nil(str(256, true)), description: nil(str(16384)), dependsOnFactIds: nil(factIdListSchema), dependsOnSubgoalIds: nil(subgoalIdListSchema), factIds: nil({ type: 'array', minItems: 1, maxItems: 64, items: fidSchema }), reason: nil(str(2048, true)), status: nil(subgoalStatusSchema), extraSeedFactIds: nil(factIdListSchema), workers: nil(int(1, 4)), maxRounds: nil(int(1, 32)), maxAutomaticContinues: nil(int(1, 64)), brief: nil(str(16384)), message: nil(str(16384, true)), addAutomaticContinues: nil(int(1, 24)), mode: nil({ type: 'string', enum: ['encapsulated', 'closure'] }), outcome: nil({ type: 'string', enum: ['reclaim', 'abandon'] }), force: { type: ['boolean', 'null'] } }, ['action']),
-  [REFERENCE_READ_TOOL]: obj({
-    cursor: readCursorSchema,
-    action: { type: 'string', enum: REFERENCE_READ_ACTIONS },
-    projectId: nil(str(128, true)),
-    query: nil(str(SMALL, true)),
-    factId: nil({ ...fidSchema, minLength: 16, maxLength: 16 }),
-    anchorId: nil(anchorIdSchema),
-    id: nil({ ...fidSchema, minLength: 16, maxLength: 16 }),
-    depth: nil({ type: 'integer', enum: [1, 2] }),
-    limit: nil(int(1, 50)),
-    limitPerKind: nil(int(1, 25)),
-    kinds: nil(referenceKinds),
-    author: nil(str(128, true)),
-    subgoal: nil(sgIdSchema),
-    beforeId: nil({ ...fidSchema, minLength: 16, maxLength: 16 }),
-    includeSolvedSubgoals: nil({ type: 'boolean' }),
-    includeVerified: nil({ type: 'boolean' }),
-    includeFolded: nil({ type: 'boolean' }),
-  }, ['action']),
-  [EXPLORE_TOOL]: obj({
-    cursor: readCursorSchema,
-    action: { type: 'string', enum: EXPLORE_ACTIONS },
-    exploreId: nil({ ...idSchema, pattern: '^exp-[a-z0-9][a-z0-9-]{0,60}$' }),
-    task: nil(str(128 * 1024, true)),
-    label: nil(str(128, true)),
-    subgoalId: nil({ type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' }),
-    model: nil(obj({ provider: str(256, true), id: str(256, true) })),
-    thinkingLevel: nil(str(128, true)),
-    timeoutSeconds: nil(int(MIN_EXPLORE_TIMEOUT_SECONDS, MAX_EXPLORE_TIMEOUT_SECONDS)),
-  }, ['action']),
-  fact_submit: obj({ statement: str(TEXT, true), proof: str(TEXT, true), predecessors: nil(list(fidSchema)), glossary_introduces: glossarySchema, intuition: nil(str()),
-    source_id: nil(str(SMALL)),
-    external_refs: nil(list(dictionary)) }, ['statement', 'proof']),
-  fact_search: obj({ cursor: coreCursor, query: str(SMALL), limit: nil(int(1, ITEMS)) }, ['query']),
-  fact_get: obj({
-    fact_id: { ...fidSchema, minLength: 16, maxLength: 16 },
-    cursor: nil({ type: 'string', pattern: FACT_GET_CURSOR.source }),
-  }, ['fact_id']),
-  fact_revoke: obj({ fact_id: fidSchema, reason: str(SMALL, true) }),
-  fact_prune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true), replaced_by: nil({ type: 'array', maxItems: 32, items: fidSchema }) }, ['fact_ids', 'reason']),
-  fact_unprune: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, reason: str(SMALL, true) }, ['fact_ids', 'reason']),
-  fact_closure: obj({ cursor: coreCursor, mode: graphMode, fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
-  fact_diff: obj({ left: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema }, right: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['left', 'right']),
-  fact_prune_preview: obj({ fact_ids: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema } }, ['fact_ids']),
-  fact_frontier: obj({ cursor: coreCursor, limit: nil(int(1, 128)) }, []),
-  fact_pruned_search: obj({ cursor: coreCursor, fact_id: nil(fidSchema), query: nil(str(SMALL)), limit: nil(int(1, 50)) }, []),
   search_arxiv_theorems: obj({ cursor: readCursorSchema, query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
-  math_assign: obj({ task: str(128 * 1024, true) }),
-  math_local_memory: obj({ action: { type: 'string', enum: localMemoryActions },
-    text: { type: ['string', 'null'], maxLength: TEXT }, query: { type: ['string', 'null'], maxLength: SMALL },
-    cursor: { type: ['string', 'null'], pattern: '^n[0-9]{1,10}_[0-9]{1,10}_[0-9a-f]{64}$' },
-    limit: { ...int(1, 100), type: ['integer', 'null'] }, offset: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] } }, ['action']),
-  math_worker_handoff: obj({
-    status: { type: 'string', enum: HANDOFF_STATUSES },
-    summary: str(TEXT, true),
-    fact_ids: nil({ type: 'array', maxItems: 32, items: fidSchema }),
-  }, ['status', 'summary']),
   math_verification_report: obj({ verification_report: obj({ summary: str(), critical_errors: list(reportIssue), gaps: list(reportIssue) }), verdict: { type: 'string', enum: ['correct', 'wrong'] }, repair_hints: str() }),
-  [MATERIAL_READ]: obj({ path: str(128, true), cursor: readCursorSchema }, ['path']),
 };
-const branchContext = schemas[WORKER_CONTEXT_TOOL];
-const { source_id, ...branchSubmission } = schemas.fact_submit.properties;
-const scopedSchemas = {
-  math_coverage_report: schemas.math_verification_report,
-  math_timed_assign: schemas.math_assign,
-  math_timed_subgoal: localSubgoalSchema(schemas.math_subgoal),
-  math_timed_memory: schemas.math_local_memory,
-  math_branch_context: obj({ ...branchContext.properties,
-    section: { type: 'string', enum: WORKER_CONTEXT_SECTIONS.filter(section => section !== 'guidance') },
-  }, branchContext.required),
-  math_branch_memory: schemas.math_local_memory,
-  branch_fact_submit: obj(branchSubmission, schemas.fact_submit.required),
-  branch_fact_graph_map: obj({ cursor: coreCursor, mode: graphMode }, []),
-  branch_graph_neighbors: obj({ cursor: coreCursor, anchorId: fidSchema, depth: schemas.graph_neighbors.properties.depth,
-    view: { type: ['string', 'null'], enum: [...graphViews.filter(value => value !== 'notes'), null] },
-  }, ['anchorId']),
-};
-
-const workerPolicySchema = obj({ maxRounds: int(0, Number.MAX_SAFE_INTEGER), roundTimeoutSeconds: int(1, MAX_TIMER_SECONDS),
-  roundDelaySeconds: { type: 'number', minimum: 0, maximum: MAX_TIMER_SECONDS }, maxConsecutiveFailures: int(0, Number.MAX_SAFE_INTEGER) }, []);
+const scopedSchemas = { math_coverage_report: schemas.math_verification_report };
 const dispatchProperties = { model: obj({ provider: str(256, true), id: str(256, true) }), thinkingLevel: str(128, true) };
-const workersSchema = int(MIN_PROJECT_WORKERS, MAX_PROJECT_WORKERS);
-const workerLabelValueSchema = { type: ['string', 'null'], maxLength: MAX_WORKER_LABEL_CHARS * 4 };
-const workerLabelsSchema = {
-  anyOf: [
-    { type: 'object', additionalProperties: false, properties: Object.fromEntries(PROJECT_WORKER_IDS.map(k => [k, workerLabelValueSchema])) },
-    { type: 'array', maxItems: MAX_PROJECT_WORKERS, items: workerLabelValueSchema },
-    { type: 'null' },
-  ],
-};
 const operatorProfileSchema = str(128 * 1024, true);
 const problemSchema = str(128 * 1024, true);
-const workerIdSchema = { type: 'string', enum: PROJECT_WORKER_IDS };
 const LANGUAGE_NAME = /^[^\x00-\x1f\x7f\x85\u2028\u2029]{1,64}$/;
 const languageSchema = { type: 'string', minLength: 1, maxLength: 64 };
 const operatorAnswersSchema = { ...obj(Object.fromEntries(operatorFields.map(key => [key, nil(key === 'spendWarningUsd'
@@ -1038,47 +478,35 @@ const projectFields = {
   problem: problemSchema,
   title: str(160, true),
   operatorProfile: operatorProfileSchema,
-  workerPolicy: workerPolicySchema,
-  maxRounds: int(0, Number.MAX_SAFE_INTEGER),
   researchers: privateNames, capacity, researcher: str(64, true),
-  workers: workersSchema,
-  workerLabels: workerLabelsSchema,
-  enabledWorkerIds: { type: ['array', 'null'], maxItems: MAX_PROJECT_WORKERS, items: workerIdSchema },
   researchMode: { type: 'string', enum: ['default', 'focused'] },
   startGoal: { type: 'boolean' },
   referenceProjects: referenceProjectsSchema,
   referenceProjectIds: referenceProjectIdsSchema,
-  model: dispatchProperties.model,
-  thinkingLevel: dispatchProperties.thinkingLevel,
   projectId: idSchema,
-  workerId: workerIdSchema,
   runId: idSchema,
   runIds: { type: 'array', minItems: 1, maxItems: 64, items: { ...idSchema, pattern: '^run-[a-z0-9][a-z0-9-]{0,59}$' } },
   submissionId: idSchema,
-  timeoutSeconds: int(60, 900),
   force: { type: 'boolean' },
   factId: fidSchema,
   cursor: pagingProperties.cursor,
   limit: pagingProperties.limit,
   query: str(256, false),
   fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
-  offset: int(0, Number.MAX_SAFE_INTEGER),
   paperId: idSchema,
   factIds: { type: 'array', minItems: 1, maxItems: 64, items: fidSchema },
   language: languageSchema,
   reportId: idSchema,
-  idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' },
   mode: { type: 'string', enum: ['inspect', 'apply'] },
 };
 const projectActions = {
   operator_read: { optional: [], sideEffects: false, example: { action: 'operator_read' } },
   operator_save: { required: ['answers'], sideEffects: true, example: { action: 'operator_save', answers: { language: 'English' } } },
   ipc_usage: { required: ['projectId'], sideEffects: false, example: { action: 'ipc_usage', projectId: 'project-1' } },
-  set_max_rounds: { required: ['projectId', 'maxRounds'], sideEffects: true, example: { action: 'set_max_rounds', projectId: 'project-1', maxRounds: 8 } },
   set_research_mode: { required: ['projectId', 'researchMode'], sideEffects: true, example: { action: 'set_research_mode', projectId: 'project-1', researchMode: 'focused' } },
   attach_reference: { required: ['projectId', 'referenceProjects'], sideEffects: true, example: { action: 'attach_reference', projectId: 'project-1', referenceProjects: [{ projectId: 'project-ref' }] } },
   detach_reference: { required: ['projectId', 'referenceProjectIds'], sideEffects: true, example: { action: 'detach_reference', projectId: 'project-1', referenceProjectIds: ['project-ref'] } },
-  create: { required: ['problem'], optional: ['title', 'operatorProfile', 'workerPolicy', 'researchers', 'capacity', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.' } },
+  create: { required: ['problem'], optional: ['title', 'operatorProfile', 'researchers', 'capacity', 'researchMode', 'startGoal', 'referenceProjects'], sideEffects: true, example: { action: 'create', problem: 'Prove theorem statement.', startGoal: false } },
   resume_setup: { required: ['projectId'], sideEffects: true, example: { action: 'resume_setup', projectId: 'project-1' } },
   list: { optional: ['query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
   status: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
@@ -1099,60 +527,12 @@ const projectActions = {
   summary_result: { required: ['projectId', 'reportId'], sideEffects: false, example: { action: 'summary_result', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
   summary_stop: { required: ['projectId', 'reportId'], sideEffects: true, example: { action: 'summary_stop', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
 };
-const slotActions = {
-  configure_workers: { required: ['projectId'], optional: ['workers', 'workerLabels', 'enabledWorkerIds'], sideEffects: true, example: { action: 'configure_workers', projectId: 'project-1', workers: 2, enabledWorkerIds: ['worker-1'] } },
-  stop: { required: ['projectId', 'workerId'], optional: ['force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1', workerId: 'worker-1' } },
-  recheck: { required: ['projectId', 'workerId', 'runId'], sideEffects: true, example: { action: 'recheck', projectId: 'project-1', workerId: 'worker-1', runId: 'run-1' } },
-};
-const mainActions = {
-  status: { optional: ['projectId', 'cursor'], sideEffects: false, example: { action: 'status', projectId: 'project-1' } },
-  start: { required: ['projectId'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'start', projectId: 'project-1', workerId: 'worker-1' } },
-  stop: { required: ['projectId'], optional: ['workerId', 'force'], sideEffects: true, example: { action: 'stop', projectId: 'project-1' } },
-  worker_models: { required: ['projectId'], optional: ['offset', 'limit'], sideEffects: false, example: { action: 'worker_models', projectId: 'project-1' } },
-  doctor: projectActions.doctor,
-  result: projectActions.result,
-};
-const projectTools = {
-  math_project: scopedActionTool('math_project', projectFields, projectActions),
-  math_legacy_workers: scopedActionTool('math_legacy_workers', projectFields, slotActions),
-  math_project_main: scopedActionTool('math_project_main', projectFields, mainActions),
-};
-const projectSchema = projectTools.math_project.rawSchema;
-const slotSchema = projectTools.math_legacy_workers.rawSchema;
+const projectTool = defineActionTool({ name: 'math_project', properties: projectFields, actions: projectActions });
 const goalProjectId = { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
 const restartAuthorizationSchema = obj({ resume: { type: 'string', enum: ['none', 'preserve-budget'] } });
 const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop'] },
-  projectId: goalProjectId, authorized: { const: true }, maxAutomaticContinues: int(0, Number.MAX_SAFE_INTEGER),
+  projectId: goalProjectId, authorized: { const: true },
   newMain: { type: 'boolean' }, restartAuthorization: restartAuthorizationSchema, force: { type: 'boolean' } }, ['action', 'projectId']);
-const MAIN_HORIZONS = {
-  horizons_search: { action: 'search', required: ['query'], fields: ['projectId', 'query', 'kind'] },
-  horizons_nominate: { action: 'nominate', required: ['body', 'idempotencyKey'], fields: ['projectId', 'body', 'source', 'idempotencyKey', 'correctsNominationId', 'reviewId', 'factIds'], sideEffects: true },
-  horizons_reviews: { action: 'reviews', required: [], fields: ['projectId', 'reviewId', 'offset', 'limit'] },
-  horizons_reply: { action: 'reply', required: ['requestId', 'body'], fields: ['projectId', 'requestId', 'body', 'idempotencyKey'], sideEffects: true },
-};
-const MAIN_PROJECT_ACTIONS = [...Object.keys(mainActions), ...Object.keys(MAIN_HORIZONS)];
-const mainProjectSchema = obj({
-  action: { type: 'string', enum: MAIN_PROJECT_ACTIONS },
-  projectId: nil(idSchema),
-  query: nil(str(512, true)),
-  kind: nil({ type: 'string', enum: ['inspiration', 'aspiration'] }),
-  body: nil(str(65536, true)),
-  source: nil(str(4096, true)),
-  requestId: nil({ type: 'string', pattern: '^hd-[a-f0-9]{64}$' }),
-  correctsNominationId: nil({ type: 'string', pattern: '^nomination-[a-f0-9]{32}$' }),
-  reviewId: nil({ type: 'string', pattern: '^dr-[a-f0-9]{12}$' }),
-  factIds: nil({ type: 'array', maxItems: 32, items: fidSchema }),
-  workerId: nil(workerIdSchema),
-  model: nil(dispatchProperties.model),
-  thinkingLevel: nil(dispatchProperties.thinkingLevel),
-  timeoutSeconds: nil(int(60, 900)),
-  force: { type: ['boolean', 'null'] },
-  factId: nil(fidSchema),
-  cursor: nil(pagingProperties.cursor),
-  limit: nil(pagingProperties.limit),
-  offset: nil(int(0, Number.MAX_SAFE_INTEGER)),
-  idempotencyKey: nil({ type: 'string', pattern: IDEMPOTENCY_KEY_RE.source }),
-}, ['action']);
 const refinementFidList = { type: 'array', maxItems: 128, items: fidSchema };
 const refinementMethodList = { type: 'array', maxItems: 16, items: str(128, true) };
 const refinementReplacementItemSchema = obj({
@@ -1202,18 +582,15 @@ const refinementDefinition = {
     fields: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[A-Za-z0-9_]{1,64}$' } },
     cursor: pagingProperties.cursor,
     limit: int(1, 100),
-    searchKind: { type: 'string', enum: ['facts', 'memory'] },
     kind: { type: 'string', enum: ['insight', 'dead_end', 'obstacle', 'handoff', 'note'] },
     claim: str(4096, true),
     detail: str(16384, false),
-    workerId: workerIdSchema,
+    researcher: str(64, true),
     workerTask: str(64 * 1024, true),
     runId: idSchema,
     timeoutSeconds: int(60, MAX_TIMER_SECONDS),
-    model: dispatchProperties.model,
-    thinkingLevel: dispatchProperties.thinkingLevel,
     force: { type: 'boolean' },
-    targetStatement: str(32768, true),
+    targetStatement: str(MAX_TARGET_STATEMENT_BYTES, true),
     concludingFactId: fidSchema,
     replacementMap: { type: 'array', maxItems: 128, items: refinementReplacementItemSchema },
     commentary: str(16384, false),
@@ -1232,10 +609,10 @@ const refinementDefinition = {
     task_list: { optional: ['branchId', 'status', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'task_list', projectId: 'project-1' } },
     task_get: { required: ['taskId'], optional: ['cursor'], sideEffects: false, example: { action: 'task_get', projectId: 'project-1', taskId: 'rt-1' } },
     task_transition: { required: ['taskId', 'toStatus'], optional: ['reason', 'handoff'], sideEffects: true, example: { action: 'task_transition', projectId: 'project-1', taskId: 'rt-1', toStatus: 'paused' } },
-    context_layer: { required: ['branchId', 'layer'], optional: ['cursor', 'taskId', 'query', 'limit', 'searchKind'], sideEffects: false, example: { action: 'context_layer', projectId: 'project-1', branchId: 'rb-1', layer: 'L1' } },
+    context_layer: { required: ['branchId', 'layer'], optional: ['cursor', 'taskId', 'query', 'limit'], sideEffects: false, example: { action: 'context_layer', projectId: 'project-1', branchId: 'rb-1', layer: 'L1' } },
     branch_memory_add: { required: ['branchId', 'kind', 'claim'], optional: ['taskId', 'detail'], sideEffects: true, example: { action: 'branch_memory_add', projectId: 'project-1', branchId: 'rb-1', kind: 'insight', claim: 'Direct bound avoids spectral lemma.' } },
-    run_worker: { required: ['branchId', 'taskId', 'workerTask'], optional: ['workerId', 'timeoutSeconds', 'model', 'thinkingLevel', 'idempotencyKey'], sideEffects: true, example: { action: 'run_worker', projectId: 'project-1', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Prove direct lemma.' } },
-    stop_worker: { required: ['taskId'], optional: ['workerId', 'runId', 'force'], sideEffects: true, example: { action: 'stop_worker', projectId: 'project-1', taskId: 'rt-1' } },
+    run_worker: { required: ['branchId', 'taskId', 'workerTask', 'researcher'], optional: ['timeoutSeconds', 'idempotencyKey'], sideEffects: true, example: { action: 'run_worker', projectId: 'project-1', branchId: 'rb-1', taskId: 'rt-1', workerTask: 'Prove direct lemma.', researcher: 'Iris' } },
+    stop_worker: { required: ['taskId'], optional: ['researcher', 'runId', 'force'], sideEffects: true, example: { action: 'stop_worker', projectId: 'project-1', taskId: 'rt-1' } },
     prepare_review: { required: ['branchId', 'taskId', 'factIds'], optional: ['concludingFactId', 'targetStatement', 'replacementMap', 'commentary', 'name', 'reason'], sideEffects: true, example: { action: 'prepare_review', projectId: 'project-1', branchId: 'rb-1', taskId: 'rt-1', factIds: ['0123456789abcdef'] } },
     report_error: { required: ['branchId', 'factIds', 'reason'], optional: ['detail'], sideEffects: true, example: { action: 'report_error', projectId: 'project-1', branchId: 'rb-1', factIds: ['0123456789abcdef'], reason: 'Gap in step 3' } },
     resolve_error: { required: ['branchId', 'outcome'], optional: ['reason', 'confirmRevoke'], sideEffects: true, example: { action: 'resolve_error', projectId: 'project-1', branchId: 'rb-1', outcome: 'no_error' } },
@@ -1249,49 +626,25 @@ function refinementTool(name, role) {
   for (const [action, spec] of Object.entries(refinementDefinition.actions)) {
     const management = action.startsWith('plan_') || action === 'resolve_error';
     if (!shared.includes(action) && management !== external) continue;
-    const required = [...(spec.required ?? [])];
-    let optional = [...(spec.optional ?? [])];
-    if (!external) optional.push('projectId');
-    if (role === 'team' && (action === 'run_worker' || action === 'stop_worker')) {
-      optional = optional.filter(key => !['workerId', 'model', 'thinkingLevel'].includes(key));
-      (action === 'run_worker' ? required : optional).push('researcher');
+    if (external) actions[action] = spec;
+    else {
+      const { projectId, ...example } = spec.example;
+      actions[action] = { ...spec, optional: [...(spec.optional ?? []), 'projectId'], example };
     }
-    const example = { ...spec.example };
-    if (!external) delete example.projectId;
-    if (role === 'team' && action === 'run_worker') {
-      delete example.workerId;
-      example.researcher = 'Iris';
-    }
-    actions[action] = { ...spec, required, optional, example };
   }
-  return scopedActionTool(name, { ...refinementDefinition.properties, researcher: str(64, true) },
-    actions, external ? ['projectId'] : []);
+  return scopedActionTool(name, refinementDefinition.properties, actions, external ? ['projectId'] : []);
 }
 const refinementTools = Object.freeze({
   math_proof_refinement: refinementTool('math_proof_refinement', 'operator'),
-  math_refiner: refinementTool('math_refiner', 'legacy'),
   math_team_refinement: refinementTool('math_team_refinement', 'team'),
 });
 const refinementSchemas = Object.fromEntries(Object.entries(refinementTools).map(([name, tool]) => [name, tool.strictSchema]));
-export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: projectTools.math_project, math_legacy_workers: projectTools.math_legacy_workers, ...refinementTools });
-const MAIN_GOAL_ACTIONS = ['status', 'resume', 'acknowledge', 'wait', 'continue_work', 'pause', 'stop', 'complete'];
-// Optional columns on the flat transport may contain empty placeholders. The action
-// validator above enforces the exact ID, generation, timestamps and facts when consumed.
-const mainGoalSchema = obj({ action: { type: 'string', enum: MAIN_GOAL_ACTIONS },
-  projectId: goalProjectId,
-  goalId: { type: ['string', 'null'], maxLength: 64 },
-  generation: { type: ['integer', 'null'], minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-  controlAt: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] },
-  auditAt: { ...int(0, Number.MAX_SAFE_INTEGER), type: ['integer', 'null'] },
-  force: { type: ['boolean', 'null'] },
-  factIds: { type: ['array', 'null'], maxItems: 64, items: fidSchema },
-  narrative: { ...str(64 * 1024), type: ['string', 'null'] } }, ['action']);
-const actionSchemas = { math_research: schemas.math_research, math_project: projectSchema, math_legacy_workers: slotSchema, math_project_main: mainProjectSchema,
-  math_subgoal: schemas.math_subgoal, math_goal: goalSchema, math_goal_main: mainGoalSchema, ...refinementSchemas };
+export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: projectTool, ...refinementTools });
+const projectSchemas = { math_project: projectTool.rawSchema, math_goal: goalSchema, ...refinementSchemas };
+const actionSchemas = { math_research: schemas.math_research, ...projectSchemas };
 const MAIN_GOAL_PERMISSION = { auto: 'allow',
   description: lines.goalPermission,
-  sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false, replenishesContinuationAllowance: false } };
-const PROJECT_MAIN_TOOLS = new Set(['math_assign', ...MAIN_TOOLS]);
+  sideEffect: { updatesGoalState: true, mayStopProjectWorkers: true, startsNewGoal: false } };
 const resumeSetupMessages = Object.freeze({
   PROJECT_RESUME_SETUP_ALREADY_ATTEMPTED: 'Setup recovery or kickoff was already attempted. No kickoff will be sent again.',
   PROJECT_RESUME_SETUP_NOT_ELIGIBLE: 'The recorded setup failure is not an isolated, pre-kickoff Main tool-selection failure.',
@@ -1312,55 +665,21 @@ const refusalMessages = {
   'report-capacity': 'The indicated file or storage resource exceeded a capacity check. Report the affected category; the request did not complete and this is not an empty graph. Measurements describe the refusal, not current free space or write/cleanup certainty. Do not automatically retry, revoke facts, delete history or unknown records, reset the project, or omit mathematically required data.',
 };
 const factGetMessages = Object.freeze({
-  FACT_NOT_FOUND: 'No active fact with that ID was found in this project. It may have been revoked.',
-  FACT_REVOKED: 'This fact is revoked; its proof was not delivered.',
-  FACT_GET_TEXT_LIMIT: 'The fact exceeds 32 KiB. No proof was delivered. Retry fact_get with the same fact_id and cursor:"start", then follow nextCursor until null and concatenate markdownFragment in order.',
-  FACT_GET_CURSOR_INVALID: 'Invalid cursor or changed fact. Discard all fragments and restart fact_get with cursor:"start". Never mix versions.',
-  GM_NOT_FOUND: 'No global-memory entry with that ID was found in this project.',
+  FACT_NOT_FOUND: 'The requested Fact or proof was not found among active results in this project.',
+  FACT_REVOKED: 'The requested Fact or proof was revoked and cannot be used as evidence.',
   READ_POSITION_INVALID: 'The version or reading position changed. Discard earlier parts and restart the read.',
-  GM_GET_TEXT_LIMIT: 'The complete global-memory entry exceeds the 32 KiB model tool text limit. No part of the entry was delivered.',
-  SUBGOAL_NOT_FOUND: 'No subgoal with that subgoalId was found in this project.',
-  SUBGOAL_NOT_ACTIVE: 'Workers can only be bound to an active subgoal (or null to unbind).',
-  SUBGOAL_CONFLICT: 'A subgoal with that subgoalId already exists in this project.',
-  SUBGOAL_CYCLE_DETECTED: 'Subgoal dependencies must form a strict acyclic DAG (no self-loop or cycle).',
-  SUBGOAL_INVALID_STATE: 'That subgoal action is not permitted in the subgoal’s current status.',
-  SUBGOAL_TEXT_LIMIT: 'The subgoal record exceeds the 32 KiB model tool text limit.',
-  SUBGOAL_NOT_DELEGATED: 'This action requires a subgoal in delegated status bound to a subproject.',
-  SUBPROJECT_REQUIRES_PERSISTENT_PROJECT: 'Subproject actions (delegate, subproject_status, subproject_message, subproject_extend, subproject_resume, subproject_merge, subproject_abort) are only available in persistent projects. In bounded timed runs, use math_subgoal with create, update, solve, abandon, reopen, list, or get.',
-  SUBPROJECT_DEPTH_EXCEEDED: 'Subprojects cannot delegate grandchild subprojects (MAX_SUBPROJECT_DEPTH = 1).',
-  SUBPROJECT_PARENT_GOAL_INACTIVE: 'Delegating or extending a subproject requires the parent project Goal to be active.',
-  SUBPROJECT_ACTIVE_LIMIT: 'This parent already has 3 active or delegated subprojects. Preparing and paused children count. Finish or reclaim a delegation before starting another.',
-  SUBPROJECT_SEED_READONLY: 'Mounted parent seed facts are read-only inside a subproject and cannot be revoked.',
-  SUBPROJECT_SEED_REVOKED: 'Merge rejected: one or more mounted parent seed facts have been revoked in the parent project.',
-  SUBPROJECT_SEED_NOT_FOUND: 'Merge rejected: one or more mounted parent seed facts are missing in the parent project.',
-  SUBPROJECT_SEED_DRIFT: 'Merge rejected: one or more mounted parent seed facts changed since delegation.',
-  SUBPROJECT_SEED_TAMPERED: 'Merge rejected: a mounted seed file in the subproject failed integrity verification.',
-  SUBPROJECT_GLOSSARY_CONFLICT: 'Merge rejected: subproject glossary symbols conflict with existing parent glossary definitions.',
-  SUBPROJECT_FACT_INTEGRITY_FAILED: 'Merge rejected: one or more subproject facts failed canonical content-hash integrity checks.',
-  SUBPROJECT_BUNDLE_MISMATCH: 'Merge rejected: subproject bundle digest verification failed.',
-  SUBPROJECT_INCOMPLETE_CLOSURE: 'Merge rejected: subproject fact predecessor closure is incomplete.',
-  SUBPROJECT_CORE_INVALID_REQUEST: 'Subproject Core rejected the request payload; check seed/glossary formatting or size limits.',
-  SUBPROJECT_INVALID_FACT: 'One or more referenced facts failed canonical markdown parsing or ownership checks.',
-  SUBPROJECT_INVALID_GLOSSARY: 'Parent or subproject glossary.json contains malformed entries.',
-  SUBPROJECT_INVALID_SEEDS: 'Subproject seeds.json metadata is malformed.',
-  SUBPROJECT_DIGEST_MISMATCH: 'Mounted seed markdown digest did not match the frozen parent fact SHA-256.',
-  SUBPROJECT_SIZE_LIMIT: 'A Core storage or payload limit was reached. Check project files, seed or closure size, and the import ledger. This is not an active subproject limit.',
-  GRAPH_ANCHOR_NOT_FOUND: 'No active fact or subgoal with that anchorId was found in this project.',
-  EXPLORER_UNAVAILABLE: 'The designated Explorer is unavailable. No substitute was started.',
-  EXPLORE_NOT_FOUND: 'Check list for consultations visible to this project.',
-  EXPLORE_BUSY: 'The previous turn is still running. Wait for its result before sending a follow-up.',
-  EXPLORE_SESSION_CLOSED: 'This consultation is closed. A new question needs a new consultation.',
-  EXPLORE_CONCURRENCY_LIMIT: 'Maximum concurrent explorer runs reached for this project; wait for an active run to finish or stop one first.',
-  PROJECT_NOT_READY: 'The project or its workspace material is not ready (setup may still be running, or this is a pre-v1.0 legacy workspace incompatible with native v1.0+ execution — create a new project and optionally mount the old project read-only via referenceProjects).',
+  PROJECT_NOT_READY: 'The project or its materials are not ready. Check setup status before proceeding.',
+  OBJECTIVE_NOT_FOUND: 'Check the objective ID against the current project.',
+  OBJECTIVE_MEMBER_REQUIRED: 'Choose a current member of this objective.',
+  OBJECTIVE_TRANSFER_INVALID: 'A transfer requires a different objective.',
+  OBJECTIVE_MEMORY_NOT_FOUND: 'Check the message ID in this objective.',
+  NOTES_MATCH_NOT_UNIQUE: 'Read the latest notes and choose a passage that occurs exactly once.',
+  POOL_ASSIGNMENT_STALE: 'The assignment has changed. Do not retry the old assignment.',
   PROJECT_RECORD_INVALID: lines.invalidProject,
-  PROJECT_OWNER_DENIED: 'This action requires an authorized external session. A legacy Main can use math_project_main for its own project controls.',
-  HANDOFF_UNVERIFIED_FACTS: 'Cite only active verified Facts in this project. Wait for registration before reporting completion.',
-  PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session and its own matching projectId (omit projectId or pass the exact bound projectId).',
-  HORIZONS_NOMINATION_UNCONFIRMED: 'Nomination not confirmed. Continue research without waiting for review. Retry only with the same key and content.',
-  HORIZONS_DIALOGUE_DENIED: 'Request unavailable to this Main. Do not forward the reply to another project or session.',
-  PROJECT_WORKER_DENIED: 'That workerId does not exist in this project. See status for slots and enabledWorkerIds.',
+  PROJECT_OWNER_DENIED: 'This action requires an authorized external session.',
+  PROJECT_MAIN_DENIED: 'This action requires the project’s bound Main session.',
   PROJECT_CONTROL_BUSY: 'Another project control operation is currently in progress for this project/worker; retry after it completes.',
-  PROJECT_CORE_UNSETTLED: 'A prior Core operation is still pending. Check project status or run doctor if the blocker persists.',
+  PROJECT_CORE_UNSETTLED: 'A prior Core operation is still pending. Check project status if the blocker persists.',
   PROJECT_DOCTOR_CHANGED: 'Project state changed concurrently while doctor was reading; retry doctor alone after in-flight calls settle.',
   RECHECK_NOT_NEEDED: 'No active recovery fence exists for this worker run. No action is needed.',
 });
@@ -1437,32 +756,6 @@ function refinementReceipt(input, value) {
   return { projectId, branchId, taskId, action: input.action, read: { action: 'branch_get', projectId, branchId } };
 }
 
-function pendingReviewError(cause, args) {
-  if (cause === null || typeof cause !== 'object' || isProxy(cause)
-    || Object.getOwnPropertyDescriptor(cause, 'code')?.value !== 'MAIN_CONTROL_DUE_UNACKNOWLEDGED') return null;
-  // Only this named wait error may expose a narrow same-call DTO. Never spread
-  // Error/ctx, execute payload getters, or forward a service-provided message.
-  const error = { code: 'MAIN_CONTROL_DUE_UNACKNOWLEDGED',
-    message: `Wait requires all pending reviews to be acknowledged. Read math_goal_main status, perform the substantive reviews, then acknowledge the exact current due points before retrying wait.` };
-  const pending = Object.getOwnPropertyDescriptor(cause, 'pendingReview')?.value;
-  const keys = ['projectId', 'goalId', 'generation', 'controlAt', 'auditAt'];
-  if (!plain(pending) || Reflect.ownKeys(pending).length !== keys.length) return error;
-  const values = {};
-  for (const key of keys) {
-    const field = Object.getOwnPropertyDescriptor(pending, key);
-    if (!field || !Object.hasOwn(field, 'value')) return error;
-    values[key] = field.value;
-  }
-  const point = value => value === null || Number.isSafeInteger(value) && value >= 0;
-  if (typeof values.projectId !== 'string' || !/^project-[a-z0-9][a-z0-9-]{0,59}$/.test(values.projectId)
-    || typeof values.goalId !== 'string' || !/^goal-[a-z0-9][a-z0-9-]{0,59}$/.test(values.goalId)
-    || !Number.isSafeInteger(values.generation) || values.generation < 1
-    || values.projectId !== args.projectId || values.goalId !== args.goalId || values.generation !== args.generation
-    || !point(values.controlAt) || !point(values.auditAt) || values.controlAt === null && values.auditAt === null) return error;
-  error.message = `Perform the substantive pending reviews, then call math_goal_main acknowledge with the exact goalId, generation and non-null controlAt/auditAt below before retrying wait. Acknowledge only work performed.`;
-  error.pendingReview = values;
-  return error;
-}
 function failed(value) {
   return value.ok === false || value.success === false || value.failed === true || value.indeterminate === true
     || (Object.hasOwn(value, 'error') && value.error !== null && value.error !== false && value.error !== '')
@@ -1532,9 +825,9 @@ function inFlight(map, key, fn) {
 }
 
 /** Register only: the parent owns service creation, grants, registry and lifetime. */
-export async function registerMathResearch(sdk, researchService, projects, { papers, horizons } = {}) {
+export async function registerMathResearch(sdk, researchService, projects, { papers } = {}) {
   check(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection'].every((name) => typeof researchService?.[name] === 'function'), 'RESEARCH_SERVICE_REQUIRED');
-  check(projects === undefined || ['create', 'list', 'status', 'assign', 'start', 'stop', 'result', 'invoke', 'handles', 'goal', 'mainGoal'].every((name) => typeof projects?.[name] === 'function'), 'PROJECT_SERVICE_REQUIRED');
+  check(projects === undefined || ['create', 'list', 'status', 'stop', 'result', 'invoke', 'handles', 'goal'].every((name) => typeof projects?.[name] === 'function'), 'PROJECT_SERVICE_REQUIRED');
   const store = createContextStore(sdk.dataDir);
   const files = new Map(), deliveries = new Map(), delivered = new Map();
   const stageFileDenials = new WeakSet();
@@ -1628,22 +921,39 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
       facts: snapshot.facts.length, edges: snapshot.facts.reduce((n, f) => n + f.predecessors.length, 0),
       fileId: resource.fileId, resource: { kind: 'session-file', fileId: resource.fileId, sessionId: resource.sessionId }, sha256, bytes: bytes.length };
   }
-  const team = projects ? teamTools(mainProjectSchema, mainGoalSchema, schemas.math_subgoal, schemas[EXPLORE_TOOL], dispatchProperties) : {};
-  async function execute(name, raw, properties) {
-    const original = name;
-    let recoveryTool = name;
-    const scoped = Object.hasOwn(scopedSchemas, name);
-    if (scoped) name = researchOperations[name];
+  const team = projects ? teamTools(dispatchProperties) : {};
+  async function execute(original, raw, properties) {
+    const scoped = Object.hasOwn(scopedSchemas, original);
+    const name = scoped ? researchOperations[original] : original;
     const privateTool = Object.hasOwn(team, name);
     let validatedAction = null;
     let safeValidatedArgs = null;
     try {
       check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
       const { input: rawInput, context } = invocation(raw);
-      const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : name, rawInput, { properties });
-      let input = privateTool ? teamInput(name, normalized, team[name]) : normalized;
+      const boundRun = researchService.handlesSession?.(context.sessionPath);
+      if (Object.hasOwn(objectiveTools, name)) {
+        let args;
+        try { args = objectiveInput(name, rawInput, { boundRun }); }
+        catch (error) {
+          if (error.code === 'RESEARCH_TOOL_INVALID_INPUT') validationHints.set(error, error.message);
+          if (name === 'fact_submit') await researchService.recordSubmissionInputRejection(context, safeCode(error));
+          throw error;
+        }
+        validatedAction = args.action;
+        safeValidatedArgs = args;
+        if (boundRun || !projects || objectiveScope(name) === 'worker') {
+          return reply(await researchService.invoke(name, args, context));
+        }
+        if (REFINER_READ_TOOLS.includes(name) && await projects.handlesRefiner(context)) {
+          return reply(await projects.invokeRefiner(name, args, context));
+        }
+        return reply(await projects.invokeObjective(name, args, context));
+      }
+      const normalized = normalizeToolInput(Object.hasOwn(refinementTools, name) ? 'math_proof_refinement' : original, rawInput, { properties });
+      let input = privateTool ? teamInput(normalized, team[name]) : normalized;
       function failedReceipt(value, code, fields = {}) {
-        const classified = toolError({ code, ...fields }, recoveryTool, input.action, input);
+        const classified = toolError({ code, ...fields }, original, input.action, input);
         return reply({ ...value, error: { ...(plain(value.error) && value.error), ...classified, ...fields } }, true);
       }
       if (privateTool) {
@@ -1668,46 +978,11 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           const { researchers, ...receipt } = result;
           return reply({ ...receipt, complete: false, nextRead: { action: 'read', projectId: args.projectId } });
         }
-        check(typeof projects.checkMainMode === 'function', 'PROJECT_MAIN_DENIED');
-        const privatePool = await projects.checkMainMode(context, true, input.projectId, name);
-        if (name === 'math_child_subgoal') recoveryTool = privatePool ? 'math_team_subgoal' : 'math_subgoal';
-        if (name === 'math_team_main' && input.action === 'status') fields(input, ['action', 'projectId', 'cursor'], ['action']);
-        if (name === 'math_team_main' && ['spawn', 'stop', 'steer'].includes(input.action)) {
-          validatedAction = input.action;
-          const response = teamReceipt(await projects.teamCommand(input, context), input.action);
-          if (Object.hasOwn(dispatchFailures, response.state)) return failedReceipt(response, response.code ?? dispatchFailures[response.state]);
-          return reply(response);
-        }
-        name = teamBase[name];
       }
       if (typeof input.action === 'string') validatedAction = input.action;
-      // For a bound Main session, auto-fill its own Host-authenticated projectId when omitted on scoped actions.
-      if (projects && typeof projects.boundProjectId === 'function'
-        && (input.projectId === undefined || input.projectId === null || input.projectId === '')) {
-        const autoProjectAction = name === 'math_goal_main' || name === 'math_project_main';
-        if (autoProjectAction) {
-          const ownProjectId = projects.boundProjectId(context);
-          if (ownProjectId) input.projectId = ownProjectId;
-        }
-      }
-      try {
-        if (scoped) input = validateAgainstRawSchema(input, scopedSchemas[original], { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
-        validate(name, input, projects !== undefined && !scoped, team[original] ?? scopedSchemas[original], original);
-        if (!privateTool && (name === 'math_project_main' || name === 'math_goal_main')
-          && typeof projects?.checkMainMode === 'function') await projects.checkMainMode(context, false, input.projectId);
-        safeValidatedArgs = input;
-      }
-      catch (cause) {
-        // Only this post-invocation validation boundary is observable here. The
-        // service must authorize the current worker entry before recording a code.
-        // Host rejections are unobservable; failed invocation cannot be attributed.
-        // A zero recorded count is not evidence of no submission attempt.
-        if (name === 'fact_submit') {
-          try { await researchService.recordSubmissionInputRejection(context, safeCode(cause)); }
-          catch { /* The service owns persistence-failure latches; preserve the original input error. */ }
-        }
-        throw cause;
-      }
+      if (scoped) input = validateAgainstRawSchema(input, scopedSchemas[original], { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
+      validate(name, input, projects !== undefined);
+      safeValidatedArgs = input;
       let value, deliverySource;
       const indexRequest = name === 'search_arxiv_theorems' ? { ...input, num_results: input.num_results ?? 10 } : null;
       if (indexRequest) delete input.cursor;
@@ -1720,18 +995,11 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'setup_status') value = await researchService.setupStatus(args.runId, context);
         else if (action === 'set_tool_mode') value = await researchService.setToolMode(args.runId, args.role, args.toolMode, context);
         else {
-          const bindDelivery = typeof projects?.projectWorkerResultGuard === 'function'
-            ? (identity, caller) => projects.projectWorkerResultGuard(identity, caller) : undefined;
-          value = deliverySource = await researchService.result(args.runId, args.factId, context, pageOptions(args), bindDelivery);
+          value = await researchService.result(args.runId, args.factId, context, pageOptions(args));
         }
-      } else if (name === 'math_goal' || name === 'math_goal_main') {
+      } else if (name === 'math_goal') {
         const { action, ...args } = input;
-        try { value = await (name === 'math_goal_main' ? projects.mainGoal(action, args, context) : projects.goal(action, args, context)); }
-        catch (cause) {
-          const pending = action === 'wait' ? pendingReviewError(cause, args) : null;
-          if (pending) return failedReceipt({}, pending.code, pending);
-          throw cause;
-        }
+        value = await projects.goal(action, args, context);
       } else if (scoped) {
         value = await researchService.invoke(original, input, context);
       } else if (Object.hasOwn(refinementTools, name)) {
@@ -1743,13 +1011,9 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
             projects.refinement(request, context, name, page));
         if (Object.hasOwn(dispatchFailures, value.state)) return failedReceipt(value, value.code ?? dispatchFailures[value.state]);
         if (spec.sideEffects && !failed(value)) value = refinementReceipt(input, value);
-      } else if (Object.hasOwn(projectTools, name)) {
+      } else if (name === 'math_project') {
         const { action, ...args } = input;
-        if (name === 'math_project_main' && Object.hasOwn(MAIN_HORIZONS, action)) {
-          check(typeof horizons?.main === 'function', 'HORIZONS_UNAVAILABLE');
-          value = await horizons.main({ action: MAIN_HORIZONS[action].action, ...args }, context);
-          check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
-        } else if (action === 'create') value = await projects.create(args, context);
+        if (action === 'create') value = await projects.create(args, context);
         else if (action === 'resume_setup') { check(typeof projects.resumeSetup === 'function', 'PROJECT_RESUME_SETUP_UNAVAILABLE'); value = await projects.resumeSetup(args, context); }
         else if (action === 'operator_read') value = await projects.operatorRead(context);
         else if (action === 'operator_save') value = await projects.operatorSave(args, context);
@@ -1763,12 +1027,9 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           check(!disposed, 'RESEARCH_TOOLS_DISPOSED');
         }
         else if (action === 'ipc_usage') { check(typeof projects.ipcUsage === 'function', 'PROJECT_IPC_USAGE_UNAVAILABLE'); value = await projects.ipcUsage(args, context); }
-        else if (action === 'set_max_rounds') { check(typeof projects.setMaxRounds === 'function', 'PROJECT_SET_MAX_ROUNDS_UNAVAILABLE'); value = await projects.setMaxRounds(args, context); }
         else if (action === 'set_research_mode') { check(typeof projects.setResearchMode === 'function', 'PROJECT_SET_RESEARCH_MODE_UNAVAILABLE'); value = await projects.setResearchMode(args, context); }
-        else if (action === 'configure_workers') { check(typeof projects.configureWorkers === 'function', 'PROJECT_CONFIGURE_WORKERS_UNAVAILABLE'); value = await projects.configureWorkers(args, context); }
         else if (action === 'attach_reference') { check(typeof projects.attachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.attachReference(args, context); }
         else if (action === 'detach_reference') { check(typeof projects.detachReference === 'function', 'PROJECT_REFERENCE_UNAVAILABLE'); value = await projects.detachReference(args, context); }
-        else if (action === 'start') value = await projects.start(args, context);
         else if (action === 'stop') value = await projects.stop(args, context);
         else if (action === 'recheck') { check(typeof projects.recheck === 'function', 'PROJECT_RECHECK_UNAVAILABLE'); value = await projects.recheck(args, context); }
         else if (action === 'reconcile_runs') { check(typeof projects.reconcileRuns === 'function', 'PROJECT_RECONCILE_UNAVAILABLE'); value = await projects.reconcileRuns(args, context); }
@@ -1789,9 +1050,6 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         } else if (action === 'dashboard_unfollow') {
           check(typeof projects.dashboardUnfollow === 'function', 'PROJECT_DASHBOARD_UNFOLLOW_UNAVAILABLE');
           value = await projects.dashboardUnfollow({ projectId: args.projectId }, context);
-        } else if (action === 'worker_models') {
-          check(typeof projects.workerModels === 'function', 'PROJECT_WORKER_MODELS_UNAVAILABLE');
-          value = await projects.workerModels(args, context);
         } else if (action === 'verification_reads') {
           check(typeof projects.verificationReads === 'function', 'PROJECT_READ_AUDIT_UNAVAILABLE');
           value = await projects.verificationReads(args, context);
@@ -1806,8 +1064,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         else if (action === 'summary_stop') value = await projects.summaryStop(args, context);
         else value = await projects.result(args, context);
       } else {
-        // handles is routing only, never authorization. A denial or unknown route
-        // result cannot fall back to the legacy authority path.
+        // Routing does not grant authority. Unknown routes and denials must not fall through.
         const paperSession = name === 'search_arxiv_theorems' && papers && typeof papers.handlesSession === 'function'
           ? await papers.handlesSession(context) : false;
         check(typeof paperSession === 'boolean', 'PAPER_ROUTE_INVALID');
@@ -1815,26 +1072,16 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           check(typeof papers.searchArxivTheorems === 'function', 'PAPER_LITERATURE_UNAVAILABLE');
           value = await papers.searchArxivTheorems(input, context);
         } else {
-          const explorerSession = projects && typeof projects.handlesExplorer === 'function'
-            ? await projects.handlesExplorer(context) : false;
-          check(typeof explorerSession === 'boolean', 'EXPLORER_ROUTE_INVALID');
-          if (explorerSession) {
-            check(EXPLORE_APP_READ_TOOLS.includes(name) && typeof projects.invokeExplorer === 'function', 'EXPLORER_TOOL_DENIED');
-            value = await projects.invokeExplorer(name, input, context);
+          const refinerSession = !boundRun && projects && typeof projects.handlesRefiner === 'function'
+            ? await projects.handlesRefiner(context) : false;
+          check(typeof refinerSession === 'boolean', 'REFINER_ROUTE_INVALID');
+          if (refinerSession) {
+            check(REFINER_READ_TOOLS.includes(name) && typeof projects.invokeRefiner === 'function', 'REFINER_TOOL_DENIED');
+            value = await projects.invokeRefiner(name, input, context);
           } else {
-            const refinerSession = projects && typeof projects.handlesRefiner === 'function'
-              ? await projects.handlesRefiner(context) : false;
-            check(typeof refinerSession === 'boolean', 'REFINER_ROUTE_INVALID');
-            if (refinerSession) {
-              check(REFINER_READ_TOOLS.includes(name) && typeof projects.invokeRefiner === 'function', 'REFINER_TOOL_DENIED');
-              value = await projects.invokeRefiner(name, input, context);
-            } else {
-              const handled = projects && PROJECT_MAIN_TOOLS.has(name) && !researchService.handlesSession?.(context.sessionPath)
-                ? await projects.handles(context) : false;
-              check(typeof handled === 'boolean', 'PROJECT_ROUTE_INVALID');
-              if (handled) value = name === 'math_assign' ? await projects.assign(input, context) : await projects.invoke(name, input, context);
-              else { if (name === 'math_assign') validate(name, input); value = await researchService.invoke(name, input, context); }
-            }
+            const main = indexRequest && projects && !boundRun ? await projects.handles(context) : false;
+            check(typeof main === 'boolean', 'PROJECT_ROUTE_INVALID');
+            value = main ? await projects.invoke(name, input, context) : await researchService.invoke(name, input, context);
           }
         }
       }
@@ -1842,10 +1089,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         limitCode: 'RESEARCH_TOOL_RESULT_LIMIT', invalidCode: 'RESEARCH_RESULT_INVALID' });
       check(plain(value), 'RESEARCH_RESULT_INVALID');
       // A failed historical run or explicit stop acknowledgement is still a successful query/control reply, not an RPC failure.
-      if (['math_research', 'math_project', 'math_legacy_workers', 'math_project_main', 'math_goal', 'math_goal_main'].includes(name) && ['status', 'stop'].includes(input.action)
-        || (name === 'math_project' || name === 'math_project_main') && input.action === 'doctor'
-        || Object.hasOwn(projectTools, name) && ['recheck', 'reconcile_runs'].includes(input.action)
-        || name === EXPLORE_TOOL && ['status', 'stop', 'list', 'result'].includes(input.action)) return reply(value);
+      if (['math_research', 'math_project', 'math_goal'].includes(name) && ['status', 'stop'].includes(input.action)
+        || name === 'math_project' && ['doctor', 'recheck', 'reconcile_runs'].includes(input.action)) return reply(value);
       if (name === 'math_research' && input.action === 'set_tool_mode' && value.saved === false)
         return failedReceipt(value, value.error?.code ?? 'SAVE_NOT_CONFIRMED');
       if (name === 'math_project') {
@@ -1853,22 +1098,16 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         if (reportRead) return reportRead;
       }
       if (failed(value)) return reply(value, true);
-      if (name === 'fact_submit' && value.accepted === true
-        && (typeof value.fact_id !== 'string' || !FID.test(value.fact_id) || value.pending === true)) return reply(value, true);
       if (indexRequest) value = await readPages([name, context.sessionPath], indexRequest, () => value);
-      if (['math_research', 'math_project', 'math_project_main'].includes(name) && input.action === 'result') {
-        const projectScoped = name === 'math_project' || name === 'math_project_main';
+      if (['math_research', 'math_project'].includes(name) && input.action === 'result') {
+        const projectScoped = name === 'math_project';
         factResult(value, input, projectScoped);
         if (input.factId) {
           try {
             const delivery = structuredClone(await exportFact(value, context, projectScoped));
             const fact = { ...value.fact };
             if (Buffer.byteLength(fact.markdown) > 16384) delete fact.markdown;
-            const delivered = reply({ ...value, fact, fact_id: fact.fact_id, predecessors: fact.predecessors, ...delivery, fullTextInFile: true });
-            if (!projectScoped) await retireDeliveredRead(deliverySource, context, 'worker_result', {
-              value, attachment: { sessionId: delivery.resource.sessionId, sha256: delivery.sha256, bytes: delivery.bytes },
-            }, deliveryLive);
-            return delivered;
+            return reply({ ...value, fact, fact_id: fact.fact_id, predecessors: fact.predecessors, ...delivery, fullTextInFile: true });
           } catch (cause) {
             const capabilityDenied = stageFileDenials.has(cause);
             return failedReceipt({ ...(!projectScoped ? { runId: value.runId } : {}), projectId: value.projectId, fact_id: value.fact.fact_id,
@@ -1878,25 +1117,13 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
           }
         }
       }
-      // Do not turn queued/pending, a wrong verdict or finished into accepted:true.
       const response = reply(value);
-      if (corePagedReads.has(name) || name === MATERIAL_READ || name === REFERENCE_READ_TOOL || indexRequest || name === 'math_local_memory' || name === 'fact_get' || name === WORKER_CONTEXT_TOOL
-        || name === 'fact_diff' || name === 'fact_prune_preview'
-        || name === 'math_subgoal_read'
-        || (name === 'math_subgoal' && (input.action === 'get' || input.action === 'list'))) {
-        check(Buffer.byteLength(response.content[0].text) <= MODEL_TOOL_TEXT_BYTES,
-          name === 'fact_get' ? 'FACT_GET_TEXT_LIMIT'
-            : name === 'gm_get' ? 'GM_GET_TEXT_LIMIT'
-            : (name === 'math_subgoal' || name === 'math_subgoal_read') ? 'SUBGOAL_TEXT_LIMIT'
-            : 'WORKER_CONTEXT_TEXT_LIMIT');
-      }
-      if (name === 'math_research' && input.action === 'result')
-        await retireDeliveredRead(deliverySource, context, 'worker_result', { value }, deliveryLive);
-      else if (name === 'math_project' && ['dashboard_snapshot', 'dashboard_overview'].includes(input.action))
+      if (indexRequest) check(Buffer.byteLength(response.content[0].text) <= MODEL_TOOL_TEXT_BYTES, 'READ_ENVELOPE_LIMIT');
+      if (name === 'math_project' && ['dashboard_snapshot', 'dashboard_overview'].includes(input.action))
         await retireDeliveredRead(deliverySource, context, input.action, value, deliveryLive);
       return response;
     } catch (cause) {
-      const err = toolError(cause, recoveryTool, validatedAction, safeValidatedArgs);
+      const err = toolError(cause, original, validatedAction, safeValidatedArgs);
       if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
         const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
         const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;
@@ -1905,7 +1132,8 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
             || (innerCause && typeof innerCause === 'object' && !isProxy(innerCause) ? Object.getOwnPropertyDescriptor(innerCause, 'coreError')?.value : null)
             || null)
           : null;
-        const rawCoreMsg = coreErr && typeof coreErr === 'object' ? coreErr.message : rawMsg;
+        const rawCoreMsg = err.code === 'app_resource_call_token_invalid' ? null
+          : coreErr && typeof coreErr === 'object' ? coreErr.message : rawMsg;
         const summary = typeof rawCoreMsg === 'string' ? rawCoreMsg.replace(/\/[^\s"'`]+/g, '<path>').slice(0, 160) : null;
         console.warn('[hana-math] tool error:', JSON.stringify({
           tool: name, action: validatedAction, code: err.code,
@@ -1924,12 +1152,17 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
     const rejected = results.find((result) => result.status === 'rejected'); if (rejected) throw rejected.reason;
   }
   try {
-    const subgoalIdSchema = nil({ type: 'string', pattern: '^sg-[a-z0-9][a-z0-9-]{0,60}$' });
-    const registeredSchemas = projects ? { ...schemas, math_assign: obj({ task: str(128 * 1024, true), workerId: nil(workerIdSchema), model: nil(dispatchProperties.model), thinkingLevel: nil(dispatchProperties.thinkingLevel),
-      displayTitle: nil({ type: 'string' }), subgoalId: subgoalIdSchema, idempotencyKey: nil({ type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$' }) }, ['task']), math_project: projectSchema, math_legacy_workers: slotSchema, math_project_main: mainProjectSchema, math_goal: goalSchema, math_goal_main: mainGoalSchema, ...refinementSchemas } : schemas;
+    const registeredSchemas = projects ? { ...schemas, ...projectSchemas } : schemas;
+    for (const [name, declaration] of Object.entries(objectiveTools)) {
+      if (!projects && !['fact_get', 'fact_submit', 'fact_search', MATERIAL_READ].includes(name)) continue;
+      const registration = await sdk.tools.register({ ...structuredClone(declaration),
+        ...(['fact_get', 'fact_search', REFERENCE_READ_TOOL, MATERIAL_READ].includes(name) && { sessionPermission: { readOnly: true } }),
+        ...(name === 'goal' && { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }),
+        async execute(args) { return execute(name, args); } });
+      check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
+    }
     for (const [name, declaration] of Object.entries(team)) {
       const registration = await sdk.tools.register({ ...toolDeclaration(name, declaration),
-        ...(name === 'math_team_goal' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) } : {}),
         async execute(args) { return execute(name, args, declaration.properties); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }
@@ -1942,8 +1175,7 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       }
       const registration = await sdk.tools.register({ ...declaration,
-        ...(name === 'math_goal_main' ? { sessionPermission: structuredClone(MAIN_GOAL_PERMISSION) }
-          : ['math_branch_context', 'branch_fact_graph_map', 'branch_graph_neighbors'].includes(name) || name === 'fact_get' || name === 'fact_search' || name === 'gm_recent' || name === 'gm_get' || name === 'gm_search' || name === 'search_arxiv_theorems' || name === 'fact_graph_map' || name === 'graph_neighbors' || name === 'fact_closure' || name === 'fact_diff' || name === 'fact_prune_preview' || name === 'fact_frontier' || name === 'fact_pruned_search' || name === 'math_subgoal_read' || name === WORKER_CONTEXT_TOOL || name === REFERENCE_READ_TOOL || name === MATERIAL_READ ? { sessionPermission: { readOnly: true } } : {}),
+        ...(name === 'search_arxiv_theorems' && { sessionPermission: { readOnly: true } }),
         async execute(args) { return execute(name, args, parameters.properties); } });
       check(typeof registration === 'function', 'TOOL_REGISTRATION_INVALID'); registrations.push(registration);
     }

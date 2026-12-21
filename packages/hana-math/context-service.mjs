@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 
 const ROLES = ['main', 'worker', 'verifier'];
-const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const MAX_FILE = 2 * 1024 * 1024;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -17,14 +16,6 @@ const workspaceNotes = {
   verifier: 'STATEMENT.md and PROOF.md reproduce the submission. The opening request identifies the authorized glossary and canonical premises.\n',
 };
 const NATIVE_WORKSPACE_SHA256 = hash(json(workspaceNotes));
-const workspaceVersions = new Map([
-  [NATIVE_WORKSPACE_SHA256, workspaceNotes],
-  [hash('hana-math-native-workspace-v2'), {
-    main: '# Hana Math main workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. PATHS.json locates shared fact graph and global memory.\n',
-    worker: '# Hana Math worker workspace\n\nPROBLEM.md and OPERATOR.md hold project inputs. Call `math_worker_context` for assignment and guidance, and `math_local_memory` for private notes.\n',
-    verifier: '# Hana Math verifier workspace\n\nVerify candidate Statement/Proof using PATHS.json predecessors and submit via `math_verification_report`.\n',
-  }],
-]);
 export class ContextError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
@@ -226,13 +217,12 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       shared: { root: shared, factGraph: path.join(shared, 'fact_graph'), globalMemory: path.join(shared, 'global_memory') },
       localMemory: role === 'worker' ? path.join(cwd, 'local_memory') : null,
     };
-    const contextBody = (input.notes ?? workspaceNotes)[role];
     return {
       'PROBLEM.md': input.problem,
       'OPERATOR.md': input.operatorProfile,
       'TASK.md': input.workerTask,
       'PATHS.json': json(paths),
-      'CONTEXT.md': contextBody,
+      'CONTEXT.md': workspaceNotes[role],
     };
   }
   function layout(id, input, base, role) {
@@ -262,9 +252,8 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     }
     const input = inputOf(await store.readJson(`${base}/request.json`));
     if (hash(json(input)) !== meta.inputSha256) fail('INPUT_HASH_MISMATCH', 'The dynamic-input archive is corrupted');
-    const notes = workspaceVersions.get(meta.referenceSha256);
-    if (!notes) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
-    return { ...input, notes, referenceSha256: meta.referenceSha256 };
+    if (meta.referenceSha256 !== NATIVE_WORKSPACE_SHA256) fail('REFERENCE_CHANGED', 'Packaged material differs from the assembled project version');
+    return { ...input, referenceSha256: meta.referenceSha256 };
   }
   async function inspect(projectId, purpose = 'research') {
     const id = contextId(projectId); const base = projectBase(id); const issues = [];
@@ -403,7 +392,8 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     const excludedPaths = [];
     const material = layout(projectId, input, base, role).filter((file) => {
       const name = file.path.toLowerCase();
-      if (role === 'verifier' && ['problem.md', 'operator.md', 'task.md'].includes(name)) {
+      // The review request supplies its own materials, not the generic workspace file list.
+      if (role === 'verifier' && ['problem.md', 'operator.md', 'task.md', 'context.md'].includes(name)) {
         excludedPaths.push(file.path);
         return false;
       }
@@ -460,6 +450,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     });
     const pathFile = material.find(file => file.path === 'PATHS.json');
     const paths = JSON.parse(pathFile.content.toString('utf8'));
+    if (role === 'main') delete paths.shared.globalMemory;
     Object.assign(paths, { scope, verificationId: null, ...(role === 'worker' ? { workerId } : {}) });
     pathFile.content = Buffer.from(json(paths));
     checkTargets([...material.map(file => file.path), 'project-workspace.json']);
@@ -486,10 +477,10 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   async function validateProjectWorkspace(identity, expected) {
     await checkProjectWorkspacePaths(identity, true);
     const receipt = await store.readJson(`${identity.base}/project-workspace.json`);
-    const allowedReceiptKeys = [...Object.keys(expected.receipt), 'files', 'state', ...(identity.role === 'worker' ? ['subgoalId'] : [])];
-    if (!object(receipt) || Object.keys(receipt).some(key => !allowedReceiptKeys.includes(key)) || receipt.state !== 'ready' || Object.hasOwn(receipt, 'runId')
-      || identity.role === 'main' && Object.hasOwn(receipt, 'workerId')
-      || Object.hasOwn(receipt, 'subgoalId') && (identity.role !== 'worker' || typeof receipt.subgoalId !== 'string' || !SUBGOAL_ID.test(receipt.subgoalId))) fail('WORKSPACE_MISMATCH', 'A ready project workspace is required');
+    const allowedReceiptKeys = [...Object.keys(expected.receipt), 'files', 'state'];
+    if (!object(receipt) || Object.keys(receipt).some(key => !allowedReceiptKeys.includes(key)) || receipt.state !== 'ready') {
+      fail('WORKSPACE_MISMATCH', 'A ready project workspace is required');
+    }
     for (const [key, value] of Object.entries(expected.receipt)) {
       if (json(receipt[key]) !== json(value)) fail('WORKSPACE_MISMATCH', 'Project workspace identity or references changed');
     }
@@ -536,18 +527,15 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
   async function assignWorkerTask(input, options = {}) {
     if (!object(options) || Object.keys(options).some(key => key !== 'assertAdmission')
       || options.assertAdmission !== undefined && typeof options.assertAdmission !== 'function') fail('INVALID_INPUT', 'Invalid trusted assignment options');
-    if (!object(input) || Object.keys(input).some(key => !['projectId', 'workerId', 'task', 'subgoalId'].includes(key))) fail('INVALID_INPUT', 'Only projectId, workerId, task and optional subgoalId are accepted');
+    if (!object(input) || Object.keys(input).some(key => !['projectId', 'workerId', 'task'].includes(key))) fail('INVALID_INPUT', 'Only projectId, workerId and task are accepted');
     const { task } = input;
     if (typeof task !== 'string' || !task.trim() || task.includes('\0') || Buffer.byteLength(task) > 128 * 1024) fail('INVALID_INPUT', 'Task must be nonempty text, at most 128 KiB');
-    const hasSubgoal = Object.hasOwn(input, 'subgoalId');
-    if (hasSubgoal && input.subgoalId !== null && (typeof input.subgoalId !== 'string' || !SUBGOAL_ID.test(input.subgoalId))) fail('INVALID_INPUT', 'Invalid subgoalId');
-    const subgoalId = hasSubgoal && typeof input.subgoalId === 'string' ? input.subgoalId : null;
     const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
     if (locks.has(base)) { await locks.get(base).catch(() => {}); return assignWorkerTask(input, options); }
     const work = (async () => {
       const receipt = await validateProjectWorkspace(identity, await projectWorkspaceMaterial(identity));
-      const sha256 = await replaceWorkspaceTask(base, 'project-workspace.json', receipt, task, options.assertAdmission, subgoalId);
-      return { state: 'ready', projectId, workerId, taskFile: `${base}/TASK.md`, sha256, ...(subgoalId ? { subgoalId } : {}) };
+      const sha256 = await replaceWorkspaceTask(base, 'project-workspace.json', receipt, task, options.assertAdmission);
+      return { state: 'ready', projectId, workerId, taskFile: `${base}/TASK.md`, sha256 };
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
@@ -564,27 +552,11 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
       const actual = hash(await store.read(`${base}/TASK.md`));
       if (actual !== previous.sha256 && actual !== next.sha256) return;
       task.sha256 = actual;
-      const installed = actual === previous.sha256 ? previous : next;
-      if (installed.subgoalId) receipt.subgoalId = installed.subgoalId;
-      else delete receipt.subgoalId;
       await store.write(file, json({ ...receipt, state: 'ready' }), true);
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
-  async function clearWorkerSubgoal(input) {
-    const identity = projectWorkspaceIdentity({ projectId: input.projectId, workerId: input.workerId, role: 'worker' }), { base, projectId, workerId } = identity;
-    if (locks.has(base)) { await locks.get(base).catch(() => {}); return clearWorkerSubgoal(input); }
-    const work = (async () => {
-      const receipt = await validateProjectWorkspace(identity, await projectWorkspaceMaterial(identity));
-      if (!Object.hasOwn(receipt, 'subgoalId')) return { state: 'ready', projectId, workerId, cleared: false };
-      const nextReceipt = { ...receipt };
-      delete nextReceipt.subgoalId;
-      await store.write(`${base}/project-workspace.json`, json(nextReceipt), true);
-      return { state: 'ready', projectId, workerId, cleared: true };
-    })();
-    locks.set(base, work); try { return await work; } finally { locks.delete(base); }
-  }
-  async function replaceWorkspaceTask(base, receiptName, receipt, task, assertAdmission, subgoalId = null) {
+  async function replaceWorkspaceTask(base, receiptName, receipt, task, assertAdmission) {
     const taskFile = `${base}/TASK.md`, receiptFile = `${base}/${receiptName}`;
     const entries = receipt.files.filter(file => file.path === 'TASK.md');
     if (entries.length !== 1 || entries[0].kind !== 'dynamic' || entries[0].sha256 !== hash(await store.read(taskFile))) fail('FILE_HASH_MISMATCH', 'Worker task receipt does not match its file');
@@ -599,10 +571,7 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     await store.write(taskFile, content, true);
     if (hash(await store.read(taskFile)) !== sha256) fail('FILE_HASH_MISMATCH', 'Assigned task readback failed');
     entries[0].sha256 = sha256;
-    const nextReceipt = { ...receipt, state: 'ready' };
-    if (subgoalId) nextReceipt.subgoalId = subgoalId;
-    else delete nextReceipt.subgoalId;
-    await store.write(receiptFile, json(nextReceipt), true);
+    await store.write(receiptFile, json({ ...receipt, state: 'ready' }), true);
     return sha256;
   }
   async function assignResearchTask(input) {
@@ -620,5 +589,5 @@ export function createContextService(sdk, { packageRoot = path.dirname(fileURLTo
     })();
     locks.set(base, work); try { return await work; } finally { locks.delete(base); }
   }
-  return { prepare, inspect, planProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, reconcileWorkerTask, clearWorkerSubgoal };
+  return { prepare, inspect, planProbe, prepareResearchWorkspace, assignResearchTask, prepareProjectWorkspace, assignWorkerTask, reconcileWorkerTask };
 }

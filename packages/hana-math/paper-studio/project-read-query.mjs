@@ -6,7 +6,7 @@ import templates from '../messages.generated.mjs';
 import { message, substitute } from '../messages.mjs';
 import { createContextStore, contextId } from '../context-service.mjs';
 import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from '../project-core-access.mjs';
-import { normalizeProjectLineage } from '../data-compat.mjs';
+import { isObjectiveProject, normalizeProjectLineage } from '../data-compat.mjs';
 import { validateFactPage } from '../fact-page.mjs';
 
 export const CANONICAL_GRAPH_AUTHORITY = 'canonical-fact-graph';
@@ -15,20 +15,15 @@ export const RESEARCH_NARRATIVE_FILENAME = 'RESEARCH_NARRATIVE.md';
 export const MAX_NARRATIVE_BYTES = 64 * 1024;
 const MAX_BATCH_FACTS = 64;
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
-const SUBGOAL_ID_RE = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
+const SOURCE_REF_RE = /^([a-z0-9-]+):(?:(pa-[a-f0-9]{12}):)?([a-f0-9]{16})(?::([a-f0-9]{16}))?$/;
 
 export const READ_ONLY_CORE_OPS = Object.freeze(new Set([
-  'fact_graph_map',
+  'objective_fact_graph',
   'fact_list_page',
   'fact_get',
+  'proof_artifact_check_validity',
   'fact_search',
   'graph_neighbors',
-  'gm_recent',
-  'gm_search',
-  'gm_get',
-  'subgoal_list',
-  'subgoal_get',
-  'subproject_provenance',
 ]));
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -56,9 +51,8 @@ export function formatResearchNarrative({ projectId, goalId = null, completedAt,
     projectId, goalId, factIds: ids.join(', '),
     completedAt: Number.isSafeInteger(completedAt) ? new Date(completedAt).toISOString() : null,
   }, 'P9')];
-  if (typeof narrative === 'string' && narrative.trim()) {
-    blocks.push(message('P9', { narrative }, 6));
-  } else {
+  if (typeof narrative === 'string' && narrative.trim()) blocks.push(message('P9', { narrative }, 6));
+  if (ids.length || problemSummary?.trim()) {
     const [summary, question, conclusions] = templates.P9[7].split('\n\n');
     blocks.push(summary);
     if (problemSummary?.trim()) blocks.push(substitute(question, { problem: problemSummary }, 'P9'));
@@ -75,7 +69,7 @@ export function formatResearchNarrative({ projectId, goalId = null, completedAt,
   return blocks.join('\n\n') + '\n';
 }
 
-/** Validate an optional narrative string passed to math_goal_main complete. */
+/** Validate an optional narrative string passed to goal.complete. */
 export function validateCompletionNarrative(value) {
   if (value === undefined) return undefined;
   check(typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
@@ -110,17 +104,12 @@ function isCorruptJsonError(error) {
     || ['CONTEXT_INVALID_JSON', 'CONTEXT_JSON_INVALID', 'INVALID_JSON'].includes(error?.code);
 }
 
-/**
- * Distinguish missing file (ENOENT), corrupt JSON syntax (SyntaxError), and real OS/storage I/O errors (e.g. EIO).
- * Real I/O failures are ALWAYS rethrown so callers never silently lose valid projects.
- */
-async function readJsonStatus(store, relativePath) {
+// Malformed records do not hide healthy projects. Storage failures must reach the caller.
+async function readListingRecord(store, relativePath) {
   try {
-    const value = await store.readJson(relativePath);
-    return { status: 'ok', value };
+    return await readOptionalJson(store, relativePath);
   } catch (error) {
-    if (error?.code === 'ENOENT') return { status: 'missing', value: null };
-    if (isCorruptJsonError(error)) return { status: 'corrupt', value: null };
+    if (isCorruptJsonError(error)) return null;
     throw error;
   }
 }
@@ -134,7 +123,7 @@ async function readJsonStatus(store, relativePath) {
  * - createCore: factory for Python Core runtime (used via createProjectCoreAccess)
  * - readCore: optional injected async (projectId, operation, args) => result (bypasses Core spawn in tests)
  * - store: optional createContextStore(dataDir) override
- * - allowedProjectIds: optional string[] restricting which projects may be queried (empty/null = any valid projectId)
+ * - allowedProjectIds: optional string[] restricting which projects may be queried (null = any valid projectId)
  * - defaultProjectId: optional string used when caller omits projectId (single-source ergonomics)
  * - author: logical reader label for read-only Core calls (default 'paper-studio-reader')
  */
@@ -146,6 +135,7 @@ export function createProjectReadQuery({
   store = null,
   allowedProjectIds = null,
   defaultProjectId = null,
+  lookupPinnedFact = null,
   author = 'paper-studio-reader',
 } = {}) {
   const effectiveStore = store || (typeof dataDir === 'string' ? createContextStore(dataDir) : null);
@@ -161,24 +151,24 @@ export function createProjectReadQuery({
   const coreQueues = new Map();
   let disposed = false;
 
-  function resolveProjectId(projectId, { allowUnlistedSubproject = false } = {}) {
+  function resolveProjectId(projectId) {
     check(!disposed, 'PAPER_QUERY_DISPOSED', 'ProjectReadQuery has been disposed');
     const chosen = projectId === undefined || projectId === null || projectId === ''
       ? fallbackProjectId
       : contextId(projectId);
     check(typeof chosen === 'string' && chosen.length > 0, 'PAPER_QUERY_PROJECT_REQUIRED',
       'projectId is required when querying across multiple source projects');
-    if (allowed && !allowUnlistedSubproject) {
+    if (allowed) {
       check(allowed.has(chosen), 'PAPER_QUERY_PROJECT_FORBIDDEN',
         `Project ${chosen} is not mounted as a readable source`);
     }
     return chosen;
   }
 
-  async function callCoreRead(projectId, operation, args = {}, { allowUnlistedSubproject = false } = {}) {
+  async function callCoreRead(projectId, operation, args = {}) {
     check(READ_ONLY_CORE_OPS.has(operation), 'PAPER_QUERY_FORBIDDEN_OPERATION',
       `Operation ${operation} is not permitted in read-only query layer`);
-    const pid = resolveProjectId(projectId, { allowUnlistedSubproject });
+    const pid = resolveProjectId(projectId);
     if (typeof readCore === 'function') {
       return readCore(pid, operation, args);
     }
@@ -208,13 +198,9 @@ export function createProjectReadQuery({
     }
   }
 
-  /** Return compact flat DAG minimap of the project's canonical Fact Graph + subgoals. */
-  async function factGraphMap({ projectId, cursor, includeSolvedSubgoals = false } = {}) {
+  async function factGraphMap({ projectId, cursor } = {}) {
     const pid = resolveProjectId(projectId);
-    const data = await callCoreRead(pid, 'fact_graph_map', {
-      ...(cursor ? { cursor } : {}),
-      include_solved_subgoals: Boolean(includeSolvedSubgoals),
-    });
+    const data = await callCoreRead(pid, 'objective_fact_graph', { action: 'map', ...(cursor ? { cursor } : {}) });
     return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
   }
 
@@ -228,83 +214,65 @@ export function createProjectReadQuery({
     return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...validateFactPage(data, pid, args) };
   }
 
-  /** Read subproject provenance metadata (seed facts + encapsulated/closure imports). */
-  async function subprojectProvenance({ projectId } = {}) {
+  async function checkProofPins({ projectId, proofPins }) {
     const pid = resolveProjectId(projectId);
-    const data = await callCoreRead(pid, 'subproject_provenance', {});
-    return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
-  }
-
-  /**
-   * Read one canonical verified fact.
-   * When expandEncapsulated is true and the fact was imported from a subproject in `encapsulated` mode,
-   * also returns provenance metadata and (when readable) the child project's internal closure facts.
-   */
-  async function factGet({ projectId, factId, expandEncapsulated = false } = {}) {
-    const pid = resolveProjectId(projectId);
-    check(typeof factId === 'string' && FACT_ID_RE.test(factId), 'PAPER_QUERY_INVALID_INPUT', 'factId must be 16-char lowercase hex');
-    const fact = await callCoreRead(pid, 'fact_get', { fact_id: factId });
-    const out = { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, fact };
-    if (!expandEncapsulated) return out;
-
-    let prov = null;
-    try {
-      prov = await callCoreRead(pid, 'subproject_provenance', {});
-    } catch {
-      prov = null;
-    }
-    const imports = Array.isArray(prov?.imports) ? prov.imports : [];
-    const match = imports.find(imp => imp?.mode === 'encapsulated'
-      && Array.isArray(imp.importedParentFactIds) && imp.importedParentFactIds.includes(factId));
-    if (!match) return out;
-
-    const childProjectId = match.childProjectId;
-    const childClosureIds = Array.isArray(match.closure)
-      ? match.closure.map(entry => (typeof entry === 'string' ? entry : entry?.fact_id || entry?.id)).filter(id => typeof id === 'string' && FACT_ID_RE.test(id))
-      : [];
-    const childFacts = [];
-    const missingChildFactIds = [];
-    if (typeof childProjectId === 'string' && childProjectId && childClosureIds.length > 0) {
-      for (const cid of childClosureIds.slice(0, MAX_BATCH_FACTS)) {
-        try {
-          const cf = await callCoreRead(childProjectId, 'fact_get', { fact_id: cid }, { allowUnlistedSubproject: true });
-          childFacts.push(cf);
-        } catch {
-          missingChildFactIds.push(cid);
-        }
+    const ids = Object.keys(proofPins);
+    // A paper may span more than the Core's 512-fact validity request limit.
+    for (let offset = 0; offset < ids.length; offset += 512) {
+      const closureFactIds = ids.slice(offset, offset + 512);
+      const validity = await callCoreRead(pid, 'proof_artifact_check_validity', {
+        closureFactIds, factDigests: Object.fromEntries(closureFactIds.map(id => [id, proofPins[id].sha256])),
+      });
+      if (validity.status !== 'valid') {
+        throw Object.assign(fail('PAPER_PROJECT_PROOF_INVALID', validity.reason || 'Invalid pinned project proof'),
+          { currentValidity: validity });
       }
     }
-    out.encapsulatedProvenance = {
-      importId: match.importId ?? null,
-      subgoalId: match.subgoalId ?? null,
-      childProjectId: childProjectId ?? null,
-      mode: match.mode,
-      seedFactIds: Array.isArray(match.seedFactIds) ? [...match.seedFactIds] : [],
-      closureCount: Number.isSafeInteger(match.closureCount) ? match.closureCount : childClosureIds.length,
-      closureFacts: childFacts,
-      ...(missingChildFactIds.length ? { missingChildFactIds } : {}),
-    };
-    return out;
+  }
+
+  async function archivedProof({ projectId, factId, proofId }) {
+    const pid = resolveProjectId(projectId);
+    check(typeof factId === 'string' && FACT_ID_RE.test(factId) && typeof proofId === 'string' && FACT_ID_RE.test(proofId),
+      'PAPER_QUERY_INVALID_INPUT', 'Invalid pinned fact or proof ID');
+    const bytes = await effectiveStore.read(`context/projects/${pid}/shared/fact_graph/proofs/${factId}/${proofId}.md`);
+    const markdown = bytes.toString('utf8');
+    const head = markdown.split('\n---\n', 1)[0];
+    const list = /^predecessors: \[([^\]]*)\]$/m.exec(head);
+    check(list, 'PAPER_SOURCE_INVALID_FACT', 'Missing archived proof predecessors');
+    return { fact_id: factId, markdown, predecessors: list[1] ? list[1].split(', ') : [] };
+  }
+
+  /** A qualified skeleton/ledger reference must never fall through to the live projection. */
+  async function factGet({ projectId, factId, artifactId, proofId } = {}) {
+    const ref = typeof factId === 'string' && SOURCE_REF_RE.exec(factId);
+    const pid = resolveProjectId(projectId ?? ref?.[1]);
+    const id = ref?.[3] ?? factId;
+    check(typeof id === 'string' && FACT_ID_RE.test(id)
+      && (artifactId === undefined || typeof artifactId === 'string' && /^pa-[a-f0-9]{12}$/.test(artifactId))
+      && (proofId === undefined || typeof proofId === 'string' && FACT_ID_RE.test(proofId)),
+    'PAPER_QUERY_INVALID_INPUT', 'Invalid source fact, artifact or proof ID');
+    const pinned = await lookupPinnedFact?.(pid, id, { artifactId: artifactId ?? ref?.[2], proofId: proofId ?? ref?.[4], ref: ref?.[0] });
+    check(pinned || !(ref || artifactId || proofId), 'PAPER_SOURCE_PIN_MISMATCH', 'No matching mounted proof');
+    const fact = pinned ?? await callCoreRead(pid, 'fact_get', { fact_id: id });
+    return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, fact };
   }
 
   /** Batch read up to 64 canonical facts from a project. */
-  async function factBatchGet({ projectId, factIds, expandEncapsulated = false, strict = false } = {}) {
+  async function factBatchGet({ projectId, artifactId, factIds, strict = false } = {}) {
     const pid = resolveProjectId(projectId);
     check(Array.isArray(factIds) && factIds.length > 0 && factIds.length <= MAX_BATCH_FACTS,
       'PAPER_QUERY_INVALID_INPUT', `factIds must be a non-empty array of at most ${MAX_BATCH_FACTS} IDs`);
     const uniqueIds = [...new Set(factIds)];
     for (const id of uniqueIds) {
-      check(typeof id === 'string' && FACT_ID_RE.test(id), 'PAPER_QUERY_INVALID_INPUT', `Invalid factId: ${id}`);
+      check(typeof id === 'string' && (FACT_ID_RE.test(id) || SOURCE_REF_RE.test(id)),
+        'PAPER_QUERY_INVALID_INPUT', `Invalid factId: ${id}`);
     }
     const facts = [];
     const missing = [];
     for (const id of uniqueIds) {
       try {
-        const res = await factGet({ projectId: pid, factId: id, expandEncapsulated });
-        facts.push({
-          ...res.fact,
-          ...(res.encapsulatedProvenance ? { encapsulatedProvenance: res.encapsulatedProvenance } : {}),
-        });
+        const { fact } = await factGet({ projectId: pid, artifactId, factId: id });
+        facts.push(fact);
       } catch (error) {
         if (strict) throw error;
         missing.push({ factId: id, code: error?.code || 'FACT_READ_FAILED' });
@@ -321,60 +289,15 @@ export function createProjectReadQuery({
     return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
   }
 
-  /** Expand 1–2 hop neighborhood around a fact or subgoal anchor. */
-  async function graphNeighbors({ projectId, cursor, anchorId, depth = 1, includeFolded = false, includeVerified = false } = {}) {
+  async function graphNeighbors({ projectId, cursor, anchorId, depth = 1 } = {}) {
     const pid = resolveProjectId(projectId);
-    check(typeof anchorId === 'string' && (FACT_ID_RE.test(anchorId) || SUBGOAL_ID_RE.test(anchorId)),
-      'PAPER_QUERY_INVALID_INPUT', 'anchorId must be a valid fact_id or subgoalId');
+    check(typeof anchorId === 'string' && FACT_ID_RE.test(anchorId), 'PAPER_QUERY_INVALID_INPUT');
     const data = await callCoreRead(pid, 'graph_neighbors', {
       ...(cursor ? { cursor } : {}),
       anchorId,
       depth,
-      include_folded: Boolean(includeFolded),
-      include_verified: Boolean(includeVerified),
     });
     return { authority: CANONICAL_GRAPH_AUTHORITY, projectId: pid, ...data };
-  }
-
-  /** Compact recent Global Memory summaries — explicitly marked non-canonical-memory. */
-  async function gmRecent({ projectId, limit = 20, kinds, author: entryAuthor, subgoal, beforeId, includeVerified = false, includeFolded = false } = {}) {
-    const pid = resolveProjectId(projectId);
-    const args = {
-      limit,
-      include_verified: Boolean(includeVerified),
-      include_folded: Boolean(includeFolded),
-    };
-    if (Array.isArray(kinds) && kinds.length) args.kinds = kinds;
-    if (typeof entryAuthor === 'string' && entryAuthor) args.author = entryAuthor;
-    if (typeof subgoal === 'string' && subgoal) args.subgoal = subgoal;
-    if (typeof beforeId === 'string' && beforeId) args.before_id = beforeId;
-    const data = await callCoreRead(pid, 'gm_recent', args);
-    return { authority: NON_CANONICAL_MEMORY_AUTHORITY, projectId: pid, ...data };
-  }
-
-  /** Compact BM25 Global Memory search — explicitly marked non-canonical-memory. */
-  async function gmSearch({ projectId, cursor, query, kinds, limitPerKind = 10, includeVerified = false, includeFolded = false } = {}) {
-    const pid = resolveProjectId(projectId);
-    check(typeof query === 'string' && query.trim().length > 0, 'PAPER_QUERY_INVALID_INPUT', 'query is required');
-    const args = {
-      query,
-      limit_per_kind: limitPerKind,
-      ...(cursor ? { cursor } : {}),
-      include_verified: Boolean(includeVerified),
-      include_folded: Boolean(includeFolded),
-    };
-    if (Array.isArray(kinds) && kinds.length) args.kinds = kinds;
-    const data = await callCoreRead(pid, 'gm_search', args);
-    return { authority: NON_CANONICAL_MEMORY_AUTHORITY, projectId: pid, ...data };
-  }
-
-  /** Single full Global Memory entry — explicitly marked non-canonical-memory. */
-  async function gmGet({ projectId, cursor, id } = {}) {
-    const pid = resolveProjectId(projectId);
-    check(typeof id === 'string' && FACT_ID_RE.test(id), 'PAPER_QUERY_INVALID_INPUT', 'id must be 16-char lowercase hex');
-    const result = await callCoreRead(pid, 'gm_get', { id, ...(cursor ? { cursor } : {}) });
-    const data = result?.entry || result?.fragment ? result : { entry: result };
-    return { authority: NON_CANONICAL_MEMORY_AUTHORITY, projectId: pid, ...data };
   }
 
   /** Read source project glossary.json (strictly read-only). */
@@ -384,20 +307,6 @@ export function createProjectReadQuery({
     const raw = await readOptionalJson(effectiveStore, `context/projects/${pid}/shared/fact_graph/glossary.json`);
     const map = isPlainObject(raw) ? raw : {};
     return { projectId: pid, glossary: map, count: Object.keys(map).length };
-  }
-
-  /** Read source project subgoals (list or single record). */
-  async function subgoals({ projectId, status, subgoalId } = {}) {
-    const pid = resolveProjectId(projectId);
-    if (subgoalId !== undefined) {
-      check(typeof subgoalId === 'string' && SUBGOAL_ID_RE.test(subgoalId), 'PAPER_QUERY_INVALID_INPUT', 'invalid subgoalId');
-      const data = await callCoreRead(pid, 'subgoal_get', { subgoalId });
-      return { projectId: pid, ...data };
-    }
-    const args = {};
-    if (status !== undefined) args.status = status;
-    const data = await callCoreRead(pid, 'subgoal_list', args);
-    return { projectId: pid, ...data };
   }
 
   async function projectSummary(pid) {
@@ -425,30 +334,17 @@ export function createProjectReadQuery({
     return { problem, researchNarrative, goalState, completion, completionFactIds: completion?.factIds ?? [] };
   }
 
-  /** Read source project meta-documents: PROBLEM.md, OPERATOR.md, RESEARCH_NARRATIVE.md, latest master_guidance, completion info. */
   async function projectDocs({ projectId } = {}) {
     const pid = resolveProjectId(projectId);
     const summary = await projectSummary(pid);
     const operator = effectiveStore ? await readOptionalText(effectiveStore, `context/projects/${pid}/main/OPERATOR.md`) : null;
-    let latestMasterGuidance = null;
-    try {
-      const recent = await callCoreRead(pid, 'gm_recent', { kinds: ['master_guidance'], limit: 1, include_verified: true, include_folded: true });
-      const items = Array.isArray(recent?.entries) ? recent.entries : Array.isArray(recent?.results) ? recent.results : [];
-      if (items.length > 0 && typeof items[0]?.id === 'string' && FACT_ID_RE.test(items[0].id)) {
-        latestMasterGuidance = await callCoreRead(pid, 'gm_get', { id: items[0].id });
-      } else if (items.length > 0) {
-        latestMasterGuidance = items[0];
-      }
-    } catch {
-      latestMasterGuidance = null;
-    }
-
+    const projectNotes = effectiveStore ? await readOptionalText(effectiveStore, `research/projects/${pid}/objectives/project.md`) : null;
     return {
       authority: NON_CANONICAL_MEMORY_AUTHORITY,
       projectId: pid,
       ...summary,
       operator,
-      latestMasterGuidance,
+      projectNotes,
     };
   }
 
@@ -457,7 +353,7 @@ export function createProjectReadQuery({
    * Never exposes creator/main session paths, tokens, or credentials so any Hana assistant
    * can safely discover mountable research projects for Paper Studio.
    */
-  async function listProjects({ includeSubprojects = false } = {}) {
+  async function listProjects({ canMountSource } = {}) {
     check(!disposed, 'PAPER_QUERY_DISPOSED', 'ProjectReadQuery has been disposed');
     if (!effectiveStore) return { count: 0, projects: [] };
     let entries;
@@ -469,38 +365,25 @@ export function createProjectReadQuery({
     }
     const projectIds = [...entries]
       .filter(name => typeof name === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(name))
-      .filter(pid => !allowed || allowed.has(pid))
+      .filter(pid => (!allowed || allowed.has(pid)) && (!canMountSource || canMountSource(pid)))
       .sort();
 
     const rows = [];
     for (const pid of projectIds) {
-      const metaRead = await readJsonStatus(effectiveStore, `research/projects/${pid}/project.json`);
-      if (metaRead.status === 'corrupt') continue;
-      // File exists on disk with JSON literal `null` or any non-plain-object root value -> corrupt, skip!
-      // Only a genuinely missing file (`ENOENT`) preserves legacy bare-directory compatibility.
-      if (metaRead.status === 'ok' && !isPlainObject(metaRead.value)) continue;
-      const projMeta = metaRead.status === 'ok' ? metaRead.value : null;
-      const parentProjectId = typeof projMeta?.parentProjectId === 'string' && projMeta.parentProjectId.length > 0
-        ? projMeta.parentProjectId : null;
-      let isSubproject = Boolean(parentProjectId) || (Number.isInteger(projMeta?.depth) && projMeta.depth >= 1)
-        || projMeta?.projectKind === 'subproject';
-      if (isPlainObject(projMeta)) {
-        try {
-          const norm = normalizeProjectLineage(projMeta, { projectId: pid });
-          if (norm.lifecycle === 'staging') continue;
-          isSubproject = norm.projectKind === 'subproject';
-        } catch (err) {
-          if (err?.code === 'PROJECT_RECORD_INVALID') continue;
-          throw err;
-        }
+      const projMeta = await readListingRecord(effectiveStore, `research/projects/${pid}/project.json`);
+      if (!isObjectiveProject(projMeta) || projMeta.state !== 'ready') continue;
+      try {
+        const lineage = normalizeProjectLineage(projMeta, { projectId: pid });
+        if (lineage.projectKind !== 'primary' || lineage.lifecycle === 'staging') continue;
+      } catch (err) {
+        if (err?.code === 'PROJECT_RECORD_INVALID') continue;
+        throw err;
       }
-      if (isSubproject && !includeSubprojects) continue;
 
       const problem = await readOptionalText(effectiveStore, `context/projects/${pid}/main/PROBLEM.md`);
       const narrative = await readOptionalText(effectiveStore, `research/projects/${pid}/${RESEARCH_NARRATIVE_FILENAME}`)
         ?? await readOptionalText(effectiveStore, `context/projects/${pid}/main/${RESEARCH_NARRATIVE_FILENAME}`);
-      const goalRead = await readJsonStatus(effectiveStore, `research/main-controls/${pid}.json`);
-      const goalRecord = goalRead.status === 'ok' && isPlainObject(goalRead.value) ? goalRead.value : null;
+      const goalRecord = await readListingRecord(effectiveStore, `research/main-controls/${pid}.json`);
       const goalState = typeof goalRecord?.state === 'string' ? goalRecord.state : null;
       const completionFactIds = isPlainObject(goalRecord?.completion) && Array.isArray(goalRecord.completion.factIds)
         ? goalRecord.completion.factIds.filter(id => typeof id === 'string' && FACT_ID_RE.test(id))
@@ -511,13 +394,11 @@ export function createProjectReadQuery({
 
       rows.push({
         projectId: pid,
-        state: typeof projMeta?.state === 'string' ? projMeta.state : 'unknown',
+        state: projMeta.state,
         goalState,
         completed: goalState === 'completed' || completionFactIds.length > 0,
         completionFactIds,
         hasResearchNarrative: Boolean(narrative && narrative.trim()),
-        isSubproject,
-        ...(parentProjectId ? { parentProjectId } : {}),
         problemPreview,
       });
     }
@@ -577,7 +458,7 @@ export function createProjectReadQuery({
   }
 
   /** Create a scoped view restricted to a paper's mounted source projects (single project auto-defaults projectId). */
-  function scope({ projectIds, defaultProjectId: scopedDefault = null } = {}) {
+  function scope({ projectIds, defaultProjectId: scopedDefault = null, lookupPinnedFact: lookup = lookupPinnedFact } = {}) {
     check(Array.isArray(projectIds) && projectIds.length > 0, 'PAPER_QUERY_INVALID_INPUT', 'projectIds must be non-empty');
     const normalized = [...new Set(projectIds.map(id => contextId(id)))];
     if (allowed) {
@@ -589,9 +470,10 @@ export function createProjectReadQuery({
       sdk,
       dataDir,
       createCore,
-      readCore: (pid, op, args) => callCoreRead(pid, op, args, { allowUnlistedSubproject: !normalized.includes(pid) }),
+      readCore: callCoreRead,
       store: effectiveStore,
       allowedProjectIds: normalized,
+      lookupPinnedFact: lookup,
       defaultProjectId: scopedDefault ?? (normalized.length === 1 ? normalized[0] : null),
       author,
     });
@@ -609,15 +491,12 @@ export function createProjectReadQuery({
     factGraphMap,
     factListPage,
     factGet,
+    archivedProof,
+    checkProofPins,
     factBatchGet,
     factSearch,
     graphNeighbors,
-    subprojectProvenance,
-    gmRecent,
-    gmSearch,
-    gmGet,
     glossary,
-    subgoals,
     projectDocs,
     listProjects,
     inspectProject,

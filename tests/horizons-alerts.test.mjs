@@ -1,3 +1,4 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,7 @@ const empty = { items: [], total: 0 };
 
 async function fixture(t) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'horizons-alerts-'));
+  await objectiveProjects(dataDir, projectId, other);
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const archive = createHorizonArchive({ dataDir }), gets = [], lookups = [];
   const reopen = () => createHorizonAlerts({ dataDir, archive: { read(actor, input) {

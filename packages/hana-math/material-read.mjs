@@ -12,7 +12,6 @@ const review = ['STATEMENT.md', 'PROOF.md'];
 const files = {
   main: workspace,
   planning: withTask,
-  explorer: project,
   worker: withTask,
   branch: project,
   refiner: ['REFINEMENT_BRIEF.md'],
@@ -24,11 +23,13 @@ const files = {
 export function readMaterial(store, binding, args, recheck) {
   const { role, projectId, sessionId, cwd } = binding;
   const scope = binding.refinement ? 'branch' : binding.planning ? 'planning' : role;
+  if (role === 'verifier' && binding.objectiveId) throw Object.assign(new Error('Use fact_get for verified statements.'), { code: 'ROLE_DENIED' });
+  const allowedFiles = binding.objectiveId && role === 'worker' ? project : files[scope];
   const { path } = args;
   return readPages([MATERIAL_READ, projectId, sessionId, scope], args, async () => {
     let bytes;
     const workspaceFile = path.replace(/^\.\//, '');
-    if (files[scope].includes(workspaceFile)) {
+    if (allowedFiles.includes(workspaceFile)) {
       bytes = await store.readWorkspace(cwd, workspaceFile);
     } else if (role === 'verifier' && (path === 'glossary.json'
       || binding.predecessors?.some(id => path === predecessorPath(id)))) {

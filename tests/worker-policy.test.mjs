@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAX_TIMER_SECONDS, RESEARCH_WORKER_POLICY_DEFAULTS, LEGACY_WORKER_POLICY_DEFAULTS,
-  normalizeResearchWorkerPolicy, createLegacyWorkerPolicy, isLegacyWorkerPolicy, readResearchExecutionPolicy,
+  MAX_TIMER_SECONDS, RESEARCH_WORKER_POLICY_DEFAULTS,
+  normalizeResearchWorkerPolicy, readResearchExecutionPolicy,
 } from '../packages/hana-math/worker-policy.mjs';
 
 const defaults = { maxRounds: 0, roundTimeoutSeconds: 14400, roundDelaySeconds: 5, maxConsecutiveFailures: 5 };
@@ -12,8 +12,7 @@ const invalidNumbers = [true, false, '5', null, undefined, NaN, Infinity, -Infin
 test('only an explicit research object gets Danus defaults; no implicit upgrade', () => {
   assert.deepEqual(normalizeResearchWorkerPolicy({}), defaults);
   assert.throws(() => normalizeResearchWorkerPolicy(), { code: 'WORKER_POLICY_INVALID_INPUT' });
-  assert.throws(() => normalizeResearchWorkerPolicy(createLegacyWorkerPolicy()), { code: 'WORKER_POLICY_INVALID_INPUT' });
-  assert.equal(isLegacyWorkerPolicy(normalizeResearchWorkerPolicy({})), false);
+  assert.throws(() => normalizeResearchWorkerPolicy({ mode: 'legacy-bounded' }), { code: 'WORKER_POLICY_INVALID_INPUT' });
 });
 
 test('missing fields default independently, while explicit zero retains its meaning', () => {
@@ -31,14 +30,13 @@ test('defaults and results are independent readonly numeric snapshots', () => {
   assert.notEqual(a, input); assert.notEqual(a, b); assert.notEqual(a, RESEARCH_WORKER_POLICY_DEFAULTS);
   input.roundDelaySeconds = 999;
   assert.equal(a.roundDelaySeconds, 0.5); assert.equal(b.roundDelaySeconds, 0.5);
-  for (const snapshot of [a, b, RESEARCH_WORKER_POLICY_DEFAULTS, LEGACY_WORKER_POLICY_DEFAULTS, createLegacyWorkerPolicy()]) {
+  for (const snapshot of [a, b, RESEARCH_WORKER_POLICY_DEFAULTS]) {
     assert.equal(Object.isFrozen(snapshot), true);
     assert.throws(() => { snapshot.maxRounds = 123; }, TypeError);
     assert.throws(() => { snapshot.extra = true; }, TypeError);
   }
   assert.deepEqual(RESEARCH_WORKER_POLICY_DEFAULTS, defaults);
   assert.deepEqual(normalizeResearchWorkerPolicy({}), defaults);
-  assert.deepEqual(createLegacyWorkerPolicy(), LEGACY_WORKER_POLICY_DEFAULTS);
 });
 
 test('reject non-record inputs, unknown fields including hidden/symbol fields, and accessors', () => {
@@ -73,7 +71,7 @@ for (const key of ['maxRounds', 'maxConsecutiveFailures']) test(`${key} accepts 
   }
 });
 
-test('per-round timeout is a positive integer, independently of the legacy whole-run cap', () => {
+test('per-round timeout is a positive integer, independent of the whole-run duration', () => {
   for (const value of [1, 60, 900, 901, 14400, MAX_TIMER_SECONDS]) {
     assert.equal(normalizeResearchWorkerPolicy({ roundTimeoutSeconds: value }).roundTimeoutSeconds, value);
   }
@@ -104,21 +102,6 @@ test('seconds ceiling is the explicit Node single-timer technical limit for both
   assert.throws(() => normalizeResearchWorkerPolicy({ roundDelaySeconds: MAX_TIMER_SECONDS + 0.1 }), { code: 'WORKER_POLICY_TIMER_LIMIT' });
 });
 
-test('legacy construction keeps three rounds and a 60..900 second whole-run budget', () => {
-  assert.deepEqual(createLegacyWorkerPolicy(), { mode: 'legacy-bounded', maxRounds: 3, totalTimeoutSeconds: 900 });
-  for (const value of [60, 61, 899, 900]) {
-    const snapshot = createLegacyWorkerPolicy(value);
-    assert.deepEqual(snapshot, { mode: 'legacy-bounded', maxRounds: 3, totalTimeoutSeconds: value });
-    assert.equal(Object.isFrozen(snapshot), true); assert.equal(isLegacyWorkerPolicy(snapshot), true);
-    assert.equal(Object.hasOwn(snapshot, 'roundTimeoutSeconds'), false);
-    assert.equal(isLegacyWorkerPolicy(JSON.parse(JSON.stringify(snapshot))), true);
-  }
-  assert.notEqual(createLegacyWorkerPolicy(), createLegacyWorkerPolicy());
-  for (const value of [...invalidNumbers.filter(value => value !== undefined), 0, 59, 60.5, 901, Number.MAX_SAFE_INTEGER]) {
-    assert.throws(() => createLegacyWorkerPolicy(value), { code: 'LEGACY_WORKER_POLICY_INVALID_TIMEOUT' });
-  }
-});
-
 test('persisted research execution policy is complete, independent and never defaults damaged history', () => {
   const input = { mode: 'research-rounds', workerPolicy: { ...defaults }, totalTimeoutSeconds: null };
   const output = readResearchExecutionPolicy(input);
@@ -131,26 +114,6 @@ test('persisted research execution policy is complete, independent and never def
     assert.throws(() => readResearchExecutionPolicy({ ...input, workerPolicy }));
   }
   for (const totalTimeoutSeconds of [undefined, false, '900', 0, 59, 2147484, 60.5, Infinity]) assert.throws(() => readResearchExecutionPolicy({ ...input, totalTimeoutSeconds }));
-  for (const bad of [undefined, null, [], createLegacyWorkerPolicy(), { ...input, mode: 'unknown' }, { ...input, extra: true }]) assert.throws(() => readResearchExecutionPolicy(bad));
+  for (const bad of [undefined, null, [], { mode: 'legacy-bounded', maxRounds: 3, totalTimeoutSeconds: 900 }, { ...input, mode: 'unknown' }, { ...input, extra: true }]) assert.throws(() => readResearchExecutionPolicy(bad));
   input.workerPolicy.maxRounds = 4; assert.equal(output.workerPolicy.maxRounds, 0);
-});
-
-test('legacy recognition requires the exact tagged shape and never fills in missing history', () => {
-  const legacy = createLegacyWorkerPolicy();
-  for (const value of [undefined, null, [], true, 'legacy-bounded', {}, defaults,
-    { maxRounds: 3, timeoutSeconds: 900 }, { ...legacy, maxRounds: 0 }, { ...legacy, maxRounds: '3' },
-    { ...legacy, mode: 'research' }, { ...legacy, totalTimeoutSeconds: null }, { ...legacy, totalTimeoutSeconds: 901 },
-    { ...legacy, totalTimeoutSeconds: '900' }, { ...legacy, totalTimeoutSeconds: 60.5 },
-    { ...legacy, roundTimeoutSeconds: 900 }, { ...legacy, extra: true }]) {
-    assert.equal(isLegacyWorkerPolicy(value), false);
-  }
-  for (const key of Object.keys(legacy)) {
-    const partial = { ...legacy }; delete partial[key]; assert.equal(isLegacyWorkerPolicy(partial), false);
-  }
-  const hidden = Object.defineProperty({ ...legacy }, Symbol('unknown'), { value: true });
-  assert.equal(isLegacyWorkerPolicy(hidden), false);
-  let reads = 0;
-  assert.equal(isLegacyWorkerPolicy({ ...legacy, get mode() { reads++; return 'legacy-bounded'; } }), false);
-  assert.equal(reads, 0);
-  assert.equal(isLegacyWorkerPolicy(Object.assign(Object.create(null), legacy)), true);
 });

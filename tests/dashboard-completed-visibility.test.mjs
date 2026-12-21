@@ -6,30 +6,20 @@ import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
 import { decodeSnapshot } from '../packages/hana-math/ui/dashboard/snapshot.mjs';
+import { directorAccess, proofCore, completeDashboardGoal } from './helpers/dashboard-objective.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 test('completed project stays visible immediately after goal complete, after deferred restart, and even with a stale pending archive barrier', async t => {
-  const f = await fixture(t), guard = () => true;
-  const project = await f.create({ problem: 'Completed dashboard visibility test', startGoal: true });
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
+  const project = await f.create({ problem: 'Completed dashboard visibility test', researchers: [], capacity: 1 });
   const id = project.projectId;
 
-  // Wait for kickoff send to settle so Goal is cleanly active.
-  let goal;
-  for (let i = 0; i < 100; i++) {
-    goal = await f.service.goal('status', { projectId: id }, origin);
-    if (!goal.sendInFlight && goal.send?.state === 'accepted') break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.equal(goal.state, 'active');
+  assert.equal(project.status.startup.state, 'accepted');
+  assert.equal((await f.service.goal('status', { projectId: id }, origin)).state, 'active');
 
-  // 1. Main completes the Goal (with default startGoal:true — no manual dashboard_follow called).
+  // 1. Main completes the Goal (without an explicit dashboard_follow).
   const before = Date.now();
-  await f.service.mainGoal('complete', {
-    projectId: id,
-    goalId: goal.goalId,
-    generation: goal.generation,
-    factIds: ['aaaaaaaaaaaaaaaa'],
-  }, project.context);
+  await completeDashboardGoal(f, project);
   const after = Date.now();
 
   const immediate = await f.service.workspaceDashboard.current(guard);
@@ -48,7 +38,7 @@ test('completed project stays visible immediately after goal complete, after def
     contexts: f.contexts,
     profiles: f.profiles,
     research: f.research,
-    createCore: () => f.core,
+    createCore: () => assert.fail('discovery must not create a Core'),
     literature: { search: async () => ({ results: [] }) },
     deferHistoricalWork: true,
   });
@@ -67,27 +57,11 @@ test('completed project stays visible immediately after goal complete, after def
 });
 
 test('dashboard catalog exposes both active and completed root projects and switches per-surface via select()', async t => {
-  const f = await fixture(t), guard = () => true;
-  const projA = await f.create({ problem: 'Completed root A', startGoal: true });
-  let goalA;
-  for (let i = 0; i < 100; i++) {
-    goalA = await f.service.goal('status', { projectId: projA.projectId }, origin);
-    if (!goalA.sendInFlight && goalA.send?.state === 'accepted') break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  await f.service.mainGoal('complete', {
-    projectId: projA.projectId,
-    goalId: goalA.goalId,
-    generation: goalA.generation,
-    factIds: ['aaaaaaaaaaaaaaaa'],
-  }, projA.context);
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
+  const projA = await f.create({ problem: 'Completed root A', researchers: [], capacity: 1 });
+  await completeDashboardGoal(f, projA);
 
-  const projB = await f.create({ problem: 'Active root B', startGoal: true });
-  for (let i = 0; i < 100; i++) {
-    const goalB = await f.service.goal('status', { projectId: projB.projectId }, origin);
-    if (!goalB.sendInFlight && goalB.send?.state === 'accepted') break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  const projB = await f.create({ problem: 'Active root B', researchers: [], capacity: 1 });
 
   // Active B is default, and completed A is listed in the switcher catalog.
   const curDefault = await f.service.workspaceDashboard.current(guard, 'surface-a');
@@ -117,20 +91,10 @@ test('dashboard catalog exposes both active and completed root projects and swit
 });
 
 test('two simultaneously active root projects both appear in dashboard switcher and stay stable across sibling lifecycle changes', async t => {
-  const f = await fixture(t), guard = () => true;
-  const waitKickoff = async projectId => {
-    for (let i = 0; i < 100; i++) {
-      const g = await f.service.goal('status', { projectId }, origin);
-      if (!g.sendInFlight && g.send?.state === 'accepted') return g;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    return f.service.goal('status', { projectId }, origin);
-  };
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
 
-  const projA = await f.create({ problem: 'Simultaneous active root A', startGoal: true });
-  await waitKickoff(projA.projectId);
-  const projB = await f.create({ problem: 'Simultaneous active root B', startGoal: true });
-  const goalB = await waitKickoff(projB.projectId);
+  const projA = await f.create({ problem: 'Simultaneous active root A', researchers: [], capacity: 1 });
+  const projB = await f.create({ problem: 'Simultaneous active root B', researchers: [], capacity: 1 });
 
   // Both active projects must appear in the switcher catalog with state === 'active'.
   const curDefault = await f.service.workspaceDashboard.current(guard, 'surface-a');
@@ -154,8 +118,7 @@ test('two simultaneously active root projects both appear in dashboard switcher 
   assert.equal(curB.projectId, projB.projectId);
 
   // Creating a 3rd active project (changing baseCurrent & bumping monitorActivation) must NOT invalidate surface-a's generation on projA.
-  const projC = await f.create({ problem: 'Simultaneous active root C', startGoal: true });
-  await waitKickoff(projC.projectId);
+  const projC = await f.create({ problem: 'Simultaneous active root C', researchers: [], capacity: 1 });
   const stillA = await f.service.workspaceDashboard.current(guard, 'surface-a');
   assert.equal(stillA.state, 'active');
   assert.equal(stillA.projectId, projA.projectId);
@@ -170,12 +133,7 @@ test('two simultaneously active root projects both appear in dashboard switcher 
   );
 
   // Completing projB keeps surface-a on active projA and transitions projB to completed in the switcher.
-  await f.service.mainGoal('complete', {
-    projectId: projB.projectId,
-    goalId: goalB.goalId,
-    generation: goalB.generation,
-    factIds: ['aaaaaaaaaaaaaaaa'],
-  }, projB.context);
+  await completeDashboardGoal(f, projB);
   const afterCompleteB = await f.service.workspaceDashboard.current(guard, 'surface-a');
   assert.equal(afterCompleteB.state, 'active');
   assert.equal(afterCompleteB.projectId, projA.projectId);
@@ -184,21 +142,10 @@ test('two simultaneously active root projects both appear in dashboard switcher 
 });
 
 test('completed projects with archived Main sessions stay selectable, but missing shared dirs or deleted Host sessions exclude them', async t => {
-  const f = await fixture(t), guard = () => true;
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
   const completeProject = async problem => {
-    const p = await f.create({ problem, startGoal: true });
-    let g;
-    for (let i = 0; i < 100; i++) {
-      g = await f.service.goal('status', { projectId: p.projectId }, origin);
-      if (!g.sendInFlight && g.send?.state === 'accepted') break;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    await f.service.mainGoal('complete', {
-      projectId: p.projectId,
-      goalId: g.goalId,
-      generation: g.generation,
-      factIds: ['aaaaaaaaaaaaaaaa'],
-    }, p.context);
+    const p = await f.create({ problem, researchers: [], capacity: 1 });
+    await completeDashboardGoal(f, p);
     return p;
   };
 
@@ -206,16 +153,11 @@ test('completed projects with archived Main sessions stay selectable, but missin
   const diskCleared = await completeProject('Disk-cleared completed project');
   const sessionDeleted = await completeProject('Session-deleted completed project');
   const sessionArchived = await completeProject('Session-archived completed project');
-  const live = await f.create({ problem: 'Current active project', startGoal: true });
-  for (let i = 0; i < 100; i++) {
-    const g = await f.service.goal('status', { projectId: live.projectId }, origin);
-    if (!g.sendInFlight && g.send?.state === 'accepted') break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  const live = await f.create({ problem: 'Current active project', researchers: [], capacity: 1 });
 
   await fs.rm(path.join(f.dataDir, 'context', 'projects', diskCleared.projectId, 'shared'), { recursive: true, force: true });
-  f.host.delete(sessionDeleted.status.main.sessionPath);
-  f.host.get(sessionArchived.status.main.sessionPath).lifecycle = 'archived';
+  f.host.delete(sessionDeleted.main.sessionPath);
+  f.host.get(sessionArchived.main.sessionPath).lifecycle = 'archived';
 
   const cur = await f.service.workspaceDashboard.current(guard, 'surface-clean');
   assert.equal(cur.state, 'active');
@@ -282,37 +224,22 @@ test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoa
 });
 
 test('paused/stopped projects appear in dashboard switcher and selecting any completed/paused project preserves stable switcher order', async t => {
-  const f = await fixture(t), guard = () => true;
-  const waitKickoff = async projectId => {
-    for (let i = 0; i < 100; i++) {
-      const g = await f.service.goal('status', { projectId }, origin);
-      if (!g.sendInFlight && g.send?.state === 'accepted') return g;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    return f.service.goal('status', { projectId }, origin);
-  };
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
   const makeCompleted = async problem => {
-    const p = await f.create({ problem, startGoal: true });
-    const g = await waitKickoff(p.projectId);
-    await new Promise(r => setTimeout(r, 5));
-    await f.service.mainGoal('complete', {
-      projectId: p.projectId, goalId: g.goalId, generation: g.generation, factIds: ['aaaaaaaaaaaaaaaa'],
-    }, p.context);
+    const p = await f.create({ problem, researchers: [], capacity: 1 });
+    await completeDashboardGoal(f, p);
     return p;
   };
 
   // Create 2 completed projects, 1 paused project, 1 stopped project, and 1 active project.
   const comp1 = await makeCompleted('Completed project 1');
   const comp2 = await makeCompleted('Completed project 2');
-  const paused = await f.create({ problem: 'Paused project', startGoal: true });
-  await waitKickoff(paused.projectId);
+  const paused = await f.create({ problem: 'Paused project', researchers: [], capacity: 1 });
   await f.service.goal('pause', { projectId: paused.projectId }, origin);
   await new Promise(r => setTimeout(r, 5));
-  const stopped = await f.create({ problem: 'Stopped project', startGoal: true });
-  await waitKickoff(stopped.projectId);
+  const stopped = await f.create({ problem: 'Stopped project', researchers: [], capacity: 1 });
   await f.service.goal('stop', { projectId: stopped.projectId }, origin);
-  const live = await f.create({ problem: 'Live project', startGoal: true });
-  await waitKickoff(live.projectId);
+  const live = await f.create({ problem: 'Live project', researchers: [], capacity: 1 });
 
   const initial = await f.service.workspaceDashboard.current(guard, 'surface-order');
   assert.equal(initial.state, 'active');
@@ -351,24 +278,11 @@ test('paused/stopped projects appear in dashboard switcher and selecting any com
 });
 
 test('after deferred restart with 0 active projects, pausing one project still exposes all paused/blocked/completed projects in dashboard (never unavailable)', async t => {
-  const f = await fixture(t), guard = () => true;
-  const waitKickoff = async projectId => {
-    for (let i = 0; i < 100; i++) {
-      const g = await f.service.goal('status', { projectId }, origin);
-      if (!g.sendInFlight && g.send?.state === 'accepted') return g;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    return f.service.goal('status', { projectId }, origin);
-  };
-  const projPaused = await f.create({ problem: 'Will pause after restart', startGoal: true });
-  await waitKickoff(projPaused.projectId);
-  const projDeferred = await f.create({ problem: 'Remains deferred/blocked after restart', startGoal: true });
-  await waitKickoff(projDeferred.projectId);
-  const projCompleted = await f.create({ problem: 'Completed before restart', startGoal: true });
-  const gComp = await waitKickoff(projCompleted.projectId);
-  await f.service.mainGoal('complete', {
-    projectId: projCompleted.projectId, goalId: gComp.goalId, generation: gComp.generation, factIds: ['aaaaaaaaaaaaaaaa'],
-  }, projCompleted.context);
+  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
+  const projPaused = await f.create({ problem: 'Will pause after restart', researchers: [], capacity: 1 });
+  const projDeferred = await f.create({ problem: 'Remains deferred/blocked after restart', researchers: [], capacity: 1 });
+  const projCompleted = await f.create({ problem: 'Completed before restart', researchers: [], capacity: 1 });
+  await completeDashboardGoal(f, projCompleted);
 
   // Add an unrelated damaged project dir on disk and restart with deferHistoricalWork: true.
   const brokenDir = path.join(f.dataDir, 'research/projects/project-damaged-other');
@@ -380,14 +294,14 @@ test('after deferred restart with 0 active projects, pausing one project still e
     contexts: f.contexts,
     profiles: f.profiles,
     research: f.research,
-    createCore: () => f.core,
+    createCore: () => assert.fail('discovery must not create a Core'),
     literature: { search: async () => ({ results: [] }) },
     deferHistoricalWork: true,
   });
   t.after(() => reopened.dispose());
 
   // User pauses projPaused directly after restart (leaving 0 active projects, 1 paused, 1 deferred/blocked, 1 completed, 1 damaged).
-  const pausedGoal = await reopened.mainGoal('pause', { projectId: projPaused.projectId }, projPaused.context);
+  const pausedGoal = await reopened.goal('pause', { projectId: projPaused.projectId }, origin);
   assert.equal(pausedGoal.state, 'paused');
 
   const cur = await reopened.workspaceDashboard.current(guard, 'surface-restarted');

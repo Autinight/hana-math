@@ -1,4 +1,3 @@
-import { truncateUtf8 } from '../subproject-helpers.mjs';
 import { shortProjectTag } from '../session-naming.mjs';
 
 export const PAUSED_DASHBOARD_STATES = new Set(['paused', 'stopped', 'blocked']);
@@ -62,38 +61,30 @@ function rankCompletedDashboardItems(items) {
   return list.map(entry => entry.item);
 }
 
-export function buildDashboardFamily(items, baseProjectId) {
-  if (!baseProjectId) return [];
-  const byId = items instanceof Map ? items : new Map(items.map(item => [item.projectId, item]));
-  const all = items instanceof Map ? [...items.values()] : items;
-  const base = byId.get(baseProjectId);
-  if (!base) return [];
-  const root = base.isSubproject ? (byId.get(base.parentProjectId) || base) : base;
-  if (!root.rootEligible) return [];
-  const children = all
-    .filter(c => c.parentProjectId === root.projectId && c.childEligible)
-    .sort((a, b) => ((a.subprojectCreatedAt ?? 0) - (b.subprojectCreatedAt ?? 0))
-      || a.projectId.localeCompare(b.projectId));
-  return [root, ...children];
+function truncateUtf8(text, maxBytes = 300) {
+  if (typeof text !== 'string') return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let out = '';
+  for (const ch of text) {
+    if (Buffer.byteLength(out + ch, 'utf8') > maxBytes - 1) break;
+    out += ch;
+  }
+  return `${out}…`;
 }
 
 export function buildDashboardProjectEntry(item, multipleRoots = false) {
-  const sub = item.isSubproject === true;
   const goalState = item.goalState ?? 'unmanaged';
-  const rawLabel = sub
-    ? (item.subgoalTitle || item.parentSubgoalId || item.projectId)
-    : (item.title
-      ? (multipleRoots ? `${shortProjectTag(item.projectId)} ${item.title}` : item.title)
-      : (multipleRoots ? item.projectId : '主项目'));
+  const rawLabel = item.title
+    ? (multipleRoots ? `${shortProjectTag(item.projectId)} ${item.title}` : item.title)
+    : (multipleRoots ? item.projectId : '主项目');
   const state = item.live
     ? 'active'
     : (KNOWN_GOAL_STATES.has(goalState) ? goalState : 'idle');
   return Object.freeze({
     projectId: item.projectId,
-    role: sub ? 'subproject' : 'parent',
+    role: 'parent',
     label: truncateUtf8(rawLabel, 64),
     state,
-    ...(sub && item.parentSubgoalId ? { subgoalId: item.parentSubgoalId } : {}),
   });
 }
 
@@ -103,50 +94,27 @@ export function buildDashboardCatalog(items, primaryRootId, selectedProjectId = 
   const out = [];
   const seen = new Set();
   const pushProject = item => {
-    if (!item || seen.has(item.projectId) || out.length >= DASHBOARD_CATALOG_LIMIT) return;
-    if (!item.isSubproject && (item.superseded || item.staging)) return;
+    if (!item?.rootEligible || item.hiddenFromPrimary || item.superseded || item.staging) return;
+    if (seen.has(item.projectId) || out.length >= DASHBOARD_CATALOG_LIMIT) return;
     seen.add(item.projectId);
     out.push(item);
   };
-  const pushFamily = rootId => {
-    for (const member of buildDashboardFamily(byId, rootId)) pushProject(member);
-  };
 
-  let selRootId = null;
-  if (selectedProjectId) {
-    const sel = byId.get(selectedProjectId);
-    if (sel && !sel.superseded && !sel.staging && sel.rootEligible) {
-      selRootId = sel.isSubproject ? sel.parentProjectId : sel.projectId;
-    }
-  }
-  const pushRootInPlace = item => {
-    if (!item) return;
-    if (item.projectId === primaryRootId || item.projectId === selRootId) pushFamily(item.projectId);
-    else pushProject(item);
-  };
+  // Selection must not reorder the catalog.
+  const primary = byId.get(primaryRootId);
+  if (primary?.live) pushProject(primary);
+  for (const item of rankActiveDashboardItems(all)) pushProject(item);
+  for (const item of rankPausedDashboardItems(all)) pushProject(item);
+  for (const item of rankIdleForkedDashboardItems(all)) pushProject(item);
+  for (const item of rankCompletedDashboardItems(all)) pushProject(item);
+  pushProject(primary);
+  pushProject(byId.get(selectedProjectId));
 
-  // Canonical order independent of active selection:
-  // 1) Active roots  2) Paused / stopped / blocked roots  3) Idle forked / next-gen roots  4) Completed roots.
-  const primaryRoot = primaryRootId ? byId.get(primaryRootId) : null;
-  if (primaryRoot && !primaryRoot.hiddenFromPrimary && primaryRoot.rootEligible && primaryRoot.live) {
-    pushRootInPlace(primaryRoot);
-  }
-  for (const activeRoot of rankActiveDashboardItems(all)) pushRootInPlace(activeRoot);
-  for (const pausedRoot of rankPausedDashboardItems(all)) pushRootInPlace(pausedRoot);
-  for (const idleForked of rankIdleForkedDashboardItems(all)) pushRootInPlace(idleForked);
-  for (const completed of rankCompletedDashboardItems(all)) pushRootInPlace(completed);
-  if (primaryRootId && !seen.has(primaryRootId)) pushFamily(primaryRootId);
-  if (selRootId && !seen.has(selRootId)) pushFamily(selRootId);
-
-  const rootCount = out.filter(item => !item.isSubproject).length;
-  const entries = out.length >= 2
-    ? Object.freeze(out.map(item => buildDashboardProjectEntry(item, rootCount > 1)))
-    : null;
   return {
     items: out,
     projectIds: out.map(item => item.projectId),
-    rootCount,
-    entries,
+    rootCount: out.length,
+    entries: out.length >= 2 ? Object.freeze(out.map(item => buildDashboardProjectEntry(item, true))) : null,
   };
 }
 
@@ -173,11 +141,10 @@ export function selectDefaultSelectRootId(items) {
 }
 
 export function isHistoricalOrDerivedCandidateViewable(candidate, catalogItems, selectedItem = null) {
-  if (!candidate || candidate.staging || candidate.isSubproject) return false;
-  if (!candidate.historyEligible) return false;
+  if (!candidate?.historyEligible || candidate.staging) return false;
   const refs = selectedItem ? [...catalogItems, selectedItem] : catalogItems;
   for (const item of refs) {
-    if (!item || item.isSubproject) continue;
+    if (!item) continue;
     if (candidate.goalLineageId && item.goalLineageId === candidate.goalLineageId) return true;
     if (item.derivedSourceProjectId === candidate.projectId) return true;
   }

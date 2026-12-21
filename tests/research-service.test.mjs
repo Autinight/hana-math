@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { createResearchService, submissionProjection } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
+import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
+import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createResearchBindings } from '../packages/hana-math/research-bindings.mjs';
 import { runSettlementState } from '../packages/hana-math/worker-stop-reconciliation.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -92,8 +94,8 @@ async function fixture(t, behavior = {}, existing) {
         const core = input.scope === 'app';
         if (core) assert.deepEqual(Object.keys(input).sort(), ['delivery', 'label', 'metadata', 'scope']);
         const task = { taskId: `task-${tasks.size + 1}`, pluginId: 'hana-math', scope: input.scope, delivery: input.delivery,
-          parentSessionId: core ? null : behavior.resultOwner?.sessionId ?? 'owner-stable-id',
-          parentSessionPath: core ? null : behavior.resultOwner?.sessionPath ?? origin.sessionPath, status: 'pending', metadata: input.metadata, handlerKey: input.handlerKey ?? null };
+          parentSessionId: core ? null : 'owner-stable-id',
+          parentSessionPath: core ? null : origin.sessionPath, status: 'pending', metadata: input.metadata, handlerKey: input.handlerKey ?? null };
         tasks.set(task.taskId, task); (core ? coreTaskCreated : taskCreated).resolve(task);
         if (core && behavior.coreTaskGate) await behavior.coreTaskGate.promise;
         if (!core && behavior.taskGate) await behavior.taskGate.promise;
@@ -116,7 +118,8 @@ async function fixture(t, behavior = {}, existing) {
       fail: async (id, error) => {
         calls.lifecycle.push(`fail:${id}`);
         assert.equal(typeof error, 'string');
-        assert.match(error, /^Hana Math: [A-Z][A-Z0-9_]*; role=(main|worker|verifier|unknown); child=([A-Z][A-Z0-9_]*|unknown); runId=run-[a-z0-9-]+$/);
+        if (behavior.privateWorker) assert.equal(error, 'Research assignment ended without a confirmed result.');
+        else assert.match(error, /^Hana Math: [A-Z][A-Z0-9_]*; role=(main|worker|verifier|unknown); child=([A-Z][A-Z0-9_]*|unknown); runId=run-[a-z0-9-]+$/);
         assert.ok(error.length < 300); assert.doesNotMatch(error, /\[object Object\]/);
         const task = tasks.get(id); if (task?.scope === 'app' && behavior.coreTaskFailError) throw behavior.coreTaskFailError;
         if (task) { task.status = 'failed'; task.error = error; } if (task?.scope === 'session') finished.resolve();
@@ -229,8 +232,7 @@ async function fixture(t, behavior = {}, existing) {
     const host = { sessionId: id, path: `/private/${id}.jsonl`, ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app', lifecycle: 'active', agentId: input.selection.agentId, cwd: input.cwd, kind: input.kind };
     hostSessions.set(id, host);
     const caller = { callToken: `host-token-${id}`, sessionPath: host.path };
-    const invoke = (name, args) => service.invoke(
-      name === 'math_local_memory' && input.toolNames.includes('math_timed_memory') ? 'math_timed_memory' : name, args, caller);
+    const invoke = (name, args) => service.invoke(name, args, caller);
     const roundKey = `${input.kind.split(':')[1]}:${input.role}`;
     const roleRound = (roleRounds.get(roundKey) || 0) + 1; roleRounds.set(roundKey, roleRound);
     const workerIndex = input.role === 'worker' ? roleRound : 0;
@@ -255,8 +257,7 @@ async function fixture(t, behavior = {}, existing) {
           let finalText = 'opaque turn complete';
           if (behavior.turn) finalText = await behavior.turn({ input: { ...input, prompt }, caller, invoke, workerIndex, verifierIndex, modelTurn: state.modelTurn, service, host, handle });
           else if ((workerIndex === 1 || behavior.allRounds) && state.modelTurn === 1) {
-            const submit = input.toolNames.includes('branch_fact_submit') ? 'branch_fact_submit' : 'fact_submit';
-            const pending = await invoke(submit, candidate); behavior.onPending?.(pending, calls);
+            const pending = await invoke('branch_fact_submit', candidate); behavior.onPending?.(pending, calls);
           }
           if (state.state === 'stopped') return;
           if (behavior.modelFailureRounds?.includes(workerIndex)) {
@@ -352,10 +353,10 @@ async function fixture(t, behavior = {}, existing) {
     await realContexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
     return realContexts.assignWorkerTask({ projectId, workerId, task });
   };
-  return { service, sdk, prepareWorker, waitIdle, calls, tasks, schedules, hostSessions, handlers, dispatch, wait, taskCreated, coreTaskCreated, sessionStarted, preparing, sessionCreating, dataDir, store, scope };
+  return { service, sdk, prepareWorker, waitIdle, finished: finished.promise, calls, tasks, schedules, hostSessions, handlers, dispatch, wait, taskCreated, coreTaskCreated, sessionStarted, preparing, sessionCreating, dataDir, store, scope };
 }
 
-test('legacy Main fact_get preserves the 32 KiB boundary and pages escaped JSON without bypassing full validation', async t => {
+test('timed Main fact_get preserves the 32 KiB boundary and pages escaped JSON without bypassing full validation', async t => {
   const gate = deferred();
   const head = `---\nfact_id: ${fid}\npredecessors: []\n---\n\n## statement\nS\n\n## proof\n`;
   const readReply = { fact_id: fid, markdown: head + '\\'.repeat(16000) + '\n', predecessors: [] };
@@ -628,18 +629,19 @@ test('input rejection hook propagates persistence failure and never claims compl
 
 for (const filename of ['project-workspace.json', 'run-ref.json']) test(`admission ticket invalidated during real ${filename} preparation issues no task or schedule`, async t => {
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque' });
-  await f.prepareWorker('ticket-preparation', 'worker-1');
-  const target = path.join(f.dataDir, 'context/projects/ticket-preparation/workers/worker-1', filename);
-  const lstat = fs.lstat; let intercepted = false, valid = true, checks = 0;
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque' });
+  await f.prepareWorker('ticket-preparation', personA);
+  const target = path.join(f.dataDir, 'context/projects/ticket-preparation/workers', personA, filename);
+  const lstat = fs.lstat; let dispatched = false, intercepted = false, valid = true, checks = 0;
   t.mock.method(fs, 'lstat', async (...args) => {
-    if (!intercepted && args[0] === target) { intercepted = true; entered.resolve(); await release.promise; }
+    if (dispatched && !intercepted && args[0] === target) { intercepted = true; entered.resolve(); await release.promise; }
     return lstat(...args);
   }); syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const ctxBefore = structuredClone(origin);
-  const creating = f.service.startWorkerRun({ projectId: 'ticket-preparation', workerId: 'worker-1' }, origin, {
-    assertAdmission: () => { checks++; if (!valid) throw Object.assign(new Error('opaque invalid ticket'), { code: 'GOAL_TICKET_INVALID' }); },
+  const creating = queueResearcher(f, 'ticket-preparation', personA, undefined, {
+    assertDispatch: () => { dispatched = true; },
+    assertAdmission: () => { if (dispatched) checks++; if (!valid) throw Object.assign(new Error('opaque invalid ticket'), { code: 'GOAL_TICKET_INVALID' }); },
   }).catch(error => error);
   await entered.promise; valid = false; release.resolve(); const error = await creating;
   assert.equal(error.code, 'GOAL_TICKET_INVALID'); assert.equal(checks, 2);
@@ -653,12 +655,13 @@ for (const filename of ['project-workspace.json', 'run-ref.json']) test(`admissi
 });
 
 for (const rejectAt of [3, 4, 6]) test(`admission guard rejection at checkpoint ${rejectAt} does not invent an unknown SDK operation`, async t => {
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque' });
-  await f.prepareWorker('ticket-checkpoint', 'worker-1'); let checks = 0;
-  const result = await f.service.startWorkerRun({ projectId: 'ticket-checkpoint', workerId: 'worker-1', workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin, {
-    assertAdmission: () => { if (++checks === rejectAt) throw Object.assign(new Error('opaque ticket revoked'), { code: 'GOAL_TICKET_INVALID' }); },
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque' });
+  await f.prepareWorker('ticket-checkpoint', personA); let checks = 0, dispatched = false;
+  const result = await queueResearcher(f, 'ticket-checkpoint', personA, undefined, {
+    assertDispatch: () => { dispatched = true; },
+    assertAdmission: () => { if (dispatched && ++checks === rejectAt) throw Object.assign(new Error('opaque ticket revoked'), { code: 'GOAL_TICKET_INVALID' }); },
   }).catch(error => error);
-  if (rejectAt === 6) { await f.dispatch(); await f.wait(result.runId); }
+  if (rejectAt === 6) { await f.dispatch(); await waitResearcher(f, 'ticket-checkpoint', result.runId); }
   else assert.equal(result.code, 'GOAL_TICKET_INVALID');
   const closed = await f.service.dispose(), status = closed.runs.find(row => row.runId === result.runId);
   assert.equal(checks, rejectAt); assert.equal(status.state, 'failed'); assert.equal(status.error.code, 'GOAL_TICKET_INVALID');
@@ -679,24 +682,25 @@ for (const rejectAt of [3, 4, 6]) test(`admission guard rejection at checkpoint 
 
 test('admission invalidated in real pipeline workspace setup cannot create Core task or hand off a worker', async t => {
   const entered = deferred(), release = deferred(); t.after(() => release.resolve()); let valid = true;
-  const f = await fixture(t, { realContexts: true, onWorkerWorkspace: entered.resolve, workerWorkspaceGate: release, turn: async () => 'opaque' });
-  await f.prepareWorker('ticket-pipeline', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'ticket-pipeline', workerId: 'worker-1' }, origin, {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, onWorkerWorkspace: entered.resolve, workerWorkspaceGate: release, turn: async () => 'opaque' });
+  await f.prepareWorker('ticket-pipeline', personA);
+  const job = await queueResearcher(f, 'ticket-pipeline', personA, undefined, {
     assertAdmission: () => { if (!valid) throw Object.assign(new Error('opaque paused goal'), { code: 'GOAL_TICKET_INVALID' }); },
   });
   await f.dispatch(); await entered.promise; valid = false; release.resolve();
-  await f.wait(job.runId); const closed = await f.service.dispose();
+  await waitResearcher(f, 'ticket-pipeline', job.runId); const closed = await f.service.dispose();
   const status = closed.runs.find(row => row.runId === job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.error.code, 'GOAL_TICKET_INVALID'); assert.equal(status.cleanupPending, false);
   assert.equal(f.calls.taskCreate.length, 1); assert.equal(f.calls.schedule.length, 1); assert.equal(f.calls.starts.length, 0);
 });
 
 for (const stopAfterHandoff of [false, true]) test(`admission ticket retires at first helper handoff, including delayed initialization; stop=${stopAfterHandoff}`, async t => {
-  const gate = deferred(); t.after(() => gate.resolve()); let valid = true, checks = 0;
-  const f = await fixture(t, { realContexts: true, workerBoundGate: gate, turn: async () => 'opaque no candidate' });
-  await f.prepareWorker('ticket-handoff', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'ticket-handoff', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }, origin, {
-    assertAdmission: () => { checks++; if (!valid) throw Object.assign(new Error('opaque paused goal'), { code: 'GOAL_TICKET_INVALID' }); },
+  const gate = deferred(); t.after(() => gate.resolve()); let dispatched = false, valid = true, checks = 0;
+  const f = await fixture(t, { realContexts: true, privateWorker: true, workerBoundGate: gate, turn: async () => 'opaque no candidate' });
+  await f.prepareWorker('ticket-handoff', personA);
+  const job = await queueResearcher(f, 'ticket-handoff', personA, { maxRounds: 2, roundDelaySeconds: 0 }, {
+    assertDispatch: () => { dispatched = true; },
+    assertAdmission: () => { if (dispatched) checks++; if (!valid) throw Object.assign(new Error('opaque paused goal'), { code: 'GOAL_TICKET_INVALID' }); },
   });
   await f.dispatch(); await f.sessionCreating.promise; assert.equal(checks, 6);
   valid = false;
@@ -704,16 +708,16 @@ for (const stopAfterHandoff of [false, true]) test(`admission ticket retires at 
     const requested = await f.service.stopProjectWorker('ticket-handoff', job.runId);
     assert.equal(requested.state, 'running'); assert.equal(requested.stopping, true);
   }
-  gate.resolve(); const status = await f.wait(job.runId);
+  gate.resolve(); const status = await waitResearcher(f, 'ticket-handoff', job.runId);
   assert.equal(checks, 6); assert.equal(status.state, stopAfterHandoff ? 'stopped' : 'finished');
   assert.equal(f.calls.starts.length, stopAfterHandoff ? 1 : 2); assert.equal(f.calls.schedule.length, 1);
 });
 
 test('admission hook cannot clear uncertainty after an actually issued Core task creation', async t => {
-  const f = await fixture(t, { realContexts: true, coreTaskCreateError: Object.assign(new Error('opaque unknown task receipt'), { code: 'APP_HOST_ERROR' }) });
-  await f.prepareWorker('ticket-unknown', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'ticket-unknown', workerId: 'worker-1' }, origin, { assertAdmission: () => true });
-  await f.dispatch(); await f.wait(job.runId); const closed = await f.service.dispose();
+  const f = await fixture(t, { realContexts: true, privateWorker: true, coreTaskCreateError: Object.assign(new Error('opaque unknown task receipt'), { code: 'APP_HOST_ERROR' }) });
+  await f.prepareWorker('ticket-unknown', personA);
+  const job = await queueResearcher(f, 'ticket-unknown', personA, undefined, { assertAdmission: () => true });
+  await f.dispatch(); await waitResearcher(f, 'ticket-unknown', job.runId); const closed = await f.service.dispose();
   const status = closed.runs.find(row => row.runId === job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.coreTaskCreatePending, true);
   assert.equal(status.coreTaskSettlementPending, true); assert.equal(status.cleanupPending, true);
@@ -723,12 +727,13 @@ test('admission hook cannot clear uncertainty after an actually issued Core task
 });
 
 test('admission hook is internal, synchronous and initially checked before run allocation', async t => {
-  const f = await fixture(t, { realContexts: true }); await f.prepareWorker('ticket-contract', 'worker-1');
-  const input = { projectId: 'ticket-contract', workerId: 'worker-1' };
-  await assert.rejects(f.service.startWorkerRun({ ...input, assertAdmission: true }, origin), { code: 'INVALID_INPUT' });
-  await assert.rejects(f.service.startWorkerRun(input, origin, { assertAdmission: true }), { code: 'INVALID_ADMISSION_GUARD' });
-  await assert.rejects(f.service.startWorkerRun(input, origin, { assertAdmission: () => false }), { code: 'WORKER_ADMISSION_DENIED' });
-  await assert.rejects(f.service.startWorkerRun(input, origin, { assertAdmission: async () => { throw new Error('opaque async guard'); } }), { code: 'WORKER_ADMISSION_GUARD_ASYNC' });
+  const f = await fixture(t, { realContexts: true, privateWorker: true }); await f.prepareWorker('ticket-contract', personA);
+  const service = { ...f.service, startWorkerRun: (input, context, options) =>
+    f.service.startWorkerRun({ ...input, assertAdmission: true }, context, options) };
+  await assert.rejects(queueResearcher({ ...f, service }, 'ticket-contract'), { code: 'INVALID_INPUT' });
+  await assert.rejects(queueResearcher(f, 'ticket-contract', personA, undefined, { assertAdmission: true }), { code: 'INVALID_ADMISSION_GUARD' });
+  await assert.rejects(queueResearcher(f, 'ticket-contract', personA, undefined, { assertAdmission: () => false }), { code: 'WORKER_ADMISSION_DENIED' });
+  await assert.rejects(queueResearcher(f, 'ticket-contract', personA, undefined, { assertAdmission: async () => { throw new Error('opaque async guard'); } }), { code: 'WORKER_ADMISSION_GUARD_ASYNC' });
   assert.deepEqual(await f.store.list('research/runs'), []);
   assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.schedule.length, 0); assert.equal(f.calls.starts.length, 0);
 });
@@ -738,7 +743,7 @@ const readExchangeJson = async p => JSON.parse(await fs.readFile(p, 'utf8'));
 const absentExchange = p => assert.rejects(fs.lstat(p), { code: 'ENOENT' });
 const nonvacuousCandidate = { ...candidate, statement: 'The sum of any two even integers is even.',
   proof: 'This software fixture proof uses the definition of even integers. Write each input as two times an integer. Their sum is two times the sum of those integers, which is an integer.' };
-async function workerExchangeFixture(t, { turn, afterPython, toolStatus, existing, resultOwner, authorized = () => true } = {}) {
+async function workerExchangeFixture(t, { turn, afterPython, existing } = {}) {
   // Actual release Python; Host task/session/model receipts are fixtures.
   const packageRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'worker-ipc-package-')));
   t.after(() => fs.rm(packageRoot, { recursive: true, force: true }));
@@ -749,45 +754,44 @@ async function workerExchangeFixture(t, { turn, afterPython, toolStatus, existin
   await fs.writeFile(path.join(packageRoot, executable), 'stub approved path; fixture uses local Python', { mode: 0o700 });
   await fs.writeFile(path.join(packageRoot, 'dependencies/runtime.json'), JSON.stringify({ schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable }));
   await fs.mkdir(path.join(packageRoot, 'runtime'));
-  await fs.copyFile(path.join(repo, 'packages/hana-math/runtime/research_entry.py'), path.join(packageRoot, 'runtime/research_entry.py'));
+  for (const name of ['research_entry.py', 'research_read_frame.py']) {
+    await fs.copyFile(path.join(repo, 'packages/hana-math/runtime', name), path.join(packageRoot, 'runtime', name));
+  }
   await fs.cp(path.join(repo, 'engine/src'), path.join(packageRoot, 'engine/src'), { recursive: true, filter: p => !p.includes('__pycache__') && !p.endsWith('.pyc') });
-  const exchanges = [], statuses = new Map();
-  const f = await fixture(t, { realContexts: true, resultOwner, toolStatus, async createService(sdk, options) {
-    const list = sdk.agents.list;
-    sdk.agents.list = async (...args) => {
-      const { agents } = await list(...args);
-      return { agents: authorized() ? agents : agents.filter(a => a.id !== 'saved-worker') };
-    };
+  const exchanges = [], projectReads = [], statuses = new Map(); let instance;
+  const f = await fixture(t, { realContexts: true, privateWorker: true, async createService(sdk, options) {
     sdk.runtime = {
       async start(input) {
-        const request = await readExchangeJson(input.args.at(-2));
-        const e = { request, input }; exchanges.push(e);
+        const frame = input.args[3] === path.join(packageRoot, 'runtime/research_read_frame.py');
+        const e = frame ? null : { request: await readExchangeJson(input.args.at(-2)), input };
+        if (frame) projectReads.push(input); else exchanges.push(e);
         await launch(python, input.args, { cwd: input.cwd, timeout: 5000 });
-        e.response = await readExchangeJson(input.args.at(-1));
-        const replacement = await afterPython?.(e);
-        if (replacement) {
-          e.response = replacement;
-          await fs.writeFile(input.args.at(-1), JSON.stringify(replacement), { mode: 0o600 });
+        if (e) {
+          e.response = await readExchangeJson(input.args.at(-1));
+          const replacement = await afterPython?.(e);
+          if (replacement) {
+            e.response = replacement;
+            await fs.writeFile(input.args.at(-1), JSON.stringify(replacement), { mode: 0o600 });
+          }
         }
-        const status = { runtimeId: request.requestId, runtime: 'command', profile: 'scoped', network: 'none', state: 'exited', exitCode: 0 };
+        const status = { runtimeId: frame ? input.args[5] : e.request.requestId, runtime: 'command', profile: 'scoped', network: 'none', state: 'exited', exitCode: 0 };
         statuses.set(status.runtimeId, status); return status;
       },
       async get(id) { return statuses.get(id); },
       async watch() { assert.fail('Terminal fixture needs no watch'); },
       async stop() { assert.fail('Terminal fixture needs no stop'); },
     };
-    const instance = createAppResearchCore(sdk, { packageRoot });
+    instance = createAppResearchCore(sdk, { packageRoot });
     t.after(() => instance.dispose());
     return createResearchService(sdk, { ...options, createCore: instance.createCore });
   }, turn }, existing);
-  return { ...f, exchanges, ipc: path.join(f.dataDir, 'research/core-calls') };
+  return { ...f, exchanges, projectReads, createCore: instance.createCore, ipc: path.join(f.dataDir, 'research/core-calls') };
 }
 
 for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-audit', 'canonical-read', 'canonical-audit', 'canonical-role']) {
   test(`worker one-shot mutation retirement: ${boundary}`, { skip: !supportsWorkerExchange, timeout: 15000 }, async t => {
-    const projectId = 'worker-ipc-' + boundary, workerId = 'worker-1', claim = 'unique synthetic worker note';
-    let f, injected = false, gmResult, gmReceipt;
-    const toolStatus = {};
+    const projectId = 'worker-ipc-' + boundary, workerId = personA, claim = 'unique synthetic worker note';
+    let f, injected = false, noteResult, noteReceipt;
     const read = readExchangeJson, absent = absentExchange;
     const diskError = () => Object.assign(Error('synthetic persistence failure'), { code: 'EIO' });
     if (['receipt-write', 'intent-clear', 'prepare-audit', 'canonical-audit'].includes(boundary)) {
@@ -798,9 +802,9 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
           const write = handle.writeFile.bind(handle);
           handle.writeFile = async (text, ...rest) => {
             const receipt = JSON.parse(text);
-            if (receipt.operation === 'gm_add' && receipt.ok) {
+            if (receipt.operation === 'local_memory_append' && receipt.ok) {
               if (boundary === 'receipt-write') { injected = true; throw diskError(); }
-              gmReceipt = receipt;
+              noteReceipt = receipt;
             }
             return write(text, ...rest);
           };
@@ -810,7 +814,7 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
       const renaming = t.mock.method(fs, 'rename', async (from, to) => {
         if (!injected && to.endsWith('/run.json')) {
           const proposal = await read(from);
-          if (boundary === 'intent-clear' && gmReceipt && !injected && !proposal.pendingMutations.some(marker => marker.callTag === gmReceipt.callTag)
+          if (boundary === 'intent-clear' && noteReceipt && !injected && !proposal.pendingMutations.some(marker => marker.callTag === noteReceipt.callTag)
             || boundary === 'prepare-audit' && proposal.submissions.some(sub => sub.state === 'pending')
             || boundary === 'canonical-audit' && proposal.candidateSettlement === null && proposal.submissions.some(sub => sub.state === 'accepted')) {
             injected = true; throw diskError();
@@ -821,45 +825,43 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
       syncBuiltinESMExports();
       t.after(() => { opening.mock.restore(); renaming.mock.restore(); syncBuiltinESMExports(); });
     }
-    f = await workerExchangeFixture(t, { toolStatus, afterPython({ request, response }) {
+    f = await workerExchangeFixture(t, { async afterPython({ request, response }) {
       if (boundary === 'canonical-read' && request.operation === 'fact_get') {
         injected = true; return { ...response, result: { fact_id: 'foreign' } };
       }
       if (boundary === 'canonical-role' && request.operation === 'fact_get') {
-        injected = true; toolStatus.worker = { appEnabled: false };
+        injected = true;
+        await f.sdk.agents.updateConfig({ agentId: f.calls.starts[0].selection.agentId,
+          partial: { extensions: { app: { 'hana-math': { enabled: false } } } } });
       }
     }, async turn({ input, invoke, modelTurn }) {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role === 'worker' && modelTurn === 1) {
-        gmResult = await invoke('gm_add', { kind: 'direction', claim });
-        const gm = f.exchanges.find(e => e.request.operation === 'gm_add');
-        await absent(gm.input.cwd);
-        const search = await invoke('gm_search', { query: claim });
-        assert.ok(search.results_by_kind.direction.results.some(({ entry }) => entry.id === gmResult.id && entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
+        noteResult = await invoke('math_branch_memory', { action: 'append', text: claim });
+        const search = await invoke('math_branch_memory', { action: 'search', query: claim });
+        assert.ok(search.results.some(row => row.entry.text === claim));
         await invoke('fact_search', { query: 'synthetic' });
-        await invoke('math_local_memory', { action: 'append', text: 'synthetic private note' });
-        assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
+        assert.equal((await invoke('branch_fact_submit', nonvacuousCandidate)).pending, true);
       }
       return 'fixture model turn complete';
     } });
     await f.prepareWorker(projectId, workerId);
-    const job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
-    await f.dispatch(); await f.wait(job.runId);
-    const status = await f.waitIdle(job.runId), run = await f.store.readJson(`research/runs/${job.runId}/run.json`);
+    const job = await queueResearcher(f, projectId, workerId);
+    await f.dispatch();
+    const status = await waitResearcher(f, projectId, job.runId), run = await f.store.readJson(`research/runs/${job.runId}/run.json`);
     const op = name => f.exchanges.find(e => e.request.operation === name);
-    const gm = op('gm_add'); assert.equal(gm.response.ok, true);
+    const note = op('local_memory_append'); assert.equal(note.response.ok, true);
     const journalOf = e => f.store.readJson(`context/projects/${projectId}/research/control/${e.request.requestId}.json`);
-    assert.partialDeepStrictEqual(await journalOf(gm), { state: 'ended', response: gm.response });
+    assert.partialDeepStrictEqual(await journalOf(note), { state: 'ended', response: note.response });
     if (boundary === 'receipt-write' || boundary === 'intent-clear') {
-      assert.equal(injected, true); assert.equal(status.state, 'failed'); assert.equal(gmResult, undefined);
-      assert.deepEqual(await read(gm.input.args.at(-1)), gm.response);
-      assert.ok(run.pendingMutations.some(marker => marker.operation === 'gm_add'));
+      assert.equal(injected, true); assert.equal(status.state, 'failed'); assert.equal(noteResult, undefined);
+      assert.deepEqual(await read(note.input.args.at(-1)), note.response);
+      assert.ok(run.pendingMutations.some(marker => marker.operation === 'local_memory_append'));
       return;
     }
-    await absent(gm.input.cwd);
     const mutationReceipts = await Promise.all((await f.store.list(run.mutationReceipts)).map(id => f.store.readJson(`${run.mutationReceipts}/${id}/receipt.json`)));
-    assert.partialDeepStrictEqual(mutationReceipts.find(r => r.operation === 'gm_add'), { ok: true, result: gmResult });
-    for (const name of ['gm_search', 'fact_search']) await absent(op(name).input.cwd);
+    assert.partialDeepStrictEqual(mutationReceipts.find(r => r.operation === 'local_memory_append'), { ok: true, result: noteResult });
+    for (const name of ['local_memory_search', 'fact_search']) await absent(op(name).input.cwd);
     await fs.lstat(op('local_memory_append').input.cwd);
     const prepare = op('prepare_submission'); assert.equal(prepare.response.result.precheck.passed, true);
     if (boundary === 'prepare-audit') {
@@ -888,36 +890,39 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
     assert.equal(run.submissions[0].state, 'accepted');
     assert.deepEqual(await f.store.readJson(run.submissions[0].resultFile), submit.response.result);
     await absent(submit.input.cwd);
-    const after = await f.service.result(job.runId, factId, origin);
-    assert.equal(after.fact_id ?? after.fact?.fact_id, factId);
-    assert.match(after.markdown ?? after.fact?.markdown, /software fixture proof/);
+    const after = await f.store.read(`context/projects/${projectId}/shared/fact_graph/facts/${factId}.md`);
+    assert.equal(after.toString(), lookup.response.result.markdown);
+    assert.match(after.toString(), /software fixture proof/);
+    await assert.rejects(f.service.result(job.runId, factId, origin), { code: 'OWNER_DENIED' });
   });
 }
 
 const workerReads = [
-  ['gm_search', 'gm_search', { query: 'unique synthetic direction', kinds: ['direction'] }, { query: 'wrong request', results_by_kind: {} }],
+  ['local_memory_search', 'math_branch_memory', { action: 'search', query: 'archival fixture' }, { results: ['not a note record'] }],
   ['fact_search', 'fact_search', { query: 'even integers' }, { query: 'even integers', results: [{ fact_id: 'bad', score: 1, statement: '' }] }],
-  ['local_memory_read', 'math_local_memory', { action: 'read' }, { entries: ['not a note record'] }],
+  ['local_memory_read', 'math_branch_memory', { action: 'read' }, { entries: ['not a note record'] }],
 ];
 for (const [operation, tool, args, malformed] of workerReads) {
   test(`worker read retirement: ${operation} validates delivery and retains failures/revoked calls`, { skip: !supportsWorkerExchange, timeout: 15000 }, async t => {
-    const projectId = 'worker-' + operation.replaceAll('_', '-'), workerId = 'worker-1';
-    let scenario, owned = true, exercised = 0;
-    const toolStatus = {};
-    const f = await workerExchangeFixture(t, { toolStatus, authorized: () => owned, afterPython({ request, response }) {
+    const projectId = 'worker-' + operation.replaceAll('_', '-'), workerId = personA;
+    let scenario, agent, exercised = 0;
+    const f = await workerExchangeFixture(t, { async afterPython({ request, response }) {
       if (request.operation !== operation) return;
       assert.equal(response.ok, true);
       if (scenario === 'rejected') return { schemaVersion: 1, requestId: request.requestId, ok: false, error: { code: 'busy', message: 'project is busy' } };
       if (scenario === 'malformed') return { ...response, result: malformed };
-      if (scenario === 'revoked') owned = false; // After the actual Core result, before authorized delivery.
-      if (scenario === 'disabled') toolStatus.worker = { disabledTools: [tool] };
+      if (scenario === 'revoked') agent.ownerPluginId = null; // After Core returns, before authorized delivery.
+      if (scenario === 'disabled') await f.sdk.agents.updateConfig({ agentId: agent.id,
+        partial: { extensions: { app: { 'hana-math': { tools: { [tool]: false } } } } } });
     }, async turn({ input, invoke, modelTurn }) {
       if (input.role === 'worker' && modelTurn === 1) {
-        for (const [type, expected] of [['malformed', 'CORE_RESULT_INVALID'], ['rejected', 'RESEARCH_RUNTIME_REJECTED'], ['revoked', 'ROLE_DENIED'], ['disabled', 'ROLE_DENIED'], ['success', null]]) {
+        agent = (await f.sdk.agents.list()).agents.find(a => a.id === input.selection.agentId);
+        for (const [type, expected] of [['malformed', 'CORE_RESULT_INVALID'], ['rejected', 'RESEARCH_RUNTIME_REJECTED'], ['revoked', 'POOL_INSTANCE_UNCONFIRMED'], ['disabled', 'ROLE_DENIED'], ['success', null]]) {
           scenario = type;
           if (expected) await assert.rejects(invoke(tool, args), { code: expected });
           else assert.deepEqual(await invoke(tool, args), f.exchanges.at(-1).response.result);
-          owned = true; delete toolStatus.worker;
+          if (type === 'revoked') agent.ownerPluginId = 'hana-math';
+          if (type === 'disabled') await f.sdk.agents.updateConfig({ agentId: agent.id, partial: { extensions: {} } });
           const { input: call, response } = f.exchanges.at(-1);
           if (expected) assert.deepEqual(await readExchangeJson(call.args.at(-1)), response);
           else await absentExchange(call.cwd);
@@ -927,9 +932,9 @@ for (const [operation, tool, args, malformed] of workerReads) {
       return 'fixture model turn complete';
     } });
     await f.prepareWorker(projectId, workerId);
-    const job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
-    await f.dispatch(); await f.wait(job.runId);
-    assert.equal((await f.waitIdle(job.runId)).state, 'finished');
+    const job = await queueResearcher(f, projectId, workerId);
+    await f.dispatch();
+    assert.equal((await waitResearcher(f, projectId, job.runId)).state, 'finished');
     assert.equal(exercised, 5);
     assert.deepEqual((await fs.readdir(f.ipc)).sort(), f.exchanges.slice(0, 4).map(e => e.request.requestId).sort());
   });
@@ -937,8 +942,8 @@ for (const [operation, tool, args, malformed] of workerReads) {
 
 test('project worker near capacity: nine mixed real reads, preparation and canonical readback leave fact/report and historical IPC intact',
   { skip: !supportsWorkerExchange, timeout: 45000 }, async t => {
-    const projectId = 'worker-ipc-at-limit', workerId = 'worker-1', claim = 'unique synthetic direction';
-    let job, checked, reportPath;
+    const projectId = 'worker-ipc-at-limit', workerId = personA;
+    let job, checked, reportPath, accepted;
     const f = await workerExchangeFixture(t, { async afterPython({ request }) {
       if (request.operation === 'fact_get' && request.context.role === 'worker') {
         // The accepted mutation is still present while independent readback starts.
@@ -952,10 +957,10 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
     }, async turn({ input, invoke, modelTurn }) {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role !== 'worker') return 'fixture model turn complete';
-      if (modelTurn === 1) {
-        await invoke('gm_add', { kind: 'direction', claim });
-        assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
-      } else if (modelTurn === 2) {
+      assert.equal(modelTurn, 1);
+      if (!accepted) {
+        assert.equal((await invoke('branch_fact_submit', nonvacuousCandidate)).pending, true);
+      } else {
         const run = await f.store.readJson(`research/runs/${job.runId}/run.json`);
         const [factId] = run.verifiedFactIds;
         assert.match(factId, /^[0-9a-f]{16}$/); assert.equal(run.candidateSettlement, null);
@@ -967,7 +972,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
           const mark = f.exchanges.length, result = await invoke(tool, args);
           const exchange = f.exchanges.slice(mark).find(e => e.request.operation === operation); assert.ok(exchange);
           assert.deepEqual(result, exchange.response.result);
-          if (operation === 'gm_search') assert.ok(result.results_by_kind.direction.results.some(({ entry }) => entry.claim_preview === claim && !Object.hasOwn(entry, 'evidence')));
+          if (operation === 'local_memory_search') assert.ok(result.results.some(row => row.entry.text === 'archival fixture note'));
           if (operation === 'fact_search') assert.ok(result.results.some(row => row.fact_id === factId));
           if (operation === 'local_memory_read') assert.deepEqual(result.entries, [{ text: 'archival fixture note' }]);
           await absentExchange(exchange.input.cwd);
@@ -994,115 +999,118 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
     }));
     const sentinel = path.join(history(0), 'request.json'); await fs.writeFile(sentinel, 'retained historical unknown', { mode: 0o600 });
     const inventory = (await fs.readdir(f.ipc)).sort();
-    job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
-    await f.dispatch(); await f.wait(job.runId);
-    const status = await f.waitIdle(job.runId);
-    assert.equal(status.state, 'finished', JSON.stringify(status.error)); assert.equal(checked, true);
-    assert.equal(f.exchanges.length, 13);
+    job = await queueResearcher(f, projectId, workerId);
+    await f.dispatch();
+    const status = await waitResearcher(f, projectId, job.runId);
+    assert.equal(status.state, 'finished', JSON.stringify(status.error));
+    [accepted] = status.verifiedFactIds;
+    assert.match(accepted, /^[0-9a-f]{16}$/);
+    const next = await queueResearcher(f, projectId, workerId, undefined, { allowedFactIds: [accepted] });
+    await f.dispatch();
+    const after = await waitResearcher(f, projectId, next.runId);
+    assert.equal(after.state, 'finished', JSON.stringify(after.error)); assert.equal(checked, true);
+    assert.equal(f.exchanges.length, 12);
     for (const e of f.exchanges) await absentExchange(e.input.cwd);
     assert.deepEqual((await fs.readdir(f.ipc)).sort(), inventory);
     assert.deepEqual(await f.store.readJson(reportPath), GOOD);
     assert.equal(await fs.readFile(sentinel, 'utf8'), 'retained historical unknown');
     await absentExchange(path.join(history(0), '.complete'));
-    assert.deepEqual((await fs.readdir(path.dirname(f.ipc))).sort(), ['core-calls', 'runs']);
+    assert.deepEqual((await fs.readdir(path.dirname(f.ipc))).sort(), ['core-calls', 'private-pool', 'runs']);
     await f.service.dispose();
     const runFile = `research/runs/${job.runId}/run.json`, finalBytes = await f.store.read(runFile);
     const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions,
       createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
-    const restored = await reopened.service.status(job.runId, origin);
+    await reopened.service.prepareProjectWorkerHistory({ projectId, workerId, runId: job.runId }, () => true);
+    const restored = await reopened.service.projectWorkerStatus(projectId, job.runId);
     assert.equal(restored.state, 'finished'); assert.equal(restored.projectId, projectId);
     assert.deepEqual(restored.verifiedFactIds, status.verifiedFactIds);
     assert.deepEqual(await f.store.read(runFile), finalBytes); assert.deepEqual(reopened.calls.core, []);
     assert.deepEqual((await fs.readdir(f.ipc)).sort(), inventory);
   });
 
-test('public project-worker result retires only validated page/staged fact for the current settled creator binding',
+test('private researcher results deny run access and expose verified facts through the project',
   { skip: !supportsWorkerExchange, timeout: 20000 }, async t => {
     const pf = await projectFixture(t, { deferHistoricalWork: true }), p = await pf.create();
-    const projectId = p.projectId, workerId = 'worker-1', resultOwner = { sessionId: 'creator-stable', sessionPath: projectOrigin.sessionPath };
+    const projectId = p.projectId, workerId = personA;
     await pf.contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
     const assigned = await pf.contexts.assignWorkerTask({ projectId, workerId, task: 'synthetic worker result assignment' });
     assert.equal(assigned.state, 'ready');
-    const holding = deferred(), held = deferred(); let mode, job, tool;
-    const f = await workerExchangeFixture(t, { existing: pf.dataDir, resultOwner, afterPython({ request, response }) {
-      if (mode === 'malformed' && request.operation === 'fact_get' && request.context.role === 'main') {
-        return { ...response, result: { ...response.result, markdown: response.result.markdown.replace('predecessors: []', 'predecessors: [malformed]') } };
-      }
-    }, async turn({ input, invoke, modelTurn }) {
+    const holding = deferred(), held = deferred(); let mode;
+    const f = await workerExchangeFixture(t, { existing: pf.dataDir, async turn({ input, invoke, modelTurn }) {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role === 'worker' && modelTurn === 1) {
         held.resolve(); await holding.promise;
-        assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
+        assert.equal((await invoke('branch_fact_submit', nonvacuousCandidate)).pending, true);
       }
       return 'fixture model turn complete';
     } });
-    const stageRecords = [];
-    const registration = await registerMathResearch({ ...f.sdk, tools: { async register(def) { if (def.name === 'math_research') tool = def; return () => {}; } },
+    pf.behavior.createCore = f.createCore;
+    const tools = new Map(), stageRecords = [];
+    const projects = { ...pf.service, async result(args, ctx) {
+      const result = await pf.service.result(args, ctx);
+      if (mode === 'foreign') result.fact.fact_id = fid;
+      if (mode === 'malformed') result.fact.markdown = result.fact.markdown.replace('predecessors: []', 'predecessors: [malformed]');
+      return result;
+    } };
+    const registration = await registerMathResearch({ ...pf.sdk, tools: { async register(def) { tools.set(def.name, def); return () => {}; } },
       resources: { async stage({ path: file }) {
-        const exchange = f.exchanges.at(-1); await fs.lstat(exchange.input.cwd);
         stageRecords.push(await fs.readFile(file));
-        if (mode === 'drift') { await pf.service.dispose(); await pf.open(); }
-        return { resource: { kind: 'session-file', sessionId: mode === 'foreign' ? 'another-session' : resultOwner.sessionId, fileId: `fixture-${stageRecords.length}` } };
-      } } }, f.service, { ...pf.service, projectWorkerResultGuard: (...args) => pf.service.projectWorkerResultGuard(...args) });
+        return { resource: { kind: 'session-file', sessionId: 'creator-stable', fileId: `fixture-${stageRecords.length}` } };
+      } } }, f.service, projects);
     t.after(() => registration.dispose());
-    const read = (args = {}, context = projectOrigin) => tool.execute({ action: 'result', runId: job.runId, ...args, context });
-    job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, projectOrigin);
-    // Project service and research coordinator use separate synthetic Host
-    // fixtures in this test. Persist/load the exact Project start reference.
-    const projectFile = `research/projects/${projectId}/project.json`;
-    await pf.service.dispose();
-    const record = await f.store.readJson(projectFile);
-    record.worker.lastRun = job.runId; record.worker.runs = [job.runId]; record.worker.start = { state: 'started', runId: job.runId };
-    await f.store.write(projectFile, JSON.stringify(record), true); await pf.open();
-    assert.ok(pf.service.projectWorkerResultGuard({ projectId, workerId, runId: job.runId, sessionId: resultOwner.sessionId }, projectOrigin));
+    const job = await queueResearcher(f, projectId, workerId);
+    const read = (args, context = projectOrigin) => tools.get('math_project').execute({ action: 'result', projectId, ...args, context });
+    async function denyRunRead(args, context) {
+      const before = f.exchanges.length + f.projectReads.length;
+      const denied = await tools.get('math_research').execute({ action: 'result', runId: job.runId, ...args, context });
+      assert.equal(denied.isError, true); assert.equal(denied.details.error.code, 'OWNER_DENIED');
+      assert.equal(f.exchanges.length + f.projectReads.length, before); assert.equal(stageRecords.length, 0);
+    }
     await f.dispatch();
     try {
       await held.promise;
+      await denyRunRead({ limit: 1 }, origin);
       const page = await read({ limit: 1 }); assert.equal(page.isError, false, JSON.stringify(page.details));
-      assert.equal(page.details.facts.length, 0); await fs.lstat(f.exchanges.at(-1).input.cwd); // real read, unresolved owning tasks
+      assert.deepEqual(page.details.facts, []); assert.equal(f.projectReads.length, 1);
     } finally { holding.resolve(); }
-    await f.wait(job.runId, projectOrigin);
-    const status = await f.waitIdle(job.runId, projectOrigin);
+    const status = await waitResearcher(f, projectId, job.runId);
     assert.equal(status.state, 'finished', JSON.stringify(status.error));
     const [factId] = status.verifiedFactIds; assert.match(factId, /^[a-f0-9]{16}$/);
-    const before = f.exchanges.length;
+    await denyRunRead({ limit: 1 }, origin);
+    await denyRunRead({ factId }, origin);
+    await denyRunRead({ factId }, projectOrigin);
+    const before = f.projectReads.length;
     const page = await read({ limit: 1 }); assert.equal(page.isError, false, JSON.stringify(page.details));
-    assert.equal(page.details.facts[0].fact_id, factId); await absentExchange(f.exchanges.at(-1).input.cwd);
+    assert.deepEqual(page.details.facts.map(row => row.fact_id), [factId]);
     mode = 'foreign';
-    const wrongDestination = await read({ factId }); assert.equal(wrongDestination.isError, false); // Existing projection unchanged; never cleanup.
-    await fs.lstat(f.exchanges.at(-1).input.cwd);
-    // The registered tool caches attachments per contextual proof. Use a fresh
-    // registration below so the foreign synthetic receipt cannot satisfy it.
-    await registration.dispose();
-    let cleanTool;
-    const cleanRegistration = await registerMathResearch({ ...f.sdk, tools: { async register(def) { if (def.name === 'math_research') cleanTool = def; return () => {}; } },
-      resources: { async stage({ path: file }) {
-        stageRecords.push(await fs.readFile(file));
-        if (mode === 'drift') { await pf.service.dispose(); await pf.open(); }
-        return { resource: { kind: 'session-file', sessionId: resultOwner.sessionId, fileId: `fixture-${stageRecords.length}` } };
-      } } }, f.service, { ...pf.service, projectWorkerResultGuard: (...args) => pf.service.projectWorkerResultGuard(...args) });
-    t.after(() => cleanRegistration.dispose()); tool = cleanTool;
+    assert.equal((await read({ factId })).details.error.code, 'FACT_RESULT_INVALID');
     mode = 'malformed';
     assert.equal((await read({ factId })).details.error.code, 'FACT_HEADER_MISMATCH');
-    await fs.lstat(f.exchanges.at(-1).input.cwd);
-    mode = 'drift';
-    const drifted = await read({ factId }); assert.equal(drifted.isError, false); await fs.lstat(f.exchanges.at(-1).input.cwd);
+    assert.deepEqual(stageRecords, []);
     mode = 'valid';
-    const detailed = await read({ factId }); assert.equal(detailed.isError, false); await absentExchange(f.exchanges.at(-1).input.cwd);
-    assert.equal(detailed.details.sha256, createHash('sha256').update(stageRecords.at(-1)).digest('hex'));
-    assert.deepEqual(stageRecords.at(-1), await f.store.read(`context/projects/${projectId}/shared/fact_graph/facts/${factId}.md`));
-    assert.equal(f.exchanges.length - before, 5);
-    assert.ok(f.exchanges.slice(before).every(e => !Object.hasOwn(e.input, 'taskId')));
-    assert.equal((await read({}, { ...projectOrigin, sessionPath: '/foreign' })).details.error.code, 'OWNER_DENIED');
-    assert.equal(f.exchanges.length - before, 5);
+    const detailed = await read({ factId }); assert.equal(detailed.isError, false);
+    assert.equal(stageRecords.length, 1); assert.equal(detailed.details.resource.sessionId, 'creator-stable');
+    assert.equal(detailed.details.sha256, createHash('sha256').update(stageRecords[0]).digest('hex'));
+    assert.deepEqual(stageRecords[0], await f.store.read(`context/projects/${projectId}/shared/fact_graph/facts/${factId}.md`));
+    assert.equal((await read({ factId }, { ...projectOrigin, sessionPath: '/foreign' })).details.error.code, 'PROJECT_OWNER_DENIED');
+    pf.host.get(projectOrigin.sessionPath).ownerPluginId = 'hana-math';
+    assert.equal((await read({ factId })).details.error.code, 'PROJECT_OWNER_DENIED');
+    assert.equal(f.projectReads.length - before, 4); assert.equal(stageRecords.length, 1);
+    assert.equal(new Set(f.projectReads.map(input => input.cwd)).size, 1);
+    for (const input of f.projectReads) assert.equal(pf.tasks.get(input.taskId).status, 'completed');
   });
 
 test('configured four rounds keep an independent nullable run budget and strict persisted diagnostics', async t => {
-  const f = await fixture(t, { realContexts: true, allRounds: true }); await f.prepareWorker('configured-four', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-four', workerId: 'worker-1', workerPolicy: { maxRounds: 4, roundDelaySeconds: 0 } }, origin);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ input, workerIndex, invoke }) => {
+    if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return 'Reviewed.'; }
+    if (workerIndex === 4) await invoke('branch_fact_submit', candidate);
+    return 'Progress';
+  } });
+  await f.prepareWorker('configured-four', personA);
+  const job = await queueResearcher(f, 'configured-four', personA, { maxRounds: 4, roundDelaySeconds: 0 });
   assert.equal(job.deadlineAt, null); assert.equal(job.executionPolicy.totalTimeoutSeconds, null);
   assert.equal(job.executionPolicy.workerPolicy.roundTimeoutSeconds, 14400);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  await f.dispatch(); const status = await waitResearcher(f, 'configured-four', job.runId);
   assert.equal(status.state, 'finished'); assert.equal(status.round, 4);
   assert.equal(status.executionBridge, 'configured-mathematical-rounds-same-session-feedback');
   assert.equal(f.calls.starts.filter(s => s.role === 'worker').length, 4);
@@ -1122,76 +1130,74 @@ test('configured four rounds keep an independent nullable run budget and strict 
 for (const [failures, cap, rounds, expectedState, expectedRound] of [
   [[1, 3], 2, 4, 'finished', 4], [[1, 2, 3], 2, 4, 'failed', 2], [[1, 2, 3, 4], 0, 4, 'finished', 4],
 ]) test(`configured confirmed model failures ${failures.join(',')} cutoff ${cap}`, async t => {
-  const counts = []; let f;
-  f = await fixture(t, { realContexts: true, modelFailureRounds: failures, turn: async ({ input }) => {
-    if (input.role === 'worker') counts.push((await f.service.status(input.kind.split(':')[1], origin)).consecutiveFailures);
+  const counts = [];
+  const f = await fixture(t, { realContexts: true, privateWorker: true, modelFailureRounds: failures, turn: async ({ input }) => {
+    if (input.role === 'worker') counts.push((await f.service.projectWorkerStatus(projectId, job.runId)).consecutiveFailures);
     return 'opaque no candidate';
   } });
-  await f.prepareWorker('configured-failures', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-failures', workerId: 'worker-1',
-    workerPolicy: { maxRounds: rounds, roundDelaySeconds: 0, maxConsecutiveFailures: cap } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const projectId = 'configured-failures';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: rounds, roundDelaySeconds: 0, maxConsecutiveFailures: cap });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, expectedState); assert.equal(status.round, expectedRound);
   assert.deepEqual(counts, cap === 2 && failures.length === 2 ? [0, 1, 0, 1] : Array.from({ length: expectedRound }, (_, i) => i));
   if (expectedState === 'failed') assert.equal(status.error.code, 'CONSECUTIVE_ROUND_FAILURES');
 });
 
-for (const configured of [false, true]) test(`normal empty worker ending configured=${configured} retains its original failure semantics`, async t => {
-  const f = await fixture(t, { realContexts: true, modelFailureRounds: [1], turn: async () => 'opaque no candidate' });
-  await f.prepareWorker('empty-mode-comparison', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'empty-mode-comparison', workerId: 'worker-1',
-    ...(configured ? { workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } } : {}) }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+test('an empty final worker response counts as a confirmed round failure within the budget', async t => {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, modelFailureRounds: [1], turn: async () => 'opaque no candidate' });
+  const projectId = 'empty-worker-response';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 1, roundDelaySeconds: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.sessions[0].error, 'FINAL_ASSISTANT_MISSING');
   assert.equal(f.calls.starts.length, 1);
-  if (configured) {
-    assert.equal(status.state, 'finished'); assert.equal(status.consecutiveFailures, 1);
-    assert.equal(status.lastRoundOutcome.code, 1); assert.equal(status.lastRoundOutcome.error.code, 'CONFIRMED_MODEL_ROUND_FAILURE');
-  } else {
-    assert.equal(status.state, 'failed'); assert.equal(status.consecutiveFailures, undefined);
-  }
+  assert.equal(status.state, 'finished'); assert.equal(status.consecutiveFailures, 1);
+  assert.equal(status.lastRoundOutcome.code, 1); assert.equal(status.lastRoundOutcome.error.code, 'CONFIRMED_MODEL_ROUND_FAILURE');
 });
 
 test('configured MODEL_TURN_FAILED counts once, then a successful round resets the counter', async t => {
-  const counts = []; let f;
-  f = await fixture(t, { realContexts: true, modelFailureRounds: [1], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', turn: async ({ input }) => {
-    counts.push((await f.service.status(input.kind.split(':')[1], origin)).consecutiveFailures); return 'opaque no candidate';
+  const counts = [];
+  const f = await fixture(t, { realContexts: true, privateWorker: true, modelFailureRounds: [1], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', turn: async () => {
+    counts.push((await f.service.projectWorkerStatus(projectId, job.runId)).consecutiveFailures); return 'opaque no candidate';
   } });
-  await f.prepareWorker('configured-error-reset', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-error-reset', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const projectId = 'configured-error-reset';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 2 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'finished'); assert.equal(status.round, 2); assert.equal(status.consecutiveFailures, 0);
   assert.equal(status.lastRoundOutcome.code, 0); assert.equal(f.calls.starts.length, 2); assert.deepEqual(counts, [0, 1]);
 });
 
 test('configured MODEL_TURN_FAILED with cap zero counts errors without terminating at a threshold', async t => {
-  const f = await fixture(t, { realContexts: true, modelFailureRounds: [1, 2], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', turn: async () => 'opaque no candidate' });
-  await f.prepareWorker('configured-error-cap-zero', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-error-cap-zero', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, modelFailureRounds: [1, 2], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', turn: async () => 'opaque no candidate' });
+  const projectId = 'configured-error-cap-zero';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'finished'); assert.equal(status.round, 2); assert.equal(status.consecutiveFailures, 2); assert.equal(f.calls.starts.length, 2);
   assert.equal(status.lastRoundOutcome.code, 1);
 });
 
 for (const failure of ['MODEL_TURN_FAILED', 'SESSION_BINDING_MISMATCH', 'APP_PERMISSION_DENIED', 'FINAL_ASSISTANT_MISSING']) test(`configured ambiguous or permission failure ${failure} is not a retryable model result`, async t => {
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque', modelFailureRounds: [1], modelFailureCode: failure,
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque', modelFailureRounds: [1], modelFailureCode: failure,
     ...(failure === 'MODEL_TURN_FAILED' ? { modelFailureTurnEnded: false } : {}),
     modelFailureStopReason: failure === 'FINAL_ASSISTANT_MISSING' ? 'stop' : 'error',
     ...(failure === 'FINAL_ASSISTANT_MISSING' ? { modelFailureSdkError: { kind: 'permission', api: 'sessions.send', code: 'APP_PERMISSION_DENIED' } } : {}) });
-  await f.prepareWorker('configured-hard-failure', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-hard-failure', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 4, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const projectId = 'configured-hard-failure';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 4, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.consecutiveFailures, 0); assert.equal(f.calls.starts.length, 1);
 });
 
 test('confirmed model error does not excuse same-handle abort cleanup error with the same code', async t => {
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque no candidate', modelFailureRounds: [1], modelFailureCode: 'MODEL_TURN_FAILED',
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque no candidate', modelFailureRounds: [1], modelFailureCode: 'MODEL_TURN_FAILED',
     modelFailureStopReason: 'error', onSessionStop: state => { state.errors = [{ operation: 'abort', code: 'MODEL_TURN_FAILED' }]; } });
-  await f.prepareWorker('configured-cleanup-same-code', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-cleanup-same-code', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const projectId = 'configured-cleanup-same-code';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.error.code, 'MODEL_TURN_FAILED');
   assert.equal(status.consecutiveFailures, 0); assert.equal(f.calls.starts.length, 1);
   assert.ok(status.cleanupErrors.some(error => error.code === 'MODEL_TURN_FAILED'));
@@ -1204,70 +1210,85 @@ for (const [label, patch] of [
   ['permission error', { modelFailureSdkError: { kind: 'permission', code: 'APP_PERMISSION_DENIED' } }],
   ['foreign worker identity', { modelFailureIdentityMismatch: true }],
 ]) test(`configured confirmed model error negative ${label} cannot start another round`, async t => {
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque no candidate', modelFailureRounds: [1], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', ...patch });
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque no candidate', modelFailureRounds: [1], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', ...patch });
   const projectId = `configured-negative-${label.toLowerCase().replaceAll(' ', '-')}`;
-  await f.prepareWorker(projectId, 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId, workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.consecutiveFailures, 0); assert.equal(f.calls.starts.length, 1);
   assert.equal(status.sessions[0].error, 'MODEL_TURN_FAILED');
 });
 
 test('configured verifier MODEL_TURN_FAILED with worker-shaped fields cannot mint a worker retry proof', async t => {
-  const f = await fixture(t, { realContexts: true, verifierModelFailure: true });
-  await f.prepareWorker('configured-verifier-error', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-verifier-error', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, verifierModelFailure: true });
+  const projectId = 'configured-verifier-error';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.consecutiveFailures, 0); assert.equal(f.calls.starts.length, 2);
   assert.equal(status.error.code, 'MODEL_TURN_FAILED');
 });
 
 for (const force of [false, true]) test(`configured unlimited worker stop force=${force} respects the active mathematical round`, async t => {
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, turn: async () => { entered.resolve(); await release.promise; return 'opaque no candidate'; } });
-  await f.prepareWorker('configured-stop', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-stop', workerId: 'worker-1', workerPolicy: { roundDelaySeconds: 0 } }, origin);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => { entered.resolve(); await release.promise; return 'opaque no candidate'; } });
+  const projectId = 'configured-stop';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { roundDelaySeconds: 0 });
   await f.dispatch(); await entered.promise;
-  const stopping = await f.service.stopProjectWorker('configured-stop', job.runId, { force });
-  if (!force) { assert.equal(stopping.state, 'running'); assert.equal(stopping.stopping, true); assert.equal(f.calls.lifecycle.includes('session-stop'), false); }
-  release.resolve(); const status = await f.wait(job.runId);
+  const stopping = await f.service.stopProjectWorker(projectId, job.runId, { force });
+  if (!force) {
+    assert.equal(stopping.state, 'running'); assert.equal(stopping.stopping, true); assert.equal(f.calls.lifecycle.includes('session-stop'), false);
+    const { invoke } = await f.sessionStarted.promise;
+    await assert.rejects(invoke('branch_fact_submit', candidate), { code: 'POOL_STOP_REQUESTED' });
+  }
+  release.resolve(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'stopped'); assert.equal(status.round, 1); assert.equal(f.calls.starts.length, 1);
+  assert.deepEqual(status.submissions, []);
 });
 
-for (const stopDuring of ['working', 'verifying']) test(`graceful stop during ${stopDuring} exits immediately after verifier feedback without resuming worker`, async t => {
+for (const [stopDuring, report] of [['working', GOOD], ['verifying', GOOD], ['verifying', BAD]]) test(`graceful stop during ${stopDuring} settles a pending ${report.verdict} verdict without resuming worker`, async t => {
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
   let workerTurnsSeen = 0;
-  const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke, modelTurn }) => {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ input, invoke, modelTurn }) => {
     if (input.role === 'worker') {
       workerTurnsSeen += 1;
+      assert.equal((await invoke('branch_fact_submit', candidate)).pending, true);
       if (stopDuring === 'working' && modelTurn === 1) { entered.resolve(); await release.promise; }
-      // Even if a worker would otherwise submit endlessly across turns, graceful stop must stop after verifier feedback.
-      await invoke('fact_submit', candidate);
       return `worker turn ${modelTurn}`;
     }
     if (stopDuring === 'verifying') { entered.resolve(); await release.promise; }
-    await invoke('math_verification_report', GOOD);
-    return JSON.stringify(GOOD);
+    await invoke('math_verification_report', report);
+    return JSON.stringify(report);
   } });
-  await f.prepareWorker(`graceful-after-verifier-${stopDuring}`, 'worker-1');
-  const job = await f.service.startWorkerRun({
-    projectId: `graceful-after-verifier-${stopDuring}`,
-    workerId: 'worker-1',
-    workerPolicy: { maxRounds: 5, roundDelaySeconds: 0, roundTimeoutSeconds: 120 },
-  }, origin);
+  const projectId = `graceful-after-verifier-${stopDuring}`;
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 5, roundDelaySeconds: 0, roundTimeoutSeconds: 120 });
   await f.dispatch(); await entered.promise;
-  const stopping = await f.service.stopProjectWorker(`graceful-after-verifier-${stopDuring}`, job.runId, { force: false });
+  const stopping = await f.service.stopProjectWorker(projectId, job.runId, { force: false });
   assert.equal(stopping.state, 'running');
   assert.equal(stopping.stopping, true);
   release.resolve();
-  const status = await f.waitIdle(job.runId);
+  const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'stopped');
   assert.equal(status.round, 1);
-  assert.deepEqual(status.verifiedFactIds, [fid]);
+  assert.deepEqual(status.verifiedFactIds, report === GOOD ? [fid] : []);
+  assert.deepEqual(status.submissions.map(s => s.state), [report === GOOD ? 'accepted' : 'rejected']);
   assert.equal(workerTurnsSeen, 1, 'worker must not be resumed for another turn after verifier feedback');
   assert.equal(f.calls.resumes.length, 0);
   assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, 1);
 });
+
+// waitResearcher polls with setTimeout, which cannot advance under a frozen clock.
+async function waitClockedResearcher(f, projectId, runId) {
+  await f.finished;
+  for (let i = 0; i < 2000; i++) {
+    const status = await f.service.projectWorkerStatus(projectId, runId);
+    if (!status.coordinatorActive) return status;
+    await tick();
+  }
+  throw new Error('researcher did not settle');
+}
 
 for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-settling', 'bad-cleanup', 'round-timeout', 'run-timeout', 'bad-core-receipt', 'pre-settled-root']) {
   test(`graceful round dashboard witness: ${scenario}`, { timeout: 15000 }, async t => {
@@ -1277,7 +1298,7 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
     t.after(() => { release.resolve(); finish.resolve(); });
     const hold = async () => { entered.resolve(); await release.promise; };
     const candidateRound = ['verifying', 'submitting'].includes(scenario);
-    const f = await fixture(t, { realContexts: true,
+    const f = await fixture(t, { realContexts: true, privateWorker: true,
       ...(scenario === 'bad-core-receipt' ? { coreTaskFailReceipt: { status: 'completed' }, coreTaskCancelReceipt: { status: 'completed' } } : {}),
       ...(scenario === 'bad-cleanup' ? { onSessionStop: state => { state.cleanupPending = true; } } : {}),
       beforeCore: async ({ operation }) => { if (scenario === 'submitting' && operation === 'fact_submit') await hold(); },
@@ -1286,20 +1307,21 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
           if (scenario === 'verifying') await hold();
           await event.invoke('math_verification_report', GOOD); return JSON.stringify(GOOD);
         }
-        if (candidateRound && event.modelTurn === 1) await event.invoke('fact_submit', candidate);
+        if (candidateRound && event.modelTurn === 1) await event.invoke('branch_fact_submit', candidate);
         if (!candidateRound) await hold();
         return 'opaque normal end of model turn';
       },
     });
-    const projectId = 'project-graceful-round', workerId = 'worker-1';
+    const projectId = 'project-graceful-round', workerId = personA;
     f.service.subscribeProjectDashboardTerminal(id => notified.push(id));
     f.service.subscribeProjectWorkerSettlement(id => settlements.push({ id, view: monitor() }));
     await f.prepareWorker(projectId, workerId);
-    const job = await f.service.startWorkerRun({ projectId, workerId, ...(scenario === 'run-timeout' ? { timeoutSeconds: 60 } : {}),
-      workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: scenario === 'round-timeout' ? 1 : 120 } }, origin);
+    const job = await queueResearcher(f, projectId, workerId,
+      { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: scenario === 'round-timeout' ? 1 : 120 },
+      scenario === 'run-timeout' ? { timeoutSeconds: 60 } : {});
     const monitor = () => f.service.projectWorkerMonitor(projectId, workerId, job.runId);
     await f.dispatch(); await entered.promise;
-    assert.equal((await f.service.status(job.runId, origin)).phase, candidateRound ? scenario : 'working');
+    assert.equal((await f.service.projectWorkerStatus(projectId, job.runId)).phase, candidateRound ? scenario : 'working');
     assert.deepEqual(monitor(), { state: scenario === 'submitting' ? 'unknown' : 'active' });
     const first = await f.service.stopProjectWorker(projectId, job.runId, { force: false });
     assert.equal(first.state, 'running'); assert.equal(first.stopping, true);
@@ -1324,10 +1346,7 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
       assert.notEqual(monitor().gracefulRound, true);
     }
     release.resolve();
-    // The fixture's normal waitIdle uses setTimeout; under a mocked clock,
-    // cross the same coordinator fence without waiting on another clock tick.
-    let final = timeout ? await f.wait(job.runId) : await f.waitIdle(job.runId);
-    for (let i = 0; timeout && final.coordinatorActive && i < 2000; i++) { await tick(); final = await f.service.status(job.runId, origin); }
+    const final = await (timeout ? waitClockedResearcher : waitResearcher)(f, projectId, job.runId);
     assert.equal(final.coordinatorActive, false);
     const result = monitor();
     await tick();
@@ -1359,12 +1378,12 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
 }
 
 test('graceful round dashboard witness: queued stop cannot qualify', async t => {
-  const f = await fixture(t, { realContexts: true }), projectId = 'project-graceful-queued', workerId = 'worker-1', notified = [];
+  const f = await fixture(t, { realContexts: true, privateWorker: true }), projectId = 'project-graceful-queued', workerId = personA, notified = [];
   f.service.subscribeProjectDashboardTerminal(id => notified.push(id));
   await f.prepareWorker(projectId, workerId);
-  const job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 2 } }, origin);
+  const job = await queueResearcher(f, projectId, workerId, { maxRounds: 2 });
   await f.service.stopProjectWorker(projectId, job.runId, { force: false });
-  assert.equal((await f.waitIdle(job.runId)).state, 'stopped');
+  assert.equal((await waitResearcher(f, projectId, job.runId)).state, 'stopped');
   assert.deepEqual(f.service.projectWorkerMonitor(projectId, workerId, job.runId), { state: 'idle' });
   await tick(); assert.deepEqual(notified, []); assert.equal(f.calls.starts.length, 0);
 });
@@ -1374,74 +1393,77 @@ test('configured timeout resets confirmed MODEL_TURN_FAILED consecutive failures
   const timed = deferred(), release = deferred(), third = deferred(), releaseThird = deferred();
   t.after(() => { release.resolve(); releaseThird.resolve(); });
   let stale;
-  const f = await fixture(t, { realContexts: true, modelFailureRounds: [1, 3], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', turn: async event => {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, modelFailureRounds: [1, 3], modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', turn: async event => {
     if (event.workerIndex === 2) { stale = event; timed.resolve(); await release.promise; }
     if (event.workerIndex === 3) { third.resolve(); await releaseThird.promise; }
     return 'opaque no candidate';
   } });
-  await f.prepareWorker('configured-timeout', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-timeout', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 4, roundTimeoutSeconds: 1, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
+  const projectId = 'configured-timeout';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 4, roundTimeoutSeconds: 1, roundDelaySeconds: 0, maxConsecutiveFailures: 2 });
   await f.dispatch(); await timed.promise;
-  assert.equal((await f.service.status(job.runId, origin)).consecutiveFailures, 1);
+  assert.equal((await f.service.projectWorkerStatus(projectId, job.runId)).consecutiveFailures, 1);
   t.mock.timers.tick(1000);
-  const advanced = await Promise.race([third.promise.then(() => ({ advanced: true })), f.wait(job.runId).then(status => ({ status }))]);
-  assert.equal(advanced.advanced, true, JSON.stringify(advanced.status));
-  const next = await f.service.status(job.runId, origin);
+  await Promise.race([third.promise, f.finished]);
+  const next = await f.service.projectWorkerStatus(projectId, job.runId);
+  assert.equal(next.state, 'running'); assert.equal(next.round, 3);
   assert.equal(next.consecutiveFailures, 0); assert.equal(next.lastRoundOutcome.code, 124);
   assert.equal(next.lastRoundOutcome.round, 2); assert.equal(next.deadlineAt, null);
   assert.equal(f.calls.starts[2].deadlineAt, Date.now() + 1000);
-  await assert.rejects(stale.invoke('gm_search', {}), { code: 'CALLER_UNBOUND' });
+  await assert.rejects(stale.invoke('fact_search', {}), { code: 'CALLER_UNBOUND' });
   assert.equal(stale.handle.snapshot().abortOutcome, 'aborted');
   release.resolve(); releaseThird.resolve();
-  const status = await f.wait(job.runId); assert.equal(status.state, 'finished'); assert.equal(status.round, 4);
+  const status = await waitClockedResearcher(f, projectId, job.runId); assert.equal(status.state, 'finished'); assert.equal(status.round, 4);
   assert.equal(status.consecutiveFailures, 0); assert.equal(status.cleanupPending, false);
 });
 
-test('configured verifier timeout preserves accepted facts and closes both old role credentials', async t => {
+test('configured verifier timeout closes both old role credentials before the next round succeeds', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
   const verifying = deferred(), nextRound = deferred(), release = deferred(), releaseNext = deferred();
   t.after(() => { release.resolve(); releaseNext.resolve(); });
   let oldWorker, oldVerifier;
-  const f = await fixture(t, { realContexts: true, turn: async event => {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async event => {
     if (event.input.role === 'worker') {
-      if (event.workerIndex === 3) { nextRound.resolve(); await releaseNext.promise; }
-      else if (event.modelTurn === 1) { if (event.workerIndex === 2) oldWorker = event; await event.invoke('fact_submit', candidate); }
+      if (event.workerIndex === 1) oldWorker = event;
+      if (event.workerIndex === 2) { nextRound.resolve(); await releaseNext.promise; }
+      await event.invoke('branch_fact_submit', candidate);
       return 'opaque end of model turn';
     }
-    if (event.verifierIndex === 2) { oldVerifier = event; verifying.resolve(); await release.promise; return JSON.stringify(GOOD); }
+    if (event.verifierIndex === 1) { oldVerifier = event; verifying.resolve(); await release.promise; return JSON.stringify(GOOD); }
     await event.invoke('math_verification_report', GOOD); return JSON.stringify(GOOD);
   } });
-  await f.prepareWorker('configured-verifier-timeout', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-verifier-timeout', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 3, roundTimeoutSeconds: 1, roundDelaySeconds: 0 } }, origin);
+  const projectId = 'configured-verifier-timeout';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 3, roundTimeoutSeconds: 1, roundDelaySeconds: 0 });
   await f.dispatch(); await verifying.promise; t.mock.timers.tick(1000);
-  const advanced = await Promise.race([nextRound.promise.then(() => ({ advanced: true })), f.wait(job.runId).then(status => ({ status }))]);
-  assert.equal(advanced.advanced, true, JSON.stringify(advanced.status));
-  const current = await f.service.status(job.runId, origin);
-  assert.deepEqual(current.verifiedFactIds, [fid]); assert.equal(current.lastRoundOutcome.code, 124);
-  assert.equal(current.submissions[1].state, 'interrupted');
-  await assert.rejects(oldWorker.invoke('fact_submit', candidate), { code: 'CALLER_UNBOUND' });
+  await Promise.race([nextRound.promise, f.finished]);
+  const current = await f.service.projectWorkerStatus(projectId, job.runId);
+  assert.equal(current.state, 'running'); assert.equal(current.round, 2);
+  assert.deepEqual(current.verifiedFactIds, []); assert.equal(current.lastRoundOutcome.code, 124);
+  assert.equal(current.submissions[0].state, 'interrupted');
+  await assert.rejects(oldWorker.invoke('branch_fact_submit', candidate), { code: 'CALLER_UNBOUND' });
   await assert.rejects(oldVerifier.invoke('math_verification_report', GOOD), { code: 'CALLER_UNBOUND' });
   assert.equal(oldWorker.handle.snapshot().abortOutcome, 'aborted'); assert.equal(oldVerifier.handle.snapshot().abortOutcome, 'aborted');
-  release.resolve(); releaseNext.resolve(); const status = await f.wait(job.runId);
-  assert.equal(status.state, 'finished'); assert.deepEqual(status.verifiedFactIds, [fid]);
+  release.resolve(); releaseNext.resolve(); const status = await waitClockedResearcher(f, projectId, job.runId);
+  assert.equal(status.state, 'finished'); assert.equal(status.round, 2);
+  assert.deepEqual(status.verifiedFactIds, [fid]); assert.deepEqual(status.submissions.map(s => s.state), ['interrupted', 'accepted']);
+  assert.equal(f.calls.resumes.length, 0);
   assert.equal(f.calls.core.filter(call => call.operation === 'fact_submit').length, 1);
 });
 
 test('configured timeout drains an already authorized Core read before admitting another round', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
   const reading = deferred(), release = deferred(), stopped = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, onSessionStop: stopped.resolve,
-    beforeCore: async ({ operation }) => { if (operation === 'gm_search') { reading.resolve(); await release.promise; } },
-    turn: async ({ workerIndex, invoke }) => { if (workerIndex === 1) await invoke('gm_search', { query: 'opaque' }); return 'opaque'; },
+  const f = await fixture(t, { realContexts: true, privateWorker: true, onSessionStop: stopped.resolve,
+    beforeCore: async ({ operation }) => { if (operation === 'fact_search') { reading.resolve(); await release.promise; } },
+    turn: async ({ workerIndex, invoke }) => { if (workerIndex === 1) await invoke('fact_search', { query: 'opaque' }); return 'opaque'; },
   });
-  await f.prepareWorker('configured-drain', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-drain', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 1, roundDelaySeconds: 0 } }, origin);
+  const projectId = 'configured-drain';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundTimeoutSeconds: 1, roundDelaySeconds: 0 });
   await f.dispatch(); await reading.promise; t.mock.timers.tick(1000); await stopped.promise;
-  assert.equal(f.calls.starts.length, 1); assert.equal((await f.service.status(job.runId, origin)).round, 1);
-  release.resolve(); const status = await f.wait(job.runId);
+  assert.equal(f.calls.starts.length, 1); assert.equal((await f.service.projectWorkerStatus(projectId, job.runId)).round, 1);
+  release.resolve(); const status = await waitClockedResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'finished'); assert.equal(status.round, 2); assert.equal(f.calls.starts.length, 2);
   assert.equal(status.indeterminate, false); assert.equal(status.cleanupPending, false);
 });
@@ -1449,15 +1471,15 @@ test('configured timeout drains an already authorized Core read before admitting
 for (const code of ['MODEL_TURN_FAILED', 'APP_PERMISSION_DENIED']) test(`configured deadline cannot mask retained helper failure ${code}`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true,
+  const f = await fixture(t, { realContexts: true, privateWorker: true,
     onSessionStop: state => { state.errors = [{ operation: 'operation', code }]; },
     turn: async () => { entered.resolve(); await release.promise; return 'opaque'; },
   });
-  await f.prepareWorker('configured-deadline-failure', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-deadline-failure', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 1, roundDelaySeconds: 0 } }, origin);
+  const projectId = 'configured-deadline-failure';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundTimeoutSeconds: 1, roundDelaySeconds: 0 });
   await f.dispatch(); await entered.promise; t.mock.timers.tick(1000); release.resolve();
-  const status = await f.wait(job.runId);
+  const status = await waitClockedResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.error.code, code); assert.equal(f.calls.starts.length, 1);
   assert.equal(status.lastRoundOutcome, null); assert.equal(status.consecutiveFailures, 0);
 });
@@ -1465,13 +1487,13 @@ for (const code of ['MODEL_TURN_FAILED', 'APP_PERMISSION_DENIED']) test(`configu
 test('configured timeout with unconfirmed private-session cleanup cannot start another round', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, sessionCleanupPending: true,
+  const f = await fixture(t, { realContexts: true, privateWorker: true, sessionCleanupPending: true,
     turn: async () => { entered.resolve(); await release.promise; return 'opaque'; } });
-  await f.prepareWorker('configured-unclean', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-unclean', workerId: 'worker-1',
-    workerPolicy: { roundTimeoutSeconds: 1, roundDelaySeconds: 0 } }, origin);
+  const projectId = 'configured-unclean';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { roundTimeoutSeconds: 1, roundDelaySeconds: 0 });
   await f.dispatch(); await entered.promise; t.mock.timers.tick(1000); release.resolve();
-  const status = await f.wait(job.runId);
+  const status = await waitClockedResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.error.code, 'ROUND_CLEANUP_UNCONFIRMED');
   assert.equal(status.cleanupPending, true); assert.equal(f.calls.starts.length, 1);
 });
@@ -1481,79 +1503,84 @@ for (const source of ['ipc', 'core']) test(`configured ${source} capacity is lat
   const error = Object.assign(new Error('opaque capacity fixture'), { code, indeterminate: false, cleanup: { confirmed: true },
     ...(source === 'core' ? { coreError: { code: 'capacity_exceeded', mutationState: 'none' } } : {}) });
   let caught = 0;
-  const f = await fixture(t, { realContexts: true, coreError: { operation: 'gm_search', error }, turn: async ({ invoke }) => {
-    try { await invoke('gm_search', { query: 'opaque' }); } catch (e) { assert.equal(e, error); caught++; }
+  const f = await fixture(t, { privateWorker: true, realContexts: true, coreError: { operation: 'fact_search', error }, turn: async ({ invoke }) => {
+    try { await invoke('fact_search', { query: 'opaque' }); } catch (e) { assert.equal(e, error); caught++; }
     return 'opaque normal model ending after handled tool error';
   } });
-  await f.prepareWorker('configured-capacity', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-capacity', workerId: 'worker-1', workerPolicy: { maxRounds: 4, roundDelaySeconds: 0 } }, origin);
-  await f.dispatch(); await f.wait(job.runId); const closed = await f.service.dispose();
+  await f.prepareWorker('configured-capacity', personA);
+  const job = await queueResearcher(f, 'configured-capacity', personA, { maxRounds: 4, roundDelaySeconds: 0 });
+  await f.dispatch(); await waitResearcher(f, 'configured-capacity', job.runId); const closed = await f.service.dispose();
   const status = closed.runs.find(row => row.runId === job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.error.code, code); assert.equal(caught, 1);
   assert.equal(status.indeterminate, false); assert.equal(status.cleanupPending, false);
   assert.deepEqual(status.resourceBlocked, { code, coreCode: source === 'core' ? 'capacity_exceeded' : null });
-  assert.equal(f.calls.starts.length, 1); assert.equal(f.calls.core.filter(call => call.operation === 'gm_search').length, 1);
+  assert.equal(f.calls.starts.length, 1); assert.equal(f.calls.core.filter(call => call.operation === 'fact_search').length, 1);
   const file = `research/runs/${job.runId}/run.json`, bytes = await f.store.read(file);
   const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
   assert.deepEqual((await reopened.service.projectWorkerStatus('configured-capacity', job.runId)).resourceBlocked, status.resourceBlocked);
-  await assert.rejects(reopened.service.startWorkerRun({ projectId: 'configured-capacity', workerId: 'worker-1', workerPolicy: {} }, origin), { code: 'WORKER_BUSY' });
+  await assert.rejects(queueResearcher(reopened, 'configured-capacity'), { code: 'WORKER_BUSY' });
   assert.equal(reopened.calls.starts.length, 0); assert.deepEqual(await f.store.read(file), bytes);
 });
 
 test('configured oversized read can be narrowed without a capacity latch or another run', async t => {
   const error = Object.assign(new Error('opaque query response limit'), { code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: 'size_limit', mutationState: 'none' }, indeterminate: false, cleanup: { confirmed: true } });
-  const behavior = { realContexts: true, beforeCore: async ({ args }) => { behavior.coreError = args.query === 'wide' ? { operation: 'gm_search', error } : null; },
+  const behavior = { realContexts: true, privateWorker: true, beforeCore: async ({ args }) => { behavior.coreError = args.query === 'wide' ? { operation: 'fact_search', error } : null; },
     turn: async ({ invoke, workerIndex }) => {
-      if (workerIndex === 1) await assert.rejects(invoke('gm_search', { query: 'wide' }), e => e === error);
-      assert.deepEqual(await invoke('gm_search', { query: 'narrow' }), { results: [] }); return 'opaque normal end';
+      if (workerIndex === 1) await assert.rejects(invoke('fact_search', { query: 'wide' }), e => e === error);
+      assert.deepEqual(await invoke('fact_search', { query: 'narrow' }), { results: [] }); return 'opaque normal end';
     } };
-  const f = await fixture(t, behavior); await f.prepareWorker('configured-read-limit', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-read-limit', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundDelaySeconds: 0 } }, origin);
-  await f.dispatch(); const status = await f.wait(job.runId);
+  const f = await fixture(t, behavior);
+  const projectId = 'configured-read-limit';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundDelaySeconds: 0 });
+  await f.dispatch(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'finished'); assert.equal(status.round, 2); assert.equal(status.resourceBlocked, undefined);
-  assert.equal(status.indeterminate, false); assert.equal(f.calls.core.filter(call => call.operation === 'gm_search').length, 3);
+  assert.equal(status.indeterminate, false); assert.equal(f.calls.core.filter(call => call.operation === 'fact_search').length, 3);
 });
 
 for (const coreCode of ['size_limit', 'capacity_exceeded']) test(`configured post-mutation ${coreCode} keeps the indeterminate fence`, async t => {
   const error = Object.assign(new Error('opaque post-mutation failure'), { code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: coreCode, mutationState: 'indeterminate' }, indeterminate: true, cleanup: { confirmed: true } });
-  const f = await fixture(t, { realContexts: true, coreError: { operation: 'gm_add', error }, turn: async ({ invoke }) => {
-    await assert.rejects(invoke('gm_add', { kind: 'observation', claim: 'opaque' }), e => e === error); return 'opaque handled error';
+  const f = await fixture(t, { realContexts: true, privateWorker: true, coreError: { operation: 'local_memory_append', error }, turn: async ({ invoke }) => {
+    await assert.rejects(invoke('math_branch_memory', { action: 'append', text: 'opaque' }), e => e === error); return 'opaque handled error';
   } });
-  await f.prepareWorker('configured-mutation-limit', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-mutation-limit', workerId: 'worker-1', workerPolicy: { maxRounds: 4, roundDelaySeconds: 0 } }, origin);
-  await f.dispatch(); await f.wait(job.runId); const closed = await f.service.dispose();
+  const projectId = 'configured-mutation-limit';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 4, roundDelaySeconds: 0 });
+  await f.dispatch(); await waitResearcher(f, projectId, job.runId); const closed = await f.service.dispose();
   const status = closed.runs.find(row => row.runId === job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, true); assert.equal(f.calls.starts.length, 1);
   assert.equal(Boolean(status.resourceBlocked), coreCode === 'capacity_exceeded');
   const meta = await f.store.readJson(`research/runs/${job.runId}/run.json`);
-  assert.equal(meta.pendingMutations.length, 1); assert.equal(meta.pendingMutations[0].operation, 'gm_add');
+  assert.equal(meta.pendingMutations.length, 1); assert.equal(meta.pendingMutations[0].operation, 'local_memory_append');
 });
 
 test('configured malformed persisted policy is rejected without defaults or journal rewriting', async t => {
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque no candidate' });
-  await f.prepareWorker('configured-damaged', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-damaged', workerId: 'worker-1', workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
-  await f.dispatch(); await f.wait(job.runId); await f.service.dispose();
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque no candidate' });
+  const projectId = 'configured-damaged';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 1, roundDelaySeconds: 0 });
+  await f.dispatch(); await waitResearcher(f, projectId, job.runId); await f.service.dispose();
   const file = `research/runs/${job.runId}/run.json`, damaged = await f.store.readJson(file);
   delete damaged.executionPolicy.workerPolicy.maxRounds;
   await f.store.write(file, JSON.stringify(damaged), true); const bytes = await f.store.read(file);
-  const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
-  await assert.rejects(reopened.service.projectWorkerStatus('configured-damaged', job.runId), { code: 'RUN_NOT_FOUND' });
-  await assert.rejects(reopened.service.startWorkerRun({ projectId: 'configured-damaged', workerId: 'worker-1', workerPolicy: {} }, origin), { code: 'WORKER_BUSY' });
+  const reopened = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  await assert.rejects(reopened.service.projectWorkerStatus(projectId, job.runId), { code: 'RUN_NOT_FOUND' });
+  await assert.rejects(queueResearcher(reopened, projectId, personA, {}), { code: 'WORKER_BUSY' });
   assert.deepEqual(await f.store.read(file), bytes); assert.equal(reopened.calls.starts.length, 0);
 });
 
-test('configured unlimited rounds pass the old third-round boundary until graceful stop', async t => {
+test('configured unlimited rounds continue until a graceful stop in round five', async t => {
   const fifth = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, turn: async ({ workerIndex }) => {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ workerIndex }) => {
     if (workerIndex === 5) { fifth.resolve(); await release.promise; } return 'opaque no candidate';
   } });
-  await f.prepareWorker('configured-unlimited', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-unlimited', workerId: 'worker-1', workerPolicy: { roundDelaySeconds: 0 } }, origin);
+  const projectId = 'configured-unlimited';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { roundDelaySeconds: 0 });
   await f.dispatch(); await fifth.promise;
-  const requested = await f.service.stop(job.runId, origin);
+  const requested = await f.service.stopProjectWorker(projectId, job.runId);
   assert.equal(requested.state, 'running'); assert.equal(requested.round, 5); assert.equal(requested.stopRequested, true);
-  release.resolve(); const status = await f.wait(job.runId);
+  release.resolve(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'stopped'); assert.equal(f.calls.starts.length, 5);
   assert.equal(new Set(status.sessions.map(row => row.sessionId)).size, 5);
 });
@@ -1562,77 +1589,76 @@ test('configured inter-round delay is interrupted without advancing the fake clo
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
   const delay = deferred(), schedule = setTimeout;
   t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => { const timer = schedule(fn, ms, ...args); if (ms === 5250) delay.resolve(); return timer; });
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque no candidate' });
-  await f.prepareWorker('configured-delay', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-delay', workerId: 'worker-1', workerPolicy: { roundDelaySeconds: 5.25 } }, origin);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque no candidate' });
+  const projectId = 'configured-delay';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { roundDelaySeconds: 5.25 });
   await f.dispatch(); await delay.promise;
-  assert.equal((await f.service.status(job.runId, origin)).phase, 'between-rounds');
+  assert.equal((await f.service.projectWorkerStatus(projectId, job.runId)).phase, 'between-rounds');
   assert.equal(f.calls.starts[0].deadlineAt, 2000000000000 + 14400 * 1000);
-  await f.service.stopProjectWorker('configured-delay', job.runId); const status = await f.wait(job.runId);
+  await f.service.stopProjectWorker(projectId, job.runId); const status = await waitClockedResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'stopped'); assert.equal(f.calls.starts.length, 1); assert.equal(Date.now(), 2000000000000);
 });
 
 for (const control of [false, true]) test(`configured ${control ? 'ten-second control bound' : 'explicit total deadline'} stays separate from four-hour round budget`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, turn: async () => { entered.resolve(); await release.promise; return 'opaque'; } });
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => { entered.resolve(); await release.promise; return 'opaque'; } });
+  const projectId = 'configured-total';
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, {}, control ? {} : { timeoutSeconds: 60 });
   if (control) { const catalog = f.sdk.models.listAvailable; f.sdk.models.listAvailable = async () => { entered.resolve(); await release.promise; return catalog(); }; }
-  await f.prepareWorker('configured-total', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'configured-total', workerId: 'worker-1', workerPolicy: {}, ...(control ? {} : { timeoutSeconds: 60 }) }, origin);
   assert.equal(job.executionPolicy.totalTimeoutSeconds, control ? null : 60);
   await f.dispatch(); await entered.promise;
   if (!control) assert.equal(f.calls.starts[0].deadlineAt, job.deadlineAt);
   t.mock.timers.tick(control ? 10001 : 60000); release.resolve();
-  const status = await f.wait(job.runId);
+  const status = await waitClockedResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.error.code, control ? 'CONTROL_TIMEOUT' : 'DEADLINE_EXCEEDED');
   assert.equal(f.calls.starts.length, control ? 0 : 1);
 });
 
-for (const scenario of ['reject-repair', 'accepted-predecessor']) test(`controlled worker same-round ${scenario} keeps one SID and cold verifiers`, async t => {
-  let f; const workerSids = [], prepared = [];
-  const behavior = { realContexts: true, contentFacts: true,
-    beforeCore: async call => { if (call.operation === 'prepare_submission') prepared.push(structuredClone(call)); },
-    turn: async ({ input, invoke, workerIndex, verifierIndex, modelTurn, host }) => {
+test('controlled worker same-round reject-repair keeps one SID and cold verifiers until acceptance', async t => {
+  const projectId = 'controlled-project', workerSids = [];
+  const f = await fixture(t, { realContexts: true, privateWorker: true, contentFacts: true,
+    turn: async ({ input, invoke, verifierIndex, modelTurn, host }) => {
       if (input.role === 'verifier') {
         assert.equal(input.turnMode, undefined);
-        const value = scenario === 'reject-repair' && verifierIndex === 1 ? BAD : GOOD;
+        const value = verifierIndex === 1 ? BAD : GOOD;
         await invoke('math_verification_report', value); return JSON.stringify(value);
       }
       assert.equal(input.turnMode, 'controlled'); assert.equal(input.toolNames.includes('wait_for_tasks'), false);
-      if (workerIndex !== 1) return 'opaque later mathematical round without candidate';
       workerSids.push(host.sessionId);
       const runId = input.kind.split(':')[1], meta = await f.store.readJson(`research/runs/${runId}/run.json`);
       assert.equal(meta.round, 1); assert.equal(meta.phase, 'working'); assert.equal(meta.pendingMutations.length, 0);
-      if (modelTurn === 1) assert.equal((await invoke('fact_submit', candidate)).pending, true);
-      else if (modelTurn === 2) {
+      if (modelTurn === 1) assert.equal((await invoke('branch_fact_submit', candidate)).pending, true);
+      else {
+        assert.equal(modelTurn, 2);
         const first = meta.submissions[0];
-        assert.equal(first.state, scenario === 'reject-repair' ? 'rejected' : 'accepted');
-        assert.ok(input.prompt.includes(scenario === 'reject-repair' ? BAD.repair_hints : first.factId));
-        assert.ok(input.prompt.includes(first.submissionId));
-        const args = { ...candidate, proof: 'opaque revised fixture proof', predecessors: scenario === 'accepted-predecessor' ? [first.factId] : [] };
-        assert.equal((await invoke('fact_submit', args)).pending, true);
-      } else {
-        assert.equal(modelTurn, 3); assert.equal(meta.submissions[1].state, 'accepted');
-        assert.ok(input.prompt.includes(meta.submissions[1].factId));
+        assert.equal(first.state, 'rejected');
+        assert.ok(input.prompt.includes(BAD.repair_hints));
+        assert.equal(first.assignmentVersion, meta.assignmentVersion);
+        assert.ok(input.prompt.includes(`Review of ${first.assignmentVersion}`));
+        assert.equal((await invoke('branch_fact_submit', { ...candidate, proof: 'opaque revised fixture proof' })).pending, true);
       }
       return 'opaque model turn complete';
-    } };
-  f = await fixture(t, behavior); await f.prepareWorker('controlled-project', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'controlled-project', workerId: 'worker-1' }, origin); await f.dispatch();
-  const status = await f.waitIdle(job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
-  assert.equal(new Set(workerSids).size, 1); assert.equal(workerSids.length, 3); assert.equal(f.calls.resumes.length, 2);
+    } });
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 3, roundDelaySeconds: 0 }); await f.dispatch();
+  const status = await waitResearcher(f, projectId, job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
+  assert.equal(new Set(workerSids).size, 1); assert.equal(workerSids.length, 2); assert.equal(f.calls.resumes.length, 1);
   const meta = await f.store.readJson(`research/runs/${job.runId}/run.json`);
-  assert.equal(meta.round, 3); assert.equal(meta.sessions.filter(s => s.role === 'worker').length, 3);
+  assert.equal(meta.round, 1); assert.equal(meta.sessions.filter(s => s.role === 'worker').length, 1);
   assert.equal(new Set(meta.sessions.filter(s => s.role === 'verifier').map(s => s.sessionId)).size, 2);
-  assert.equal(meta.submissions.length, 2); assert.notEqual(meta.submissions[0].submissionId, meta.submissions[1].submissionId);
+  assert.deepEqual(meta.submissions.map(s => s.state), ['rejected', 'accepted']);
+  assert.notEqual(meta.submissions[0].submissionId, meta.submissions[1].submissionId);
   assert.deepEqual(meta.submissions.map(s => s.workerSessionId), [workerSids[0], workerSids[0]]);
-  assert.equal(prepared.length, 2); assert.equal(prepared[0].binding.runId, prepared[1].binding.runId);
-  assert.equal(status.verifiedFactIds.length, scenario === 'reject-repair' ? 1 : 2);
-  if (scenario === 'accepted-predecessor') assert.deepEqual(prepared[1].args.predecessors, [meta.submissions[0].factId]);
+  const prepared = f.calls.core.filter(c => c.operation === 'prepare_submission');
+  assert.deepEqual(prepared.map(c => c.binding.runId), [job.runId, job.runId]);
+  assert.deepEqual(status.verifiedFactIds, [meta.submissions[1].factId]);
 });
 
 test('worker precheck leaves proof sufficiency to cold verifiers and only the repair enters the graph', { skip: !supportsWorkerExchange, timeout: 15000 }, async t => {
-  const projectId = 'proof-precheck', workerId = 'worker-1';
+  const projectId = 'proof-precheck', workerId = personA;
   const facts = `context/projects/${projectId}/shared/fact_graph/facts`;
   const claim = { ...candidate, statement: 'The first n positive odd numbers sum to n².' };
   const incomplete = 'It is well known that the sum telescopes.';
@@ -1644,20 +1670,19 @@ test('worker precheck leaves proof sufficiency to cold verifiers and only the re
       return JSON.stringify(report);
     }
     if (modelTurn === 1) {
-      const placeholder = await invoke('fact_submit', { ...claim, proof: 'TODO' });
+      const placeholder = await invoke('branch_fact_submit', { ...claim, proof: 'TODO' });
       assert.equal(placeholder.precheck.passed, false);
-      assert.equal((await invoke('fact_submit', { ...claim, proof: incomplete })).pending, true);
+      assert.equal((await invoke('branch_fact_submit', { ...claim, proof: incomplete })).pending, true);
     } else if (modelTurn === 2) {
       assert.ok(input.prompt.includes(BAD.repair_hints));
       assert.deepEqual(await f.store.list(facts), []);
-      assert.equal((await invoke('fact_submit', { ...claim, proof: repair })).pending, true);
+      assert.equal((await invoke('branch_fact_submit', { ...claim, proof: repair })).pending, true);
     }
     return 'fixture turn complete';
   } });
   await f.prepareWorker(projectId, workerId);
-  const job = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
-  await f.dispatch(); await f.wait(job.runId);
-  const status = await f.waitIdle(job.runId);
+  const job = await queueResearcher(f, projectId, workerId); await f.dispatch();
+  const status = await waitResearcher(f, projectId, job.runId);
   const preparations = f.exchanges.filter(e => e.request.operation === 'prepare_submission');
   assert.deepEqual(preparations.map(e => e.response.result.precheck.passed), [false, true, true]);
   assert.equal(status.state, 'finished', JSON.stringify(status.error));
@@ -1675,35 +1700,39 @@ test('worker precheck leaves proof sufficiency to cold verifiers and only the re
 
 test('controlled precheck rejection retries in the same turn while concurrent pending submission stays single-slot', async t => {
   const preparing = deferred(), release = deferred(); let prepareCalls = 0;
-  const behavior = { realContexts: true, precheckReject: true,
+  const behavior = { realContexts: true, privateWorker: true, precheckReject: true,
     beforeCore: async ({ operation }) => { if (operation === 'prepare_submission' && ++prepareCalls === 2) { preparing.resolve(); await release.promise; } },
     turn: async ({ input, invoke, workerIndex, modelTurn }) => {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (workerIndex === 1 && modelTurn === 1) {
-        assert.equal((await invoke('fact_submit', candidate)).precheck.passed, false); behavior.precheckReject = false;
-        const pending = invoke('fact_submit', { ...candidate, proof: 'opaque corrected precheck fixture' }); await preparing.promise;
-        await assert.rejects(invoke('fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' }); release.resolve();
+        assert.equal((await invoke('branch_fact_submit', candidate)).precheck.passed, false); behavior.precheckReject = false;
+        const pending = invoke('branch_fact_submit', { ...candidate, proof: 'opaque corrected precheck fixture' }); await preparing.promise;
+        await assert.rejects(invoke('branch_fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' }); release.resolve();
         assert.equal((await pending).pending, true);
       }
       return 'opaque completion';
     } };
   t.after(() => release.resolve());
-  const f = await fixture(t, behavior); await f.prepareWorker('controlled-precheck', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'controlled-precheck', workerId: 'worker-1' }, origin); await f.dispatch();
-  const status = await f.waitIdle(job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
-  assert.equal(prepareCalls, 2); assert.equal(f.calls.resumes.length, 1);
+  const f = await fixture(t, behavior); await f.prepareWorker('controlled-precheck', personA);
+  const job = await queueResearcher(f, 'controlled-precheck'); await f.dispatch();
+  const status = await waitResearcher(f, 'controlled-precheck', job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
+  assert.equal(prepareCalls, 2); assert.equal(f.calls.resumes.length, 0);
+  assert.deepEqual(status.verifiedFactIds, [fid]);
   assert.deepEqual(status.submissionDiagnostics.attempts.map(a => a.outcome), ['precheck-rejected', 'registered', 'slot-rejected']);
 });
 
-for (const configured of [false, true]) for (const scenario of ['bad-report', 'unknown-write', 'resume-failure']) test(`controlled ${scenario} configured=${configured} never replays or opens another candidate`, async t => {
-  const behavior = { realContexts: true };
+for (const maxRounds of [1, 4]) for (const scenario of ['bad-report', 'unknown-write', 'resume-failure', 'complete-failure']) test(`controlled ${scenario} maxRounds=${maxRounds} never replays or opens another candidate`, async t => {
+  const behavior = { realContexts: true, privateWorker: true };
   if (scenario === 'bad-report') behavior.report = { ...GOOD, repair_hints: 'contradiction' };
   if (scenario === 'unknown-write') behavior.coreError = { operation: 'fact_submit', error: Object.assign(new Error('opaque uncertain write'), { code: 'RESEARCH_RUNTIME_FAILED', indeterminate: true, cleanup: { confirmed: true } }) };
-  if (scenario === 'resume-failure') behavior.resumeError = Object.assign(new Error('opaque send failure'), { code: 'APP_HOST_ERROR' });
-  const f = await fixture(t, behavior); await f.prepareWorker('controlled-failure', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'controlled-failure', workerId: 'worker-1',
-    ...(configured ? { workerPolicy: { maxRounds: 4, roundDelaySeconds: 0 } } : {}) }, origin); await f.dispatch();
-  const status = await f.waitIdle(job.runId); assert.equal(status.state, 'failed');
+  if (scenario === 'resume-failure') {
+    behavior.report = BAD;
+    behavior.resumeError = Object.assign(new Error('opaque send failure'), { code: 'APP_HOST_ERROR' });
+  }
+  if (scenario === 'complete-failure') behavior.onComplete = async () => { throw Object.assign(new Error('opaque completion failure'), { code: 'APP_HOST_ERROR' }); };
+  const f = await fixture(t, behavior); await f.prepareWorker('controlled-failure', personA);
+  const job = await queueResearcher(f, 'controlled-failure', personA, { maxRounds, roundDelaySeconds: 0 }); await f.dispatch();
+  const status = await waitResearcher(f, 'controlled-failure', job.runId); assert.equal(status.state, 'failed');
   assert.equal(f.calls.core.filter(c => c.operation === 'prepare_submission').length, 1);
   assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, scenario === 'bad-report' ? 0 : 1);
   assert.equal(f.calls.resumes.length, scenario === 'resume-failure' ? 1 : 0);
@@ -1712,52 +1741,60 @@ for (const configured of [false, true]) for (const scenario of ['bad-report', 'u
     assert.equal(status.indeterminate, true);
     assert.equal((await f.store.readJson(`research/runs/${job.runId}/run.json`)).pendingMutations.length, 1);
   }
-  if (scenario === 'resume-failure') assert.deepEqual(status.verifiedFactIds, [fid]);
+  if (scenario === 'complete-failure') assert.deepEqual(status.verifiedFactIds, [fid]);
+  if (scenario === 'resume-failure') {
+    assert.deepEqual(status.verifiedFactIds, []);
+    assert.equal((await f.store.readJson(`research/runs/${job.runId}/run.json`)).submissions[0].state, 'rejected');
+  }
 });
 
 test('controlled no-candidate completion closes tool admission before awaiting helper complete', async t => {
   let checked = 0;
-  const f = await fixture(t, { realContexts: true, turn: async () => 'opaque empty mathematical round',
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque empty mathematical round',
     onComplete: async ({ invoke }) => {
-      await assert.rejects(invoke('gm_add', { kind: 'master_guidance', claim: 'opaque late write' }), { code: 'CALLER_UNBOUND' }); checked++;
+      await assert.rejects(invoke('math_branch_memory', { action: 'append', text: 'opaque late write' }), { code: 'CALLER_UNBOUND' }); checked++;
     } });
-  await f.prepareWorker('controlled-complete', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'controlled-complete', workerId: 'worker-1' }, origin); await f.dispatch();
-  const status = await f.waitIdle(job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
-  assert.equal(checked, 3); assert.equal(f.calls.core.some(call => call.operation === 'gm_add'), false);
+  await f.prepareWorker('controlled-complete', personA);
+  const job = await queueResearcher(f, 'controlled-complete', personA, { maxRounds: 3, roundDelaySeconds: 0 }); await f.dispatch();
+  const status = await waitResearcher(f, 'controlled-complete', job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
+  assert.equal(checked, 3); assert.equal(f.calls.core.some(call => call.operation === 'local_memory_append'), false);
 });
 
 test('stop during controlled verification denies worker tools and stops both held handles without resume', async t => {
   const verifying = deferred(), release = deferred(); let workerInvoke;
-  const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke }) => {
-    if (input.role === 'worker') { workerInvoke = invoke; await invoke('fact_submit', candidate); }
+  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ input, invoke }) => {
+    if (input.role === 'worker') { workerInvoke = invoke; await invoke('branch_fact_submit', candidate); }
     else { verifying.resolve(); await release.promise; }
     return 'opaque completion';
   } });
-  t.after(() => release.resolve()); await f.prepareWorker('controlled-stop', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'controlled-stop', workerId: 'worker-1' }, origin); await f.dispatch(); await verifying.promise;
-  await assert.rejects(workerInvoke('gm_search', { query: 'opaque' }), { code: 'CALLER_UNBOUND' });
-  const stopped = await f.service.stopProjectWorker('controlled-stop', job.runId); release.resolve();
+  t.after(() => release.resolve()); await f.prepareWorker('controlled-stop', personA);
+  const job = await queueResearcher(f, 'controlled-stop'); await f.dispatch(); await verifying.promise;
+  await assert.rejects(workerInvoke('fact_search', { query: 'opaque' }), { code: 'SUBMISSION_ALREADY_PENDING' });
+  const stopped = await f.service.stopProjectWorker('controlled-stop', job.runId, { force: true }); release.resolve();
+  await assert.rejects(workerInvoke('fact_search', { query: 'opaque' }), { code: 'CALLER_UNBOUND' });
   assert.equal(stopped.state, 'stopped'); assert.equal(f.calls.resumes.length, 0);
   assert.ok(f.calls.lifecycle.filter(v => v === 'session-stop').length >= 2);
   assert.equal(f.calls.core.some(c => c.operation === 'fact_submit'), false);
 });
 
 test('logical worker executes fresh jobs on one assigned workspace without private main stages', async (t) => {
-  const projectId = 'project-native', workerId = 'logical-one', seen = new Set();
-  const f = await fixture(t, { realContexts: true, runDigests: true, turn: async ({ input, invoke, workerIndex, modelTurn }) => {
+  const projectId = 'project-native', workerId = personA, completed = [];
+  const f = await fixture(t, { realContexts: true, privateWorker: true, runDigests: true, contentFacts: true, turn: async ({ input, invoke, workerIndex, modelTurn }) => {
     const runId = input.kind.split(':')[1];
     assert.notEqual(input.role, 'main');
     if (input.role === 'worker') {
       assert.equal(input.cwd, f.store.absolute(`context/projects/${projectId}/workers/${workerId}`));
       assert.equal(await fs.readFile(path.join(input.cwd, 'TASK.md'), 'utf8'), 'opaque persistent B\n');
-      assert.ok(!input.prompt.includes('opaque persistent B'));
+      assert.ok(input.prompt.includes('opaque persistent B'));
       if (workerIndex === 1 && modelTurn === 1) {
-        if (seen.size) assert.equal((await invoke('math_local_memory', { action: 'read' })).text, 'opaque persistent progress');
-        else await invoke('math_local_memory', { action: 'append', text: 'opaque persistent progress' });
-        const predecessors = seen.size ? [fid] : []; seen.add(runId);
+        for (const name of ['math_timed_memory', 'math_local_memory', 'gm_add', 'fact_submit', 'objective_fact_submit', 'fact_closure', 'fact_diff']) {
+          await assert.rejects(invoke(name, candidate), { code: 'ROLE_DENIED' });
+        }
+        if (completed.length) assert.equal((await invoke('math_branch_memory', { action: 'read' })).text, 'opaque persistent progress');
+        else await invoke('math_branch_memory', { action: 'append', text: 'opaque persistent progress' });
+        const predecessors = completed.length ? [completed[0].meta.submissions[0].factId] : [];
         await invoke('fact_search', { query: 'opaque existing context' });
-        const pending = await invoke('fact_submit', { ...candidate, predecessors });
+        const pending = await invoke('branch_fact_submit', { ...candidate, predecessors });
         assert.equal(pending.pending, true);
         assert.equal(f.calls.starts.filter(call => call.role === 'verifier' && call.kind.split(':')[1] === runId).length, 0);
       }
@@ -1777,19 +1814,22 @@ test('logical worker executes fresh jobs on one assigned workspace without priva
       { schemaVersion: 1, projectId, workerId, runId: input.metadata.researchRunId });
     return createTask(input);
   };
-  const completed = [];
   for (let n = 0; n < 2; n++) {
     let enabled = true, checks = 0;
-    const job = await f.service.startWorkerRun({ projectId, workerId, timeoutSeconds: 60 }, origin, {
+    const job = await queueResearcher(f, projectId, workerId, undefined, {
+      timeoutSeconds: 60, allowedFactIds: n ? completed[0].meta.verifiedFactIds : [],
       assertDispatch() { checks++; assert.equal(enabled, true); },
     });
     enabled = false; // A queued run may still submit, verify and settle after its slot leaves the roster.
     await f.dispatch();
-    const status = await f.waitIdle(job.runId); assert.equal(status.state, 'finished', JSON.stringify(status.error));
+    const status = await waitResearcher(f, projectId, job.runId); assert.equal(status.state, 'finished', JSON.stringify(status.error));
     assert.equal(checks, 1);
     assert.equal(status.mode, 'project-worker'); assert.equal(status.theoremEstablished, false); assert.equal(status.summaryFile, null);
-    assert.deepEqual(Object.keys(status.selections).sort(), ['verifier', 'worker']); assert.deepEqual(status.verifiedFactIds, [fid]);
+    assert.deepEqual(Object.keys(status.selections).sort(), ['verifier', 'worker']);
+    assert.equal(status.selections.worker.source, 'private-pool');
     const meta = await f.store.readJson(`research/runs/${job.runId}/run.json`);
+    assert.deepEqual(meta.submissions.map(s => s.state), ['accepted']);
+    assert.deepEqual(status.verifiedFactIds, [meta.submissions[0].factId]);
     assert.ok(!meta.assignmentFile); assert.equal(meta.sessions.filter(entry => entry.role === 'main').length, 0);
     for (const entry of meta.sessions) assert.equal(entry.binding.workerId, entry.role === 'worker' ? workerId : undefined);
     await assert.rejects(f.store.read(`research/runs/${job.runId}/assignment.json`), { code: 'ENOENT' });
@@ -1801,77 +1841,88 @@ test('logical worker executes fresh jobs on one assigned workspace without priva
   assert.notEqual(completed[0].meta.coreTaskId, completed[1].meta.coreTaskId);
   assert.notEqual(completed[0].meta.submissions[0].reportFile, completed[1].meta.submissions[0].reportFile);
   assert.notEqual(completed[0].meta.submissions[0].submissionId, completed[1].meta.submissions[0].submissionId);
-  assert.equal(f.calls.contexts.length, 0); assert.deepEqual(f.calls.profiles, ['worker', 'verifier', 'worker', 'verifier']);
+  assert.equal(f.calls.contexts.length, 0); assert.deepEqual(f.calls.profiles, ['verifier', 'verifier']);
+  assert.equal(f.calls.resumes.length, 0);
   const submissions = f.calls.core.filter(call => call.operation === 'fact_submit'); assert.equal(submissions.length, 2);
+  const [first, second] = completed.map(({ meta }) => meta.submissions[0].factId);
+  assert.notEqual(first, second);
+  assert.deepEqual(submissions.map(c => c.args.predecessors), [[], [first]]);
+  assert.deepEqual(f.calls.core.filter(c => c.operation === 'prepare_submission').map(c => c.args.predecessors), [[], [first]]);
   for (const call of f.calls.core) { assert.equal(call.binding.projectId, projectId); assert.equal(call.binding.workerId, workerId); }
   assert.notEqual(submissions[0].verification.candidateDigest, submissions[1].verification.candidateDigest);
   assert.notEqual(submissions[0].verification.verifierSessionId, submissions[1].verification.verifierSessionId);
   assert.deepEqual(f.calls.cores.map(core => core.options.taskId), completed.map(({ meta }) => meta.coreTaskId));
-  for (const { job } of completed) await assert.rejects(f.service.status(job.runId, { ...origin, sessionPath: '/foreign' }), { code: 'OWNER_DENIED' });
-});
-
-test('project worker feedback label follows persisted creation mode, never promotes old runs on reload', async t => {
-  const projectId = 'project-mode-history', f = await fixture(t, { realContexts: true });
-  const jobs = [];
-  for (const workerId of ['worker-current', 'worker-old']) {
-    await f.prepareWorker(projectId, workerId);
-    const job = await f.service.startWorkerRun({ projectId, workerId }, origin);
-    assert.equal(job.executionBridge, 'bounded-three-mathematical-rounds-same-session-feedback');
-    const file = `research/runs/${job.runId}/run.json`;
-    assert.equal((await f.store.readJson(file)).workerFeedbackMode, 'same-session');
-    await f.service.stopProjectWorker(projectId, job.runId);
-    jobs.push({ job, file });
+  for (const { job } of completed) {
+    await assert.rejects(f.service.status(job.runId, { ...origin, sessionPath: '/foreign' }), { code: 'OWNER_DENIED' });
+    await assert.rejects(f.service.status(job.runId, origin), { code: 'OWNER_DENIED' });
+    await assert.rejects(f.service.result(job.runId, undefined, origin), { code: 'OWNER_DENIED' });
   }
-  await f.service.dispose();
-  const old = await f.store.readJson(jobs[1].file);
-  delete old.workerFeedbackMode; // Historical terminal record predates controlled feedback.
-  await f.store.write(jobs[1].file, JSON.stringify(old), true);
-  const before = await Promise.all(jobs.map(({ file }) => f.store.read(file)));
-  const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
-  const current = await reopened.service.projectWorkerStatus(projectId, jobs[0].job.runId);
-  const historical = await reopened.service.projectWorkerStatus(projectId, jobs[1].job.runId);
-  assert.equal(current.executionBridge, 'bounded-three-mathematical-rounds-same-session-feedback');
-  assert.equal(historical.executionBridge, 'bounded-three-turns-one-pending-per-turn');
-  assert.equal(Object.hasOwn(await reopened.store.readJson(jobs[1].file), 'workerFeedbackMode'), false);
-  assert.equal(reopened.calls.starts.length, 0); assert.equal(reopened.calls.core.length, 0);
-  assert.equal(reopened.calls.schedule.length, 0);
-  await reopened.service.dispose();
-  for (const [index, { file }] of jobs.entries()) assert.deepEqual(await reopened.store.read(file), before[index]);
 });
 
 test('logical worker admission is per key, including pending task creation; internal controls reject legacy and wrong project', async (t) => {
   const gate = deferred(); t.after(() => gate.resolve());
-  const f = await fixture(t, { realContexts: true, taskGate: gate });
-  await f.prepareWorker('project-native', 'worker-one'); await f.prepareWorker('project-native', 'worker-two');
-  const first = f.service.startWorkerRun({ projectId: 'project-native', workerId: 'worker-one' }, origin);
-  await f.taskCreated.promise;
-  await assert.rejects(f.service.startWorkerRun({ projectId: 'project-native', workerId: 'worker-one' }, origin), { code: 'WORKER_BUSY' });
-  const second = f.service.startWorkerRun({ projectId: 'project-native', workerId: 'worker-two' }, origin);
-  gate.resolve(); const jobs = await Promise.all([first, second]);
+  const projectId = 'project-native', workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 };
+  const behavior = { realContexts: true, privateWorker: true, taskGate: gate };
+  const f = await fixture(t, behavior);
+  await f.prepareWorker(projectId, personA); await f.prepareWorker(projectId, personB, 'independent branch');
+  const first = queueResearcher(f, projectId, personA, workerPolicy);
+  const task = await f.taskCreated.promise;
+  const pending = await f.store.readJson(`research/runs/${task.metadata.researchRunId}/run.json`);
+  await assert.rejects(f.service.startWorkerRun({ projectId, workerId: personA, workerPolicy }, origin, {
+    refinementScope: pending.refinementScope, privateAssignment: { ...pending.privateAssignment, selection: pending.selections.worker },
+  }), { code: 'WORKER_BUSY' });
+
+  // Extend the same grant without replacing the pending researcher's membership or lease.
+  const base = `context/projects/${projectId}/workers/${personB}`, romanName = 'Luna';
+  const assignment = (await f.store.read(`${base}/TASK.md`)).toString();
+  const sha256 = createHash('sha256').update(assignment).digest('hex');
+  const attempt = `run-${randomUUID()}`, id = 'd' + randomUUID().replaceAll('-', '').slice(0, 20), membership = randomUUID();
+  const lease = { ...pending.privateAssignment, id, attempt, membership, person: personB, romanName, sha256, taskSha: sha256,
+    branchId: 'rb-bbbbbbbbbbbb', taskId: 'rt-bbbbbbbbbbbb', taskIdentity: await f.store.fileIdentity(`${base}/TASK.md`),
+    receiptIdentity: await f.store.fileIdentity(`${base}/project-workspace.json`) };
+  await createPrivatePool(f.sdk).transaction(async ({ index, commit }) => {
+    index.people[personB] = { revision: 1, sha256, romanName };
+    index.grants[projectId].capacity = 2;
+    index.grants[projectId].members.push({ id: personB, revision: 1, accepting: true, membership });
+    index.reservations[id] = lease;
+    await commit();
+  });
+  await f.store.write(`research/private-pool/requests/${projectId}/${id}.json`, JSON.stringify({ key: id, projectId, person: personB, attempt, assignment }));
+  const profile = { profileId: personB, revision: 1, displayName: romanName, romanName, model: pending.selections.worker.model, identity: '', instructions: '' };
+  const selection = await f.service.prepareResearcher({ projectId, profile, refinement: true, assertAdmission() {} });
+  behavior.taskGate = undefined;
+  const second = await f.service.startWorkerRun({ projectId, workerId: personB, workerPolicy }, origin, {
+    refinementScope: { branchId: lease.branchId, taskId: lease.taskId, allowedFactIds: [] }, privateAssignment: { ...lease, selection },
+  });
+  gate.resolve(); const jobs = [await first, second];
   await assert.rejects(f.service.run({ problem: 'opaque legacy' }, origin), { code: 'RUN_BUSY' });
   await assert.rejects(f.service.projectWorkerStatus('project-other', jobs[0].runId), { code: 'PROJECT_WORKER_MISMATCH' });
   await assert.rejects(f.service.stopProjectWorker('project-other', jobs[0].runId), { code: 'PROJECT_WORKER_MISMATCH' });
   for (const job of jobs) await f.dispatch(f.calls.schedule.find(call => call.payload.runId === job.runId).payload);
-  for (const job of jobs) assert.equal((await f.waitIdle(job.runId)).state, 'finished');
+  assert.deepEqual(jobs.map(job => job.workerId), [personA, personB]);
+  assert.notEqual(jobs[0].selections.worker.agentId, jobs[1].selections.worker.agentId);
+  for (const job of jobs) assert.equal((await waitResearcher(f, projectId, job.runId)).state, 'finished');
   const legacy = await f.service.run({ problem: 'opaque legacy' }, origin); await f.dispatch();
   const legacyStatus = await f.waitIdle(legacy.runId); assert.equal(legacyStatus.state, 'finished');
-  assert.equal(Object.hasOwn(await f.store.readJson(`research/runs/${legacy.runId}/run.json`), 'workerFeedbackMode'), false);
   assert.equal(Object.hasOwn(legacyStatus, 'executionBridge'), false);
   await assert.rejects(f.service.projectWorkerStatus(legacyStatus.projectId, legacy.runId), { code: 'PROJECT_WORKER_MISMATCH' });
   await assert.rejects(f.service.stopProjectWorker(legacyStatus.projectId, legacy.runId), { code: 'PROJECT_WORKER_MISMATCH' });
-  await assert.rejects(f.service.startWorkerRun({ projectId: legacyStatus.projectId, workerId: 'worker-one' }, origin), { code: 'LEGACY_PROJECT_FORBIDDEN' });
+  const contexts = createContextService(f.sdk);
+  await contexts.prepareProjectWorkspace({ projectId: legacyStatus.projectId, role: 'worker', workerId: personA });
+  await contexts.assignWorkerTask({ projectId: legacyStatus.projectId, workerId: personA, task: 'legacy project assignment' });
+  await assert.rejects(queueResearcher(f, legacyStatus.projectId), { code: 'LEGACY_PROJECT_FORBIDDEN' });
 });
 
 test('unknown cleanup blocks only the same logical worker; trusted stop uses no fabricated owner context', async (t) => {
-  const behavior = { realContexts: true, coreDisposeError: true };
-  const f = await fixture(t, behavior); await f.prepareWorker('project-uncertain', 'worker-one');
-  const old = await f.service.startWorkerRun({ projectId: 'project-uncertain', workerId: 'worker-one' }, origin); await f.dispatch();
-  const oldStatus = await f.waitIdle(old.runId); assert.equal(oldStatus.runtimeCleanupPending, true);
-  await assert.rejects(f.service.startWorkerRun({ projectId: 'project-uncertain', workerId: 'worker-one' }, origin), { code: 'WORKER_BUSY' });
+  const behavior = { realContexts: true, privateWorker: true, coreDisposeError: true };
+  const f = await fixture(t, behavior); await f.prepareWorker('project-uncertain', personA);
+  const old = await queueResearcher(f, 'project-uncertain'); await f.dispatch();
+  const oldStatus = await waitResearcher(f, 'project-uncertain', old.runId); assert.equal(oldStatus.runtimeCleanupPending, true);
+  await assert.rejects(queueResearcher(f, 'project-uncertain'), { code: 'WORKER_BUSY' });
   behavior.coreDisposeError = false;
-  await f.prepareWorker('project-independent', 'worker-one');
-  const fresh = await f.service.startWorkerRun({ projectId: 'project-independent', workerId: 'worker-one' }, origin);
-  const stopped = await f.service.stopProjectWorker('project-independent', fresh.runId); assert.equal(stopped.state, 'stopped');
+  await f.prepareWorker('project-independent', personA);
+  const fresh = await queueResearcher(f, 'project-independent');
+  const stopped = await f.service.stopProjectWorker('project-independent', fresh.runId, { force: true }); assert.equal(stopped.state, 'stopped');
   assert.equal(f.calls.starts.some(call => call.kind.split(':')[1] === fresh.runId), false);
   assert.equal((await f.service.projectWorkerStatus('project-uncertain', old.runId)).runtimeCleanupPending, true);
 });
@@ -1881,38 +1932,38 @@ test('historical legacy cleanup uncertainty does not freeze an independent proje
   const legacy = await f.service.run({ problem: 'opaque old legacy fixture' }, origin); await f.dispatch();
   assert.equal((await f.waitIdle(legacy.runId)).runtimeCleanupPending, true);
   const before = await f.store.read(`research/runs/${legacy.runId}/run.json`);
-  behavior.coreDisposeError = false; await f.prepareWorker('project-after-legacy', 'worker-one');
-  const job = await f.service.startWorkerRun({ projectId: 'project-after-legacy', workerId: 'worker-one' }, origin); await f.dispatch();
-  assert.equal((await f.waitIdle(job.runId)).state, 'finished');
+  behavior.coreDisposeError = false; behavior.privateWorker = true; await f.prepareWorker('project-after-legacy', personA);
+  const job = await queueResearcher(f, 'project-after-legacy'); await f.dispatch();
+  assert.equal((await waitResearcher(f, 'project-after-legacy', job.runId)).state, 'finished');
   assert.deepEqual(await f.store.read(`research/runs/${legacy.runId}/run.json`), before);
   assert.ok(f.calls.starts.filter(call => call.kind.split(':')[1] === job.runId).every(call => call.role !== 'main'));
 });
 
 for (const damaged of [false, true]) test(`project worker recovery uncertainty remains scoped to its worker (damaged=${damaged})`, async (t) => {
-  const f = await fixture(t, { realContexts: true }); await f.prepareWorker('project-recover', 'worker-one');
-  const run = await f.service.startWorkerRun({ projectId: 'project-recover', workerId: 'worker-one' }, origin);
-  await f.service.stopProjectWorker('project-recover', run.runId); await f.service.dispose();
+  const f = await fixture(t, { realContexts: true, privateWorker: true }); await f.prepareWorker('project-recover', personA);
+  const run = await queueResearcher(f, 'project-recover');
+  await f.service.stopProjectWorker('project-recover', run.runId, { force: true }); await f.service.dispose();
   const location = `research/runs/${run.runId}/run.json`, meta = await f.store.readJson(location);
   if (damaged) { meta.submissions = null; await f.store.write(location, JSON.stringify(meta), true); }
   const before = await f.store.read(location);
-  const g = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: !damaged }, f.dataDir);
+  const g = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: !damaged }, f.dataDir);
   if (!damaged) assert.equal((await g.service.projectWorkerStatus('project-recover', run.runId)).recoveryUnsettled, true);
-  await assert.rejects(g.service.startWorkerRun({ projectId: 'project-recover', workerId: 'worker-one' }, origin), { code: 'WORKER_BUSY' });
-  await g.prepareWorker('project-clean', 'worker-one');
-  const fresh = await g.service.startWorkerRun({ projectId: 'project-clean', workerId: 'worker-one' }, origin);
-  assert.equal((await g.service.stopProjectWorker('project-clean', fresh.runId)).state, 'stopped');
+  await assert.rejects(queueResearcher(g, 'project-recover'), { code: 'WORKER_BUSY' });
+  await g.prepareWorker('project-clean', personA);
+  const fresh = await queueResearcher(g, 'project-clean');
+  assert.equal((await g.service.stopProjectWorker('project-clean', fresh.runId, { force: true })).state, 'stopped');
   assert.deepEqual(await g.store.read(location), before);
 });
 
 for (const externalStatus of [null, 'completed', 'canceled']) test(`worker snapshot evidence requires real same-run work and a confirmed local terminal receipt (pre-settled=${externalStatus})`, async t => {
-  const projectId = 'project-monitor', workerId = 'worker-one';
-  const f = await fixture(t, { realContexts:true });
+  const projectId = 'project-monitor', workerId = personA;
+  const f = await fixture(t, { realContexts: true, privateWorker: true });
   await f.prepareWorker(projectId,workerId);
-  const stopped = await f.service.startWorkerRun({ projectId, workerId },origin);
+  const stopped = await queueResearcher(f, projectId, workerId);
   assert.deepEqual(f.service.projectWorkerMonitor(projectId,workerId,stopped.runId),{ state:'idle', snapshotUnconfirmed:true });
-  await f.service.stopProjectWorker(projectId,stopped.runId);
+  await f.service.stopProjectWorker(projectId,stopped.runId, { force: true });
   assert.deepEqual(f.service.projectWorkerMonitor(projectId,workerId,stopped.runId),{ state:'idle' });
-  const run = await f.service.startWorkerRun({ projectId, workerId },origin);
+  const run = await queueResearcher(f, projectId, workerId);
   if (externalStatus) {
     const get = f.sdk.tasks.get;
     f.sdk.tasks.get = async id => {
@@ -1924,7 +1975,7 @@ for (const externalStatus of [null, 'completed', 'canceled']) test(`worker snaps
   }
   // No monitor/UI polling while the new run is doing its work.
   await f.dispatch();
-  assert.equal((await f.waitIdle(run.runId)).state,'finished');
+  assert.equal((await waitResearcher(f, projectId, run.runId)).state,'finished');
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
   const observed = f.service.projectWorkerMonitor(projectId,workerId,run.runId);
   if (externalStatus) assert.deepEqual(observed,{ state:'idle', snapshotUnconfirmed:true });
@@ -1932,31 +1983,125 @@ for (const externalStatus of [null, 'completed', 'canceled']) test(`worker snaps
     assert.ok(Number.isSafeInteger(observed.terminal.startedAt) && observed.terminal.startedAt >= meta.createdAt);
     assert.deepEqual(observed,{ state:'idle', terminal:{ runId:run.runId, startedAt:observed.terminal.startedAt, endedAt:meta.endedAt } });
     await f.service.dispose();
-    const reopened = await fixture(t, { realContexts:true, tasks:f.tasks, schedules:f.schedules, hostSessions:f.hostSessions }, f.dataDir);
+    const reopened = await fixture(t, { realContexts: true, privateWorker: true, tasks:f.tasks, schedules:f.schedules, hostSessions:f.hostSessions }, f.dataDir);
     assert.deepEqual(reopened.service.projectWorkerMonitor(projectId,workerId,run.runId),{ state:'idle' });
   }
   for (const key of ['monitorStartedAt','monitorEndedAt']) assert.equal(Object.hasOwn(meta,key),false);
 });
 
 test('project worker admission rejects forged selectors and requires a real invocation context', async (t) => {
-  const f = await fixture(t, { realContexts: true });
-  const input = { projectId: 'project-native', workerId: 'worker-one' };
-  for (const args of [{ ...input, workerId: '../other' }, { ...input, projectId: '/outside' }, { ...input, role: 'main' },
-    { ...input, runId: 'run-reused' }, { ...input, task: 'opaque override' }, { ...input, timeoutSeconds: 59 }, { ...input, timeoutSeconds: 901 }])
-    await assert.rejects(f.service.startWorkerRun(args, origin));
-  await assert.rejects(f.service.startWorkerRun(input, {}), { code: 'CALLER_UNBOUND' });
+  const f = await fixture(t, { realContexts: true, privateWorker: true });
+  const projectId = 'project-native'; await f.prepareWorker(projectId, personA);
+  // Capture a valid, unused dispatch so each rejection changes only one input.
+  const { input, options } = await queueResearcher({ ...f, service: { ...f.service,
+    startWorkerRun: (input, context, options) => ({ input, options }),
+  } }, projectId);
+  const { refinementScope, privateAssignment } = options;
+  for (const patch of [{ workerId: '../other' }, { projectId: '/outside' }])
+    await assert.rejects(f.service.startWorkerRun({ ...input, ...patch }, origin, options), { code: 'INVALID_ID' });
+  for (const patch of [{ role: 'main' }, { runId: 'run-reused' }, { task: 'opaque override' }])
+    await assert.rejects(f.service.startWorkerRun({ ...input, ...patch }, origin, options), { code: 'INVALID_INPUT' });
+  await assert.rejects(f.service.startWorkerRun({ projectId, workerId: 'worker-1' }, origin), { code: 'POOL_ASSIGNMENT_INVALID' });
+  for (const workerId of ['worker-one', personB])
+    await assert.rejects(f.service.startWorkerRun({ ...input, workerId }, origin, options), { code: 'POOL_ASSIGNMENT_INVALID' });
+  await assert.rejects(f.service.startWorkerRun(input, origin, { refinementScope }), { code: 'POOL_ASSIGNMENT_INVALID' });
+  await assert.rejects(f.service.startWorkerRun(input, origin, { refinementScope, privateAssignment: { ...privateAssignment,
+    selection: { ...privateAssignment.selection, role: 'main' } } }), { code: 'POOL_ASSIGNMENT_INVALID' });
+  await assert.rejects(f.service.startWorkerRun(input, origin, { refinementScope, privateAssignment: { ...privateAssignment,
+    attempt: `run-${randomUUID()}` } }), { code: 'POOL_ASSIGNMENT_STALE' });
+  await assert.rejects(f.service.startWorkerRun({ projectId, workerId: personA }, origin, options), { code: 'INVALID_INPUT' });
+  await assert.rejects(f.service.startWorkerRun(input, origin), { code: 'INVALID_INPUT' });
+  for (const timeoutSeconds of [59, 2_147_484])
+    await assert.rejects(f.service.startWorkerRun({ ...input, timeoutSeconds }, origin, options), { code: 'INVALID_TIMEOUT' });
+  await assert.rejects(f.service.startWorkerRun(input, {}, options), { code: 'CALLER_UNBOUND' });
   assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.starts.length, 0);
+  const job = await f.service.startWorkerRun(input, origin, options);
+  assert.equal(job.runId, privateAssignment.attempt);
+  assert.equal((await f.service.stopProjectWorker(projectId, job.runId, { force: true })).state, 'stopped');
 });
 
-async function recheckFixture(t, { completed = false, fenced = true, extra = {}, projectId = 'project-active-recheck', workerId = 'worker-one' } = {}) {
-  const f = await fixture(t, { realContexts: true });
+async function researcherProject(t) {
+  const directorAccess = { withStaffingDirector: (ctx, run) => run({ agentId: 'director', revision: 1 }, async () => true) };
+  const pf = await projectFixture(t, { privatePool: true, recoveryIdle: true, directorAccess });
+  const model = { provider: 'fixture-provider', id: 'fixture-model' };
+  const person = await createPrivatePool(pf.sdk).saveProfile({ expectedRevision: 0,
+    changes: { romanName: 'Iris', displayName: 'Iris', model, cost: 1 } }, { actor: 'operator', guard() {} });
+  const p = await pf.create({ problem: 'Scoped recheck', researchers: ['Iris'], capacity: 1, startGoal: false });
+  return { pf, p, person: person.profileId };
+}
+
+const personA = 'person-' + 'a'.repeat(32), personB = 'person-' + 'b'.repeat(32);
+function researcherRecord(projectId, person, runId) {
+  const branchId = 'rb-0123456789ab', taskId = 'rt-0123456789ab';
+  return { schemaVersion: 2, workerId: person, assignmentVersion: 1,
+    refinementScope: { branchId, taskId, allowedFactIds: [], forbiddenFactIds: [] },
+    privateAssignment: { projectId, person, romanName: 'Iris', attempt: runId, version: 1, kind: 'refinement', branchId, taskId },
+    selections: { worker: { source: 'private-pool', romanName: 'Iris', agentId: 'saved-worker' }, verifier: { agentId: 'saved-verifier' } } };
+}
+
+async function waitResearcher(f, projectId, runId) {
+  for (let n = 0; n < 2000; n++) {
+    const status = await f.service.projectWorkerStatus(projectId, runId);
+    if (!status.coordinatorActive) return status;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  throw new Error('researcher did not settle');
+}
+
+const researcherHosts = new WeakMap();
+async function queueResearcher(f, projectId, person = personA, workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 }, options = {}) {
+  const { sdk, store } = f;
+  const attempt = 'run-' + randomUUID(), id = 'd' + randomUUID().replaceAll('-', '').slice(0, 20);
+  const base = 'context/projects/' + projectId + '/workers/' + person;
+  const assignment = (await store.read(base + '/TASK.md')).toString();
+  const sha256 = createHash('sha256').update(assignment).digest('hex');
+  const { privateAssignment, refinementScope } = researcherRecord(projectId, person, attempt);
+  const membership = randomUUID();
+  const lease = { ...privateAssignment, id, root: projectId, cost: 1, actor: 'owner-stable-id', membership, profileRevision: 1,
+    sha256, taskSha: sha256, taskIdentity: await store.fileIdentity(base + '/TASK.md'),
+    receiptIdentity: await store.fileIdentity(base + '/project-workspace.json') };
+  await createPrivatePool(sdk).transaction(async ({ index, commit }) => {
+    for (const [key, prior] of Object.entries(index.reservations)) {
+      if (prior.projectId === projectId && prior.person === person) delete index.reservations[key];
+    }
+    index.people[person] = { revision: 1, sha256, romanName: 'Iris' };
+    index.grants[projectId] = { root: projectId, capacity: 1, revision: 1, members: [{ id: person, revision: 1, accepting: true, membership }] };
+    index.reservations[id] = lease;
+    await commit();
+  });
+  await store.write('research/private-pool/requests/' + projectId + '/' + id + '.json',
+    JSON.stringify({ key: id, projectId, person, attempt, assignment }));
+  if (!researcherHosts.has(f.hostSessions)) {
+    sdk.resources ??= {};
+    installResearcherFixture(sdk, (await sdk.agents.list()).agents);
+    researcherHosts.set(f.hostSessions, { agents: sdk.agents, resources: sdk.resources });
+  } else Object.assign(sdk, researcherHosts.get(f.hostSessions));
+  const profile = { profileId: person, revision: 1, displayName: 'Iris', romanName: 'Iris',
+    model: { provider: 'saved-provider', id: 'worker-model' }, identity: '', instructions: '' };
+  const selection = await f.service.prepareResearcher({ projectId, profile, refinement: true, assertAdmission() {} });
+  const { timeoutSeconds, allowedFactIds = [], ...guards } = options;
+  refinementScope.allowedFactIds = allowedFactIds;
+  return f.service.startWorkerRun({ projectId, workerId: person, workerPolicy, ...(timeoutSeconds && { timeoutSeconds }) }, origin,
+    { ...guards, refinementScope, privateAssignment: { ...lease, selection } });
+}
+
+function stoppedResearcher(workerId, runId) {
+  return { workerId, runs: [runId], lastRun: runId, assignment: { state: 'assigned' }, start: { state: 'settled', runId } };
+}
+
+async function recheckFixture(t, { completed = false, fenced = true, extra = {}, projectId = 'project-active-recheck', person = personA } = {}) {
+  const f = await fixture(t, { realContexts: true, privateWorker: true });
+  const workerId = person;
   await f.prepareWorker(projectId, workerId);
-  const run = await f.service.startWorkerRun({ projectId, workerId }, origin);
-  if (completed) { await f.dispatch(); assert.equal((await f.waitIdle(run.runId)).state, 'finished'); }
-  else await f.service.stopProjectWorker(projectId, run.runId);
+  const run = await queueResearcher(f, projectId, workerId);
+  if (completed) {
+    await f.dispatch();
+    assert.equal((await waitResearcher(f, projectId, run.runId)).state, 'finished');
+  } else await f.service.stopProjectWorker(projectId, run.runId);
   await f.service.dispose();
-  const loc = `research/runs/${run.runId}/run.json`, bytes = await f.store.read(loc);
-  const behavior = { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: fenced, ...extra };
+  const loc = `research/runs/${run.runId}/run.json`;
+  const bytes = await f.store.read(loc);
+  const behavior = { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: fenced, ...extra };
   // Observe the actual loaded runtime without a production test hook, not a DTO.
   const set = Map.prototype.set; let runtime;
   const capture = t.mock.method(Map.prototype, 'set', function(key, value) {
@@ -2162,15 +2307,15 @@ for (const boundary of ['session-get', 'core-task-get']) test(`recheck checks th
 });
 
 test('recheck through real Project/Research improves doctor and scoped workerStop projection without changing Goal/gen/budget/restart markers', async t => {
-  const pf = await projectFixture(t), p = await pf.create({ problem: 'opaque stop receipt', startGoal: false });
-  const { g, ids, loc, bytes } = await recheckFixture(t, { projectId: p.projectId, workerId: 'worker-1' });
-  // Bind a historical run in the software Project fixture. No Host resources or
-  // mathematical evidence are fabricated; the cleanup/diagnostic service is real.
-  const parse = JSON.parse; let record;
-  const capture = t.mock.method(JSON, 'parse', (...args) => { const value = parse(...args);
-    if (value?.projectId === p.projectId && value.creator && value.worker?.runs) record = value; return value; });
-  try { await pf.open(); } finally { capture.mock.restore(); } assert.ok(record);
-  record.worker.runs = [ids.runId]; record.worker.lastRun = ids.runId; record.worker.start = { state: 'settled', runId: ids.runId };
+  const { pf, p, person } = await researcherProject(t);
+  const { g, ids, loc, bytes } = await recheckFixture(t, { projectId: p.projectId, person });
+  const projectStore = createContextStore(pf.dataDir);
+  const file = 'research/projects/' + p.projectId + '/project.json';
+  await pf.service.dispose();
+  const record = await projectStore.readJson(file);
+  record.researchers = [stoppedResearcher(person, ids.runId)];
+  await projectStore.write(file, JSON.stringify(record), true);
+  await pf.open();
   pf.jobs.set(ids.runId, await g.service.projectWorkerStatus(ids.projectId, ids.runId));
   pf.research.projectWorkerDiagnostic = g.service.projectWorkerDiagnostic;
   pf.research.projectWorkerRecheck = g.service.projectWorkerRecheck;
@@ -2179,19 +2324,20 @@ test('recheck through real Project/Research improves doctor and scoped workerSto
   const stopped = await pf.service.goal('stop', { projectId: p.projectId }, projectOrigin);
   assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, true);
   assert.equal(stopped.workerStopReconciliation.state, 'pending');
-  const beforeDoctor = await pf.service.doctor({ projectId: p.projectId }, p.context);
+  const beforeDoctor = await pf.service.doctor({ projectId: p.projectId }, projectOrigin);
   assert.equal(beforeDoctor.runs.find(row => row.runId === ids.runId).recoveryUnsettled, true);
-  assert.equal(beforeDoctor.goal.workerStopReconciliation.state, 'pending');
+  assert.equal(beforeDoctor.goal.generation, stopped.generation);
   const goalFile = path.join(pf.dataDir, 'research/main-controls', `${p.projectId}.json`);
   const goalBytes = await fs.readFile(goalFile);
   const projectFile = path.join(pf.dataDir, 'research/projects', p.projectId, 'project.json'), projectBytes = await fs.readFile(projectFile);
   const beforeCalls = Object.fromEntries(Object.entries(pf.calls).filter(([, value]) => Array.isArray(value)).map(([key, value]) => [key, value.length]));
-  const dto = await pf.service.recheck(ids, projectOrigin); assert.equal(dto.state, 'settled');
-  const current = await pf.service.goal('status', { projectId: p.projectId }, projectOrigin), afterDoctor = await pf.service.doctor({ projectId: p.projectId }, p.context);
-  assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(afterDoctor.goal.workerStopReconciliation.state, 'settled');
+  const dto = await pf.service.recheck({ projectId: p.projectId, researcher: 'Iris', runId: ids.runId }, projectOrigin); assert.equal(dto.state, 'settled');
+  const current = await pf.service.goal('status', { projectId: p.projectId }, projectOrigin), afterDoctor = await pf.service.doctor({ projectId: p.projectId }, projectOrigin);
+  assert.equal(current.workerStopReconciliation.state, 'settled');
+  assert.deepEqual(afterDoctor.goal, beforeDoctor.goal);
   assert.equal(afterDoctor.runs.find(row => row.runId === ids.runId).recoveryUnsettled, false);
-  assert.deepEqual(current.workerStop, stopped.workerStop); assert.deepEqual(current.workerStopScope, stopped.workerStopScope);
-  assert.equal(current.generation, stopped.generation); assert.deepEqual(current.continuationBudget, stopped.continuationBudget);
+  assert.deepEqual(current.workerStop, stopped.workerStop);
+  assert.equal(current.generation, stopped.generation);
   assert.deepEqual(await fs.readFile(goalFile), goalBytes); assert.deepEqual(await fs.readFile(projectFile), projectBytes); assert.deepEqual(await g.store.read(loc), bytes);
   for (const key of ['tasks', 'schedules', 'unschedules', 'sessions', 'sends', 'starts', 'stops', 'core', 'factories']) assert.equal(pf.calls[key].length, beforeCalls[key], key);
   assert.equal(g.calls.starts.length, 0); assert.equal(g.calls.taskCreate.length, 0);
@@ -2240,17 +2386,16 @@ test('recheck cumulative budget timeout leaves the same job running to later str
   } finally { t.mock.timers.reset(); }
 });
 
-test('recheck legacy stop tolerates a real result reader releasing during discovery; a subsequent recheck succeeds', async t => {
-  const readEntered = deferred(), readRelease = deferred(), discoveryEntered = deferred(), discoveryRelease = deferred();
-  t.after(() => { readRelease.resolve(); discoveryRelease.resolve(); });
-  const { g, r, ids, loc } = await recheckFixture(t, { projectId: 'fixture-project', extra: {
-    beforeCore: async ({ operation }) => { if (operation === 'fact_list_page') { readEntered.resolve(); await readRelease.promise; } },
-  } });
-  const reading = g.service.result(ids.runId, undefined, origin); await readEntered.promise; assert.ok(r.readCores.size > 0);
+test('recheck trusted stop detects a reader releasing during discovery; a subsequent recheck succeeds', async t => {
+  const discoveryEntered = deferred(), discoveryRelease = deferred();
+  t.after(() => discoveryRelease.resolve());
+  const { g, r, ids, loc } = await recheckFixture(t);
+  const reader = {};
+  r.readCores.add(reader);
   const list = g.sdk.tasks.listSchedules;
   g.sdk.tasks.listSchedules = async () => { discoveryEntered.resolve(); await discoveryRelease.promise; return list(); };
   const stopping = g.service.stopProjectWorker(ids.projectId, ids.runId); await discoveryEntered.promise;
-  readRelease.resolve(); await reading; assert.equal(r.readCores.size, 0); const bytes = await g.store.read(loc);
+  r.readCores.delete(reader); const bytes = await g.store.read(loc);
   discoveryRelease.resolve(); const stopped = await stopping; assert.equal(stopped.recoveryUnsettled, true);
   const dto = await g.service.projectWorkerRecheck(ids, recheckOptions); assert.equal(dto.state, 'settled'); assert.equal(dto.recoveryUnsettledAfter, false);
   assert.deepEqual(await g.store.read(loc), bytes);
@@ -2274,9 +2419,9 @@ test('recheck timeout retains the original in-flight promise; later request join
 });
 
 for (const uncertain of [false, true]) test(`explicit project stop rechecks transient recovery only (real uncertainty=${uncertain})`, async (t) => {
-  const projectId = 'project-recheck', workerId = 'worker-one', f = await fixture(t, { realContexts: true });
+  const projectId = 'project-recheck', workerId = personA, f = await fixture(t, { realContexts: true });
   await f.prepareWorker(projectId, workerId);
-  const run = await f.service.startWorkerRun({ projectId, workerId }, origin);
+  const run = await queueResearcher(f, projectId, workerId);
   await f.service.stopProjectWorker(projectId, run.runId); await f.service.dispose();
   const loc = `research/runs/${run.runId}/run.json`;
   if (uncertain) { const meta = await f.store.readJson(loc); meta.indeterminate = true; meta.pendingMutations = [{ callTag: 'opaque-unsettled-mutation' }]; await f.store.write(loc, JSON.stringify(meta), true); }
@@ -2287,79 +2432,82 @@ for (const uncertain of [false, true]) test(`explicit project stop rechecks tran
   await g.service.stopProjectWorker(projectId, run.runId);
   assert.equal((await g.service.projectWorkerStatus(projectId, run.runId)).recoveryUnsettled, true);
   behavior.taskListError = false;
-  await assert.rejects(g.service.startWorkerRun({ projectId, workerId }, origin), { code: 'WORKER_BUSY' });
+  await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'WORKER_BUSY' });
   const status = await g.service.stopProjectWorker(projectId, run.runId);
   assert.equal(status.recoveryUnsettled, uncertain); assert.equal(status.indeterminate, uncertain);
   assert.equal(status.recoveryWarnings.some(w => w.runId === run.runId && w.error.code === 'RECOVERY_CLEANUP_PENDING'), uncertain);
   assert.deepEqual(await g.store.read(loc), before);
-  if (uncertain) await assert.rejects(g.service.startWorkerRun({ projectId, workerId }, origin), { code: 'WORKER_BUSY' });
+  if (uncertain) await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'WORKER_BUSY' });
   else {
-    const next = await g.service.startWorkerRun({ projectId, workerId }, origin);
-    assert.notEqual(next.runId, run.runId); await g.service.stopProjectWorker(projectId, next.runId);
+    const next = await queueResearcher(g, projectId, workerId);
+    assert.notEqual(next.runId, run.runId); await g.service.stopProjectWorker(projectId, next.runId, { force: true });
     assert.deepEqual(await g.store.read(loc), before);
   }
 });
 
-test('explicit recovery recheck cannot clear while a current result reader still owns resources', async (t) => {
-  const projectId = 'fixture-project', workerId = 'worker-one', f = await fixture(t, { realContexts: true });
-  await f.prepareWorker(projectId, workerId);
-  const run = await f.service.startWorkerRun({ projectId, workerId }, origin);
-  await f.service.stopProjectWorker(projectId, run.runId); await f.service.dispose();
-  const entered = deferred(), gate = deferred(); t.after(() => gate.resolve());
-  const behavior = { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: true,
-    beforeCore: async ({ operation }) => { if (operation === 'fact_list_page') { entered.resolve(); await gate.promise; } } };
-  const g = await fixture(t, behavior, f.dataDir); behavior.taskListError = false;
-  const reading = g.service.result(run.runId, undefined, origin); await entered.promise;
-  const loc = `research/runs/${run.runId}/run.json`, before = await g.store.read(loc);
-  try { assert.equal((await g.service.stopProjectWorker(projectId, run.runId)).recoveryUnsettled, true); assert.deepEqual(await g.store.read(loc), before); }
-  finally { gate.resolve(); }
-  await reading;
-  const afterRead = await g.store.read(loc);
-  assert.equal((await g.service.stopProjectWorker(projectId, run.runId)).recoveryUnsettled, false);
-  assert.deepEqual(await g.store.read(loc), afterRead);
+test('private research never exposes a result reader while recovery is pending', async t => {
+  const { g, ids, loc, bytes } = await recheckFixture(t);
+  await assert.rejects(g.service.result(ids.runId, undefined, origin), { code: 'OWNER_DENIED' });
+  assert.equal(g.calls.core.length, 0);
+  assert.equal((await g.service.stopProjectWorker(ids.projectId, ids.runId)).recoveryUnsettled, false);
+  assert.deepEqual(await g.store.read(loc), bytes);
 });
 
 test('durable worker reference blocks bad JSON when host session discovery also fails, without a global block', async (t) => {
-  const projectId = 'project-ref', workerId = 'worker-one', f = await fixture(t, { realContexts: true });
+  const projectId = 'project-ref', workerId = personA, f = await fixture(t, { realContexts: true, privateWorker: true });
   await f.prepareWorker(projectId, workerId);
-  const run = await f.service.startWorkerRun({ projectId, workerId }, origin); await f.dispatch();
-  assert.equal((await f.waitIdle(run.runId)).state, 'finished'); await f.service.dispose();
+  const run = await queueResearcher(f, projectId, workerId); await f.dispatch();
+  assert.equal((await waitResearcher(f, projectId, run.runId)).state, 'finished'); await f.service.dispose();
   const refFile = `context/projects/${projectId}/workers/${workerId}/run-ref.json`;
   assert.deepEqual(await f.store.readJson(refFile), { schemaVersion: 1, projectId, workerId, runId: run.runId });
   const loc = `research/runs/${run.runId}/run.json`; await f.store.write(loc, '{opaque bad JSON', true);
-  const g = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, recoveryListError: 'saved-worker' }, f.dataDir);
-  await assert.rejects(g.service.startWorkerRun({ projectId, workerId }, origin), SyntaxError);
+  const g = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, recoveryListError: 'saved-worker' }, f.dataDir);
+  await assert.rejects(queueResearcher(g, projectId, workerId), SyntaxError);
   assert.equal(g.calls.taskCreate.length, 0); assert.equal(g.calls.starts.length, 0);
   assert.equal((await g.store.read(loc)).toString(), '{opaque bad JSON');
   assert.equal((await g.store.readJson(refFile)).runId, run.runId);
-  for (const [project, worker] of [[projectId, 'worker-two'], ['project-ref-independent', 'worker-one']]) {
-    await g.prepareWorker(project, worker);
-    const next = await g.service.startWorkerRun({ projectId: project, workerId: worker }, origin);
-    assert.equal((await g.service.stopProjectWorker(project, next.runId)).state, 'stopped');
-  }
+  await g.prepareWorker('project-ref-independent', personA);
+  const independent = await queueResearcher(g, 'project-ref-independent', personA);
+  await g.service.stopProjectWorker(independent.projectId, independent.runId);
+  assert.equal((await waitResearcher(g, independent.projectId, independent.runId)).state, 'stopped');
+
+  // The single-seat fixture reuses the name Iris. Release only the refused admission before seating the second person.
+  await createPrivatePool(g.sdk).transaction(async ({ index, commit }) => {
+    const refused = Object.values(index.reservations).find(lease => lease.projectId === projectId && lease.person === personA);
+    assert.notEqual(refused.attempt, run.runId);
+    delete index.reservations[refused.id];
+    index.people[personA].romanName = 'Ada';
+    await commit();
+  });
+  await g.prepareWorker(projectId, personB);
+  const other = await queueResearcher(g, projectId, personB);
+  await g.service.stopProjectWorker(projectId, other.runId);
+  assert.equal((await waitResearcher(g, projectId, other.runId)).state, 'stopped');
+  assert.equal((await g.store.readJson(refFile)).runId, run.runId);
 });
 
 for (const mismatch of ['missing-target', 'wrong-project', 'wrong-worker', 'wrong-mode', 'extra-field']) test(`worker run reference rejects ${mismatch} before external work`, async (t) => {
-  const f = await fixture(t, { realContexts: true }), projectId = 'project-invalid-ref', workerId = 'worker-one';
+  const f = await fixture(t, { realContexts: true, privateWorker: true }), projectId = 'project-invalid-ref', workerId = personA;
   await f.prepareWorker(projectId, workerId);
-  const old = await f.service.startWorkerRun({ projectId, workerId }, origin); await f.service.stopProjectWorker(projectId, old.runId);
+  const old = await queueResearcher(f, projectId, workerId); await f.service.stopProjectWorker(projectId, old.runId);
+  assert.equal((await waitResearcher(f, projectId, old.runId)).state, 'stopped');
   const refFile = `context/projects/${projectId}/workers/${workerId}/run-ref.json`, ref = await f.store.readJson(refFile);
   if (mismatch === 'missing-target') ref.runId = 'run-absent';
   else if (mismatch === 'wrong-project') ref.projectId = 'project-other';
   else if (mismatch === 'extra-field') ref.state = 'finished';
   else { const loc = `research/runs/${old.runId}/run.json`, meta = await f.store.readJson(loc);
-    if (mismatch === 'wrong-worker') meta.workerId = 'worker-other'; else delete meta.mode;
+    if (mismatch === 'wrong-worker') meta.workerId = personB; else delete meta.mode;
     await f.store.write(loc, JSON.stringify(meta), true);
   }
   await f.store.write(refFile, JSON.stringify(ref), true);
   const tasks = f.calls.taskCreate.length;
-  await assert.rejects(f.service.startWorkerRun({ projectId, workerId }, origin));
+  await assert.rejects(queueResearcher(f, projectId, workerId), { code: mismatch === 'missing-target' ? 'ENOENT' : 'WORKER_RUN_REF_INVALID' });
   assert.equal(f.calls.taskCreate.length, tasks); assert.equal(f.calls.starts.length, 0);
   assert.deepEqual(await f.store.readJson(refFile), ref);
 });
 
 test('worker reference atomic write failure cannot start a root task, Core task, schedule or session', async (t) => {
-  const f = await fixture(t, { realContexts: true }), projectId = 'project-ref-write', workerId = 'worker-one';
+  const f = await fixture(t, { realContexts: true, privateWorker: true }), projectId = 'project-ref-write', workerId = personA;
   await f.prepareWorker(projectId, workerId);
   const destination = f.store.absolute(`context/projects/${projectId}/workers/${workerId}/run-ref.json`), rename = fs.rename;
   let injected = 0;
@@ -2368,7 +2516,7 @@ test('worker reference atomic write failure cannot start a root task, Core task,
     return rename(from, to);
   });
   syncBuiltinESMExports(); const restore = () => { mocked.mock.restore(); syncBuiltinESMExports(); }; t.after(restore);
-  await assert.rejects(f.service.startWorkerRun({ projectId, workerId }, origin), { code: 'EIO' }); restore();
+  await assert.rejects(queueResearcher(f, projectId, workerId), { code: 'EIO' }); restore();
   assert.equal(injected, 1); assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.schedule.length, 0); assert.equal(f.calls.starts.length, 0);
   await assert.rejects(fs.lstat(destination), { code: 'ENOENT' });
 });
@@ -2652,9 +2800,12 @@ test('binding is durable before first tool; main assignment is one bounded idemp
     } else if (input.role === 'main') await assert.rejects(invoke('math_timed_assign', { task: 'late' }), { code: 'PHASE_DENIED' });
     else if (input.role === 'worker') {
       await assert.rejects(invoke('fact_revoke', { fact_id: fid, reason: 'forbidden' }), { code: 'ROLE_DENIED' });
-      await invoke('math_local_memory', { action: 'append', text: 'private fixture note' });
-      assert.equal((await invoke('math_local_memory', { action: 'read' })).text, 'private fixture note');
-      await assert.rejects(invoke('math_local_memory', { action: 'read', path: '/other' }));
+      for (const name of ['math_branch_memory', 'math_local_memory', 'branch_fact_submit', 'objective_fact_submit']) {
+        await assert.rejects(invoke(name, candidate), { code: 'ROLE_DENIED' });
+      }
+      await invoke('math_timed_memory', { action: 'append', text: 'private fixture note' });
+      assert.equal((await invoke('math_timed_memory', { action: 'read' })).text, 'private fixture note');
+      await assert.rejects(invoke('math_timed_memory', { action: 'read', path: '/other' }));
       await invoke('search_arxiv_theorems', { query: 'fixture query' });
     }
     return 'fixture done';
@@ -2683,8 +2834,8 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       if (workerIndex === 3) { assert.match(input.prompt, /Last confirmed state for submission-/); assert.ok(input.prompt.includes('Fact ' + fid + ' is registered.')); }
       const receipt = JSON.parse(await fs.readFile(path.join(input.cwd, 'research-workspace.json')));
       assert.equal(receipt.state, 'ready'); assert.equal(receipt.files.find(file => file.path === 'TASK.md').sha256, createHash('sha256').update(task + '\n').digest('hex'));
-      if (workerIndex === 1) await invoke('math_local_memory', { action: 'append', text: progress });
-      else { assert.equal((await invoke('math_local_memory', { action: 'read' })).text, progress); if (workerIndex === 2) await invoke('fact_submit', candidate); }
+      if (workerIndex === 1) await invoke('math_timed_memory', { action: 'append', text: progress });
+      else { assert.equal((await invoke('math_timed_memory', { action: 'read' })).text, progress); if (workerIndex === 2) await invoke('fact_submit', candidate); }
     }
     if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
     return 'opaque turn complete';
@@ -2749,7 +2900,7 @@ for (const boundary of ['stop', 'deadline']) test(`progress-only turn cannot dis
   const entered = deferred(), gate = deferred(); t.after(() => gate.resolve());
   const f = await fixture(t, { turn: async ({ input, invoke }) => {
     if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque bounded task' });
-    if (input.role === 'worker') { await invoke('math_local_memory', { action: 'append', text: 'opaque progress' }); entered.resolve(); await gate.promise; }
+    if (input.role === 'worker') { await invoke('math_timed_memory', { action: 'append', text: 'opaque progress' }); entered.resolve(); await gate.promise; }
     return 'opaque no candidate';
   } });
   const run = await f.service.run({ problem: 'opaque fixture', timeoutSeconds: 60 }, origin); await f.dispatch(); await entered.promise;
@@ -2843,7 +2994,9 @@ async function retryFixture(t, behavior) {
     });
     try {
       await f.dispatch();
-      const finished = f.wait(run.runId);
+      const finished = behavior.privateWorker
+        ? f.finished.then(tick).then(() => f.service.projectWorkerStatus(run.projectId, run.runId))
+        : f.wait(run.runId);
       for (;;) {
         const status = await Promise.race([finished, waiting.promise]);
         if (status) return status;
@@ -2860,9 +3013,9 @@ for (const replacement of [false, true]) test(`captured canonical scope cannot b
   let current, changed = false, reads = 0;
   const createService = await observeSettlement(t, (event, value) => { if (event === 'run') current = value; });
   const busy = prepareBusy(); busy.operation = 'fact_get';
-  const f = await retryFixture(t, { realContexts: true, createService, beforeCore: ({ operation }) => { if (operation === 'fact_get' && ++reads === 1) throw busy; } });
-  await f.prepareWorker('scope-replaced', 'worker-1'); const run = await f.service.startWorkerRun({ projectId: 'scope-replaced', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
+  const f = await retryFixture(t, { realContexts: true, privateWorker: true, createService, beforeCore: ({ operation }) => { if (operation === 'fact_get' && ++reads === 1) throw busy; } });
+  await f.prepareWorker('scope-replaced', personA);
+  const run = await queueResearcher(f, 'scope-replaced', personA, { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 });
   const status = await f.dispatchAndWait(run, () => {
     assert.equal(reads, 1);
     changed = true;
@@ -2880,19 +3033,22 @@ for (const replacement of [false, true]) test(`confirmed closure cannot resume a
     if (event !== 'feedback') return; changed = true;
     owner.r.roundScope = replacement ? { ...owner.r.roundScope, controller: new AbortController() } : null;
   });
-  const f = await fixture(t, { realContexts: true, createService }); await f.prepareWorker('scope-after-close', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'scope-after-close', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
-  await f.dispatch(); const status = await f.wait(run.runId);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, createService });
+  await f.prepareWorker('scope-after-close', personA);
+  const run = await queueResearcher(f, 'scope-after-close', personA, { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 }, { timeoutSeconds: 60 });
+  await f.dispatch(); const status = await waitResearcher(f, run.projectId, run.runId);
   assert.equal(changed, true); assert.equal(status.state, 'failed'); assert.equal(status.candidateSettlement, null);
+  assert.equal(status.error.code, 'CANDIDATE_SCOPE_CHANGED');
   assert.deepEqual(status.verifiedFactIds, [fid]); assert.equal(status.indeterminate, false); assert.equal(f.calls.resumes.length, 0);
   assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 1);
 });
 
 test('candidate settlement post-closure other fence prevents worker resume without losing confirmed facts', async t => {
   const createService = await observeSettlement(t, (event, owner) => { if (event === 'feedback') owner.r.meta.indeterminate = true; });
-  const f = await fixture(t, { realContexts: true, createService }); await f.prepareWorker('closure-other-fence', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'closure-other-fence', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
-  await f.dispatch(); const status = await f.wait(run.runId);
+  const f = await fixture(t, { realContexts: true, privateWorker: true, createService });
+  await f.prepareWorker('closure-other-fence', personA);
+  const run = await queueResearcher(f, 'closure-other-fence', personA, { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 });
+  await f.dispatch(); const status = await waitResearcher(f, run.projectId, run.runId);
   assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, true); assert.equal(status.candidateSettlement, null);
   assert.deepEqual(status.verifiedFactIds, [fid]); assert.equal(f.calls.resumes.length, 0);
 });
@@ -2906,8 +3062,9 @@ for (const sameError of [false, true]) test(`operational attestation excludes un
       injected.catch(() => {}); current.operations.add(injected); }
   }, { omitJobIdentity: process.env.SETTLEMENT_NEGATIVE_JOB_IDENTITY === '1' });
   const error = prepareBusy(); error.operation = 'fact_submit';
-  const f = await retryFixture(t, { realContexts: true, createService, coreError: { operation: 'fact_submit', error } }); await f.prepareWorker('job-attestation', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'job-attestation', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
+  const f = await retryFixture(t, { realContexts: true, privateWorker: true, createService, coreError: { operation: 'fact_submit', error } });
+  await f.prepareWorker('job-attestation', personA);
+  const run = await queueResearcher(f, 'job-attestation', personA, { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 2 });
   try {
     const status = await f.dispatchAndWait(run);
     assert.ok(injected); assert.equal(status.state, 'failed'); assert.equal(status.cleanupPending, true); assert.equal(status.lastRoundOutcome, null);
@@ -2962,8 +3119,8 @@ test('production candidate metadata crash cuts stay fenced on restart without ve
     return result;
   }); syncBuiltinESMExports();
   let run;
-  try { f = await fixture(t, { realContexts: true }); await f.prepareWorker('settlement-cuts', 'worker-1');
-    run = await f.service.startWorkerRun({ projectId: 'settlement-cuts', workerId: 'worker-1' }, origin); await f.dispatch(); await f.wait(run.runId); await f.service.dispose();
+  try { f = await fixture(t, { realContexts: true }); await f.prepareWorker('settlement-cuts', personA);
+    run = await queueResearcher(f, 'settlement-cuts'); await f.dispatch(); await waitResearcher(f, 'settlement-cuts', run.runId); await f.service.dispose();
   } finally { mocked.mock.restore(); opening.mock.restore(); syncBuiltinESMExports(); }
   assert.deepEqual([...cuts.keys()].sort(), ['closed', 'fence', 'readback-stage', 'receipt-cleared', 'result-file'].sort());
   const resultFile = cuts.get('closed').submissions[0].resultFile, resultBytes = await f.store.read(resultFile);
@@ -2975,16 +3132,17 @@ test('production candidate metadata crash cuts stay fenced on restart without ve
     assert.equal(status.candidateSettlement === null, label === 'closed');
     assert.deepEqual(status.verifiedFactIds, label === 'closed' ? [fid] : []);
     if (label !== 'closed') {
-      await assert.rejects(reopened.service.startWorkerRun({ projectId: 'settlement-cuts', workerId: 'worker-1' }, origin), { code: 'WORKER_BUSY' });
-      await assert.rejects(reopened.service.result(run.runId, fid, origin), { code: 'RUN_UNSETTLED' });
+      await assert.rejects(queueResearcher(reopened, 'settlement-cuts'), { code: 'WORKER_BUSY' });
+      await assert.rejects(reopened.service.result(run.runId, fid, origin), { code: 'OWNER_DENIED' });
     }
     assert.equal(reopened.calls.core.length, 0); assert.equal(reopened.calls.starts.length, 0); await reopened.service.dispose();
   }
 });
 
 for (const kind of ['pending', 'canonical', 'malformed', 'inconsistent', 'absent', 'null']) test(`candidate settlement recovery preserves terminal bytes and isolates worker admission: ${kind}`, async t => {
-  const f = await fixture(t, { realContexts: true }); await f.prepareWorker('settlement-recovery', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'settlement-recovery', workerId: 'worker-1' }, origin); await f.dispatch(); await f.wait(run.runId); await f.service.dispose();
+  const f = await fixture(t, { realContexts: true, privateWorker: true });
+  await f.prepareWorker('settlement-recovery', personA);
+  const run = await queueResearcher(f, 'settlement-recovery'); await f.dispatch(); await waitResearcher(f, 'settlement-recovery', run.runId); await f.service.dispose();
   const file = `research/runs/${run.runId}/run.json`, meta = await f.store.readJson(file), sub = meta.submissions[0];
   if (kind === 'absent') delete meta.candidateSettlement;
   else if (kind === 'null') meta.candidateSettlement = null;
@@ -2995,21 +3153,21 @@ for (const kind of ['pending', 'canonical', 'malformed', 'inconsistent', 'absent
     if (kind === 'inconsistent') meta.candidateSettlement.submissionId = 'submission-missing';
   }
   await f.store.write(file, JSON.stringify(meta), true); const bytes = await f.store.read(file);
-  const restored = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  const restored = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
   const status = await restored.service.projectWorkerStatus('settlement-recovery', run.runId);
   if (!['absent', 'null'].includes(kind)) {
     assert.equal(status.candidateSettlement.pending, true); assert.equal(status.candidateSettlement.valid, !['malformed', 'inconsistent'].includes(kind));
     assert.doesNotMatch(JSON.stringify(status.candidateSettlement), /PRIVATE|resultFile/);
-    await assert.rejects(restored.service.result(run.runId, fid, origin), { code: 'RUN_UNSETTLED' });
-    await assert.rejects(restored.service.setToolMode(run.runId, 'worker', 'full', origin), { code: 'RESEARCH_UNSETTLED' });
-    await assert.rejects(restored.service.startWorkerRun({ projectId: 'settlement-recovery', workerId: 'worker-1' }, origin), { code: 'WORKER_BUSY' });
+    await assert.rejects(restored.service.result(run.runId, fid, origin), { code: 'OWNER_DENIED' });
+    await assert.rejects(restored.service.setToolMode(run.runId, 'worker', 'full', origin), { code: 'OWNER_DENIED' });
+    await assert.rejects(queueResearcher(restored, 'settlement-recovery'), { code: 'WORKER_BUSY' });
     await restored.service.stopProjectWorker('settlement-recovery', run.runId);
   } else {
     assert.equal(kind === 'absent' ? Object.hasOwn(status, 'candidateSettlement') : status.candidateSettlement, kind === 'absent' ? false : null);
   }
   assert.deepEqual(await f.store.read(file), bytes); assert.equal(restored.calls.core.length, 0); assert.equal(restored.calls.starts.length, 0);
-  await restored.prepareWorker('settlement-other', 'worker-1');
-  const other = await restored.service.startWorkerRun({ projectId: 'settlement-other', workerId: 'worker-1' }, origin); assert.ok(other.runId);
+  await restored.prepareWorker('settlement-other', personA);
+  const other = await queueResearcher(restored, 'settlement-other', personA); assert.ok(other.runId);
   await restored.service.dispose();
 });
 
@@ -3095,14 +3253,13 @@ for (const stage of ['delay', 'read', 'commit']) for (const action of ['force', 
     return rename(from, to);
   }); syncBuiltinESMExports();
   try {
-    f = await retryFixture(t, { realContexts: true, beforeCore: async ({ operation }) => {
+    f = await retryFixture(t, { realContexts: true, privateWorker: true, beforeCore: async ({ operation }) => {
       if (operation !== 'fact_get') return;
       if (++reads === 1) throw busy;
       if (stage === 'read') await act();
     } });
-    await f.prepareWorker('settlement-cancel', 'worker-1');
-    run = await f.service.startWorkerRun({ projectId: 'settlement-cancel', workerId: 'worker-1', timeoutSeconds: 60,
-      workerPolicy: { maxRounds: 1, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 1 } }, origin);
+    await f.prepareWorker('settlement-cancel', personA);
+    run = await queueResearcher(f, 'settlement-cancel', personA, { maxRounds: 1, roundTimeoutSeconds: 10, roundDelaySeconds: 0, maxConsecutiveFailures: 1 }, { timeoutSeconds: 60 });
     const status = await f.dispatchAndWait(run, stage === 'delay' ? act : undefined);
     if (stopping) await stopping;
     assert.equal(acted, true); assert.equal(f.calls.core.filter(c => c.operation === 'fact_submit').length, 1);
@@ -3151,9 +3308,10 @@ for (const mode of ['forged-code', 'wrong-operation', 'unknown-cleanup', 'closur
     return rename(from, to);
   }); syncBuiltinESMExports();
   try {
-    f = await retryFixture(t, { realContexts: true, createService, coreError: { operation: 'fact_submit', error },
-      beforeCore: ({ operation }) => { if (mode === 'other-fence' && operation === 'fact_submit') { current.meta.indeterminate = true; injected = true; } } }); await f.prepareWorker('settlement-denied', 'worker-1');
-    const run = await f.service.startWorkerRun({ projectId: 'settlement-denied', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 2 } }, origin);
+    f = await retryFixture(t, { realContexts: true, privateWorker: true, createService, coreError: { operation: 'fact_submit', error },
+      beforeCore: ({ operation }) => { if (mode === 'other-fence' && operation === 'fact_submit') { current.meta.indeterminate = true; injected = true; } } });
+    await f.prepareWorker('settlement-denied', personA);
+    const run = await queueResearcher(f, 'settlement-denied', personA, { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 2 });
     const status = await f.dispatchAndWait(run);
     assert.equal(status.state, 'failed'); assert.equal(status.candidateSettlement.pending, true); assert.notEqual(status.submissions[0].state, 'not-recorded');
     assert.deepEqual(status.verifiedFactIds, []); assert.equal(f.calls.starts.filter(s => s.role === 'worker').length, 1);
@@ -3163,11 +3321,13 @@ for (const mode of ['forged-code', 'wrong-operation', 'unknown-cleanup', 'closur
 
 for (const configured of [false, true]) for (const verdict of [GOOD, BAD]) test(`submit busy settles operationally without changing ${verdict.verdict}, configured=${configured}`, async t => {
   const error = prepareBusy(); error.operation = 'fact_submit'; const times = [];
-  const f = await retryFixture(t, { realContexts: configured, allRounds: true, report: verdict,
+  const f = await retryFixture(t, { realContexts: configured, privateWorker: configured, allRounds: true, report: verdict,
     coreError: { operation: 'fact_submit', error }, beforeCore: ({ operation }) => { if (operation === 'fact_submit') times.push(Date.now()); } });
   let run;
-  if (configured) { await f.prepareWorker('settlement-operational', 'worker-1'); run = await f.service.startWorkerRun({ projectId: 'settlement-operational', workerId: 'worker-1', workerPolicy: { maxRounds: 3, roundTimeoutSeconds: 60, roundDelaySeconds: 1, maxConsecutiveFailures: 2 } }, origin); }
-  else run = await f.service.run({ problem: 'opaque operational closure' }, origin);
+  if (configured) {
+    await f.prepareWorker('settlement-operational', personA);
+    run = await queueResearcher(f, 'settlement-operational', personA, { maxRounds: 3, roundTimeoutSeconds: 60, roundDelaySeconds: 1, maxConsecutiveFailures: 2 });
+  } else run = await f.service.run({ problem: 'opaque operational closure' }, origin);
   const status = await f.dispatchAndWait(run);
   assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, false); assert.equal(status.cleanupPending, false);
   assert.equal(status.candidateSettlement, null); assert.deepEqual(status.verifiedFactIds, []);
@@ -3200,33 +3360,40 @@ for (const configured of [false, true]) for (const verdict of [GOOD, BAD]) test(
 });
 
 test('configured research rounds send concise native kickoff with registered worker tools', async t => {
-  const f = await fixture(t, { realContexts: true, allRounds: true, report: GOOD });
-  await f.prepareWorker('kickoff-fidelity', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'kickoff-fidelity', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
+  const task = 'Check the boundary of the requested implication.\n';
+  const behavior = { realContexts: true, privateWorker: true, allRounds: true, report: BAD, onComplete() { behavior.report = GOOD; } };
+  const f = await fixture(t, behavior);
+  await f.prepareWorker('kickoff-fidelity', personA, task);
+  const run = await queueResearcher(f, 'kickoff-fidelity', personA, { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
   await f.dispatch();
-  assert.equal((await f.wait(run.runId)).state, 'finished');
+  const status = await waitResearcher(f, run.projectId, run.runId);
+  assert.equal(status.state, 'finished');
+  assert.deepEqual(status.submissions.map(s => s.state), ['rejected', 'accepted']);
+  assert.deepEqual(status.verifiedFactIds, [fid]);
   const mappingPreamble = /Hana Math research-rounds mode|Hana Math bounded-run adapter/;
   const workers = f.calls.starts.filter(s => s.role === 'worker');
   assert.equal(workers.length, 2);
   for (const [index, { prompt, toolNames }] of workers.entries()) {
     assert.doesNotMatch(prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
-    for (const name of ['math_material_read', 'math_worker_context', 'math_local_memory', 'fact_get', 'fact_search', 'gm_search', 'gm_add', 'fact_submit', 'math_worker_handoff']) assert.ok(toolNames.includes(name), name);
+    for (const name of ['math_material_read', 'math_branch_context', 'math_branch_memory', 'fact_get', 'fact_search', 'branch_fact_submit', 'math_worker_handoff']) assert.ok(toolNames.includes(name), name);
+    for (const name of ['math_worker_context', 'math_timed_memory', 'gm_add', 'fact_submit']) assert.ok(!toolNames.includes(name), name);
     assert.doesNotMatch(prompt, mappingPreamble);
-    const [header, ...rest] = prompt.split('\n');
-    assert.equal(header, `worker-1 · round ${index + 1} of 2 · 60 s per round · text-only mathematics. Read PROBLEM.md and OPERATOR.md. Recover this run’s assignment through math_worker_context and check current guidance and any bound subgoal.`);
+    const [header, instruction] = prompt.split('\n\n');
+    assert.equal(header, `Proof refinement · branch rb-0123456789ab · task rt-0123456789ab · round ${index + 1} of 2 · 60 s per round · text-only mathematics`);
     assert.doesNotMatch(prompt, /fact_graph_map|fact_search|gm_recent|kickoff-fidelity/);
-    if (index === 0) assert.deepEqual(rest, []);
+    assert.match(instruction, /You may revise a rejected submission\. Once your first Fact passes review and is registered, this run ends automatically/);
+    const kickoff = [header, instruction, task].join('\n\n');
+    if (index === 0) assert.equal(prompt, kickoff);
     else {
-      assert.match(prompt, /Last confirmed state for submission-/);
-      assert.ok(prompt.includes('Independent review passed. Fact ' + fid + ' is registered.'));
+      assert.ok(prompt.startsWith(kickoff + '\n\nLast confirmed state for 1 — The submitted proof did not pass independent review.'));
+      assert.ok(prompt.includes(BAD.repair_hints));
     }
   }
-  assert.equal(f.calls.resumes.length, 2);
-  for (const { prompt } of f.calls.resumes) {
-    assert.match(prompt, /^Review of submission-/);
-    assert.doesNotMatch(prompt, /Last confirmed state|PROBLEM\.md/);
-    assert.doesNotMatch(prompt, /<location>/);
-  }
+  assert.equal(f.calls.resumes.length, 1);
+  const resumed = f.calls.resumes[0];
+  assert.equal(resumed.sessionId, status.sessions.find(s => s.role === 'worker').sessionId);
+  assert.match(resumed.prompt, /^Review of 1\n/);
+  assert.doesNotMatch(resumed.prompt, /Last confirmed state|PROBLEM\.md|<location>/);
   const verifiers = f.calls.starts.filter(s => s.role === 'verifier');
   assert.equal(verifiers.length, 2);
   for (const { prompt } of verifiers) {
@@ -3238,37 +3405,49 @@ test('configured research rounds send concise native kickoff with registered wor
 });
 
 for (const verdict of [GOOD, BAD]) test(`normal configured ${verdict.verdict} feedback has no operational resubmission guidance`, async t => {
-  const f = await fixture(t, { realContexts: true, allRounds: true, report: verdict });
-  await f.prepareWorker('normal-feedback', 'worker-1');
-  const run = await f.service.startWorkerRun({ projectId: 'normal-feedback', workerId: 'worker-1', workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 0 } }, origin);
-  await f.dispatch(); await f.wait(run.runId);
-  const prompt = f.calls.starts.filter(s => s.role === 'worker')[1].prompt;
-  assert.equal(prompt.includes('Independent review passed. Fact ' + fid + ' is registered.'), verdict.verdict === 'correct');
-  if (verdict.verdict === 'wrong') {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, allRounds: true, report: verdict });
+  await f.prepareWorker('normal-feedback', personA);
+  const run = await queueResearcher(f, 'normal-feedback', personA, { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
+  await f.dispatch();
+  const status = await waitResearcher(f, run.projectId, run.runId);
+  assert.equal(status.state, 'finished');
+  const workers = status.sessions.filter(s => s.role === 'worker');
+  if (verdict.verdict === 'correct') {
+    assert.deepEqual(status.verifiedFactIds, [fid]);
+    assert.deepEqual(status.submissions.map(s => s.state), ['accepted']);
+    assert.equal(status.round, 1); assert.equal(workers.length, 1); assert.equal(f.calls.resumes.length, 0);
+    await assert.rejects(f.service.result(run.runId, fid, origin), { code: 'OWNER_DENIED' });
+    return;
+  }
+  assert.deepEqual(status.verifiedFactIds, []);
+  assert.deepEqual(status.submissions.map(s => s.state), ['rejected', 'rejected']);
+  assert.equal(workers.length, 2);
+  assert.deepEqual(f.calls.resumes.map(r => r.sessionId), workers.map(s => s.sessionId));
+  const nextRound = f.calls.starts.filter(s => s.role === 'worker')[1];
+  for (const { prompt } of [...f.calls.resumes, nextRound]) {
+    assert.doesNotMatch(prompt, /Independent review passed|\/submissions\/|recording failure|no Fact was registered|Recheck the current premises|operational_failure/);
     assert.ok(prompt.includes(verdict.verification_report.summary));
     assert.ok(prompt.includes(verdict.repair_hints));
     for (const { issue, location } of [...verdict.verification_report.critical_errors, ...verdict.verification_report.gaps])
       assert.ok(prompt.includes(location + ' — ' + issue));
   }
-  assert.doesNotMatch(prompt, /\/submissions\/|recording failure|no Fact was registered|Recheck the current premises|operational_failure/);
 });
 
 for (const contextTool of ['math_worker_context', 'math_branch_context']) test(`unresolved reports retain each reason and point to ${contextTool} for the complete audit`, async t => {
   const report = structuredClone(BAD);
   report.verification_report.critical_errors = [];
   report.verification_report.gaps = ['A', 'B'].map(location => ({ location, issue: location.repeat(256 * 1024), reason: 'unresolved' }));
-  const f = await fixture(t, { realContexts: true, report, finalReport: 'Report submitted.' });
-  await f.prepareWorker('large-feedback', 'worker-1');
-  const options = contextTool === 'math_branch_context' ? {
-    refinementScope: { branchId: 'rb-0123456789ab', taskId: 'rt-0123456789ab', allowedFactIds: [] },
-    refinementTask: 'Check the boundary of the requested implication.',
-  } : {};
-  const run = await f.service.startWorkerRun({ projectId: 'large-feedback', workerId: 'worker-1' }, origin, options);
+  const branch = contextTool === 'math_branch_context';
+  const f = await fixture(t, { realContexts: true, privateWorker: branch, report, finalReport: 'Report submitted.' });
+  if (branch) await f.prepareWorker('large-feedback', personA);
+  const run = branch
+    ? await queueResearcher(f, 'large-feedback', personA)
+    : await f.service.run({ problem: 'Check the same boundary in timed research.' }, origin);
   await f.dispatch();
-  const status = await f.wait(run.runId);
+  const status = branch ? await waitResearcher(f, run.projectId, run.runId) : await f.wait(run.runId);
   assert.equal(status.state, 'finished', JSON.stringify(status.error));
   assert.deepEqual(status.verifiedFactIds, []);
-  const { prompt } = f.calls.resumes[0];
+  const { prompt } = branch ? f.calls.resumes[0] : f.calls.starts.filter(s => s.role === 'worker')[1];
   assert.ok(Buffer.byteLength(prompt) <= 512 * 1024);
   assert.match(prompt, /The submitted proof did not pass independent review/);
   assert.ok(prompt.includes(report.verification_report.gaps[0].issue));
@@ -3933,8 +4112,8 @@ test('new worker sessions retain the same run-private notes', async (t) => {
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
     if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
     else if (input.role === 'worker' && workerIndex === 1) {
-      await invoke('math_local_memory', { action: 'append', text: 'retained fixture note' }); await invoke('fact_submit', candidate);
-    } else if (input.role === 'worker') { assert.equal((await invoke('math_local_memory', { action: 'read' })).text, 'retained fixture note'); reread = true; }
+      await invoke('math_timed_memory', { action: 'append', text: 'retained fixture note' }); await invoke('fact_submit', candidate);
+    } else if (input.role === 'worker') { assert.equal((await invoke('math_timed_memory', { action: 'read' })).text, 'retained fixture note'); reread = true; }
     else if (input.role === 'verifier') { await invoke('math_verification_report', BAD); return JSON.stringify(BAD); }
     return 'unverified worker wording is not truth';
   } });
@@ -3975,7 +4154,7 @@ for (const operation of ['gm_add', 'fact_submit', 'fact_revoke', 'local_memory_a
         if (operation === 'fact_revoke') await invoke('fact_revoke', { fact_id: fid, reason: 'fixture' });
         await invoke('math_timed_assign', { task: 'fixture' });
       } else if (input.role === 'worker' && workerIndex === 1) {
-        if (operation === 'local_memory_append') await invoke('math_local_memory', { action: 'append', text: 'new fixture note' });
+        if (operation === 'local_memory_append') await invoke('math_timed_memory', { action: 'append', text: 'new fixture note' });
         else if (operation === 'fact_submit') await invoke('fact_submit', candidate);
       } else if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       return 'done';
@@ -4225,6 +4404,38 @@ test('damaged-run discovery with namespace omitted still requires get to prove A
   assert.equal((await f.store.read(`research/runs/${runId}/run.json`)).toString(), '{broken');
 });
 
+test('retired slots are never cleaned or replayed, malformed live researcher records still require recovery', async t => {
+  const f = await fixture(t), projectId = 'retired-research';
+  const slots = [
+    { schemaVersion: 1, runId: 'run-slot', workerId: 'worker-1' },
+    { schemaVersion: 2, runId: 'run-old-pool', workerId: personA, assignmentVersion: 1,
+      privateAssignment: { kind: 'goal', projectId, person: personA, attempt: 'run-old-pool', version: 1, subgoalId: null } },
+  ];
+  const schedules = new Map();
+  for (const record of slots) {
+    const { runId } = record;
+    const loc = 'research/runs/' + runId;
+    await f.store.mkdir(loc);
+    await f.store.write(loc + '/run.json', JSON.stringify({ ...record, mode: 'project-worker', projectId, state: 'running' }));
+    schedules.set(runId, { scheduleId: runId, scope: 'app', pluginId: 'hana-math', handlerKey: 'math-research-once', payload: { runId } });
+  }
+  const eager = await fixture(t, { schedules }, f.dataDir);
+  assert.deepEqual(eager.calls.unschedule, []);
+  assert.deepEqual((await eager.service.dispose()).recoveryErrors, []);
+  const deferred = await fixture(t, { schedules, createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+  const timed = await deferred.service.run({ problem: 'Independent timed investigation' }, origin);
+  await deferred.service.stop(timed.runId, origin);
+  for (const { runId } of slots) assert.ok(schedules.has(runId));
+  const id = 'run-broken-researcher';
+  await f.store.mkdir('research/runs/' + id);
+  await f.store.write('research/runs/' + id + '/run.json', JSON.stringify({ ...researcherRecord(projectId, personB, id),
+    projectId, runId: id, mode: 'project-worker', state: 'running', cleanupPending: 'invalid' }));
+  schedules.set(id, { scheduleId: id, scope: 'app', pluginId: 'hana-math', handlerKey: 'math-research-once', payload: { runId: id } });
+  const recovered = await fixture(t, { schedules, tasks: deferred.tasks }, f.dataDir);
+  assert.deepEqual(recovered.calls.unschedule, [id]);
+  assert.ok((await recovered.service.dispose()).recoveryErrors.some(row => row.runId === id));
+});
+
 test('cold recovery progress counts terminal and damaged-record queries only, without affecting cleanup', async t => {
   const samples = [], order = [];
   const createService = (sdk, options) => {
@@ -4313,7 +4524,7 @@ test('verifier receives complete bodies and predecessor locators, while metadata
     if (input.role === 'worker') assert.match(input.prompt, /text-only mathematics/);
     if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture task' });
     else if (input.role === 'worker' && workerIndex === 1) {
-      await invoke('math_local_memory', { action: 'append', text: 'PRIVATE-NOTE-NOT-FOR-VERIFIER' });
+      await invoke('math_timed_memory', { action: 'append', text: 'PRIVATE-NOTE-NOT-FOR-VERIFIER' });
       assert.equal((await read('TASK.md')).content.trim(), 'fixture task');
       await assert.rejects(read('local_memory/note.txt'), { code: 'ROLE_DENIED' });
       await assert.rejects(read('skills/elaboration/SKILL.md'), { code: 'ROLE_DENIED' });
@@ -4433,99 +4644,74 @@ test('successful mutation receipt cannot clear its durable fence when the cleari
   assert.equal(g.calls.starts.length, 0); assert.equal(g.calls.core.length, 0);
 });
 
-const dispatchModel = { provider: 'saved-provider', id: 'override-model' };
-const dispatchCatalog = { models: ['main', 'worker', 'verifier'].map(role => ({ provider: 'saved-provider', id: `${role}-model`, thinkingLevels: ['high'] })).concat([{ ...dispatchModel, thinkingLevels: ['high'], customThinkingLevels: ['xhigh'] }]) };
-const thinkingGrant = { capability: 'app/session.thinking-level', status: 'always', enforcement: 'hard' };
+const dispatchModel = { provider: 'saved-provider', id: 'worker-model' };
 
-test('worker dispatch preflight is read-only, model-only skips capabilities and explicit thinking fails closed', async t => {
-  const behavior = { realContexts: true, catalog: dispatchCatalog }, f = await fixture(t, behavior);
-  await f.prepareWorker('dispatch-preflight', 'worker-1');
-  assert.deepEqual(await f.service.validateWorkerDispatch({ model: dispatchModel }), { model: dispatchModel });
-  assert.equal(behavior.capabilityReads, undefined);
-  for (const [capabilities, code] of [
-    [[], 'CAPABILITY_STATUS_INVALID'],
-    [[thinkingGrant, thinkingGrant], 'CAPABILITY_STATUS_INVALID'],
-    [[{ ...thinkingGrant, status: 'unknown' }], 'CAPABILITY_STATUS_INVALID'],
-    [[{ ...thinkingGrant, status: 'denied' }], 'THINKING_LEVEL_NOT_GRANTED'],
-    [[{ ...thinkingGrant, status: 'not_asked' }], 'THINKING_LEVEL_NOT_GRANTED'],
-  ]) {
-    behavior.capabilities = { capabilities };
-    let rejected;
-    await assert.rejects(f.service.startWorkerRun({ projectId: 'dispatch-preflight', workerId: 'worker-1', model: dispatchModel, thinkingLevel: 'high' }, origin), error => { rejected = error; return error.code === code; });
-    assert.equal(f.service.isWorkerAdmissionRejection(rejected), true);
-    assert.equal(f.service.isWorkerAdmissionRejection(new Error(code)), false);
-  }
-  behavior.capabilities = { capabilities: [{ ...thinkingGrant, status: 'session', enforcement: 'advisory' }] };
-  assert.deepEqual(await f.service.validateWorkerDispatch({ model: dispatchModel, thinkingLevel: 'high' }), { model: dispatchModel, thinkingLevel: 'high' });
-  behavior.capabilityError = new Error('ordinary SDK failure');
-  await assert.rejects(f.service.validateWorkerDispatch({ thinkingLevel: 'high' }), { code: 'CAPABILITY_STATUS_UNAVAILABLE' });
-  assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.schedule.length, 0);
-});
-
-for (const code of ['ROLE_MISSING', 'CONTROL_TIMEOUT']) test(`worker dispatch second preflight marks only its original ${code} error without allocating a run`, async t => {
-  const behavior = { realContexts: true, catalog: dispatchCatalog }, f = await fixture(t, behavior);
-  await f.prepareWorker('dispatch-recheck', 'worker-1');
-  await f.service.validateWorkerDispatch({ model: dispatchModel });
-  const error = Object.assign(new Error(code), { code }); behavior.profileError = error;
-  await assert.rejects(f.service.startWorkerRun({ projectId: 'dispatch-recheck', workerId: 'worker-1', model: dispatchModel }, origin), actual => actual === error);
+test('worker dispatch marks only the original private admission refusal and allocates no run', async t => {
+  const projectId = 'dispatch-recheck', f = await fixture(t, { realContexts: true, privateWorker: true });
+  await f.prepareWorker(projectId, personA);
+  const code = 'POOL_DECISION_STALE', error = Object.assign(new Error(code), { code });
+  await assert.rejects(queueResearcher(f, projectId, personA, undefined, {
+    assertDispatch() { throw error; },
+  }), actual => actual === error);
   assert.equal(f.service.isWorkerAdmissionRejection(error), true);
   assert.equal(f.service.isWorkerAdmissionRejection(Object.assign(new Error(code), { code })), false);
-  assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.schedule.length, 0);
+  assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.schedule.length, 0); assert.equal(f.calls.starts.length, 0);
   const allocated = await fs.readdir(path.join(f.dataDir, 'research/runs')).catch(e => { if (e.code === 'ENOENT') return []; throw e; });
   assert.deepEqual(allocated, []);
-  delete behavior.profileError;
-  const job = await f.service.startWorkerRun({ projectId: 'dispatch-recheck', workerId: 'worker-1', model: dispatchModel }, origin);
-  assert.deepEqual(job.selections.worker.model, dispatchModel);
+  const retry = await queueResearcher(f, projectId);
+  assert.equal(retry.state, 'queued'); assert.deepEqual(retry.selections.worker.model, dispatchModel);
 });
 
-test('worker dispatch actual research runs isolate two workers and model-only never reads a thinking grant', async t => {
-  const behavior = { realContexts: true, catalog: dispatchCatalog, capabilities: { capabilities: [thinkingGrant] } }, f = await fixture(t, behavior);
-  await f.prepareWorker('dispatch-independent', 'worker-1'); await f.prepareWorker('dispatch-independent', 'worker-2');
-  const workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 };
-  const first = await f.service.startWorkerRun({ projectId: 'dispatch-independent', workerId: 'worker-1', model: dispatchModel, thinkingLevel: 'high', workerPolicy }, origin);
-  const reads = behavior.capabilityReads; behavior.capabilityError = new Error('model-only must not query capability');
-  const secondModel = { provider: 'saved-provider', id: 'worker-model' };
-  const second = await f.service.startWorkerRun({ projectId: 'dispatch-independent', workerId: 'worker-2', model: secondModel, workerPolicy }, origin);
-  assert.equal(behavior.capabilityReads, reads);
-  for (const job of [first, second]) await f.dispatch(f.calls.schedule.find(call => call.payload.runId === job.runId).payload);
-  const statuses = await Promise.all([f.waitIdle(first.runId), f.waitIdle(second.runId)]);
-  for (const status of statuses) assert.equal(status.state, 'finished');
-  assert.deepEqual(statuses[0].selections.worker.model, dispatchModel); assert.equal(statuses[0].selections.worker.thinkingLevel, 'high');
-  assert.deepEqual(statuses[1].selections.worker.model, secondModel); assert.equal(Object.hasOwn(statuses[1].selections.worker, 'thinkingLevel'), false);
-  const workers = f.calls.starts.filter(s => s.role === 'worker');
-  assert.equal(workers.length, 2); assert.ok(workers.some(s => s.selection.thinkingLevel === 'high' && s.selection.model.id === dispatchModel.id));
-  assert.ok(workers.some(s => s.selection.model.id === secondModel.id && !Object.hasOwn(s.selection, 'thinkingLevel')));
-});
-
-test('worker dispatch snapshots survive later catalog changes and verifier keeps its saved model', async t => {
-  const behavior = { realContexts: true, catalog: dispatchCatalog, capabilities: { capabilities: [thinkingGrant] } }, f = await fixture(t, behavior);
-  await f.prepareWorker('dispatch-snapshot', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'dispatch-snapshot', workerId: 'worker-1', model: dispatchModel, thinkingLevel: 'xhigh', workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
-  assert.deepEqual(job.selections.worker.model, dispatchModel); assert.equal(job.selections.worker.thinkingLevel, 'xhigh');
-  await f.dispatch(); const status = await f.wait(job.runId);
-  assert.equal(status.state, 'finished');
-  const worker = f.calls.starts.find(s => s.role === 'worker'), verifier = f.calls.starts.find(s => s.role === 'verifier');
-  assert.deepEqual(worker.selection.model, dispatchModel); assert.equal(worker.selection.thinkingLevel, 'xhigh');
-  assert.deepEqual(verifier.selection.model, { provider: 'saved-provider', id: 'verifier-model' }); assert.equal(Object.hasOwn(verifier.selection, 'thinkingLevel'), false);
-  assert.equal(status.sessions.find(s => s.role === 'worker').reportedThinkingLevel, 'xhigh');
-  assert.equal(Object.hasOwn(status.sessions.find(s => s.role === 'verifier'), 'thinkingLevel'), false);
-  behavior.catalog = { models: [] };
-  assert.deepEqual((await f.service.projectWorkerStatus('dispatch-snapshot', job.runId)).selections.worker, job.selections.worker);
+test('worker dispatch keeps private model and thinking snapshots separate from model-only runs and saved verifiers', async t => {
+  const projectId = 'dispatch-snapshot';
+  const model = { provider: 'saved-provider', id: 'profile-model' };
+  const verifierModel = { provider: 'saved-provider', id: 'verifier-model' };
+  const custom = { realContexts: true, privateWorker: true,
+    catalog: { models: [{ ...model, customThinkingLevels: ['xhigh'] }, dispatchModel, verifierModel] } };
+  const plain = { realContexts: true, privateWorker: true, capabilityError: new Error('model-only must not query capability') };
+  const a = await fixture(t, custom), b = await fixture(t, plain);
+  await a.prepareWorker(projectId, personA); await b.prepareWorker(projectId, personB);
+  const service = { ...a.service, prepareResearcher: options => a.service.prepareResearcher({
+    ...options, profile: { ...options.profile, model, thinkingLevel: 'xhigh' },
+  }) };
+  const first = await queueResearcher({ ...a, service }, projectId, personA);
+  const second = await queueResearcher(b, projectId, personB);
+  assert.notEqual(first.selections.worker.agentId, second.selections.worker.agentId);
+  await Promise.all([a.dispatch(), b.dispatch()]);
+  for (const [f, job, expected, level] of [[a, first, model, 'xhigh'], [b, second, dispatchModel, undefined]]) {
+    const status = await waitResearcher(f, projectId, job.runId);
+    assert.equal(status.state, 'finished', JSON.stringify(status.error));
+    assert.equal(job.selections.worker.source, 'private-pool');
+    assert.deepEqual(job.selections.worker.model, expected);
+    assert.equal(job.selections.worker.thinkingLevel, level);
+    assert.deepEqual(status.selections.worker, job.selections.worker);
+    const workers = f.calls.starts.filter(s => s.role === 'worker');
+    assert.equal(workers.length, 1);
+    assert.deepEqual(workers[0].selection, job.selections.worker);
+    const verifier = f.calls.starts.find(s => s.role === 'verifier');
+    assert.deepEqual(verifier.selection.model, verifierModel); assert.equal(Object.hasOwn(verifier.selection, 'thinkingLevel'), false);
+    assert.equal(status.sessions.find(s => s.role === 'worker').reportedThinkingLevel, level);
+    assert.equal(Object.hasOwn(status.sessions.find(s => s.role === 'verifier'), 'thinkingLevel'), false);
+  }
+  assert.equal(plain.capabilityReads, undefined);
+  assert.equal(Object.hasOwn(second.selections.worker, 'thinkingLevel'), false);
+  custom.catalog = { models: [] };
+  assert.deepEqual((await a.service.projectWorkerStatus(projectId, first.runId)).selections.worker, first.selections.worker);
 });
 
 for (const history of [60, 600]) test(`deferred Research does zero historical I/O on cold construction and a fresh Project start (${history})`, async t => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'research-deferred-')));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const store = createContextStore(dir);
-  const projectId = 'fixture-project', workerId = 'worker-1';
+  const projectId = 'fixture-project', workerId = personA;
   const runBase = store.absolute('research/runs');
   await Promise.all(Array.from({length: history}, async (_, i) => {
     await store.mkdir(`research/runs/run-prior-${i}`);
     await store.write(`research/runs/run-prior-${i}/run.json`, '{"opaque":true}');
   }));
   await store.mkdir(`research/projects/${projectId}`, true);
-  await store.write(`research/projects/${projectId}/project.json`, JSON.stringify({ schemaVersion: 1, projectId,
-    worker: { workerId, runs: [], lastRun: null, start: {state: 'idle'} } }));
+  await store.write(`research/projects/${projectId}/project.json`, JSON.stringify({ schemaVersion: 2,
+    collaboration: 'objective', projectId, researchers: [] }));
   const originalRead = fs.open, originalList = fs.readdir, progress = [], historical = [], host = [];
   fs.open = (file, ...args) => {
     if (typeof file === 'string' && file.startsWith(`${runBase}/run-prior-`)) historical.push('open');
@@ -4552,7 +4738,7 @@ for (const history of [60, 600]) test(`deferred Research does zero historical I/
     assert.equal(f.service.projectDashboardHistorySeal('another-project', []), null);
     // The read path may run after admission confirmation without taking it away.
     await f.service.prepareProjectHistory(projectId, [], () => true, { fresh: true });
-    const run = await f.service.startWorkerRun({projectId, workerId}, origin);
+    const run = await queueResearcher(f, projectId, workerId);
     assert.equal(run.state, 'queued'); assert.equal(f.calls.taskCreate.length, 1); assert.equal(f.calls.schedule.length, 1);
     assert.equal(f.service.projectDashboardHistorySeal(projectId, []), null);
     await tick();
@@ -4570,13 +4756,13 @@ test('deferred standalone admission works on an empty install and keeps its coor
   assert.equal(f.calls.taskCreate.length, 1); assert.equal(f.calls.schedule.length, 1);
 });
 
-test('deferred history honors exact Project references and origin for worker-7, never rewrites or replays a parked run', async t => {
+test('deferred history honors exact Project references and origin for a researcher, never rewrites or replays a parked run', async t => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'research-deferred-prior-')));
   t.after(() => fs.rm(dir, {recursive: true, force: true}));
   const store = createContextStore(dir);
-  const projectId = 'fixture-project', workerId = 'worker-7', runId = 'run-old', taskId = 'task-old';
+  const projectId = 'fixture-project', workerId = personA, runId = 'run-old', taskId = 'task-old';
   const owner = {sessionId: 'owner-stable-id', sessionPath: origin.sessionPath};
-  const prior = { schemaVersion: 1, runId, projectId, workerId, taskId, owner, mode: 'project-worker',
+  const prior = { ...researcherRecord(projectId, workerId, runId), runId, projectId, taskId, owner, mode: 'project-worker',
     state: 'running', phase: 'working', finalizing: false, cleanupPending: false, indeterminate: false,
     cleanupErrors: [], sessions: [], submissions: [], verifiedFactIds: [], pendingMutations: [], scheduleIds: [],
     taskCreatePending: false, schedulePending: false, taskSettlementPending: true, coreTaskId: null,
@@ -4586,9 +4772,9 @@ test('deferred history honors exact Project references and origin for worker-7, 
   await store.write(journal, bytes);
   await store.mkdir(`research/projects/${projectId}`, true);
   const projectFile = `research/projects/${projectId}/project.json`;
-  const workers = Array.from({ length: 6 }, (_, i) => ({ workerId: `worker-${i + 1}`, runs: [], lastRun: null, start: { state: 'idle' } }));
-  const project = { schemaVersion: 1, projectId, worker: workers[0], extraWorkers: [
-    ...workers.slice(1), { workerId, runs: [runId], lastRun: runId, start: { state: 'started', runId } },
+  const idle = { workerId: personB, runs: [], lastRun: null, start: { state: 'idle' } };
+  const project = { schemaVersion: 2, collaboration: 'objective', projectId, researchers: [idle,
+    { workerId, runs: [runId], lastRun: runId, start: { state: 'started', runId } },
   ] };
   await store.write(projectFile, JSON.stringify(project));
   const ref = `context/projects/${projectId}/workers/${workerId}/run-ref.json`;
@@ -4600,18 +4786,18 @@ test('deferred history honors exact Project references and origin for worker-7, 
   const refs = [{workerId, runId}];
   await assert.rejects(f.service.prepareProjectHistory(projectId, [], () => true, {fresh: false}), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
   await assert.rejects(f.service.prepareProjectHistory(projectId, refs, () => true, {fresh: true}), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
-  await assert.rejects(f.service.prepareProjectHistory(projectId, [{workerId: 'worker-6', runId}], () => true, {fresh: false}), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
-  const oversize = { ...project, extraWorkers: [...project.extraWorkers, { ...workers[0], workerId: 'worker-8' }] };
-  await store.write(projectFile, JSON.stringify(oversize), true);
+  await assert.rejects(f.service.prepareProjectHistory(projectId, [{workerId: personB, runId}], () => true, {fresh: false}), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
+  const duplicate = { ...project, researchers: [...project.researchers, idle] };
+  await store.write(projectFile, JSON.stringify(duplicate), true);
   await assert.rejects(f.service.prepareProjectHistory(projectId, refs, () => true, {fresh: false}), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
   await store.write(projectFile, JSON.stringify(project), true);
   await f.service.prepareProjectHistory(projectId, refs, () => true, {fresh: false});
-  const status = await f.service.status(runId, origin);
+  const status = await f.service.projectWorkerStatus(projectId, runId);
   assert.equal(status.state, 'running'); assert.equal(status.coordinatorActive, false); assert.equal(status.recoveryUnsettled, true);
   assert.equal(f.service.projectDashboardHistorySeal(projectId, [runId]), null);
   await assert.rejects(f.service.confirmProjectAdmission(projectId, refs, () => true), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
-  await assert.rejects(f.service.result(runId, fid, origin), {code: 'RUN_UNSETTLED'});
-  await assert.rejects(f.service.stop(runId, origin), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
+  await assert.rejects(f.service.result(runId, fid, origin), {code: 'OWNER_DENIED'});
+  await assert.rejects(f.service.stop(runId, origin), {code: 'OWNER_DENIED'});
   await assert.rejects(f.service.run({problem: 'global fixture'}, origin), {code: 'RECOVERY_BLOCKED'});
   const handler = f.handlers.get('math-research-once');
   assert.deepEqual(await handler.abort(taskId), {status: 'ignored'});
@@ -4637,12 +4823,12 @@ test('deferred history honors exact Project references and origin for worker-7, 
   await assert.rejects(g.service.confirmProjectAdmission(projectId, refs, () => true), {code: 'PROJECT_HISTORY_UNCONFIRMED'});
   assert.deepEqual(g.calls.abort, []);
   assert.equal((await store.read(journal)).toString(), JSON.stringify(done));
-  assert.equal((await g.service.result(runId, fid, origin)).fact.markdown, 'existing fixture fact');
+  await assert.rejects(g.service.result(runId, fid, origin), { code: 'OWNER_DENIED' });
   await g.service.dispose();
 });
 
 test('deferred natural completion witnesses authorize historical reads only', async t => {
-  const projectId = 'fixture-project', workerId = 'worker-1', runId = 'run-natural', taskId = 'task-natural';
+  const projectId = 'fixture-project', workerId = personA, runId = 'run-natural', taskId = 'task-natural';
   const natural = { state: 'completed', phase: 'completed', abortOutcome: 'not-requested', sendState: 'accepted',
     active: false, sendPending: false, cleanupPending: false, setupPending: false, finalizing: false,
     modelStopReason: 'stop', error: null, failurePhase: null, sdkError: null };
@@ -4696,10 +4882,10 @@ test('deferred natural completion witnesses authorize historical reads only', as
     const workerPath = `context/projects/${projectId}/workers/${workerId}`;
     const journalPath = `research/runs/${runId}/run.json`;
     await store.mkdir(projectPath); await store.mkdir(workerPath); await store.mkdir(path.dirname(journalPath));
-    await store.write(`${projectPath}/project.json`, JSON.stringify({ schemaVersion: 1, projectId,
-      worker: { workerId, runs: [runId], lastRun: runId, start: { state: 'settled', runId } } }));
+    await store.write(`${projectPath}/project.json`, JSON.stringify({ schemaVersion: 2, collaboration: 'objective', projectId,
+      researchers: [stoppedResearcher(workerId, runId)] }));
     await store.write(`${workerPath}/run-ref.json`, JSON.stringify({ schemaVersion: 1, projectId, workerId, runId }));
-    const meta = { schemaVersion: 1, mode: 'project-worker', projectId, workerId, runId, taskId,
+    const meta = { ...researcherRecord(projectId, workerId, runId), mode: 'project-worker', projectId, runId, taskId,
       owner: { sessionId: 'owner-stable-id', sessionPath: origin.sessionPath },
       state: 'finished', phase: 'finished', endedAt: 42, finalizing: false, cleanupPending: false, abortOutcome: 'confirmed',
       indeterminate: false, cleanupErrors: [], submissions: [], verifiedFactIds: [fid], pendingMutations: [], scheduleIds: [],
@@ -4733,8 +4919,7 @@ test('deferred natural completion witnesses authorize historical reads only', as
     assert.deepEqual(await handler.run({ kind: 'schedule', input: { runId, nonce: 'old' } }), { status: 'ignored' });
     assert.equal((await store.read(journalPath)).toString(), bytes, 'historical observations leave the journal untouched');
     await assert.rejects(service.result(runId, fid, {...origin, sessionPath: '/foreign.jsonl'}), { code: 'OWNER_DENIED' });
-    if (readable) assert.equal((await service.result(runId, fid, origin)).fact.markdown, 'existing fixture fact');
-    else await assert.rejects(service.result(runId, fid, origin), { code: 'RUN_UNSETTLED' });
+    await assert.rejects(service.result(runId, fid, origin), { code: 'OWNER_DENIED' });
     const after = await service.projectWorkerStatus(projectId, runId);
     assert.equal(after.recoveryUnsettled, recoveryUnsettled);
     if (recoveryUnsettled) {
@@ -4742,15 +4927,13 @@ test('deferred natural completion witnesses authorize historical reads only', as
       assert.equal(after.lastResultError.primary.code, 'FACT_RESULT_INVALID');
     }
     assert.deepEqual(hostCalls.filter(call => call !== 'tasks.get'), []);
-    assert.deepEqual(f.calls.core.map(call => call.operation), readable ? ['fact_get'] : []);
+    assert.deepEqual(f.calls.core.map(call => call.operation), []);
   });
 });
 
 for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement persists a clean ${state} Worker, not a recovery or abort`, async t => {
-  const projectId = 'auto-settle', workerId = 'worker-1';
-  const reading = deferred(), release = deferred(); t.after(() => release.resolve());
-  const f = await fixture(t, { realContexts: true, modelFailureRounds: state === 'failed' ? [1] : [],
-    beforeCore: async ({ operation }) => { if (operation === 'fact_get') { reading.resolve(); await release.promise; } },
+  const projectId = 'auto-settle', workerId = personA;
+  const f = await fixture(t, { realContexts: true, privateWorker: true, modelFailureRounds: state === 'failed' ? [1] : [],
     modelFailureCode: 'MODEL_TURN_FAILED', modelFailureStopReason: 'error', onSessionStop(s) {
     if (s.state === 'completed') Object.assign(s, { phase: 'completed', error: null, failurePhase: null, sdkError: null });
     else s.phase = 'stopped';
@@ -4759,20 +4942,13 @@ for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement per
     return 'fixture';
   } });
   await f.prepareWorker(projectId, workerId);
-  const { runId } = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0, maxConsecutiveFailures: 1 } }, origin);
-  await f.dispatch(); assert.equal((await f.waitIdle(runId)).state, state);
+  const { runId } = await queueResearcher(f, projectId, workerId, { maxRounds: 1, roundDelaySeconds: 0, maxConsecutiveFailures: 1 });
+  await f.dispatch(); assert.equal((await waitResearcher(f, projectId, runId)).state, state);
   const file = `research/runs/${runId}/run.json`, m = await f.store.readJson(file);
   assert.ok(Number.isSafeInteger(m.workerSettledAt) && m.workerSettledAt >= m.endedAt);
   assert.equal(m.recovery, undefined); assert.equal(m.reconciledAt, undefined);
   if (state !== 'failed') assert.equal(m.sessions[0].abortOutcome, 'not-requested');
-  if (state === 'finished') {
-    const result = f.service.result(runId, fid, origin); await reading.promise;
-    const inspect = () => f.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
-    assert.equal((await inspect()).runs[0].settled, false);
-    assert.equal((await f.service.projectWorkerStatus(projectId, runId)).recoveryUnsettled, true);
-    release.resolve(); await result;
-    assert.equal((await inspect()).runs[0].settled, true);
-  }
+  await assert.rejects(f.service.result(runId, fid, origin), { code: 'OWNER_DENIED' });
   await f.service.dispose();
   const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
   const inspected = await g.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
@@ -4781,28 +4957,29 @@ for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement per
 });
 
 for (const stage of ['pending', 'verifying', 'cleanup-unconfirmed']) test(`explicit stop settles only clean pre-submit Worker: ${stage}`, async t => {
-  const projectId = 'stop-before-submit', workerId = 'worker-1', entered = deferred(), release = deferred();
+  const projectId = 'stop-before-submit', workerId = personA, entered = deferred(), release = deferred();
   const dirty = stage === 'cleanup-unconfirmed';
   const f = await fixture(t, { realContexts: true, sessionCleanupPending: dirty,
     onSessionStop(s) { s.phase = 'stopped'; },
     turn: async ({ input, invoke }) => {
       if (input.role === 'worker') {
-        await invoke('fact_submit', candidate);
+        await invoke('branch_fact_submit', candidate);
         if (stage !== 'pending') return 'await feedback';
       }
       entered.resolve(); await release.promise; return 'late completion';
     } });
   t.after(() => release.resolve());
   await f.prepareWorker(projectId, workerId);
-  const { runId } = await f.service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin);
+  const { runId } = await queueResearcher(f, projectId, workerId);
   await f.dispatch(); await entered.promise;
   const before = (await f.service.projectWorkerStatus(projectId, runId)).submissions[0];
   assert.equal(before.state, stage === 'pending' ? 'pending' : 'verifying');
   await f.service.stopProjectWorker(projectId, runId, { force: true }); release.resolve();
-  const status = await f.waitIdle(runId), file = `research/runs/${runId}/run.json`, m = await f.store.readJson(file);
+  const status = await waitResearcher(f, projectId, runId), file = `research/runs/${runId}/run.json`, m = await f.store.readJson(file);
   assert.equal(status.state, 'stopped'); assert.equal(status.error.code, 'EXPLICIT_STOP');
   assert.deepEqual(status.submissions, [{ ...before, state: dirty ? 'verifying' : 'interrupted' }]);
   assert.equal(m.submissions[0].state, status.submissions[0].state);
+  assert.equal(m.sessions.find(s => s.role === 'worker').submitted, dirty);
   assert.equal(status.recoveryUnsettled, dirty); assert.equal(status.cleanupPending, dirty);
   assert.equal(Number.isSafeInteger(m.workerSettledAt), !dirty);
   assert.deepEqual(m.verifiedFactIds, []); assert.equal(m.candidateSettlement, null);
@@ -4816,6 +4993,7 @@ for (const stage of ['pending', 'verifying', 'cleanup-unconfirmed']) test(`expli
 
 export async function deferredStoppedWorkers(t, { count, patch, create = createResearchService } = {}) {
   const behavior = {
+    privateWorker: true,
     createService: (sdk, options) => create(sdk, { ...options, deferHistoricalWork: true }),
     realContexts: true,
   };
@@ -4832,20 +5010,20 @@ export async function deferredStoppedWorkers(t, { count, patch, create = createR
     active: false, sendPending: false, cleanupPending: false, setupPending: false, finalizing: false,
     modelStopReason: 'stop', error: null, failurePhase: null, sdkError: null };
   const runSpecs = [
-    { workerId: 'worker-1', runId: 'run-stop-1', taskId: 'task-stop-1', coreTaskId: 'task-core-1',
-      sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-1:1', sessionId: 'sess-w1-1', sessionPath: '/host/w1-1.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/worker-1`), modelTurn: 1, turnEnded: true }],
+    { workerId: personA, runId: 'run-stop-1', taskId: 'task-stop-1', coreTaskId: 'task-core-1',
+      sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-1:1', sessionId: 'sess-w1-1', sessionPath: '/host/w1-1.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/${personA}`), modelTurn: 1, turnEnded: true }],
       expectedBefore: true },
-    { workerId: 'worker-1', runId: 'run-stop-2', taskId: 'task-stop-2', coreTaskId: 'task-core-2',
+    { workerId: personA, runId: 'run-stop-2', taskId: 'task-stop-2', coreTaskId: 'task-core-2',
       sessions: [
-        { ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-2:1', state: 'stopped', phase: 'stopped', abortOutcome: 'aborted', error: 'EXPLICIT_STOP', failurePhase: 'awaiting-agent-end', turnEnded: false, modelStopReason: null, sessionId: 'sess-w1-2', sessionPath: '/host/w1-2.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/worker-1`), modelTurn: 1 },
+        { ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-2:1', state: 'stopped', phase: 'stopped', abortOutcome: 'aborted', error: 'EXPLICIT_STOP', failurePhase: 'awaiting-agent-end', turnEnded: false, modelStopReason: null, sessionId: 'sess-w1-2', sessionPath: '/host/w1-2.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/${personA}`), modelTurn: 1 },
         { ...natural, role: 'verifier', agentId: 'saved-verifier', kind: 'math-research:run-stop-2:2', sessionId: 'sess-v1-2', sessionPath: '/host/v1-2.jsonl', submissionId: 'sub-1', cwd: store.absolute(`context/projects/${projectId}/research/run-stop-2/verifiers/sub-1`) },
       ],
       straySchedule: 'sched-stop-2', pendingCoreTask: true, expectedBefore: true },
-    { workerId: 'worker-2', runId: 'run-stop-3', taskId: 'task-stop-3', coreTaskId: 'task-core-3',
-      sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-3:1', state: 'stopped', phase: 'stopped', abortOutcome: 'aborted', sessionId: 'sess-w2-3', sessionPath: '/host/w2-3.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/worker-2`), modelTurn: 1, turnEnded: true }],
+    { workerId: personB, runId: 'run-stop-3', taskId: 'task-stop-3', coreTaskId: 'task-core-3',
+      sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-3:1', state: 'stopped', phase: 'stopped', abortOutcome: 'aborted', sessionId: 'sess-w2-3', sessionPath: '/host/w2-3.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/${personB}`), modelTurn: 1, turnEnded: true }],
       expectedBefore: false },
-    { workerId: 'worker-2', runId: 'run-stop-4', taskId: 'task-stop-4', coreTaskId: 'task-core-4',
-      sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-4:1', sessionId: 'sess-w2-4', sessionPath: '/host/w2-4.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/worker-2`), modelTurn: 2, turnEnded: true }],
+    { workerId: personB, runId: 'run-stop-4', taskId: 'task-stop-4', coreTaskId: 'task-core-4',
+      sessions: [{ ...natural, role: 'worker', agentId: 'saved-worker', kind: 'math-research:run-stop-4:1', sessionId: 'sess-w2-4', sessionPath: '/host/w2-4.jsonl', cwd: store.absolute(`context/projects/${projectId}/workers/${personB}`), modelTurn: 2, turnEnded: true }],
       expectedBefore: true },
   ];
   if (count !== undefined) {
@@ -4853,18 +5031,18 @@ export async function deferredStoppedWorkers(t, { count, patch, create = createR
     runSpecs.length = 0;
     for (let i = 0; i < count; i++) {
       const runId = `run-old-${i}`;
-      runSpecs.push({ workerId: 'worker-1', runId, taskId: `root-${i}`, coreTaskId: `core-${i}`,
+      runSpecs.push({ workerId: personA, runId, taskId: `root-${i}`, coreTaskId: `core-${i}`,
         sessions: [{ ...template, sessionId: `child-${i}`, sessionPath: `/host/child-${i}.jsonl`, kind: `math-research:${runId}:0` }] });
     }
   }
-  await f.prepareWorker(projectId, 'worker-1');
-  await f.prepareWorker(projectId, 'worker-2');
+  await f.prepareWorker(projectId, personA);
+  await f.prepareWorker(projectId, personB);
   const journalBytes = new Map();
   for (const spec of runSpecs) {
     const loc = `research/runs/${spec.runId}/run.json`;
     await store.mkdir(`research/runs/${spec.runId}`, true);
     const meta = {
-      schemaVersion: 1, mode: 'project-worker', projectId, workerId: spec.workerId, runId: spec.runId,
+      ...researcherRecord(projectId, spec.workerId, spec.runId), mode: 'project-worker', projectId, runId: spec.runId,
       taskId: spec.taskId, owner, state: 'stopped', phase: 'stopped', endedAt: 100, finalizing: false,
       cleanupPending: false, abortOutcome: 'confirmed', indeterminate: false, cleanupErrors: [],
       submissions: [], verifiedFactIds: [], pendingMutations: [], scheduleIds: [],
@@ -4899,9 +5077,9 @@ export async function deferredStoppedWorkers(t, { count, patch, create = createR
   }
   await store.mkdir(`research/projects/${projectId}`, true);
   await store.write(`research/projects/${projectId}/project.json`, JSON.stringify({
-    schemaVersion: 1, projectId, state: 'ready', creator: owner, creatorRejected: false,
+    schemaVersion: 2, collaboration: 'objective', projectId, state: 'ready', creator: owner, creatorRejected: false,
     main: { state: 'ready', identityConfirmed: true, ...mainSession, cwd: store.absolute(`context/projects/${projectId}/main`), kind: `math-project:${projectId}:main` },
-    worker: workers[0] ?? { workerId: 'worker-1', runs: [], lastRun: null, start: { state: 'idle' } }, extraWorkers: workers.slice(1),
+    researchers: workers,
   }));
   const refs = runSpecs.map(({ workerId, runId }) => ({ workerId, runId }));
   const verify = (guard = () => true) => service.prepareProjectHistory(projectId, refs, guard, { verifyTerminal: true });
@@ -4943,7 +5121,7 @@ test('explicit stop deferred verification needs idle Host evidence and keeps the
 });
 
 test('explicit stop deferred verification without a marker requires a stopped verifier and admits the next run', async t => {
-  const { service, projectId, store, refs, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch(m) {
+  const { f, service, projectId, store, refs, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch(m) {
     stoppedDuringVerification(m); delete m.candidateSettlement;
     m.verifiedFactIds.push(fid); m.submissions.unshift({ submissionId: 'previous', state: 'accepted', factId: fid });
   } });
@@ -4951,7 +5129,7 @@ test('explicit stop deferred verification without a marker requires a stopped ve
   await service.confirmProjectAdmission(projectId, refs, () => true);
   const status = await service.projectWorkerStatus(projectId, runId);
   assert.deepEqual(status.verifiedFactIds, [fid]); assert.deepEqual(status.submissions.map(s => s.state), ['accepted', 'interrupted']);
-  const next = await service.startWorkerRun({ projectId, workerId }, origin);
+  const next = await queueResearcher(f, projectId, workerId);
   assert.equal(next.state, 'queued'); await service.stopProjectWorker(projectId, next.runId);
   for (const [file, bytes] of journalBytes) assert.equal((await store.read(file)).toString(), bytes);
 });
@@ -5169,7 +5347,7 @@ test('deferred timeout reuses only complete terminal task evidence; late replies
   release.resolve(); await tick();
   assert.deepEqual(refs.map((_, i) => diagnostic(i)), before);
   assert.equal(contexts.mock.callCount(), 3); assert.deepEqual(queries, []);
-  await assert.rejects(service.startWorkerRun({ projectId, workerId: 'worker-1' }, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assert.rejects(queueResearcher(f, projectId, personA), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   assert.equal(await verify(), true);
   assert.deepEqual(queries, ['root-3', 'core-3']);
   assert.equal(contexts.mock.callCount(), 7, 'live contexts are not durable receipts');
@@ -5202,9 +5380,9 @@ for (const [label, change] of [
   assert.equal(f.calls.taskCreate.length + f.calls.schedule.length, 0);
 });
 
-for (const label of ['revoked guard', 'superseded permit', 'changed creator', 'changed scope', 'altered journal', 'active read']) {
+for (const label of ['revoked guard', 'superseded permit', 'changed creator', 'changed scope', 'altered journal', 'active recovery check']) {
   test(`deferred timeout publishes no progress after ${label}`, async t => {
-    const { service, store, projectId, refs, journalBytes, verify, entered, release, queries, behavior } = await timedHistory(t, 2);
+    const { service, store, projectId, refs, journalBytes, verify, entered, release, queries, f } = await timedHistory(t, 2);
     let valid = true;
     const pending = verify(() => valid); await entered.promise;
     const project = `research/projects/${projectId}/project.json`, original = await store.readJson(project);
@@ -5217,18 +5395,20 @@ for (const label of ['revoked guard', 'superseded permit', 'changed creator', 'c
     if (label === 'changed scope') {
       // Even if the supplied refs are changed to agree with disk, this is no longer the observed batch.
       removed = refs.shift();
-      await store.write(project, JSON.stringify({ ...original, worker: { ...original.worker, runs: original.worker.runs.slice(1) } }), true);
+      const [first, ...others] = original.researchers;
+      await store.write(project, JSON.stringify({ ...original, researchers: [{ ...first, runs: first.runs.slice(1) }, ...others] }), true);
     }
     if (label === 'altered journal') await store.write(file, bytes.replace('"pendingMutations":[]', '"pendingMutations":[{}]'), true);
-    if (label === 'active read') {
-      behavior.beforeCore = async () => { read.resolve(); await finish.promise; };
-      reading = service.result(refs[0].runId, fid, origin); await read.promise;
+    if (label === 'active recovery check') {
+      const list = t.mock.method(f.sdk.tasks, 'list', async () => { read.resolve(); await finish.promise; throw Error('unavailable'); });
+      reading = service.projectWorkerRecheck({ projectId, ...refs[0] }, recheckOptions).finally(() => list.mock.restore());
+      await read.promise;
     }
     t.mock.timers.tick(10001);
     await assert.rejects(pending, { code: 'PROJECT_HISTORY_UNCONFIRMED' });
     release.resolve(); await tick(); queries.length = 0;
     if (removed) refs.unshift(removed);
-    finish.resolve(); await reading;
+    finish.resolve(); await reading; queries.length = 0;
     await store.write(project, JSON.stringify(original), true); await store.write(file, bytes, true);
     assert.equal(await verify(), true);
     assert.deepEqual(queries, ['root-0', 'core-0', 'root-1', 'core-1']);
@@ -5283,7 +5463,8 @@ test('deferred auto-settlement cannot grant a superseded or revoked admission', 
   f.sdk.sessions.context = async args => { valid = false; return context(args); };
   await assert.rejects(verify(() => valid), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   assert.equal((await service.projectWorkerStatus(projectId, refs[0].runId)).recoveryUnsettled, true);
-  await assert.rejects(service.startWorkerRun({ projectId, workerId: 'worker-1' }, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assert.rejects(queueResearcher(f, projectId, personA), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(f.calls.taskCreate.length + f.calls.schedule.length, 0);
   f.sdk.sessions.context = context; assert.equal(await verify(), true);
 });
 
@@ -5291,26 +5472,26 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
   const { f, store, service, projectId, behavior, refs, runSpecs, journalBytes } = await deferredStoppedWorkers(t);
   // Direct recheck before prepareProjectHistory works on an unloaded deferred run (run-stop-4).
   behavior.sessionContext = { isStreaming: true };
-  const r4 = await service.projectWorkerRecheck({ projectId, workerId: 'worker-2', runId: 'run-stop-4' }, recheckOptions);
+  const r4 = await service.projectWorkerRecheck({ projectId, workerId: personB, runId: 'run-stop-4' }, recheckOptions);
   assert.equal(r4.state, 'settled'); assert.equal(r4.code, 'RECHECK_SETTLED');
   assert.equal(r4.recoveryUnsettledBefore, true); assert.equal(r4.recoveryUnsettledAfter, false);
   await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
 
   // Recheck run-stop-1 (already loaded with deferredHistory=true by confirmProjectAdmission above).
-  const r1 = await service.projectWorkerRecheck({ projectId, workerId: 'worker-1', runId: 'run-stop-1' }, recheckOptions);
+  const r1 = await service.projectWorkerRecheck({ projectId, workerId: personA, runId: 'run-stop-1' }, recheckOptions);
   assert.equal(r1.state, 'settled'); assert.equal(r1.code, 'RECHECK_SETTLED');
   assert.equal(r1.recoveryUnsettledBefore, true); assert.equal(r1.recoveryUnsettledAfter, false);
 
   // Recheck run-stop-2 while Host task discovery fails -> records attempted cleanup, stays unconfirmed, keeps admission blocked.
   behavior.taskListError = true;
-  const r2Fail = await service.projectWorkerRecheck({ projectId, workerId: 'worker-1', runId: 'run-stop-2' }, recheckOptions);
+  const r2Fail = await service.projectWorkerRecheck({ projectId, workerId: personA, runId: 'run-stop-2' }, recheckOptions);
   assert.equal(r2Fail.state, 'unknown'); assert.equal(r2Fail.code, 'RECHECK_UNCONFIRMED'); assert.equal(r2Fail.recoveryUnsettledAfter, true);
   assert.deepEqual(r2Fail.mutationAttempts, { scheduleRemove: 1, sessionAbort: 2, taskFail: 1 });
   behavior.taskListError = false;
   await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
 
   // Retry run-stop-2 -> confirms all 4 Host resource domains clean and settles.
-  const r2 = await service.projectWorkerRecheck({ projectId, workerId: 'worker-1', runId: 'run-stop-2' }, recheckOptions);
+  const r2 = await service.projectWorkerRecheck({ projectId, workerId: personA, runId: 'run-stop-2' }, recheckOptions);
   assert.equal(r2.state, 'settled'); assert.equal(r2.code, 'RECHECK_SETTLED');
   assert.equal(r2.recoveryUnsettledBefore, true); assert.equal(r2.recoveryUnsettledAfter, false);
   assert.deepEqual(r2.mutationAttempts, { scheduleRemove: 0, sessionAbort: 2, taskFail: 0 });
@@ -5318,7 +5499,7 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
   await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
 
   // Recheck run-stop-3 (priorJournalSettled=true so recoveryUnsettledBefore=false, yet sessions.length>0).
-  const r3 = await service.projectWorkerRecheck({ projectId, workerId: 'worker-2', runId: 'run-stop-3' }, recheckOptions);
+  const r3 = await service.projectWorkerRecheck({ projectId, workerId: personB, runId: 'run-stop-3' }, recheckOptions);
   assert.equal(r3.state, 'settled'); assert.equal(r3.code, 'RECHECK_SETTLED');
   assert.equal(r3.recoveryUnsettledBefore, false); assert.equal(r3.recoveryUnsettledAfter, false);
 
@@ -5333,7 +5514,7 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
 
   // All 4 stopped runs reconciled -> confirmProjectAdmission succeeds and new worker run starts cleanly!
   await service.confirmProjectAdmission(projectId, refs, () => true);
-  const started = await service.startWorkerRun({ projectId, workerId: 'worker-1' }, origin);
+  const started = await queueResearcher(f, projectId, personA);
   assert.equal(started.state, 'queued'); assert.equal(f.calls.taskCreate.length, 1);
 
   // Historical journals remain byte-identical and old abort/schedule callbacks remain ignored.
@@ -5352,10 +5533,10 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
     createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
   });
   const { store, service } = f;
-  const projectId = 'project-mayer-guard', workerId = 'worker-1';
+  const projectId = 'project-mayer-guard', workerId = personA;
   const owner = { sessionId: 'owner-stable-id', sessionPath: origin.sessionPath };
   const baseMeta = (runId, patch = {}) => ({
-    schemaVersion: 1, mode: 'project-worker', projectId, workerId, runId, taskId: `task-${runId}`, owner,
+    ...researcherRecord(projectId, workerId, runId), mode: 'project-worker', projectId, runId, taskId: `task-${runId}`, owner,
     state: 'stopped', phase: 'stopped', endedAt: 100, finalizing: false, cleanupPending: false,
     abortOutcome: 'confirmed', indeterminate: false, cleanupErrors: [], submissions: [], verifiedFactIds: [],
     pendingMutations: [], scheduleIds: [], taskCreatePending: false, schedulePending: false,
@@ -5370,7 +5551,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   };
   await writeRun('run-active', baseMeta('run-active', { state: 'running', phase: 'working', endedAt: null }));
   await writeRun('run-dirty', baseMeta('run-dirty', { cleanupPending: true }));
-  await writeRun('run-wrong-worker', baseMeta('run-wrong-worker', { workerId: 'worker-2', sessions: [] }));
+  await writeRun('run-wrong-worker', baseMeta('run-wrong-worker', { ...researcherRecord(projectId, personB, 'run-wrong-worker'), sessions: [] }));
   await writeRun('run-corrupt', '{broken');
   await writeRun('run-guard-flip', baseMeta('run-guard-flip'));
 
@@ -5385,9 +5566,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   await assert.rejects(service.projectWorkerRecheck({ projectId, workerId, runId: 'run-guard-flip' }, { guard: () => ++calls === 1 }), { code: 'RECHECK_GUARD_INVALID' });
   assert.deepEqual(recheckCounts(f), before);
 
-  // End-to-end creator-only ProjectService.recheck -> Main assign unblocked under deferHistoricalWork (real restart).
-  const pf = await projectFixture(t, { multiWorker: true });
-  const p = await pf.create({ problem: 'mayer deferred fixture', workers: 2, startGoal: false });
+  const { pf, p, person } = await researcherProject(t);
   const rrun = 'run-e2e-stopped';
   const g = await fixture(t, {
     createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
@@ -5395,14 +5574,14 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   }, pf.dataDir);
   const loc = `research/runs/${rrun}/run.json`;
   const runMeta = {
-    ...baseMeta(rrun, { projectId: p.projectId, workerId: 'worker-1', owner: { sessionId: 'creator-stable', sessionPath: projectOrigin.sessionPath } }),
+    ...baseMeta(rrun, { projectId: p.projectId, ...researcherRecord(p.projectId, person, rrun), owner: { sessionId: 'creator-stable', sessionPath: projectOrigin.sessionPath } }),
     sessions: [{ role: 'worker', agentId: 'saved-worker', kind: `math-research:${rrun}:1`, sessionId: 'sess-e2e', sessionPath: '/host/e2e.jsonl', active: false, cleanupPending: false,
-      sendPending: false, sendState: 'accepted', abortOutcome: 'not-requested', cwd: g.store.absolute(`context/projects/${p.projectId}/workers/worker-1`) }],
+      sendPending: false, sendState: 'accepted', abortOutcome: 'not-requested', cwd: g.store.absolute(`context/projects/${p.projectId}/workers/${person}`) }],
   };
   await g.store.mkdir(`research/runs/${rrun}`, true);
   await g.store.write(loc, JSON.stringify(runMeta));
-  await g.store.write(`context/projects/${p.projectId}/workers/worker-1/run-ref.json`,
-    JSON.stringify({ schemaVersion: 1, projectId: p.projectId, workerId: 'worker-1', runId: rrun }), true);
+  await g.store.write(`context/projects/${p.projectId}/workers/${person}/run-ref.json`,
+    JSON.stringify({ schemaVersion: 1, projectId: p.projectId, workerId: person, runId: rrun }), true);
   g.tasks.set(runMeta.taskId, { taskId: runMeta.taskId, pluginId: 'hana-math', scope: 'session', delivery: 'next-step', status: 'failed',
     parentSessionId: 'creator-stable', parentSessionPath: projectOrigin.sessionPath, metadata: { researchRunId: rrun } });
   g.hostSessions.set('sess-e2e', { sessionId: 'sess-e2e', path: '/host/e2e.jsonl', agentId: 'saved-worker', kind: `math-research:${rrun}:1`, ownerPluginId: 'hana-math',
@@ -5410,7 +5589,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   // Simulate restart: bind the historical run in project.json and open a fresh ProjectService with deferHistoricalWork: true.
   const projectFile = `research/projects/${p.projectId}/project.json`;
   const record = await g.store.readJson(projectFile);
-  record.worker.runs = [rrun]; record.worker.lastRun = rrun; record.worker.start = { state: 'started', runId: rrun };
+  record.researchers = [stoppedResearcher(person, rrun)];
   await g.store.write(projectFile, JSON.stringify(record), true);
   const literature = { async search() { return { results: [] }; } };
   const createCore = () => ({ async call() { return { ok: true }; }, async dispose() { return { confirmed: true }; } });
@@ -5421,32 +5600,32 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
 
   // An App-owned Worker is not an external operator. Missing turn evidence
   // still blocks admission until the operator explicitly repairs this run.
-  await restarted.goal('start', { projectId: p.projectId, authorized: true }, projectOrigin);
-  await assert.rejects(restarted.assign({ workerId: 'worker-1', task: 'blocked task' }, p.context), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  const admission = () => g.service.confirmProjectAdmission(p.projectId, [{ workerId: person, runId: rrun }], () => true);
+  await assert.rejects(admission(), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  const target = { projectId: p.projectId, researcher: 'Iris', runId: rrun };
   const workerSession = g.hostSessions.get('sess-e2e');
   pf.host.set(workerSession.path, workerSession);
-  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, { callToken: 'worker-token', sessionPath: workerSession.path }), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(restarted.recheck({ projectId: p.projectId, workerId: 'worker-2', runId: rrun }, p.context), { code: 'PROJECT_WORKER_MISMATCH' });
-
-  const settled = await restarted.recheck({ projectId: p.projectId, workerId: 'worker-1', runId: rrun }, projectOrigin);
+  await assert.rejects(restarted.recheck(target, { callToken: 'worker-token', sessionPath: workerSession.path }), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(restarted.recheck(target, p.context), { code: 'PROJECT_OWNER_DENIED' });
+  await assert.rejects(restarted.recheck({ ...target, researcher: 'Other' }, projectOrigin), { code: 'PROJECT_WORKER_MISMATCH' });
+  const settled = await restarted.recheck(target, projectOrigin);
   assert.equal(settled.state, 'settled'); assert.equal(settled.code, 'RECHECK_SETTLED');
-  const assigned = await restarted.assign({ workerId: 'worker-1', task: 'unblocked task' }, p.context);
-  assert.equal(assigned.assigned, true);
+  await admission();
   await g.service.dispose();
 });
 
 test('researchRound preserves sdkError and sessionOperation diagnostics on unrecovered session failures', async (t) => {
   const sdkError = { code: 'APP_HOST_ERROR', operation: 'session:set-active-tools', kind: 'host', capability: null };
+  const projectId = 'round-sdk-error-diag';
   const f = await fixture(t, {
-    realContexts: true,
+    realContexts: true, privateWorker: true,
     onSessionStop: (state) => { state.errors = [{ operation: 'operation', code: 'APP_HOST_ERROR', sdkError }]; },
     turn: async () => 'opaque completed turn',
   });
-  await f.prepareWorker('round-sdk-error-diag', 'worker-1');
-  const job = await f.service.startWorkerRun({ projectId: 'round-sdk-error-diag', workerId: 'worker-1',
-    workerPolicy: { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0 } }, origin);
+  await f.prepareWorker(projectId, personA);
+  const job = await queueResearcher(f, projectId, personA, { maxRounds: 2, roundTimeoutSeconds: 10, roundDelaySeconds: 0 });
   await f.dispatch();
-  const status = await f.wait(job.runId);
+  const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'failed');
   assert.equal(status.error.code, 'APP_HOST_ERROR');
   assert.deepEqual(status.error.sdkError, sdkError);
@@ -5567,24 +5746,20 @@ test('intentional worker stops settle Host root and Core tasks as canceled (not 
     const entered = deferred(), release = deferred();
     t.after(() => release.resolve());
     const f = await fixture(t, {
-      realContexts: true,
+      realContexts: true, privateWorker: true,
       abortCallbackOnCancel: true,
       turn: async () => { entered.resolve(); await release.promise; return 'done'; },
     });
-    const projectId = `project-cancel-stop-${force ? 'force' : 'graceful'}`, workerId = 'worker-1';
+    const projectId = `project-cancel-stop-${force ? 'force' : 'graceful'}`, workerId = personA;
     await f.prepareWorker(projectId, workerId);
-    const job = await f.service.startWorkerRun({
-      projectId, workerId, workerPolicy: { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: 120 },
-    }, origin);
+    const job = await queueResearcher(f, projectId, workerId, { maxRounds: 2, roundDelaySeconds: 0, roundTimeoutSeconds: 120 });
     await f.dispatch(); await entered.promise;
     await f.service.stopProjectWorker(projectId, job.runId, { force });
     release.resolve();
-    const final = await f.waitIdle(job.runId);
+    const final = await waitResearcher(f, projectId, job.runId);
     assert.equal(final.state, 'stopped');
     assert.equal(f.tasks.get(job.taskId).status, 'canceled');
-    for (const task of f.tasks.values()) {
-      if (task.scope === 'app') assert.equal(task.status, 'canceled');
-    }
+    assert.deepEqual([...f.tasks.values()].filter(task => task.scope === 'app').map(task => task.status), ['canceled']);
     assert.equal(f.calls.lifecycle.some(e => e.startsWith('fail:')), false);
     assert.ok(f.calls.lifecycle.includes(`cancel:${job.taskId}`));
     if (!force) {

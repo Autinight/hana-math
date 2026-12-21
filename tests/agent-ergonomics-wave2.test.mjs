@@ -28,6 +28,7 @@ import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { registerPaperStudioTools, buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
 import { fixture as createProjectServiceFixture, origin as creatorOrigin } from './helpers/project-service-fixture.mjs';
+import { assignIris, branchRefiner, saveIris, startGoal } from './helpers/objective-proof-project.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PKG_ROOT = path.join(REPO_ROOT, 'packages', 'hana-math');
@@ -360,8 +361,8 @@ async function createWave2ServiceEnv(t, {
     sendEditorMessage: async () => ({ accepted: true }),
   });
 
-  let workerLaunchCount = 0;
-  const workerRunByKey = new Map();
+  let refinerStarts = 0;
+  const refinementByKey = new Map();
 
   const projects = {
     async authorizeProofSource(id, ctx) {
@@ -378,10 +379,10 @@ async function createWave2ServiceEnv(t, {
       if (currentProjectState === 'active') {
         throw Object.assign(new Error('Original project Goal is active'), { code: 'REFINEMENT_PROJECT_GOAL_ACTIVE' });
       }
-      if (args.idempotencyKey && workerRunByKey.has(args.idempotencyKey)) {
-        return { ...workerRunByKey.get(args.idempotencyKey), idempotentReplay: true };
+      if (args.idempotencyKey && refinementByKey.has(args.idempotencyKey)) {
+        return { ...refinementByKey.get(args.idempotencyKey), idempotentReplay: true };
       }
-      workerLaunchCount += 1;
+      refinerStarts += 1;
       const br = await proofRefinement.createBranch({
         projectId: args.projectId,
         baseArtifactId: args.baseArtifactId,
@@ -399,22 +400,19 @@ async function createWave2ServiceEnv(t, {
         idempotencyKey: args.idempotencyKey ? `${args.idempotencyKey}:task` : null,
         createdBy: 'creator',
       });
-      const refinerSessionId = `refiner-wave2-${workerLaunchCount}`;
       const result = {
         projectId: args.projectId,
         baseArtifactId: args.baseArtifactId,
         branchId: br.branch.branchId,
         taskId: tk.task.taskId,
         orchestratorRole: 'refiner',
-        refinerSessionId,
-        refinerSessionPath: `/tmp/${refinerSessionId}.jsonl`,
         refinerTitle: `[Refine] ${args.branchName}`,
         status: 'started',
         branch: br.branch,
         task: tk.task,
         originalGoalUntouched: true,
       };
-      if (args.idempotencyKey) workerRunByKey.set(args.idempotencyKey, result);
+      if (args.idempotencyKey) refinementByKey.set(args.idempotencyKey, result);
       return result;
     },
     refinement: async (args) => {
@@ -458,26 +456,6 @@ async function createWave2ServiceEnv(t, {
           cursor: args.cursor ?? null,
         });
       }
-      if (args.action === 'run_worker') {
-        if (args.idempotencyKey && workerRunByKey.has(args.idempotencyKey)) {
-          return { ...workerRunByKey.get(args.idempotencyKey), idempotentReplay: true };
-        }
-        workerLaunchCount += 1;
-        const runId = `run-ref-${workerLaunchCount}`;
-        await proofRefinement.transitionTask({ projectId: args.projectId, taskId: args.taskId, toStatus: 'ready', actor: 'creator' }).catch(() => {});
-        await proofRefinement.transitionTask({ projectId: args.projectId, taskId: args.taskId, toStatus: 'running', actor: 'creator' }).catch(() => {});
-        await proofRefinement.attachWorkerRun({ projectId: args.projectId, taskId: args.taskId, workerId: 'worker-1', runId });
-        const result = {
-          projectId: args.projectId,
-          branchId: args.branchId,
-          taskId: args.taskId,
-          workerId: 'worker-1',
-          run: { runId, workerId: 'worker-1', state: 'running' },
-          originalGoalUntouched: true,
-        };
-        if (args.idempotencyKey) workerRunByKey.set(args.idempotencyKey, result);
-        return result;
-      }
       if (args.action === 'prepare_review') {
         return proofRefinement.prepareCandidateReview({
           projectId: args.projectId,
@@ -516,7 +494,7 @@ async function createWave2ServiceEnv(t, {
   const regResearch = await registerMathResearch(
     sdk,
     { run: noop, status: noop, setupStatus: noop, setToolMode: noop, result: noop, stop: noop, invoke: noop, recordSubmissionInputRejection: noop },
-    { ...projects, create: noop, status: noop, assign: noop, start: noop, stop: noop, result: noop, invoke: noop, handles: async () => false, goal: noop, mainGoal: noop },
+    { ...projects, create: noop, status: noop, stop: noop, result: noop, invoke: noop, handles: async () => false, goal: noop },
   );
   t.after(async () => {
     await disposeWorkflow();
@@ -535,7 +513,7 @@ async function createWave2ServiceEnv(t, {
     proofRefinement,
     paperService,
     revoked,
-    getWorkerLaunchCount: () => workerLaunchCount,
+    getRefinerStarts: () => refinerStarts,
     setProjectState: (s) => { currentProjectState = s; },
   };
 }
@@ -567,8 +545,9 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   assert.ok(/^rb-[a-f0-9]{12}$/.test(res1.details.branchId));
   assert.ok(/^rt-[a-f0-9]{12}$/.test(res1.details.taskId));
   assert.equal(res1.details.orchestratorRole, 'refiner');
-  assert.ok(res1.details.refinerSessionId);
-  assert.equal(env.getWorkerLaunchCount(), 1);
+  assert.equal(res1.details.refinerSessionId, undefined);
+  assert.equal(res1.details.refinerSessionPath, undefined);
+  assert.equal(env.getRefinerStarts(), 1);
   assert.equal('branch' in res1.details, false, 'summary mode omits bulky full branch object');
 
   // 2. Replay with same idempotencyKey and detail: 'full' -> 0 duplicate branches/tasks/refiner sessions, full > summary
@@ -585,9 +564,10 @@ test('Wave 2A+2B: start_refinement & submit_refinement_review with short IDs, id
   assert.equal(resFull.isError ?? false, false);
   assert.equal(resFull.details.branchId, res1.details.branchId);
   assert.equal(resFull.details.taskId, res1.details.taskId);
-  assert.equal(resFull.details.refinerSessionId, res1.details.refinerSessionId);
+  assert.equal(resFull.details.refinerSessionId, undefined);
+  assert.equal(resFull.details.refinerSessionPath, undefined);
   assert.equal(resFull.details.idempotentReplay, true);
-  assert.equal(env.getWorkerLaunchCount(), 1, 'Idempotent replay must NOT spawn a second refiner session');
+  assert.equal(env.getRefinerStarts(), 1, 'Idempotent replay must NOT spawn a second refiner session');
   assert.ok(
     Buffer.byteLength(res1.content[0].text, 'utf8') < Buffer.byteLength(resFull.content[0].text, 'utf8'),
     'Summary payload must be strictly smaller than full payload',
@@ -737,7 +717,7 @@ test('Wave 2A: start_refinement guards missing canonical, active Goal, spoof key
   }
   const notOperator = await start.execute({ ...forbidden, context: { ...ctx, agentId: 'worker' } });
   assert.equal(notOperator.details.error.code, 'PROJECT_OWNER_DENIED');
-  assert.equal(denied.getWorkerLaunchCount(), 0);
+  assert.equal(denied.getRefinerStarts(), 0);
 
   // 5. R4 Host error redaction on create_paper_from_artifact
   const envHostErr = await createWave2ServiceEnv(t, { throwHostErrorOnCreatePaper: true });
@@ -1092,9 +1072,6 @@ test('Wave 2 QA Closure A1: REFINEMENT_PROJECT_GOAL_ACTIVE recovery carries cano
 // QA Closure A2 (Blocker): Blocked historical admission leaves ZERO phantom running tasks
 // ============================================================================
 test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission never transitions task to running or leaks concurrency slot', async (t) => {
-  let forceStartReject = false;
-  let startCount = 0;
-
   const fx = await createProjectServiceFixture(t, {
     deferHistoricalWork: true,
     createCore: () => ({
@@ -1109,7 +1086,14 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   });
   const created = await fx.create({ problem: GOAL_STMT, title: 'A2 Real Project' });
   const projectId = created.projectId;
-  // Pause Goal so refinement is permitted
+  fx.research.confirmProjectAdmission = async (id, _refs, guard) => {
+    assert.equal(id, projectId);
+    guard();
+    return true;
+  };
+  await saveIris(fx);
+  await startGoal(fx, projectId, ['Iris']);
+  const historicalRun = await assignIris(fx, created.context, 'Check the original proof.');
   await fx.service.goal('pause', { projectId }, creatorOrigin);
 
   // Seed a baseline valid ProofArtifact directly on fx.service.proofArtifacts
@@ -1178,44 +1162,11 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   await fsp.mkdir(path.join(fx.dataDir, 'context', 'projects', projectId, 'shared', 'fact_graph'), { recursive: true });
   fx.behavior.coreReply = { status: 'valid', valid: true, missingFactIds: [], revokedFactIds: [], tamperedFactIds: [] };
 
-  // Seed one historical run on worker-1 before restarting the project service.
-  const metaPath = path.join(fx.dataDir, 'research', 'projects', projectId, 'project.json');
-  const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8'));
-  meta.worker.runs = ['run-live-99'];
-  meta.worker.lastRun = 'run-live-99';
-  meta.worker.start = { state: 'settled', runId: 'run-live-99' };
-  await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2));
-  fx.jobs.set('run-live-99', {
-    projectId,
-    workerId: 'worker-1',
-    runId: 'run-live-99',
-    mode: 'project-worker',
-    state: 'finished',
-    coordinatorActive: false,
-    cleanupPending: false,
-    runtimeCleanupPending: false,
-    indeterminate: false,
-    finalizing: false,
-    coreTaskCreatePending: false,
-    coreTaskSettlementPending: false,
-    resourceBlocked: false,
-    taskCreatePending: false,
-    taskSettlementPending: false,
-    schedulePending: false,
-    recoveryUnsettled: true,
-    theoremEstablished: false,
-  });
-  // Reopen ProjectService to load the persisted historical run on restart (deferHistoricalWork: true)
+  // A real Objective assignment survives restart with unresolved recovery work.
+  Object.assign(fx.jobs.get(historicalRun), { state: 'finished', coordinatorActive: false, recoveryUnsettled: true });
   await fx.service.dispose();
   await fx.open();
-
-  fx.research.confirmProjectAdmission = async () => true;
-  const origStart = fx.research.startWorkerRun;
-  fx.research.startWorkerRun = async (...args) => {
-    if (forceStartReject) throw Object.assign(new Error('Worker busy'), { code: 'WORKER_BUSY' });
-    startCount += 1;
-    return origStart(...args);
-  };
+  const launches = fx.calls.starts.length;
 
   const wfTools = new Map();
   const disposeWf = await registerWorkflowTools(
@@ -1241,7 +1192,7 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   assert.equal(blocked.details.error.code, 'PROJECT_WORKER_UNSETTLED');
   assert.equal(blocked.details.error.category, 'recoverable_state');
   assert.match(blocked.details.error.message, /status or doctor/);
-  assert.equal(startCount, 0);
+  assert.equal(fx.calls.starts.length, launches);
 
   const branchesAfterBlock = await fx.service.proofRefinement.listBranches({ projectId });
   assert.equal(branchesAfterBlock.branches.length, 0, 'Blocked admission must not create a branch');
@@ -1249,7 +1200,7 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   assert.equal(tasksAfterBlock.tasks.length, 0, 'Blocked pre-check MUST NOT leave orphan or running tasks');
 
   // 2. Old run settles -> start_refinement creates branch+task and summons refiner; refiner launches worker!
-  fx.jobs.get('run-live-99').recoveryUnsettled = false;
+  fx.jobs.get(historicalRun).recoveryUnsettled = false;
   const fresh = await startRef.execute({
     projectId,
     baseArtifactId: null,
@@ -1262,16 +1213,13 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   });
   assert.equal(fresh.isError ?? false, false, `Expected fresh refinement to succeed after settle, got: ${JSON.stringify(fresh.details)}`);
   assert.equal('reconciledHistory' in fresh.details, false);
-  assert.ok(fresh.details.refinerSessionId);
-  const refinerCtx = {
-    callToken: 'refiner-tok-a2',
-    sessionId: fresh.details.refinerSessionId,
-    sessionPath: fresh.details.refinerSessionPath,
-  };
+  assert.equal(fresh.details.refinerSessionId, undefined);
+  assert.equal(fresh.details.refinerSessionPath, undefined);
+  const refinerCtx = await branchRefiner(fx, projectId, fresh.details.branchId);
   // External assistant calling run_worker directly MUST be blocked!
   await assert.rejects(
     () => fx.service.refinement({
-      action: 'run_worker',
+      action: 'run_worker', researcher: 'Iris',
       projectId,
       branchId: fresh.details.branchId,
       taskId: fresh.details.taskId,
@@ -1281,13 +1229,13 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
   );
   // Bound refiner launches worker cleanly
   await fx.service.refinement({
-    action: 'run_worker',
+    action: 'run_worker', researcher: 'Iris',
     projectId,
     branchId: fresh.details.branchId,
     taskId: fresh.details.taskId,
     workerTask: 'Try direct proof B',
-  }, refinerCtx);
-  assert.equal(startCount, 1);
+  }, refinerCtx, 'math_team_refinement');
+  assert.equal(fx.calls.starts.length, launches + 1);
 
   // 3. Also test pre-launch WORKER_BUSY rollback when refiner launches a paused task and worker rejects
   for (const job of fx.jobs.values()) {
@@ -1298,17 +1246,17 @@ test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission n
     });
   }
   await fx.service.proofRefinement.transitionTask({ projectId, taskId: fresh.details.taskId, toStatus: 'paused', actor: 'refiner' });
-  forceStartReject = true;
-  await assert.rejects(
-    () => fx.service.refinement({
-      action: 'run_worker',
-      projectId,
-      branchId: fresh.details.branchId,
-      taskId: fresh.details.taskId,
-      workerTask: 'Busy rejection C',
-    }, refinerCtx),
-    { code: 'WORKER_BUSY' },
-  );
+  fx.behavior.admissionError = 'WORKER_BUSY';
+  const refused = await fx.service.refinement({
+    action: 'run_worker', researcher: 'Iris',
+    projectId,
+    branchId: fresh.details.branchId,
+    taskId: fresh.details.taskId,
+    workerTask: 'Busy rejection C',
+  }, refinerCtx, 'math_team_refinement');
+  assert.equal(refused.state, 'not-started');
+  assert.equal(refused.remaining, 1);
+  assert.equal((await fx.service.status(projectId, creatorOrigin)).remaining, 1);
   const allTasks = await fx.service.proofRefinement.listTasks({ projectId });
   const runningTasks = allTasks.tasks.filter((task) => task.status === 'running');
   assert.equal(runningTasks.length, 0, 'Clean WORKER_BUSY admission rejection must roll back task out of running');

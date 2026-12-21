@@ -21,6 +21,7 @@ import {
   draftMarkers,
 } from './paper-review-schema.mjs';
 import { isTexSource } from './paper-citation-context.mjs';
+import { matchingSourceFacts } from './paper-source-reader.mjs';
 import { loadVersionReviews } from './paper-tools.mjs';
 import { ensurePaperRoleFullToolMode } from './paper-editor-session.mjs';
 import { formatPaperSubagentTitle } from '../session-naming.mjs';
@@ -336,24 +337,18 @@ export function createPaperDispatch({
 
   async function pivots(sources, ids) {
     if (!ids?.length) return [];
-    const requested = [...new Set(ids)];
-    check(requested.every(id => typeof id === 'string' && /^[a-f0-9]{16}$/.test(id)),
-      'PAPER_DISPATCH_PIVOT_FACTS_REQUIRED', 'Use full Fact IDs for the selected pivots.');
-    if (sources.length === 1 && !sources[0].artifactId) return [{ source: sources[0], factIds: requested }];
-    // A headline already knows its mount. Other pivots require the actual source skeleton.
-    const headlines = sources.map(source => ({
-      source, factIds: source.headlineFactIds.filter(id => requested.includes(id)),
-    })).filter(row => row.factIds.length);
-    if (requested.every(id => headlines.some(row => row.factIds.includes(id)))) return headlines;
     const { nodes } = await sourceReader.computeClosure(sources);
-    const selected = sources.map(source => ({
+    const selected = new Set();
+    for (const id of new Set(ids)) {
+      const matches = matchingSourceFacts(nodes, id);
+      check(matches.length, 'PAPER_DISPATCH_PIVOT_FACTS_REQUIRED', 'Select pivotal Facts from the mounted sources.');
+      for (const node of matches) selected.add(node);
+    }
+    return sources.map(source => ({
       source,
-      factIds: nodes.filter(n => n.projectId === source.projectId && n.artifactId === source.artifactId
-        && requested.includes(n.factId)).map(n => n.factId),
+      factIds: [...selected].filter(n => n.projectId === source.projectId && n.artifactId === source.artifactId)
+        .map(n => n.ref),
     })).filter(row => row.factIds.length);
-    check(requested.every(id => selected.some(row => row.factIds.includes(id))),
-      'PAPER_DISPATCH_PIVOT_FACTS_REQUIRED', 'Select pivotal Facts from the mounted sources.');
-    return selected;
   }
 
   async function blindAssignment(meta, status, spec, round, prior) {

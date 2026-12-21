@@ -47,9 +47,7 @@ def _parse_fact(text: str) -> Dict[str, Any]:
     predecessors) + ``## statement`` / ``## proof`` / ``## intuition`` sections."""
     m = _FM.match(text)
     fm: Dict[str, Any] = {}
-    body = text
     if m:
-        body = m.group(2)
         for line in m.group(1).splitlines():
             if ":" not in line:
                 continue
@@ -65,7 +63,7 @@ def _parse_fact(text: str) -> Dict[str, Any]:
         "problem_id": fm.get("problem_id", ""),
         "author": fm.get("author", ""),
         "predecessors": fm.get("predecessors", []) or [],
-        **fact_sections(body),
+        **fact_sections(text),
     }
 
 
@@ -274,9 +272,24 @@ def build_provenance_overlay(
     return out
 
 
+def _proof_fields(objectives, fid, *, preview=False):
+    if objectives is None or fid not in objectives.active:
+        return {}
+    active = objectives.selected[fid]
+    proofs = []
+    for pid, p in objectives.proofs[fid].items():
+        row = {'proofId': pid, 'author': p['author'], 'objectiveId': p['objective_id'],
+               'predecessors': p['predecessors']}
+        if not preview:
+            row.update(proof=p['proof'], intuition=p['intuition'], externalRefs=p['external_refs'])
+        proofs.append(row)
+    return {'title': active['title'], 'activeProofId': active['proof_id'], 'proofs': proofs}
+
+
 def build_factgraph(
     records: Iterable[dict],
     *,
+    objectives=None,
     subgoals: Optional[Iterable[dict]] = None,
     provenance: Optional[dict] = None,
     pruned_count: int = 0,
@@ -310,6 +323,7 @@ def build_factgraph(
         'id': f['fact_id'], 'author': f['author'], 'problem_id': f['problem_id'],
         'statement': f['statement'], 'proof': f['proof'], 'intuition': f['intuition'],
         'predecessors': deps[f['fact_id']], 'depth': depth.get(f['fact_id'], 0),
+        **_proof_fields(objectives, f['fact_id']),
     } for f in facts]
     edges = [{'source': p, 'target': f['fact_id']} for f in facts for p in deps[f['fact_id']]]
     result: Dict[str, Any] = {'nodes': nodes, 'edges': edges, 'max_depth': max(depth.values(), default=0)}
@@ -359,6 +373,7 @@ def build_factgraph_index_page(
     offset: int = 0,
     limit: int = 512,
     max_bytes: int = INDEX_PAGE_MAX_BYTES,
+    objectives=None,
     subgoals: Optional[Iterable[dict]] = None,
     provenance: Optional[dict] = None,
     pruned_count: int = 0,
@@ -405,6 +420,7 @@ def build_factgraph_index_page(
         rows.append({
             'id': fid, 'author': f['author'], 'depth': depth.get(fid, 0),
             'statement': preview, 'predecessors': deps[fid],
+            **_proof_fields(objectives, fid, preview=True),
         })
     while True:
         end = offset + len(rows)
@@ -428,13 +444,14 @@ def build_factgraph_index_page(
         rows = rows[:max(1, len(rows) // 2)]
 
 
-def build_factgraph_fact(record: dict, *, depth: int = 0) -> dict:
+def build_factgraph_fact(record: dict, *, depth: int = 0, objectives=None) -> dict:
     """Build one complete fact DTO for on-demand inspection in a large graph."""
     fact, _ = _checked_fact(record)
     result = {
         'id': fact['fact_id'], 'author': fact['author'], 'problem_id': fact['problem_id'],
         'statement': fact['statement'], 'proof': fact['proof'], 'intuition': fact['intuition'],
         'predecessors': fact['predecessors'], 'depth': depth,
+        **_proof_fields(objectives, fact['fact_id']),
     }
     if len(encoded(result)) > MAX_JSON:
         raise FactgraphSizeLimit('factgraph detail exceeds result byte budget')

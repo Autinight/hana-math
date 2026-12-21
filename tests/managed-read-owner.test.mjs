@@ -18,7 +18,8 @@ import { copyResearchRuntimeModules } from './helpers/research-runtime-package-f
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { MANAGED_READ_SLOT_BYTES } from '../packages/hana-math/runtime/managed-read-owner.mjs';
 import { acceptDashboardViewRead, createProjectCoreAccess } from '../packages/hana-math/project-core-access.mjs';
-import { createAppResearchCore, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES, projectReadScratchOptions,
+import { packagedProofCore } from './helpers/proof-runtime-fixture.mjs';
+import { createResearchRuntime, createAppResearchCore, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES, projectReadScratchOptions,
   projectDashboardFactgraphOptions, projectDashboardMemoryOptions, projectDashboardViewOptions,
   runtimeManagedIpcRefusal } from '../packages/hana-math/runtime/research-runtime.mjs';
 
@@ -404,14 +405,14 @@ test('live dashboard checks view and creator again in FIFO and before publishing
   const hold=read({view:'overview'},()=>true);
   await delivered.promise;
   let allowed=true, seen=0;
-  const queued=read({view:'channels'},()=>{seen++;return allowed;});
+  const queued=assert.rejects(read({view:'channels'},()=>{seen++;return allowed;}),{code:'PROJECT_DASHBOARD_VIEW_DENIED'});
   try{
     const end=Date.now()+1000;
     while(seen<4&&Date.now()<end)await new Promise(r=>setImmediate(r));
     assert.ok(seen>=4);allowed=false;assert.equal(g.reads.length,1);
   }finally{release.resolve();}
   await hold;
-  await assert.rejects(queued,{code:'PROJECT_DASHBOARD_VIEW_DENIED'});
+  await queued;
   assert.equal(g.reads.length,1);
   const tasks=g.f.calls.tasks.length;
   const getTask=g.f.sdk.tasks.get, setupId=g.p.queued.taskId;
@@ -548,7 +549,7 @@ test('live tool, document handshake and original Overview route reach settled Pr
   const response=await request('/api/overview');assert.equal(response.ok,true);
   const {updated_at,...overview}=await response.json();
   assert.ok(updated_at>=earliest&&updated_at<=Date.now()/1000);
-  assert.deepEqual(overview,{project:g.p.projectId,researchMode:'default',facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
+  assert.deepEqual(overview,{project:g.p.projectId,researchMode:'default',collaboration:{objectives:[],projectNotes:''},facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
     channel_counts:Object.fromEntries(liveChannels.map(kind=>[kind,kind==='direction'?1:0])),verdicts:{}});
   assert.deepEqual(fetches.at(-1),{pathname:`${LIVE_ROUTE}/api/overview`,headers});
   assert.equal(g.starts.length,1);assert.equal(g.reads.length,1);
@@ -581,9 +582,22 @@ test('live tool, document handshake and original Overview route reach settled Pr
 
 // One separate provisioning read, then N=8 through the genuine Project API.
 test('managed owner: eight validated reads retain one budgeted slot, normal write protocol and history', async t => {
-  const g = await setup(t), before = await g.usage();
+  const g = await setup(t);
+  const { packageRoot, runtime } = await packagedProofCore(t);
+  const core = createResearchRuntime({ ...g.f.sdk, runtime }, { packageRoot, platform: 'darwin', arch: 'arm64' });
+  t.after(() => core.dispose());
+  const { projectId, context } = await g.f.create();
+  const sender = { projectId, role: 'worker', author: 'Iris', workerId: 'person-'+'a'.repeat(32), runId: 'run-author' };
+  const args = { objective_id: 'obj-1', title: 'Bound', statement: 'Synthetic bound.', proof: 'Synthetic proof.' };
+  const { candidateDigest, predecessorDigests } = await core.call(sender, 'prepare_submission', args);
+  const { fact_id: id } = await core.call(sender, 'fact_submit', args, { candidateDigest, predecessorDigests, verifierSessionId: 'review',
+    report: { verdict: 'correct', verification_report: { summary: 'fixture', critical_errors: [], gaps: [] }, repair_hints: '' } });
+  const get = opts => g.f.service.result({projectId, ...opts}, origin);
+  const markdown = await fs.readFile(path.join(g.f.dataDir, 'context/projects', projectId, 'shared/fact_graph/facts', id + '.md'), 'utf8');
+  const fact = { fact_id: id, predecessors: [], markdown };
+  const before = await g.usage();
   assert.equal(g.starts.length, 0);
-  assert.deepEqual((await g.get({factId:FID})).fact, fact);
+  assert.deepEqual((await get({factId:id})).fact, fact);
   const provision = g.reads[0], baseline = await g.usage(), s = provision.input.cwd;
   assert.deepEqual(delta(baseline,before), { directories:1, entries:3, charged:MANAGED_READ_SLOT_BYTES, logical:MANAGED_READ_SLOT_BYTES });
   const physical = (await fingerprint(s)).map(({sha:_,...rest})=>rest);
@@ -591,9 +605,9 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   assert.deepEqual(physical.map(x=>x.size),[FRAME,FRAME,101]);
   const bundle = [];
   for (let i=0; i<8; i++) {
-    const value=await g.get(i%2 ? {factId:FID} : {limit:1});
+    const value=await get(i%2 ? {factId:id} : {limit:1});
     if (i%2) assert.deepEqual(value.fact,fact);
-    else { assert.equal(value.page.total,1); assert.equal(value.facts[0].fact_id,FID); }
+    else { assert.equal(value.page.total,1); assert.equal(value.facts[0].fact_id,id); }
     const r=g.reads.at(-1); assert.equal(r.input.cwd,s); assert.equal(r.generation,i+2);
     bundle.push(await g.audit(r));
   }
@@ -602,19 +616,20 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   assert.equal(new Set(g.reads.map(x=>x.request.requestId)).size,9);
   assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   const slotSnapshot=await fingerprint(s);
-  const claim = 'Fixture write using a one-shot exchange.';
-  const entry = await g.f.service.invoke('gm_add',{kind:'direction',claim},g.p.context);
-  const write=g.starts.at(-1);assert.equal(write.request.operation,'gm_add');assert.equal(write.isFrame,false);
+  const entry = await g.f.service.invokeObjective('objective_fact_prune',
+    {action:'archive',factIds:[id],reason:'Fixture write using a one-shot exchange.'},context);
+  assert.deepEqual(entry,{archivedFactIds:[id]});
+  const write=g.starts.at(-1);assert.equal(write.request.operation,'objective_fact_prune');assert.equal(write.isFrame,false);
   await assert.rejects(fs.lstat(write.input.cwd), { code:'ENOENT' });
   assert.deepEqual((await g.record(write)).outcome.result,entry);
-  const search = await g.f.service.invoke('gm_search',{query:claim},g.p.context);
-  assert.ok(search.results_by_kind.direction.results.some(({entry:e})=>e.id===entry.id&&e.claim_preview===claim&&!Object.hasOwn(e,'evidence')));
+  assert.deepEqual(await g.f.service.invokeObjective('objective_fact_prune',
+    {action:'restore',factIds:[id]},context),{restoredFactIds:[id]});
   assert.deepEqual(await fingerprint(s),slotSnapshot);
   const count = g.starts.length;
   const oldInstance = await g.reopenOverlapping(), beforeFresh = await g.usage();
-  const status=await g.f.service.status(g.p.projectId,origin);assert.equal(g.starts.length,count);
-  for(const a of bundle){const r=g.reads.find(x=>x.request.context.runId===a.id);assert.deepEqual(await g.audit(r),a);assert.ok(status.coreOperations.some(x=>x.operationId===a.id&&x.outcome==='succeeded'&&x.pending===false));}
-  assert.deepEqual((await g.get({factId:FID})).fact,fact);
+  const status=await g.f.service.doctor({projectId},origin);assert.equal(status.ready,true);assert.equal(g.starts.length,count);
+  for(const a of bundle){const r=g.reads.find(x=>x.request.context.runId===a.id);assert.deepEqual(await g.audit(r),a);}
+  assert.deepEqual((await get({factId:id})).fact,fact);
   const reopened=g.reads.at(-1);assert.equal(reopened.generation,1);assert.notEqual(reopened.input.cwd,s);
   const freshDelta=delta(await g.usage(),beforeFresh);
   assert.deepEqual(freshDelta,{directories:1,entries:3,charged:MANAGED_READ_SLOT_BYTES,logical:MANAGED_READ_SLOT_BYTES});

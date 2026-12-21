@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { createPrivatePool, POOL_ROOT, researcherPrompts } from '../packages/hana-math/private-pool.mjs';
 import { prepareResearcher, researcherStatus } from '../packages/hana-math/researcher-host.mjs';
 import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
+import { objectiveRole, objectiveLeaderDuty } from '../packages/hana-math/objective-tools.mjs';
+import template from '../packages/hana-math/researcher-template.generated.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const deferred = () => { let resolve, reject; const promise = new Promise((y, n) => { resolve = y; reject = n; }); return { promise, resolve, reject }; };
@@ -43,6 +45,31 @@ async function createHostFixture(t, existingDataDir = null) {
 function promptDigests(profile) {
   return Object.fromEntries(Object.entries(researcherPrompts(profile)).map(([k, v]) => [k, sha(v)]));
 }
+
+test('Objective personas retain personal preferences without leaking leadership or changing refinement', async t => {
+  const { sdk, pool, host } = await createHostFixture(t);
+  const role = objectiveRole('worker');
+  const saved = await pool.saveProfile({ expectedRevision: 0, changes: {
+    romanName: 'Iris', displayName: 'Iris', model,
+  } }, operator);
+  const options = { projectId: 'project-iris', assertAdmission() {} };
+  const read = (selection, file) => host.resources.get(`${selection.agentId}/${file}`).content;
+  const initial = await prepareResearcher(sdk, { ...options, profile: saved });
+  assert.equal(read(initial, 'identity.md'), role.identity);
+  assert.equal(read(initial, 'AGENTS.md'), `${template.heading}\n\n${role.common}\n\n${role.duty}\n`);
+  const preference = 'Test $x_{{title}}$ at the boundary.\nCheck the sign.';
+  const profile = await pool.saveProfile({ profileId: saved.profileId, expectedRevision: saved.revision,
+    changes: { identity: 'I study geometric inequalities.', instructions: `${saved.instructions}\n\n${preference}` },
+  }, operator);
+  const [ordinary, refinement] = await Promise.all([false, true].map(refinement =>
+    prepareResearcher(sdk, { ...options, profile, refinement })));
+  assert.notEqual(ordinary.agentId, refinement.agentId);
+  assert.equal(read(ordinary, 'identity.md'), profile.identity);
+  const contract = read(ordinary, 'AGENTS.md');
+  assert.equal(contract, `${template.heading}\n\n${role.common}\n\n${role.duty}\n\n${preference}\n`);
+  assert.ok(!contract.includes(objectiveLeaderDuty));
+  assert.equal(read(refinement, 'AGENTS.md'), [template.heading, template.writing, template.standards, profile.instructions].join('\n\n') + '\n');
+});
 
 test('cross-project reuse shares one schemaVersion 2 instance and forks on config changes', async t => {
   const f = await createHostFixture(t);

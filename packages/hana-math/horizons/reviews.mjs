@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { horizonProject } from './sources.mjs';
 import { authorKey, isAuthor } from './actors.mjs';
 import { hashRequestPayload, IDEMPOTENCY_KEY_RE } from '../idempotency-store.mjs';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
@@ -123,6 +124,10 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
   requireInput(typeof dataDir === 'string' && path.isAbsolute(dataDir));
   const file = path.join(dataDir, 'horizons', 'reviews.json');
 
+  async function requireProject(projectId) {
+    if (!await horizonProject(dataDir, projectId)) fail('SOURCE_DENIED');
+  }
+
   async function get(projectId, reviewId, guard) {
     await check(guard);
     try {
@@ -163,6 +168,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
     return transact(file, guard, async state => {
       const summary = { readable: 0, retained: [], unavailableProjectIds: [] };
       for (const projectId of Object.keys(state.projects).filter(project)) {
+        if (!await horizonProject(dataDir, projectId)) continue;
         const { rows, retained, unavailable } = await scan(projectId, guard, state);
         summary.readable += rows.length;
         summary.retained.push(...retained);
@@ -174,6 +180,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
 
   async function list(actor, { projectId, offset = 0, limit = 20 }, guard) {
     const author = authorize(actor, projectId);
+    await requireProject(projectId);
     requireInput(Number.isSafeInteger(offset) && offset >= 0 && offset <= 1000000
       && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100);
     async function page(state) {
@@ -196,6 +203,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
 
   async function read(actor, { projectId, reviewId }, guard) {
     const author = authorize(actor, projectId);
+    await requireProject(projectId);
     requireInput(discovery(reviewId));
     async function detail(state) {
       const row = await get(projectId, reviewId, guard);
@@ -213,6 +221,7 @@ export function createHorizonReviews({ dataDir, proofRefinement }) {
 
   async function decide(actor, { projectId, reviewId, contributionId, decision, inspirationId, reason, idempotencyKey }, guard) {
     authorize(actor, projectId, true);
+    await requireProject(projectId);
     requireInput(discovery(reviewId) && typeof contributionId === 'string' && /^hc-[a-f0-9]{64}$/.test(contributionId));
     requireInput(decision === 'recorded' ? typeof inspirationId === 'string' && /^inspiration-[a-f0-9]{32}$/.test(inspirationId)
       : decision === 'skipped' && inspirationId === undefined);

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { padStrictNullableFields, validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createPaperCompileService } from '../packages/hana-math/paper-compile-service.mjs';
@@ -72,6 +73,7 @@ async function fixture(t) {
     if (!allowed.has(context)) throw Object.assign(new Error('NOT_PUBLIC'), { code: 'PROJECT_OPERATOR_DENIED' });
     return { role: 'operator', agentId: 'session-' + (context === ordinary ? 'a' : 'b').repeat(24) };
   } };
+  await objectiveProjects(dataDir, pin.projectId);
   const horizons = { access: createHorizonAccess(sdk), archive: createHorizonArchive(sdk), proofArtifacts: {} };
   const profiles = profileService(sdk);
   const texCompiler = createPaperCompileService(sdk, {
@@ -135,6 +137,7 @@ test('math_settings authorizes the Host context before every action and rejects 
 test('ordinary and Director sessions share the panel roster, revision conflicts and offline unbind', async t => {
   const { sdk, run, call, horizons } = await fixture(t);
   const panel = await run({ action: 'get' });
+  assert.deepEqual(panel.roles.items.map(row => row.id), ['main', 'refiner', 'worker', 'verifier']);
   assert.deepEqual([...panel.roles.items, ...panel.paperRoles.items].map(row => row.id), ALL_ROLE_IDS);
   assert.deepEqual(panel.director, { agents: [{ id: 'one', name: 'one' }, { id: 'two', name: 'two' }], agentId: null, revision: 0 });
   assert.equal(panel.tex.mode, 'auto');
@@ -313,7 +316,9 @@ test('restore refuses invalid, oversized or no longer authorized data; failed st
   assert.equal(reads.length, 0);
   files.set('corrupt', Buffer.from('{"bad":"NOT_PUBLIC"}'));
   denied(await call({ action: 'restore', fileId: 'corrupt' }), 'HORIZONS_INVALID_BACKUP');
-  const source = createHorizonArchive({ dataDir: await fs.mkdtemp(path.join(sdk.dataDir, 'source-')) });
+  const sourceDir = await fs.mkdtemp(path.join(sdk.dataDir, 'source-'));
+  await objectiveProjects(sourceDir, pin.projectId);
+  const source = createHorizonArchive({ dataDir: sourceDir });
   await populate(source);
   const backup = await source.backup();
   files.set('resigned', Buffer.from(JSON.stringify({ ...backup, checksum: '0'.repeat(64) })));

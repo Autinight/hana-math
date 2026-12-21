@@ -1,3 +1,4 @@
+import { MAX_TARGET_STATEMENT_BYTES } from '../tool-contracts.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -87,7 +88,7 @@ export function intactArtifact(artifact) {
     if (!plain(artifact) || artifact.schemaVersion !== 1 || !digest(artifact.contentHash)) return false;
     const { artifactKind, targetStatement, rootFactIds, facts, definitions } = artifact;
     if (!['goal_proof', 'independent_result'].includes(artifactKind) || !text(targetStatement)
-      || Buffer.byteLength(targetStatement) > 32 * 1024 || !intactClosure(artifact)) return false;
+      || Buffer.byteLength(targetStatement) > MAX_TARGET_STATEMENT_BYTES || !intactClosure(artifact)) return false;
     const payload = {
       schemaVersion: 1, artifactKind,
       targetStatement: targetStatement.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, ''),

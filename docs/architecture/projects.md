@@ -1,6 +1,6 @@
 # 项目与 Goal：调度、换任和换代
 
-[文档索引](../README.md) · [开发说明](../development.md)
+**1.1.7 实现基线。** 现行的暂停、轮次与派工控制不作为新版需求。参见[人员与委派](../design/private-worker-pool.md)和[新版调度](../design/objective-tools.md#课题与人员)。
 
 先判断要保留什么。**继续原任务**，恢复原 Goal；**只换主持研究的会话**，在原项目换 Main；**要一张干净的事实图**，从固定证明建新项目，建项时选定是否让旧工作区退役。
 
@@ -36,7 +36,7 @@
 
 对同一 `projectId` 分别查 `math_project status` 和 `math_goal status`。[项目记录](../../packages/hana-math/project/store.mjs)的 `main` 决定现任；Goal 的 `main` 只是调度快照，Goal 自己保存状态、预算、待审事项和调度代次。两份会话 ID 不同，先查交接，不要互相覆盖。
 
-1. **核对原停止范围。** `workerStop` 是当时的回执，`requested` 不等于结清。看 `workerStopReconciliation.targets`，按 `workerStopScope` 固定的停止代次、`workerId` 和 `runId` 逐项查。[槽位观察器](../../packages/hana-math/project/worker-slots.mjs)允许用已提交的新 Main 核对项目身份，但不能拿现在的 `lastRun` 替代旧目标。
+1. **核对原停止范围。** `workerStop` 是当时的回执，`requested` 不等于结清。看 `workerStopReconciliation.targets`，按 `workerStopScope` 固定的停止代次、`workerId` 和 `runId` 逐项查。[运行观察器](../../packages/hana-math/project/worker-control.mjs)允许用已提交的新 Main 核对项目身份，但不能拿现在的 `lastRun` 替代旧目标。
 2. **判断是否重启过。** 进程内普通暂停可带着在途任务恢复。重启后按需加载历史，若显示 `historicalDeferred`，恢复时 `recoveryReadiness` 还会核对现任会话、其他运行、核验、写入和清理。旧范围结清不代表全项目就绪。恢复 Main 不重启旧 Worker。已保存的派工模型在实际启动时检查，不因闲置成员的模型离线阻止恢复。
 3. **先诊断再修复。** Worker 正常结束且证据齐全会自动结清。持续阻塞先查 `doctor`，外部助手可用 `math_project reconcile_runs` 的 `inspect` 检查原运行。`apply` 和 `recheck` 可能取消调度、终止会话或判任务失败，只用于明确授权的异常修复。
 

@@ -1,3 +1,4 @@
+import { objectiveProjects } from './helpers/horizons-projects.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -21,6 +22,7 @@ const checksum = state => createHash('sha256').update(JSON.stringify(state)).dig
 
 async function fixture(t) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-transfer-'));
+  await objectiveProjects(dataDir, 'project-a', 'project-b', 'project-c');
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const archive = createHorizonArchive({ dataDir });
   let key = 0;

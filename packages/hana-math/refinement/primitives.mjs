@@ -281,7 +281,7 @@ export function mapCoreExtractError(err, { forMerge = false } = {}) {
   if (coreCode === 'fact_pruned' || coreCode === 'PROOF_FACT_PRUNED') {
     const coreDetails = err?.coreError?.details || err?.cause?.coreError?.details || err?.details || null;
     const prunedFactIds = Array.isArray(coreDetails?.prunedFactIds) ? coreDetails.prunedFactIds : [];
-    return fail('PROOF_FACT_PRUNED', msg, { coreCode, prunedFactIds, recoveryAction: 'fact_unprune' });
+    return fail('PROOF_FACT_PRUNED', msg, { coreCode, prunedFactIds, recoveryAction: 'objective_fact_prune.restore' });
   }
   if (coreCode === 'fact_missing' || coreCode === 'not_found' || coreCode === 'PROOF_FACT_MISSING') {
     return fail('PROOF_FACT_MISSING', msg, { coreCode });

@@ -34,10 +34,14 @@ _SECTION = re.compile(r"^[ \t]*## (statement|proof|intuition)[ \t]*\r?$", re.I |
 def fact_sections(text: str) -> Dict[str, str]:
     """Read exact reserved fields, retaining every other heading and interior byte."""
     body = text
+    exact = False
     if text.startswith('---'):
         fence = re.match(r'^---\r?\n.*?^---(?:\r?\n|$)', text, re.M | re.S)
         if not fence:
             raise ValueError('missing fact frontmatter delimiter')
+        # Objective proof records own exactly one newline after each heading,
+        # two between sections and one at EOF. The rest belongs to the author.
+        exact = '\nproof_id: ' in fence[0]
         body = text[fence.end():]
     marks = list(_SECTION.finditer(body))
     names = [m[1].lower() for m in marks]
@@ -46,8 +50,15 @@ def fact_sections(text: str) -> Dict[str, str]:
     result = {'intuition': ''}
     for i, name in enumerate(names):
         end = marks[i+1].start() if i+1 < len(marks) else len(body)
-        result[name] = body[marks[i].end():end].strip()
-        if name != 'intuition' and not result[name]:
+        value = body[marks[i].end():end]
+        if exact:
+            ending = '\n\n' if i + 1 < len(marks) else '\n'
+            if not value.startswith('\n') or not value.endswith(ending):
+                raise ValueError('invalid proof section framing')
+            result[name] = value[1:-len(ending)]
+        else:
+            result[name] = value.strip()
+        if name != 'intuition' and not result[name].strip():
             raise ValueError(f'empty fact {name}')
     return result
 

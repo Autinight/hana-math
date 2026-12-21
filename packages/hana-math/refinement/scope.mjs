@@ -346,9 +346,9 @@ export function createRefinementScope({
    * - L1: Direct predecessors of targetFactIds & downstream interface (statements + IDs only, no proof bodies)
    * - L2: Full proof bodies of local subgraph (Start..Target + newly added branch facts)
    * - L3: Extended closure facts + branch-local isolated memory + prior handoffs
-   * - L4: On-demand read-only search in original Research Project (facts or non-canonical memory)
+   * - L4: Search established results in the source project.
    */
-  async function readContextLayer({ projectId: rawProjectId, branchId, taskId = null, level = 'L0', query = null, limit = 10, searchKind = 'facts', cursor, continuation = false } = {}) {
+  async function readContextLayer({ projectId: rawProjectId, branchId, taskId = null, level = 'L0', query = null, limit = 10, cursor, continuation = false } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const normLevel = String(level || 'L0').toUpperCase();
@@ -361,18 +361,12 @@ export function createRefinementScope({
 
     if (normLevel === 'L4') {
       const terms = cleanText(query, 512, 'REFINEMENT_INVALID_INPUT', { required: true, singleLine: true });
-      check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 50 && ['facts', 'memory'].includes(searchKind),
-        'REFINEMENT_INVALID_INPUT', 'Search facts or memory with a limit of 1 to 50.');
+      check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 50, 'REFINEMENT_INVALID_INPUT');
       check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable for L4 lookup');
-      const facts = searchKind === 'facts';
-      const request = { query: terms, ...(facts ? { limit } : { limit_per_kind: Math.min(limit, 10) }),
-        ...(cursor && { cursor }) };
-      const raw = await invokeCore(projectId, facts ? 'fact_search' : 'gm_search', request);
-      const { complete, version, hasMore, nextCursor, fragment, ...body } = raw;
-      const page = { level: 'L4', projectId, branchId, searchKind, query: terms,
+      const raw = await invokeCore(projectId, 'fact_search', { query: terms, limit, ...(cursor && { cursor }) });
+      const { complete, version, hasMore, nextCursor, fragment } = raw;
+      const page = { level: 'L4', projectId, branchId, query: terms,
         ...(complete === false && { complete, version, hasMore, nextCursor, ...(fragment && { fragment }) }) };
-      if (!facts) return { ...page, authority: 'original-project-non-canonical-memory', results: body,
-        warning: 'Working notes from the original project are not verified premises.' };
       const allowed = new Set(computeBranchAllowedFactIds(branch));
       const results = Array.isArray(raw) ? raw : raw.results;
       check(Array.isArray(results), 'REFINEMENT_CORE_INVALID', 'Missing Fact search results.');

@@ -73,7 +73,7 @@ async function applyFixture(t, { breakProbe=false, failRegistration=false, callb
     return {agents:[agent('fixture-worker','Saved worker','worker'),agent('hana-math-verifier','Recovered verifier','verifier'),
       {...agent('foreign','Not public','worker'),ownerPluginId:'other-app'}]};
   };
-  const readRoles = () => { panelReads.push(['roles.list']); return {roles:['main','refiner','worker','verifier','explorer']
+  const readRoles = () => { panelReads.push(['roles.list']); return {roles:['main','refiner','worker','verifier']
     .map(roleId=>({appId:'hana-math',roleId,agent:{name:`Preset ${roleId}`}}))}; };
   const ctx = { dataDir, models:{}, media:{}, providers:{}, hooks:{}, resources:{write:mutation('resources.write')}, runtime:{start:forbidden},
     storage:{global:{async get(key,fallback) { panelReads.push(['storage.get',key]); return key==='profile.role.worker' ? {agentId:'fixture-worker'} : fallback; },
@@ -102,7 +102,7 @@ async function applyFixture(t, { breakProbe=false, failRegistration=false, callb
     } },
     tools:{ async register(tool) { assert.ok(!tools.has(tool.name)); tools.set(tool.name,tool);
       if (tool.name === 'math_context') registrationStatus = await tool.execute({action:'status'});
-      if (tool.name==='math_goal_main') {
+      if (tool.name==='math_settings') {
         if (onFinalRegistration) await onFinalRegistration({panel,ctx});
         if (failRegistration) throw Error('synthetic registry failure');
       }
@@ -154,7 +154,7 @@ test('real apply rejects rather than queues through assembly and reaches READY w
   assert.equal(roles.state,'ready');
   assert.deepEqual(roles.items.map(row=>[row.id,row.name,row.agentId]),[
     ['main','Preset main',null], ['refiner','Preset refiner',null], ['worker','Saved worker','fixture-worker'],
-    ['verifier','Recovered verifier','hana-math-verifier'], ['explorer','Preset explorer',null],
+    ['verifier','Recovered verifier','hana-math-verifier'],
   ]);
   assert.deepEqual(f.panelReads.filter(([operation])=>operation==='agents.list'),[['agents.list',{lifecycle:'all'}]]);
   assert.deepEqual(f.mutations,[]);
@@ -354,10 +354,10 @@ test('failure closes the Goal exception before slow cleanup; a late attachment a
 test('the real Goal restart owner accepts exactly one matching early alarm before the schedule receipt', {timeout:3500}, async t => {
   const shell = new Map(), schedules = new Map(), answers = [], lookedUp = [];
   const projectId = 'project-fixture', goalId = 'goal-fixture', anchor = 1_000_000;
-  const main = { sessionId:'fixture-main',sessionPath:'/fixture/main',agentId:'fixture-agent',cwd:'/fixture/project/main',kind:'fixture-kind',identityConfirmed:true };
-  let persisted = { schemaVersion:1,projectId,goalId,revision:0,generation:1,state:'active',authorization:{explicit:true,at:1},main,
+  const main = { privatePool:true,sessionId:'fixture-main',sessionPath:'/fixture/main',agentId:'fixture-agent',cwd:'/fixture/project/main',kind:'fixture-kind',identityConfirmed:true };
+  let persisted = { schemaVersion:2,projectId,goalId,revision:0,generation:1,state:'active',authorization:{explicit:true,at:1},main,
     restartAuthorization:{resume:'preserve-budget'},continuationBudget:{limit:3,reserved:1},nextControlAt:anchor+10_000,nextAuditAt:anchor+20_000,
-    lastAuditAt:null,waiting:true,continueRequested:false,due:{control:null,audit:null},ack:{control:null,audit:null},
+    lastAuditAt:null,due:{control:null,audit:null},lateDelivery:null,
     workerStop:{state:'not-requested',cleanupPending:null},send:null,alarm:null };
   const row = {...main,path:main.sessionPath,ownerPluginId:'hana-math',visibility:'public',namespace:'home',lifecycle:'active'};
   let boot;

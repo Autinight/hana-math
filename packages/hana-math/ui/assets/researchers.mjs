@@ -79,8 +79,8 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
   const actions = node('div', 'worker-actions');
   const status = node('p', 'group-status', '正在读取…');
   status.setAttribute('role', 'status');
-  const legacy = button('worker-legacy', '限时与旧项目', () => editRole(preset, () => legacy));
-  legacy.title = '编辑限时研究和旧项目使用的 Worker 角色';
+  const legacy = button('worker-legacy', '限时研究', () => editRole(preset, () => legacy));
+  legacy.title = '编辑限时研究使用的 Worker 角色';
   const grants = button('worker-grants', '项目授权', showProjects);
   const reload = button('worker-reload', '↻', load);
   reload.title = '重新读取研究员和项目';
@@ -272,7 +272,7 @@ export function mountResearchers(root, { node, call, openEditor, editRole }) {
           area.appendChild(row);
         }
         if (!choices.length) area.appendChild(node('p', 'tex-desc', '暂无可授权的研究员。'));
-        area.appendChild(node('p', 'tex-desc', '全部取消即保存空名单。撤权会同步到子项目，暂停接单保留在途工作。'));
+        area.appendChild(node('p', 'tex-desc', '研究员待机或等待核验时仍占用点数，结清后释放。暂停接单不影响在途工作。全部取消即保存空名单。'));
         selected = () => {
           const active = choices.filter(c => c.enable.checked);
           return { action: 'authorize', projectId, expectedRevision: roster.revision,

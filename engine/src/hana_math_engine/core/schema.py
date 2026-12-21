@@ -114,6 +114,21 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+def _record_id(record: dict) -> str:
+    content = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(content.encode('utf-8')).hexdigest()[:16]
+
+
+def compute_statement_id(problem_id: str, statement: str) -> str:
+    """An Objective Fact names the exact project-local statement, not a proof."""
+    return _record_id({'problem_id': problem_id, 'statement': statement})
+
+
+def compute_proof_id(record: dict) -> str:
+    """Address one immutable proof before attaching its own ID. No whitespace folding."""
+    return _record_id(record)
+
+
 def compute_fact_id(
     *,
     problem_id: str,

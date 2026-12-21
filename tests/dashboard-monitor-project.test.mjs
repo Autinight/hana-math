@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { authorizeTeam, assignObjective, completeDashboardGoal, proofCore, seedDashboardHistory } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from '../packages/hana-math/dashboard-monitor-selection.mjs';
@@ -146,183 +147,176 @@ test('dashboard ranks true terminal time, keeps tickets opaque, and stays resili
   assert.deepEqual(dashboard.read(first.selection,first.generation,ok),{ status:'unavailable' });
 });
 
-test('ProjectService observes only formally started fixture workers and never calls status, Core, or Host on selection', async t => {
-  const f = await fixture(t);
-  const monitor = f.service.workspaceMonitor;
-  assert.deepEqual(monitor.current(), { status:'idle' });
-  const a = await f.create(idleProject);
-  const b = await f.create(idleProject);
-  assert.deepEqual(monitor.current(), { status:'idle' });
+async function activate(f, project, researchers = ['Iris']) {
+  await authorizeTeam(f, project, researchers);
+  await f.service.goal('start', { projectId: project.projectId, authorized: true }, origin);
+}
+
+test('monitor observes Objective work without public status, Core, Host or project writes', async t => {
+  const f = await fixture(t), monitor = f.service.workspaceMonitor;
+  const a = await f.create(idleProject), b = await f.create(idleProject);
+  assert.deepEqual(monitor.current(), { status: 'idle' });
+  await activate(f, a, []);
+  await activate(f, b);
+  const [row] = await assignObjective(f.service, b, ['Iris']);
+  const job = f.jobs.get(row.runId);
   f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
-    const row = f.jobs.get(runId);
-    assert.equal(row.projectId, projectId);
-    assert.equal(row.workerId, workerId);
-    return { state: row.monitorState ?? 'active' };
+    assert.deepEqual([projectId, workerId, runId], [b.projectId, job.workerId, row.runId]);
+    return { state: job.monitorState ?? 'active' };
   };
-  for (const p of [a,b]) {
-    await f.service.assign({ task:'Synthetic fixture task' }, p.context);
-    await f.service.start({ projectId:p.projectId }, p.context);
-  }
+  const read = ticket => monitor.read(ticket.selection, ticket.generation, () => true);
+  const ticket = monitor.current();
+  assert.equal(read(ticket).projectId, b.projectId);
+  await f.service.goal('pause', { projectId: b.projectId }, origin);
   const files = [a,b].map(p => join(f.dataDir,'research/projects',p.projectId,'project.json'));
   const before = await Promise.all(files.map(file => readFile(file)));
   const calls = structuredClone(f.calls);
-  const ticket = monitor.current();
-  assert.equal(monitor.read(ticket.selection,ticket.generation,()=>true).projectId,b.projectId);
   const original = f.research.projectWorkerStatus;
   try {
     f.research.projectWorkerStatus = () => assert.fail('must not use a public status path');
-    f.jobs.get('run-2').monitorState = 'unknown';
-    const fallbackOnUnknown = monitor.current();
-    assert.equal(monitor.read(fallbackOnUnknown.selection,fallbackOnUnknown.generation,()=>true).projectId,a.projectId);
-    f.jobs.get('run-2').monitorState = 'idle';
-    const fallback = monitor.current();
-    assert.equal(monitor.read(fallback.selection,fallback.generation,()=>true).projectId,a.projectId);
-    assert.deepEqual(monitor.read(ticket.selection,ticket.generation,()=>true), {status:'unavailable'});
-    f.jobs.get('run-1').monitorState = 'idle';
-    assert.deepEqual(monitor.current(), {status:'idle'});
+    for (const state of ['unknown', 'idle']) {
+      job.monitorState = state;
+      assert.equal(read(monitor.current()).projectId, a.projectId);
+    }
+    assert.deepEqual(read(ticket), { status: 'unavailable' });
     assert.deepEqual(f.calls, calls);
     assert.deepEqual(await Promise.all(files.map(file => readFile(file))), before);
   } finally { f.research.projectWorkerStatus = original; }
+  await f.service.goal('pause', { projectId: a.projectId }, origin);
+  assert.deepEqual(monitor.current(), { status: 'idle' });
 });
 
-test('Σ observes all seven workers and selects worker-7 activity and its terminal snapshot', async t => {
-  const f = await fixture(t, { multiWorker: true }), p = await f.create({ problem: 'Seven-slot dashboard fixture', startGoal: false, workers: 7 });
-  const ids = Array.from({ length: 7 }, (_, i) => `worker-${i + 1}`), seen = new Set();
-  const guard = () => true, dashboard = f.service.workspaceDashboard;
-  for (const workerId of ids) {
-    await f.service.assign({ task: 'Synthetic fixture task', workerId }, p.context);
-    await f.service.start({ projectId: p.projectId, workerId }, p.context);
-  }
+test('a paused Goal remains live until all its Objective researchers are quiet', async t => {
+  const f = await fixture(t), p = await f.create(idleProject);
+  const names = ['Iris', 'Sage', 'Rowan'];
+  await activate(f, p, names);
+  const runs = await assignObjective(f.service, p, names);
+  assert.deepEqual(runs.map(row => row.researcher), names);
+  const seen = new Set();
   let lastFinished = false;
-  f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
-    const job = f.jobs.get(runId);
-    assert.equal(job.projectId, projectId); assert.equal(job.workerId, workerId);
-    seen.add(workerId);
-    if (workerId !== 'worker-7') return { state:'idle' };
-    return lastFinished ? { state:'idle', terminal:{ runId, startedAt:100, endedAt:200 } } : { state:'active' };
+  f.research.projectWorkerMonitor = (id, workerId, runId) => {
+    assert.equal(f.jobs.get(runId).workerId, workerId);
+    assert.equal(id, p.projectId);
+    seen.add(runId);
+    return { state: !lastFinished && runId === runs.at(-1).runId ? 'active' : 'idle' };
   };
-  const active = await dashboard.current(guard);
+  await f.service.goal('pause', { projectId: p.projectId }, origin);
+  const current = () => f.service.workspaceDashboard.current(() => true);
+  const active = await current();
   assert.equal(active.state, 'active'); assert.equal(active.projectId, p.projectId);
-  assert.deepEqual([...seen], ids);
+  assert.deepEqual(seen, new Set(runs.map(row => row.runId)));
   lastFinished = true; seen.clear();
-  const snapshot = await dashboard.current(guard);
-  assert.equal(snapshot.state, 'snapshot'); assert.equal(snapshot.projectId, p.projectId); assert.equal(snapshot.endedAt, 200);
-  assert.deepEqual([...seen], ids);
+  const snapshot = await current();
+  assert.equal(snapshot.state, 'snapshot'); assert.equal(snapshot.projectId, p.projectId);
+  assert.notEqual(snapshot.generation, active.generation);
+  assert.deepEqual(seen, new Set(runs.map(row => row.runId)));
 });
 
-test('Σ joins a round-boundary stop only with matching Research evidence; force never qualifies', async t => {
-  const f = await fixture(t), p = await f.create(idleProject), guard = () => true;
-  let observation = { state:'active' };
+test('only exact graceful-round evidence keeps a paused Objective live, never force escalation', async t => {
+  const f = await fixture(t), p = await f.create(idleProject), id = { projectId: p.projectId };
+  let observation = { state: 'active' };
   f.research.projectWorkerMonitor = () => observation;
-  f.research.stopProjectWorker = (id,runId) => f.research.projectWorkerStatus(id,runId); // keep the run held through the request
-  await f.service.assign({task:'Round-boundary fixture'},p.context);
-  const {runId} = await f.service.start({projectId:p.projectId},p.context);
-  const current = () => f.service.workspaceDashboard.current(guard);
-  const active = await current(); assert.equal(active.state,'active');
-  await f.service.stop({projectId:p.projectId,force:false},p.context);
-  assert.deepEqual(await current(),{state:'unavailable'},'Project stop intent alone is not a running round');
-  observation = {state:'active',gracefulRound:true};
-  assert.equal((await current()).state,'active');
-  assert.deepEqual(f.service.workspaceMonitor.current(),{status:'idle'},'legacy monitor contract unchanged');
-  observation = {state:'idle',gracefulRound:true,terminal:{runId:'wrong-run',startedAt:111,endedAt:222}};
-  assert.deepEqual(await current(),{state:'unavailable'});
+  f.research.stopProjectWorker = (id, runId) => f.research.projectWorkerStatus(id, runId);
+  await activate(f, p);
+  const [{ runId }] = await assignObjective(f.service, p, ['Iris']);
+  await f.service.goal('pause', id, origin);
+  const current = () => f.service.workspaceDashboard.current(() => true);
+  assert.equal((await current()).state, 'active');
+  await assert.rejects(f.service.stop(id, p.context), { code: 'PROJECT_OWNER_DENIED' });
+  await f.service.stop(id, origin);
+  assert.notEqual((await current()).state, 'active', 'stop intent alone is not a running round');
+  observation = { state: 'active', gracefulRound: true };
+  assert.equal((await current()).state, 'active');
+  assert.deepEqual(f.service.workspaceMonitor.current(), { status: 'idle' });
+  observation = { state: 'idle', gracefulRound: true, terminal: { runId: 'wrong-run', startedAt: 111, endedAt: 222 } };
+  assert.notEqual((await current()).state, 'snapshot');
   observation.terminal.runId = runId;
-  const terminal = await current(); assert.equal(terminal.state,'snapshot'); assert.equal(terminal.endedAt,222);
-  await f.service.stop({projectId:p.projectId,force:true},p.context);
-  assert.notEqual((await current()).state,'snapshot');
-  observation = {state:'active',gracefulRound:true};
-  assert.deepEqual(await current(),{state:'unavailable'},'force escalation blocks a stale graceful witness');
-  assert.deepEqual(f.calls.core,[]);
+  const terminal = await current();
+  assert.equal(terminal.state, 'snapshot'); assert.notEqual(terminal.endedAt, 222, 'the Goal owns terminal time');
+  await f.service.stop({ ...id, force: true }, origin);
+  observation = { state: 'active', gracefulRound: true };
+  assert.notEqual((await current()).state, 'active', 'force blocks a stale graceful witness');
+  assert.deepEqual(f.calls.core, []);
 });
 
-test('a graceful boundary at admission return keeps the verified run activation; mere stop intent does not', async t => {
-  for (const witnessed of [false,true]) {
-    const f = await fixture(t), p = await f.create(idleProject), gate = f.behavior.startGate = defer(), entered = defer();
-    f.behavior.onAdmission = () => entered.resolve();
-    let observation = {state:'idle',snapshotUnconfirmed:true};
-    f.research.projectWorkerMonitor = () => observation;
-    const stop = f.research.stopProjectWorker;
-    f.research.stopProjectWorker = async (id,runId,options) => {
-      const value = await stop(id,runId,options);
-      observation = {state:'idle',gracefulRound:witnessed,terminal:{runId,startedAt:10,endedAt:20}};
-      return value;
-    };
-    await f.service.assign({task:'admission-race fixture'},p.context);
-    const starting = f.service.start({projectId:p.projectId},p.context);
-    await entered.promise;
-    try { await f.service.stop({projectId:p.projectId},p.context); } finally { gate.resolve(); }
-    await starting;
-    const terminal = await f.service.workspaceDashboard.current(() => true);
-    assert.equal(terminal.state,witnessed ? 'snapshot' : 'idle');
-    assert.equal(f.calls.starts.length,1);
-  }
+test('stopping a Goal while a researcher starts fences the live reader until the exact run settles', async t => {
+  const f = await fixture(t), p = await f.create(idleProject), { projectId } = p;
+  await activate(f, p);
+  const { objectiveId } = await f.service.invokeObjective('objective', {
+    action: 'create', title: 'Concurrent stop', statement: 'Check the claim.',
+  }, p.context);
+  const dashboard = f.service.workspaceDashboard, guard = () => true;
+  f.research.projectWorkerMonitor = (id, worker, run) => ({ state: f.jobs.get(run).state === 'running' ? 'active' : 'idle' });
+  const live = await dashboard.current(guard);
+  assert.equal(live.state, 'active');
+  const gate = f.behavior.startGate = defer(), entered = defer();
+  f.behavior.onStart = entered.resolve;
+  const starting = f.service.invokeObjective('team', { action: 'assign', researchers: ['Iris'], objectiveId }, p.context);
+  const runId = await Promise.race([entered.promise, starting.then(() => assert.fail('missing admission'))]);
+  const stopping = f.service.goal('stop', { projectId, force: true }, origin);
+  try {
+    await t.waitFor(async () => assert.notEqual((await f.service.goal('status', { projectId }, origin)).state, 'active'));
+    assert.deepEqual(await dashboard.read(dashboardSelection('/api/overview'), live.generation, guard), { state: 'unavailable' });
+    assert.equal(f.calls.core.length, 0);
+  } finally { gate.resolve(); }
+  const [assignment, stopped] = await Promise.all([starting, stopping]);
+  assert.equal(stopped.state, 'stopped');
+  assert.deepEqual(assignment.researchers, [{ researcher: 'Iris', state: 'stop-requested', runId }]);
+  assert.equal(f.calls.starts.length, 1);
+  assert.deepEqual(f.calls.stops.map(row => row.runId), [runId]);
+  assert.equal(f.jobs.get(runId).state, 'stopped');
+  const terminal = await dashboard.current(guard);
+  assert.equal(terminal.state, 'snapshot');
+  assert.notEqual(terminal.generation, live.generation);
 });
 
-test('ProjectService selects a worker that ended without a viewer, invalidates on same-project admission and grant revocation', async t => {
-  const f = await fixture(t), guard = () => true;
-  let record;
-  const mapSet = Map.prototype.set;
-  const capture = t.mock.method(Map.prototype,'set',function(key, value) {
-    if (value?.meta?.projectId === key && value?.meta?.worker && value.mathematicalFences instanceof Set) record = value;
-    return mapSet.call(this,key,value);
-  });
-  let project;
-  try { project = await f.create(idleProject); } finally { capture.mock.restore(); }
-  assert.equal(record?.meta.projectId,project.projectId);
-  const dashboard = f.service.workspaceDashboard;
-  f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
-    const job = f.jobs.get(runId);
-    assert.equal(job.projectId,projectId); assert.equal(job.workerId,workerId);
-    return job.observation ?? { state:'active' };
-  };
-  const start = async () => {
-    await f.service.assign({ task:'Synthetic fixture only' },project.context);
-    return f.service.start({ projectId:project.projectId },project.context);
-  };
-  const finish = (runId, endedAt) => Object.assign(f.jobs.get(runId), { state:'finished', coordinatorActive:false,
-    observation:{ state:'idle', terminal:{ runId, startedAt:endedAt-10, endedAt } } });
-  const firstRun = await start();
-  finish(firstRun.runId,48_001);
-  const first = dashboard.current(guard);
-  assert.equal(first.state,'snapshot'); assert.equal(first.projectId,project.projectId); assert.equal(first.endedAt,48_001);
-  assert.equal(typeof first.generation,'string');
-  assert.deepEqual(f.service.workspaceMonitor.current(),{ status:'idle' });
-  const gate = f.behavior.startGate = defer();
-  const admission = f.behavior.admissionGate = defer(), entered = defer();
+test('a late Objective admission cannot restore an earlier terminal grant or outlive revocation', async t => {
+  const f = await fixture(t), project = await f.create(idleProject), id = { projectId: project.projectId };
+  const dashboard = f.service.workspaceDashboard, guard = () => true;
+  f.research.projectWorkerMonitor = (id, worker, run) => ({ state: f.jobs.get(run).state === 'running' ? 'active' : 'idle' });
+  await activate(f, project);
+  const [firstRun] = await assignObjective(f.service, project, ['Iris']);
+  Object.assign(f.jobs.get(firstRun.runId), { state: 'finished', coordinatorActive: false });
+  await f.service.goal('pause', id, origin);
+  const first = await dashboard.current(guard);
+  assert.equal(first.state, 'snapshot'); assert.equal(first.projectId, project.projectId);
+  assert.equal(typeof first.generation, 'string');
+  await f.service.goal('resume', id, origin);
+  const gate = f.behavior.startGate = defer(), entered = defer();
   f.behavior.onAdmission = () => entered.resolve();
-  const secondStarting = start();
-  await entered.promise;
-  assert.deepEqual(dashboard.current(guard),{ state:'unavailable' });
-  admission.resolve(); gate.resolve();
-  const secondRun = await secondStarting;
-  Object.assign(f.jobs.get(secondRun.runId), { observation:{ state:'idle', snapshotUnconfirmed:true } });
-  assert.deepEqual(dashboard.current(guard),{ state:'unavailable' },'queued/setup is not a terminal run');
-  assert.deepEqual(await dashboard.read(dashboardSelection('/api/overview'),first.generation,guard),{ state:'unavailable' });
-  finish(secondRun.runId,50_003);
-  const second = dashboard.current(guard);
-  assert.equal(second.endedAt,50_003);
-  assert.notEqual(second.generation,first.generation);
-  record.meta.main = { ...record.meta.main }; // Replaced identity invalidates the issued grant, even with identical fields.
-  assert.deepEqual(dashboard.current(guard),{ state:'unavailable' });
-  assert.deepEqual(await dashboard.read(dashboardSelection('/api/overview'),second.generation,guard),{ state:'unavailable' });
-  assert.deepEqual(f.calls.core,[]);
+  const starting = assignObjective(f.service, project, ['Iris']);
+  const stale = generation => dashboard.read(dashboardSelection('/api/overview'), generation, guard);
+  await Promise.race([entered.promise, starting.then(() => assert.fail('missing admission'))]);
+  try {
+    assert.deepEqual(await stale(first.generation), { state: 'unavailable' });
+    await f.service.dashboardUnfollow(id, origin);
+  } finally { gate.resolve(); }
+  const [secondRun] = await starting;
+  assert.notEqual(firstRun.runId, secondRun.runId);
+  assert.deepEqual(await dashboard.current(guard), { state: 'unavailable' });
+  await f.service.dashboardFollow(id, origin);
+  await f.service.goal('stop', { ...id, force: true }, origin);
+  const second = await dashboard.current(guard);
+  assert.equal(second.state, 'snapshot'); assert.notEqual(second.generation, first.generation);
+  await f.service.dashboardUnfollow(id, origin);
+  assert.deepEqual(await stale(second.generation), { state: 'unavailable' });
+  assert.deepEqual(f.calls.core, []);
   await f.service.dispose(); await f.open();
-  assert.deepEqual(f.service.workspaceDashboard.current(guard),{ state:'idle' },'neither a grant nor activation may be rebuilt from history');
+  assert.deepEqual(await f.service.workspaceDashboard.current(guard), { state: 'idle' });
 });
 
 test('ProjectService carries a creator Goal grant across only its confirmed matching terminal generation', async t => {
-  const f = await fixture(t), project = await f.create(idleProject), guard = () => true;
+  const f = await fixture(t, { coreCall: proofCore }), project = await f.create(idleProject), guard = () => true;
   const dashboard = f.service.workspaceDashboard;
   const id = project.projectId;
-  const goal = await f.service.goal('start',{ projectId:id, authorized:true },origin);
-  // Drain the real service's asynchronous send using only its synthetic SDK.
-  for (let i = 0; i < 100; i++) {
-    const status = await f.service.goal('status',{ projectId:id },origin);
-    if (!status.sendInFlight && status.send?.state === 'accepted') break;
-    await new Promise(resolve => setTimeout(resolve,5));
-  }
+  await activate(f, project, []);
+  await t.waitFor(async () => {
+    const status = await f.service.goal('status', { projectId: id }, origin);
+    assert.equal(status.sendInFlight, false);
+    assert.equal(status.lastSend?.state, 'accepted');
+  }, { interval: 5 });
   const before = Date.now();
-  await f.service.mainGoal('complete',{ projectId:id, goalId:goal.goalId, generation:goal.generation, factIds:['aaaaaaaaaaaaaaaa'] },project.context);
+  await completeDashboardGoal(f, project);
   const after = Date.now(), snapshot = await dashboard.current(guard);
   assert.equal(snapshot.state,'snapshot');
   assert.equal(snapshot.projectId,id);
@@ -333,15 +327,13 @@ test('ProjectService carries a creator Goal grant across only its confirmed matc
 test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persists across restart, and respects explicit unfollow', async t => {
   const f = await fixture(t), project = await f.create(idleProject), guard = () => true;
   const id = project.projectId;
-  const settle = async () => {
-    for (let i = 0; i < 100; i++) {
-      const status = await f.service.goal('status', { projectId: id }, origin);
-      if (!status.sendInFlight && status.send?.state === 'accepted') return;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-  };
+  const settle = () => t.waitFor(async () => {
+    const status = await f.service.goal('status', { projectId: id }, origin);
+    assert.equal(status.sendInFlight, false);
+    assert.equal(status.lastSend?.state, 'accepted');
+  }, { interval: 5 });
   // 1. Goal start automatically activates dashboard tracking (no manual dashboard_follow needed).
-  await f.service.goal('start', { projectId: id, authorized: true }, origin);
+  await activate(f, project, []);
   await settle();
   const active1 = await f.service.workspaceDashboard.current(guard);
   assert.equal(active1.state, 'active');
@@ -388,9 +380,7 @@ test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persi
 
 test('dashboard tracking survives pruned Host setup tasks, moved main session paths, and unrelated damaged project records', async t => {
   const f = await fixture(t), project = await f.create(idleProject), guard = () => true;
-  await f.service.assign({ task:'Resilience regression fixture' }, project.context);
-  const run = await f.service.start({ projectId:project.projectId }, project.context);
-  await f.service.stop({ projectId:project.projectId, force:true }, project.context);
+  const [run] = await seedDashboardHistory(f, { Iris: project });
   await f.service.dashboardFollow({ projectId:project.projectId }, origin);
 
   // Add an unrelated damaged project directory and reopen.
@@ -400,7 +390,7 @@ test('dashboard tracking survives pruned Host setup tasks, moved main session pa
   await f.service.dispose();
 
   // Simulate Host pruning the completed setup task (returns null / NOT_FOUND) and moving main sessionPath.
-  const mainPath = project.status.main.sessionPath;
+  const mainPath = project.main.sessionPath;
   const mainEntry = f.host.get(mainPath);
   const movedPath = mainPath.replace(/\.jsonl$/, '-moved.jsonl');
   f.host.delete(mainPath);
@@ -426,11 +416,14 @@ test('dashboard tracking survives pruned Host setup tasks, moved main session pa
       if (id === project.queued.taskId) throw Object.assign(new Error('Task pruned'), { code: 'NOT_FOUND' });
       return origGetTask(id);
     };
-    await f.service.start({ projectId:project.projectId }, { ...project.context, sessionPath: movedPath });
+    const context = { ...project.context, sessionPath: movedPath };
+    await f.service.invokeObjective('objective', { action: 'create', title: 'Moved Main', statement: 'Check the moved session.' }, context);
+    await f.service.goal('start', { projectId: project.projectId, authorized: true }, origin);
+    const [next] = await assignObjective(f.service, { context }, ['Iris']);
     const active = await f.service.workspaceDashboard.current(guard);
     assert.equal(active.state, 'active');
     assert.equal(active.projectId, project.projectId);
-    assert.notEqual(run.runId, null);
+    assert.notEqual(run.runId, next.runId);
   } finally {
     f.sdk.tasks.get = origGetTask;
   }

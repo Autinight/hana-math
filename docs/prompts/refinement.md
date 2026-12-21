@@ -2,11 +2,11 @@
 
 [文案目录](README.md) · [版本语义](../architecture/proofs.md) · [T33](tools/refinement.md) · [T43–T48](tools/proof.md)
 
-精炼沿用已绑定的分支、批次与审核流程。新模式由 Refiner 通过 [T33](tools/refinement.md#t33-math_proof_refinement) 派工，同时核对原任务并发人数和共享 Capacity。共享点数不引入主线派工、指导、闭包权限或 Beat。旧档按已核实的原绑定与限额恢复，不把精炼消息发给主课题 Goal。
+精炼沿用已绑定的分支、批次与审核流程。Refiner 通过 [math_team_refinement](calls.md#t33-math_team_refinement) 派工，同时核对任务并发人数和共享 Capacity。精炼消息只发给对应分支。
 
 | 收件人 | 能用的当次材料 | 要判断什么 |
 |---|---|---|
-| Refiner | Q1 和 Q2、分支上下文、可见原图线索；新模式按需取 T33 的分支可派人员和两项余量 | 更短的证明是否仍满足计划，是否要正式引入前件 |
+| Refiner | Q1 和 Q2、分支上下文、可见原图线索；按需取 T33 的分支可派人员和两项余量 | 更短的证明是否仍满足计划，是否要正式引入前件 |
 | 分支 Worker | Q3、可用闭包和本人的实际核验反馈 | 哪些结论可重用，能否避开直接与间接禁用项 |
 | Refiner | Q4、任务记录、候选差异、确需时的独立覆盖结果 | 送审、继续、停下报告疑错或交还决定 |
 | 外部管理者 | 固定审核、原题与分支当前状态、授权人的具体决定 | 是否发布、保留为备选或另作处理 |
@@ -57,7 +57,7 @@ For this task’s constraints and local statements, include taskId {{taskId}} wh
 
 ## Q3 分支 Worker 首轮与接续
 
-按本次分支、任务和运行固定委托。分支 Worker 只收本人的任务，不附调度名单、共享余额或其他项目的工作。下文的目标是基线版本的 `targetStatement`，独立成果不改成主项目原题。用带任务号的 L0 取真实约束，L1 只给获准正文。只给确认存在的起点、许可清单与方法行。没有另列许可项不表示可以跨出分支。不得引向主线 `TASK.md`。分支 T07 的适配见[工具文案](tools/study.md#t07-math_worker_context)，[主线指导继承](../design/research-tools.md#精炼暂缓的范围)仍待定。
+按本次分支、任务和运行固定委托。分支 Worker 只收本人的任务，不附调度名单、共享余额或其他项目的工作。下文的目标是基线版本的 `targetStatement`，独立成果不改成主项目原题。用带任务号的 L0 取真实约束，L1 只给获准正文。只给确认存在的起点、许可清单与方法行。没有另列许可项不表示可以跨出分支。不得引向主线 `TASK.md`。
 
 ```text
 Proof refinement · branch {{branchId}} · task {{taskId}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics
@@ -84,11 +84,15 @@ Statements relevant to the change
 
 每条 `targetRows` / `directPremiseRows` 先给 `{{relation}} · {{factId}} · {{availability}}`，再给已核对的完整命题。禁用项的编号不授予正文权限。按号登记记录须满足[跨模块验收](../design/worker-validation.md#正式数学文本的跨模块验收)；未确认完整时只发 `Preview only. Check the complete Fact before relying on it.` 和获准预览，不可读用 `Statement unavailable.`。只有可用的前件才可引用。
 
-私池在 Q3 首行后接 [R1 的私池专用行](research.md#r1-普通-worker-首条消息)，旧分支不接。送审走 T20，独立 V1 只取允许的实际前件。私池首条 Fact 确认登记后无需 T09，不再唤醒；退稿且仍可续答时，原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)。
+Q3 首行后接下列提示。送审走 T20，独立 V1 只取允许的实际前件。私池首条 Fact 确认登记后无需 T09，不再唤醒；退稿且仍可续答时，原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)。
+
+| 情境 | 英文提示 |
+|---|---|
+| 分支 Worker 首轮 | Aim for one Fact, even if it settles only part of the assignment. You may revise a rejected submission. Once your first Fact passes review and is registered, this run ends automatically with no handoff needed. |
 
 ## Q4 交回分支
 
-只按本次分支、任务、运行和实际状态送给协调者。私池单条 Fact 结算不代表精炼任务完成，不通知主线 Main。附卷编号是引用清单，不是闭包检查结果。不得由交卷推断已通过分支约束或已成审核快照。无交卷不生成摘要。只能送达节选时保留原文记录并明确标注。新模式首次确认结清才随相应回执给 Refiner 补 [T33](tools/refinement.md) 的余额行；放在摘要前，不重复报账，不另行唤醒。
+只按本次分支、任务、运行和实际状态送给协调者。私池单条 Fact 结算不代表精炼任务完成，不通知主线 Main。附卷编号是引用清单，不是闭包检查结果。不得由交卷推断已通过分支约束或已成审核快照。无交卷不生成摘要。只能送达节选时保留原文记录并明确标注。首次确认结清才随相应回执给 Refiner 补 [T33](tools/refinement.md) 的余额行；放在摘要前，不重复报账，不另行唤醒。
 
 ```text
 Refinement handoff · branch {{branchId}} · task {{taskId}} · run {{runId}}

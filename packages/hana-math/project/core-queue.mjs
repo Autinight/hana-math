@@ -12,7 +12,6 @@ import {
   recycleSettledProjectRead,
   PROJECT_CORE_STATE_PERSISTED,
 } from '../project-core-access.mjs';
-import { EXPLORE_CORE_READ_OPS } from '../explorer-service.mjs';
 import { verificationReadBudget } from '../verification-read-audit.mjs';
 import { factPageOptions, validateFactPage, isCanonicalFact } from '../fact-page.mjs';
 import {
@@ -34,7 +33,6 @@ export function createProjectCoreQueue({
   sdk,
   store,
   createCore,
-  explorerService,
   coreQueueWaitMs,
   projects,
   get,
@@ -48,16 +46,10 @@ export function createProjectCoreQueue({
   paperCreatorGuard,
   isClosing,
 }) {
-  const subprojectAuthorities = new WeakMap();
-  const explorerReadAuthorities = new WeakMap();
+  const seedAuthorities = new WeakSet();
   const refinerReadAuthorities = new WeakMap();
-  const EXPLORER_CORE_READ_OP_SET = new Set(EXPLORE_CORE_READ_OPS);
-  const REFINER_CORE_READ_OP_SET = new Set(['fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'gm_search', 'gm_recent', 'gm_get']);
-  const SUBPROJECT_INTERNAL_OPS = new Set([
-    'subproject_mount_seeds', 'subproject_export_bundle', 'subproject_provenance',
-    'seed_mount_closure', 'seed_invalidate', 'seed_status',
-    'fact_list', 'fact_get', 'fact_list_page', 'gm_recent', 'subgoal_list',
-  ]);
+  const REFINER_CORE_READ_OP_SET = new Set(['objective_fact_get', 'objective_fact_search', 'objective_fact_graph']);
+  const seedOperations = new Set(['seed_mount_closure', 'seed_invalidate', 'seed_status', 'fact_list']);
   const dashboardAdmissions = new WeakSet();
   const dashboardMemoryAdmissions = new WeakSet();
   const dashboardViewAdmissions = new WeakMap();
@@ -81,35 +73,16 @@ export function createProjectCoreQueue({
     return usage;
   }
 
-  function queueSubprojectCore(child, operation, args = {}) {
-    check(SUBPROJECT_INTERNAL_OPS.has(operation), 'PROJECT_CORE_ADMISSION_DENIED');
+  function queueSeedCore(child, operation, args = {}) {
+    check(seedOperations.has(operation), 'PROJECT_CORE_ADMISSION_DENIED');
     const auth = {
       project: child,
       operation,
       assertActive: () => { live(child); },
       guard: async () => { live(child); ready(child); },
     };
-    subprojectAuthorities.set(auth, true);
+    seedAuthorities.add(auth);
     return queueCore(child, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
-  }
-
-  function queueExplorerReadCore(p, operation, args, binding) {
-    check(EXPLORER_CORE_READ_OP_SET.has(operation), 'EXPLORER_TOOL_DENIED');
-    const assertBound = () => {
-      live(p); ready(p);
-      const current = explorerService?.resolveSession(binding.sessionPath);
-      check(current && current.projectId === p.meta.projectId && current.exploreId === binding.exploreId, 'EXPLORER_SESSION_INACTIVE');
-      if (operation === 'fact_get') assertNotSuperseded(p);
-    };
-    const auth = {
-      project: p,
-      operation,
-      assertActive: assertBound,
-      guard: async () => { assertBound(); },
-    };
-    explorerReadAuthorities.set(auth, true);
-    const read = queueCore(p, operation, normalizeProjectCoreArguments(operation, args), null, false, auth);
-    return operation === 'fact_get' ? read.then(value => { assertBound(); return value; }) : read;
   }
 
   function queueRefinerReadCore(p, operation, args, bound) {
@@ -147,19 +120,13 @@ export function createProjectCoreQueue({
     } else creatorCoreAdmission(creatorAdmission, ctx, mainOnly, reportAuthority);
     check(p.coreWaiting.size < CORE_QUEUE_LIMIT, 'PROJECT_CORE_QUEUE_FULL');
     if (reportAuthority) {
-      const isSubprojectAuth = subprojectAuthorities.has(reportAuthority);
-      const isExplorerAuth = explorerReadAuthorities.has(reportAuthority);
       const isRefinerAuth = refinerReadAuthorities.has(reportAuthority);
-      const allowed = isSubprojectAuth
-        ? SUBPROJECT_INTERNAL_OPS.has(operation)
-        : isExplorerAuth
-          ? EXPLORER_CORE_READ_OP_SET.has(operation)
-          : isRefinerAuth
-            ? REFINER_CORE_READ_OP_SET.has(operation)
-            : ['fact_get', 'fact_list_page'].includes(operation);
+      const allowed = seedAuthorities.has(reportAuthority) ? seedOperations.has(operation)
+        : isRefinerAuth ? REFINER_CORE_READ_OP_SET.has(operation)
+        : ['fact_get', 'fact_list_page'].includes(operation);
       check(ctx === null && allowed
         && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function',
-      isExplorerAuth ? 'EXPLORER_TOOL_DENIED' : isRefinerAuth ? 'REFINER_TOOL_DENIED' : 'PROJECT_REPORT_READ_DENIED');
+      isRefinerAuth ? 'REFINER_TOOL_DENIED' : 'PROJECT_REPORT_READ_DENIED');
     }
     const dashboard = dashboardAdmissions.has(creatorAdmission), memory = dashboardMemoryAdmissions.has(creatorAdmission);
     const finalizeDigests = operation === PROJECT_FACT_DIGEST_BATCH;
@@ -426,8 +393,7 @@ export function createProjectCoreQueue({
     dashboardViewAdmissions,
     workspaceCoreWrites,
     ipcUsage,
-    queueSubprojectCore,
-    queueExplorerReadCore,
+    queueSeedCore,
     queueRefinerReadCore,
     queueCore,
     result,

@@ -22,7 +22,7 @@ For a known branch, locate its tasks with `math_proof_refinement`.
   "baseArtifactId": null, "contentHash": null, "planId": null, "taskId": null,
   "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null,
   "status": null, "reason": null, "layer": null, "query": null, "fields": null,
-  "cursor": null, "searchKind": null, "workerId": null, "workerTask": null,
+  "cursor": null, "searchKind": null, "researcher": null, "workerTask": null,
   "runId": null, "force": null, "outcome": null, "confirmRevoke": null
 }
 ```

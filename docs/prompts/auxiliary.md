@@ -4,7 +4,7 @@
 
 ## 人读进展报告
 
-作者是独立的 `math-report-writer` 身份，**零工具**。只借用 Verifier 已保存的模型选择，不借用其 Agent、身份、会话、合同或判定权限。作者只收到原题与去标识、按依赖排列的结果正文，不能从调度历史推断研究结论。报告和论文审稿不互作凭据。
+作者是独立的 `math-report-writer` 身份，**零工具**。只借用 Verifier 已保存的模型选择，不借用其 Agent、身份、会话、合同或判定权限。作者收到原题与去标识、按依赖排列的结果正文。Objective 项目另附去标识的课题判断与运行概况，二者不作数学证据。报告和论文审稿不互作凭据。
 
 **换稿前核对注册兼容。** [独立作者注册](../../packages/hana-math/report-writer.mjs)按 `CONTRACT` 全文字节计算 SHA-256，现行读取要求 `report-writer/registry.json` 中的 `contractHash` 与内置值一致。先用旧内置合同核实原哈希、注册版本、`created` 状态和私有作者身份，再验证换稿后旧注册的兼容路径。不能只换常量、回填新哈希或覆盖定制。遇到 `creating`、哈希不符或身份不明，先解决注册问题，不重建或改用 Verifier。
 
@@ -24,7 +24,7 @@ Use only the supplied problem and results as mathematical evidence, and treat in
 
 ### 当次装配
 
-`human-summary.mjs` 保留三个段名和数据顺序。只填一次经校验的报告语种，缺省 `English`。`writerInstructions` 为下一节全文。引擎按依赖顺序去除内部标识并换成可读的 `Result {{ordinal}}`。缺失前件、未解析内部引用、泄露风险或输入超限由服务报错，不能用模型删证据来放行。原题若含不能公开的标识，先解决输入冲突，不能悄悄改引文。
+`human-summary.mjs` 保留原三个段名和数据顺序。Objective 另附 `RESEARCH_JUDGMENTS (unverified)` 与 `OPERATIONS (not mathematical evidence)`；只把 `VERIFIED_RESULTS` 用作已证结论。只填一次经校验的报告语种，缺省 `English`。`writerInstructions` 为下一节全文。引擎按依赖顺序去除内部标识并换成可读的 `Result {{ordinal}}`。缺失前件、未解析内部引用、泄露风险或输入超限由服务报错，不能用模型删证据来放行。原题若含不能公开的标识，先解决输入冲突，不能悄悄改引文。
 
 ```text
 Write the narrative and section titles in {{language}}. Keep established mathematical terminology, status labels and the proof heading in English.
@@ -77,15 +77,14 @@ Use KaTeX-compatible math (`$...$` inline, `$$...$$` display; `aligned` or `gath
 | 适用工作区 | 正文 |
 |---|---|
 | Main | PROBLEM.md contains the original problem. OPERATOR.md records the operator’s preferences. PATHS.json describes this workspace. |
-| 普通或限时 Worker | PROBLEM.md contains the original question. OPERATOR.md contains project preferences. TASK.md holds the saved assignment. Private notes belong to this researcher and project. |
+| 限时 Worker | PROBLEM.md contains the original question. OPERATOR.md contains project preferences. TASK.md holds the saved assignment. Private notes belong to this bounded run. |
 | 精炼 Worker，若可见工作区说明 | The branch assignment is supplied for this run. A saved main-project task belongs to a different assignment. |
 | 候选 Verifier，若可见工作区说明 | STATEMENT.md and PROOF.md reproduce the submission. The opening request identifies the authorized glossary and canonical premises. |
-| Explorer 借用的只读索引，若另有说明 | The project files describe the problem and conventions for this consultation. |
 | 初始化无偏好，`OPERATOR.md` | No project preferences were supplied. |
-| 持久项目未派题，含派生和子项目，`TASK.md` 占位 | No assignment has been issued for this workspace. |
+| 持久项目未派题，`TASK.md` 占位 | No assignment has been issued for this workspace. |
 | 限时未给初始建议，`TASK.md` 占位 | The planning turn will determine the assignment. |
 
-覆盖审查不读 `CONTEXT.md`。占位语不算有效委托。为避免干扰用户原文，只有结构化偏好按下列模板渲染，未填的行和空节删掉。预算告警不代替实际停机设置。新模式不从旧 `workerRoster` 推定成员，也不把旧显示名渲染到新模式工作区。
+覆盖审查不读 `CONTEXT.md`。占位语不算有效委托。为避免干扰用户原文，只有结构化偏好按下列模板渲染，未填的行和空节删掉。预算告警不代替实际停机设置。
 
 ```markdown
 # Operator preferences
@@ -98,7 +97,6 @@ Use KaTeX-compatible math (`$...$` inline, `$$...$$` display; `aligned` or `gath
 ## Standing preferences
 - Notifications — {{notifications}}
 - Spending warning — USD {{spendWarningUsd}}. This is an alert threshold.
-- Staffing preference — {{workerRoster}}
 ```
 
 ## 只读诊断

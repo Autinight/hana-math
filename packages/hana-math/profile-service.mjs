@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { researchAppToolNames, researchOperations } from './research-bindings.mjs';
-import { EXPLORER_CREATION_KEY, readExplorerContract, createExplorerInstance, explorerPersonaBinding, readExplorerMemoryProfile } from './explorer-profile.mjs';
-import { EXPLORE_APP_READ_TOOLS } from './explorer-service.mjs';
 import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
 import { REFINER_APP_TOOLS } from './refiner-session.mjs';
+import { objectiveRole, objectiveTools } from './objective-tools.mjs';
+import { HORIZON_REPLY_TOOL } from './tool-contracts.mjs';
+import researchTemplate from './researcher-template.generated.mjs';
 
 export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'full']);
 
-export const ROLE_IDS = ['main', 'refiner', 'worker', 'verifier', 'explorer'];
+export const ROLE_IDS = Object.freeze(['main', 'refiner', 'worker', 'verifier']);
 export { PAPER_ROLE_IDS };
 export const ALL_ROLE_IDS = Object.freeze([...ROLE_IDS, ...PAPER_ROLE_IDS]);
 export function roleDefaultAvatarUrl(id) {
@@ -15,19 +16,28 @@ export function roleDefaultAvatarUrl(id) {
     ? `./assets/avatars/role-${id}.png`
     : './assets/avatars/preset.png';
 }
+
+// Shared cards already carry identity, W/R and the Verifier duty. Never swap persisted
+// role files between concurrent timed, refinement and Objective sessions.
+export function objectiveSessionInstructions(role) {
+  const { common, duty } = objectiveRole(role);
+  if (role === 'worker') return ''; // The private persona already contains the entire contract.
+  const citation = common.slice(`${researchTemplate.writing}\n\n${researchTemplate.standards}\n`.length);
+  return role === 'verifier' ? citation : `${citation}\n\n${duty}`;
+}
+
 const ROLE_STATUS_APP_TOOLS = new Set([
-  ...['main', 'worker', 'verifier'].flatMap((role) => researchAppToolNames(role)),
-  ...REFINER_APP_TOOLS, 'math_team_refinement', ...Object.keys(researchOperations),
-  'math_project', 'math_project_main', 'math_goal', 'math_goal_main', 'math_proof_refinement',
-  'math_team_main', 'math_team_goal', 'math_team_subgoal', 'math_child_subgoal', 'math_team_explore',
+  ...Object.keys(objectiveTools),
+  ...['main', 'worker', 'verifier'].flatMap(role => researchAppToolNames(role, { timed: true })),
+  ...researchAppToolNames('worker', { refinement: true }),
+  ...REFINER_APP_TOOLS, 'math_coverage_report',
+  'math_project', 'math_goal', 'math_proof_refinement', HORIZON_REPLY_TOOL,
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
 const previousToolName = {
   ...researchOperations,
   paper_writer_file: 'paper_file', paper_review_file: 'paper_file', paper_citation_file: 'paper_file', paper_reader_file: 'paper_file',
-  math_refiner: 'math_proof_refinement', math_team_refinement: 'math_proof_refinement',
-  math_child_subgoal: 'math_subgoal', math_team_subgoal: 'math_subgoal', math_team_explore: 'math_explore',
-  math_team_main: 'math_project_main', math_team_goal: 'math_goal_main',
+  math_team_refinement: 'math_proof_refinement',
 };
 const APP_ID = 'hana-math';
 export const PERSONA_MAX_BYTES = 128 * 1024;
@@ -83,6 +93,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '6b32ee4e871fdb5c7885fe2a0115ad5a43ca46de5df8b8a5018ec3509d19293d',
       '4ee1aebdceac800a8848287b040b020f80922c279323f011efa57abea77a3caf',
       'a0783ee3ba857c1385533987c4b5590499a606e35dc36fb184d2b45c8a56d00b',
+      'eefc313b2e5a86d4c19516b16dc440050c29098eaf2a4e181c729214f6a19106',
     ]),
   }),
   refiner: Object.freeze({
@@ -148,25 +159,6 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '245e707836a3c3048b27b08cc65c488b507b37398bd2578a5fdef6bb4ca3de45',
       '0424f260d7414c8935f573306be9031d5721ef0081249a9727711aecc1091804',
       'eae23d9ff340568d02632dd4faf6782f4f54ff4b007a177d517f9b655e97898e',
-    ]),
-  }),
-  explorer: Object.freeze({
-    identity: new Set([
-      '87b36dd1f98cfececdcc1994e40afd52ceac0c1cd651bff838fd71f830537c54',
-      'd9e90365ccddf5e59fde2099f17c47f63bc74c3a53548c1552a19dc64d012624',
-      'bcac655308ea50116b6eff8c6c4ff5b3a0531aa462222639d1de43b5150dee22',
-      'c8a1cd0fc295a7343da492888c78cf5304c98da5466254cf48f139107d0d5a45',
-      '16bb62d69feb4cbd38db2858b28ffb4a6f649c33b653a16e095e48a1d3a40c1f',
-    ]),
-    agentsMd: new Set([
-      'd82fd7cda58d8b8403f32702301ee9ce71fc2b41f3c3c58543c55f7c2edcbd32',
-      'eacd5fdccffec3c7eff9cfe1fe7a45aafd12ed1fb9e771cedc35763aa39cb288',
-      'a40b6b5094bdcd00fd341569ad51f58f1699c9d88540ab60e3fb8fe49e0daf5e',
-      '31337a9691f0dd774bd2cf55540ae7ef8da49049a6ad3eae2365479a7b54e779',
-      'da7e3b4917f9be4b9322606d299ef4800c8f6b747e5dd47c5e84cb5d9845ad28',
-      '4cee9de5da9c891e11313b5c9f9401730c9a57464a24cc519632be422df1fd15',
-      '13e413646a9198997773dfc64450e40f91534e3672e0834ac2d437a6ff9904dc',
-      '5a29840b07d7da39734b58eae7676f27436bc51f5ac3dfa91cd996e33796b59b',
     ]),
   }),
   'paper-editor': Object.freeze({
@@ -450,20 +442,9 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     }
     return bindings;
   }
-  async function resolveRole(id, givenAgents, { allowStaleExplorerMarker = false } = {}) {
+  async function resolveRole(id, givenAgents) {
     const agents = givenAgents || rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents');
     const binding = await sdk.storage.global.get(bindingKey(id), null);
-    if (id === 'explorer') {
-      const marker = await sdk.storage.global.get(EXPLORER_CREATION_KEY, null);
-      if (marker !== null && (marker?.schemaVersion !== 1 || marker.state !== 'ready' || marker.agentId !== binding?.agentId)) {
-        if (!allowStaleExplorerMarker) fail('EXPLORER_CREATION_UNCONFIRMED', 'Explorer creation is unconfirmed; save Explorer in Math settings to reconcile.', 409);
-        const markerAgent = typeof marker?.agentId === 'string' ? agents.find((agent) => agent?.id === marker.agentId) : null;
-        if (markerAgent && ownRole(markerAgent, id) && active(markerAgent)) {
-          return { agent: markerAgent, state: 'recovered', mapped: false };
-        }
-        if (binding === null) return { agent: null, state: 'preset', mapped: false };
-      }
-    }
     if (binding !== null) {
       if (!record(binding) || typeof binding.agentId !== 'string') fail('INVALID_BINDING', 'Math 成员绑定无效，未接管任何 Agent。', 409);
       const row = agents.find((agent) => agent?.id === binding.agentId);
@@ -516,17 +497,10 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         || ![...additionalAppTools].every((name) => typeof name === 'string' && ROLE_STATUS_APP_TOOLS.has(name))) {
         fail('INVALID_INPUT', 'Additional tools must be a bounded, unique list of this App\'s tool names.', 400);
       }
-      if (role === 'explorer' && additionalAppTools.length) fail('INVALID_INPUT', 'Explorer only uses its fixed read-only research tools.', 400);
-      const baseRoleTools = role === 'explorer'
-        ? [...EXPLORE_APP_READ_TOOLS]
-        : role === 'refiner'
-          ? [...REFINER_APP_TOOLS]
-          : isPaperRole(role)
-            ? paperRoleAppToolNames(role)
-            : researchAppToolNames(role);
-      const toolNames = role === 'explorer'
-        ? baseRoleTools
-        : [...new Set([...baseRoleTools, ...additionalAppTools])];
+      const baseRoleTools = role === 'refiner' ? REFINER_APP_TOOLS
+        : isPaperRole(role) ? paperRoleAppToolNames(role)
+        : researchAppToolNames(role, { timed: true });
+      const toolNames = [...new Set([...baseRoleTools, ...additionalAppTools])];
       const binding = await resolveRole(role);
       if (!binding.agent) fail('ROLE_NOT_CONFIGURED', '角色没有活跃的已保存实例。', 409);
       const agentId = binding.agent.id;
@@ -547,7 +521,6 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         modeSource: explicit ? explicitMode ? 'explicit' : 'invalid' : legacyLightweightTools === null ? 'default' : 'legacy',
         explicitMode: explicit ? explicitMode : null, legacyLightweightTools,
         appEnabled: typeof app?.enabled === 'boolean' ? app.enabled : true,
-        ...(role === 'explorer' ? { businessTools: [], readOnlyTools: [...EXPLORE_APP_READ_TOOLS] } : {}),
         disabledTools: toolNames.filter(name => (app?.tools?.[name] ?? app?.tools?.[previousToolName[name] ?? name]) === false) };
     } catch (error) { throw hostError(error); }
   }
@@ -695,27 +668,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       throw error;
     }
   }
-  async function ensureInstance(id, applied, initialModel, { explicitSave = false } = {}) {
-    if (id === 'explorer') {
-      const binding = await resolveRole(id, undefined, { allowStaleExplorerMarker: explicitSave });
-      if (binding.agent) {
-        if (!binding.mapped) {
-          const value = { agentId: binding.agent.id };
-          await mutate(applied, () => sdk.storage.global.set(bindingKey(id), value),
-            async () => equal(await sdk.storage.global.get(bindingKey(id), null), value) ? ['binding'] : []);
-          applied.push('binding');
-        }
-        return binding.agent;
-      }
-      if (!explicitSave && binding.state !== 'preset') fail('EXPLORER_UNAVAILABLE', 'Explorer saved instance is missing or retired; save Explorer in Math settings to recreate.', 409);
-      const contract = await readExplorerContract();
-      const role = checked(await sdk.roles.get({ roleId: id })).role;
-      if (role?.appId !== APP_ID || role.roleId !== id
-        || typeof role.prompts?.agents !== 'string' || !role.prompts.agents.trim()
-        || typeof role.prompts?.identity !== 'string' || !role.prompts.identity.trim()) fail('EXPLORER_CONTRACT_INVALID', 'Explorer role template is not confirmed.', 409);
-      const row = await createExplorerInstance(sdk, { initialModel, contract: contract.binding, allowReconcile: explicitSave });
-      applied.push('instance', 'binding'); return row;
-    }
+  async function ensureInstance(id, applied) {
     let binding = await resolveRole(id);
     if (!binding.agent && ['retired', 'missing'].includes(binding.state)) {
       const candidates = rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents').filter((agent) => recoverable(agent, id));
@@ -783,7 +736,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         if (fields.includes('model') && nextInput.model !== null && !latest.models.some((model) => equal(modelRef(model), nextInput.model))) fail('INVALID_MODEL', '所选模型不在当前 Hana 可用目录中。', 400);
         if (fields.includes('thinkingLevel') || fields.includes('model')) checkThinkingSupport(latest.models, nextInput.model, nextInput.thinkingLevel);
         if (kind === 'role' && (latest.agentId === null || latest.instanceState === 'recovered')) {
-          const agent = await ensureInstance(id, applied, nextInput.model, { explicitSave: true });
+          const agent = await ensureInstance(id, applied);
           latest = { ...latest, ...await agentSnapshot(kind, id, agent), instanceState: 'active' };
         }
         // New role instances must persist the selected model explicitly, even if the host
@@ -897,7 +850,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
           return await getRoleModel('refiner');
         }
         const main = await getRoleModel('main');
-        const created = await ensureInstance('refiner', [], main.model);
+        const created = await ensureInstance('refiner', []);
         if (typeof sdk.agents.updateConfig === 'function') {
           const partial = {
             tool_call_mode: 'full',
@@ -909,31 +862,6 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
           checked(await sdk.agents.updateConfig({ agentId: created.id, scope: 'own', partial }));
         }
         return await getRoleModel('refiner');
-      } catch (error) { throw hostError(error); }
-    });
-  }
-  async function getExplorerSelection() {
-    return serial('role:explorer', async () => {
-      try {
-        const contract = await readExplorerContract();
-        let before = await resolveRole('explorer');
-        if (!before.agent) {
-          if (before.state !== 'preset') fail('EXPLORER_UNAVAILABLE', 'Explorer binding is unavailable; no repair.', 409);
-          const main = await getRoleModel('main');
-          await ensureInstance('explorer', [], main.model);
-          before = await resolveRole('explorer');
-        }
-        const selected = await getRoleModel('explorer'), row = before.agent;
-        if (!ownRole(row, 'explorer')) fail('EXPLORER_UNAVAILABLE', 'Explorer ownership is not confirmed.', 409);
-        await readExplorerMemoryProfile(sdk, row.id);
-        const docs = await agentSnapshot('role', 'explorer', row);
-        if (selected.agentId !== row.id || !equal(docs.model, selected.model)) conflict();
-        const catalog = rows(await sdk.models.listAvailable(), 'models').filter((m) => modelRef(m));
-        if (!catalog.some(m => equal(modelRef(m), selected.model))) fail('MODEL_NOT_AVAILABLE', 'Explorer saved model is unavailable.', 409);
-        return { schemaVersion: 1, state: 'available', role: 'explorer', agentId: selected.agentId, model: selected.model,
-          ...(typeof selected.thinkingLevel === 'string' && selected.thinkingLevel.trim() ? { thinkingLevel: selected.thinkingLevel.trim() } : {}),
-          contract: { ...contract.binding, ...explorerPersonaBinding(docs.identity, docs.agentsMd) },
-          selectionEvidence: 'saved-role-config-and-persona-readback', actualChildModel: 'unknown', nativeLaunchSupport: 'unverified' };
       } catch (error) { throw hostError(error); }
     });
   }
@@ -1007,7 +935,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     }
     return { results, skipped: false };
   }
-  return { get, save, avatar, roleBindings, getRoleModel, ensureRefinerProfile, getRoleToolStatus, setRoleToolMode, getExplorerSelection, syncRolePrompts };
+  return { get, save, avatar, roleBindings, getRoleModel, ensureRefinerProfile, getRoleToolStatus, setRoleToolMode, syncRolePrompts };
 }
 
 const services = new WeakMap();

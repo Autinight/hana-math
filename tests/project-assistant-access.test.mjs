@@ -1,3 +1,4 @@
+import { authorizeTeam } from './helpers/objective-project-fixture.mjs';
 // Synthetic fixture tests verifying that ANY external (non-App-owned) Hana assistant
 // session can list, inspect, and manage Hana Math projects while App-owned internal
 // sessions (worker, verifier, foreign main, paper roles) and UI/app principals remain denied.
@@ -19,8 +20,9 @@ const ASSISTANT_C = Object.freeze({
 });
 
 test('any external Hana assistant can list, inspect, configure, finalize, follow, and manage Goals for projects created in another chat', async t => {
-  const f = await fixture(t, { workerPolicy: { maxRounds: 4 } });
-  const p = await f.create({ problem: 'Cross-assistant management fixture', workerPolicy: { maxRounds: 4 }, startGoal: false });
+  const f = await fixture(t);
+  const p = await f.create({ problem: 'Cross-assistant management fixture', startGoal: false });
+  await authorizeTeam(f.service, p.projectId);
   const other = await f.create({ problem: 'Second project fixture', startGoal: false });
 
   // Assistant B (not the original creator session) can list all projects
@@ -28,13 +30,13 @@ test('any external Hana assistant can list, inspect, configure, finalize, follow
   assert.equal(listed.projects.length, 2);
   assert.ok(listed.projects.some(row => row.projectId === p.projectId));
 
-  // Assistant B can inspect status, set_max_rounds, read facts, finalize, follow/unfollow, and control Goal
+  // Assistant B can inspect status, set research mode, read facts, finalize, follow/unfollow, and control Goal
   const st = await f.service.status(p.projectId, ASSISTANT_B);
   assert.equal(st.projectId, p.projectId);
   assert.equal(st.state, 'ready');
 
-  const updated = await f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 12 }, ASSISTANT_B);
-  assert.equal(updated.workerPolicy.maxRounds, 12);
+  const updated = await f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, ASSISTANT_B);
+  assert.equal(updated.researchMode, 'focused');
 
   const page = await f.service.result({ projectId: p.projectId }, ASSISTANT_B);
   assert.equal(page.projectId, p.projectId);
@@ -63,10 +65,10 @@ test('any external Hana assistant can list, inspect, configure, finalize, follow
   assert.equal(doc.projectId, p.projectId);
 
   // Bound-main-only tools remain denied for external assistants
-  await assert.rejects(f.service.assign({ task: 'nope' }, ASSISTANT_B), { code: 'PROJECT_MAIN_DENIED' });
-  await assert.rejects(f.service.start({ projectId: p.projectId }, ASSISTANT_B), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(f.service.workerModels({ projectId: p.projectId }, ASSISTANT_B), { code: 'PROJECT_OWNER_DENIED' });
-  await assert.rejects(f.service.mainGoal('status', { projectId: p.projectId }, ASSISTANT_B), { code: 'PROJECT_MAIN_DENIED' });
+  for (const [tool, args] of [['team', { action: 'status' }], ['objective', { action: 'create', title: 'No', statement: 'No' }], ['goal', { action: 'status' }]]) {
+    await assert.rejects(f.service.invokeObjective(tool, args, ASSISTANT_B), { code: 'PROJECT_MAIN_DENIED' });
+  }
+  assert.deepEqual(f.calls.starts, []);
 
   // App-owned internal sessions (foreign project's main, worker, paper-editor) and document/app principals remain denied
   const workerCtx = { callToken: 'worker-tok', sessionPath: '/fixture/app-worker.jsonl' };
@@ -76,7 +78,7 @@ test('any external Hana assistant can list, inspect, configure, finalize, follow
 
   for (const denied of [other.context, workerCtx, paperCtx, { ...ASSISTANT_B, document: { id: 'doc-1' } }, { ...ASSISTANT_B, principal: { kind: 'app', appId: 'hana-math' } }]) {
     await assert.rejects(f.service.status(p.projectId, denied), { code: 'PROJECT_OWNER_DENIED' });
-    await assert.rejects(f.service.setMaxRounds({ projectId: p.projectId, maxRounds: 2 }, denied), { code: 'PROJECT_OWNER_DENIED' });
+    await assert.rejects(f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, denied), { code: 'PROJECT_OWNER_DENIED' });
     await assert.rejects(f.service.finalize({ projectId: p.projectId, factIds: ['a'.repeat(16)] }, denied), { code: 'PROJECT_OWNER_DENIED' });
     await assert.rejects(f.service.goal('status', { projectId: p.projectId }, denied), { code: 'PROJECT_OWNER_DENIED' });
   }

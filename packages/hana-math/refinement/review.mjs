@@ -1,4 +1,5 @@
 import { contextId } from '../context-service.mjs';
+import { MAX_TARGET_STATEMENT_BYTES } from '../tool-contracts.mjs';
 import { mintVerifierCoverageAttestation } from '../proof-artifact-service.mjs';
 import {
   normalizeReplacementMap,
@@ -143,7 +144,7 @@ export function createRefinementReview({
       const lineage = await checkLineageBaseline(projectId, baseArtifact);
 
       // 3. Deterministic Core closure extraction for Cl_{V1}(R_{V1})
-      const effectiveTargetStatement = cleanText(targetStatement, 32768, 'REFINEMENT_INVALID_INPUT')
+      const effectiveTargetStatement = cleanText(targetStatement, MAX_TARGET_STATEMENT_BYTES, 'REFINEMENT_INVALID_INPUT')
         || baseArtifact.targetStatement;
       let candidateExtracted;
       try {
@@ -186,7 +187,8 @@ export function createRefinementReview({
       let coverageVerification;
       if (needsVerification || verified) {
         const stamp = computeReviewDigest({ task, branch, lineage, baseContentHash: baseArtifact.contentHash,
-          candidateContentHash: candidateExtracted.contentHash, effectiveTargetStatement, rootFactIds,
+          candidateContentHash: candidateExtracted.contentHash, candidateFactDigests: candidateExtracted.proofManifest.factDigests,
+          effectiveTargetStatement, rootFactIds,
           concludingFactId: mergePreflight.concludingFactId, normalizedReplacements, cleanTitle, cleanDesc, cleanCommentary });
         if (needsVerification) return { stamp, baseArtifact, candidateExtracted, needsVerification };
         check(verified.stamp === stamp && mergePreflight.coverageEvidence?.basis === 'verifier_coverage_attestation',
@@ -217,6 +219,7 @@ export function createRefinementReview({
         baseContentHash: baseArtifact.contentHash ?? null,
         candidateRootFactIds: [...rootFactIds],
         candidateContentHash: candidateExtracted.contentHash,
+        candidateFactDigests: candidateExtracted.proofManifest.factDigests,
         targetStatement: effectiveTargetStatement,
         title: resolvedTitle,
         description: resolvedDesc,
@@ -348,9 +351,10 @@ export function createRefinementReview({
     check(liveExtracted?.currentValidity?.status === 'valid',
       'REFINEMENT_MERGE_BLOCKED_REVOKED',
       'Candidate proof is no longer valid (a required fact was revoked or modified after review_ready); merge blocked.');
-    if (liveExtracted.contentHash !== review.candidateContentHash) {
-      const expected = isPlainObject(review.candidateFactDigests) ? review.candidateFactDigests : null;
-      const actual = isPlainObject(liveExtracted.proofManifest?.factDigests) ? liveExtracted.proofManifest.factDigests : {};
+    const expected = isPlainObject(review.candidateFactDigests) ? review.candidateFactDigests : null;
+    const actual = liveExtracted.proofManifest.factDigests;
+    // Different proofs may have the same mathematical hash (e.g. changed attribution).
+    if (liveExtracted.contentHash !== review.candidateContentHash || canonicalJson(expected) !== canonicalJson(actual)) {
       const changedFactIds = [];
       const addedFactIds = [];
       const removedFactIds = [];
@@ -401,6 +405,7 @@ export function createRefinementReview({
       baseContentHash: baseArtifact.contentHash ?? null,
       candidateRootFactIds: [...(review.candidateRootFactIds || [])],
       candidateContentHash: liveExtracted.contentHash,
+      candidateFactDigests: actual,
       targetStatement: review.targetStatement,
       title: review.title,
       description: review.description,

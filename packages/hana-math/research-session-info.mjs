@@ -4,8 +4,8 @@
 const APP = 'hana-math';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\x00-\x1f]/.test(value);
-function invalid(message) { return Object.assign(new Error(message), { code: 'SESSION_INFO_INVALID' }); }
-function check(value, message) { if (!value) throw invalid(message); }
+function invalid(message, sessionInfoReason) { return Object.assign(new Error(message), { code: 'SESSION_INFO_INVALID', sessionInfoReason }); }
+function check(value, message, reason) { if (!value) throw invalid(message, reason); }
 // Disk/list model metadata is optional, not the loaded session configuration.
 // Preserve absence vs null without copying other session fields or invoking getters.
 function modelFields(value) {
@@ -19,7 +19,17 @@ function modelFields(value) {
   }));
 }
 
-export async function readResearchSessionInfo(sdk, reference, options = { namespace: 'app' }) {
+export function readResearchSessionInfo(sdk, reference, options = { namespace: 'app' }) {
+  return readSessionInfo(sdk, reference, options);
+}
+
+// Only the first send has a verified create receipt. The caller must still
+// confirm the live tool selection by stable ID and the current assignment.
+export function readOpeningWorkerSession(sdk, entry) {
+  return readSessionInfo(sdk, { sessionId: entry.sessionId }, { namespace: 'app' }, entry);
+}
+
+async function readSessionInfo(sdk, reference, options, opening) {
   check(object(options) && Object.keys(options).length === 1 && Object.hasOwn(options, 'namespace')
     && ['app', 'home'].includes(options.namespace), 'An explicit supported namespace is required');
   const namespace = options.namespace, visibility = namespace === 'home' ? 'public' : 'plugin_private';
@@ -30,22 +40,54 @@ export async function readResearchSessionInfo(sdk, reference, options = { namesp
   const work = (async () => {
     const result = await sdk.sessions.get(reference);
     const session = result?.session;
-    check(object(result) && result.ok !== false && !result.error && object(session), 'Session get is unavailable');
-    check(text(session.sessionId) && (!reference.sessionId || session.sessionId === reference.sessionId)
-      && session.ownerPluginId === APP && session.visibility === visibility && session.namespace === namespace
-      && text(session.agentId) && text(session.cwd) && text(session.path), 'Session get does not prove an owned App session');
-    const listed = await sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId: session.agentId });
-    check(object(listed) && listed.ok !== false && !listed.error && Array.isArray(listed.sessions), 'Session list is unavailable');
+    check(object(result) && result.ok !== false && !result.error && (object(session) || opening && session === null),
+      'Session get is unavailable', session === null ? 'get.missing' : 'get.invalid');
+    // A newly created session may not be indexed yet. Check any visible row
+    // against the bound receipt; don't manufacture a get or lifecycle result.
+    const { sessionId, agentId, cwd } = session ?? opening;
+    const path = session ? session.path : opening.sessionPath;
+    const ownership = { ownerPluginId: APP, visibility, namespace };
+    check(text(sessionId) && (!reference.sessionId || sessionId === reference.sessionId), 'Session ID mismatch', 'get.sessionId');
+    if (session) for (const [key, expected] of Object.entries(ownership)) {
+      check(session[key] === expected, `Session get does not confirm ${key}`, `get.${key}`);
+    }
+    for (const [key, value] of Object.entries({ agentId, cwd, path })) {
+      check(text(value), `Session get lacks ${key}`, `get.${key}`);
+      if (opening) check(value === opening[key === 'path' ? 'sessionPath' : key], `Created session changed ${key}`, `binding.${key}`);
+    }
+    const listed = await sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId });
+    check(object(listed) && listed.ok !== false && !listed.error && Array.isArray(listed.sessions), 'Session list is unavailable', 'list.invalid');
     // Count before filtering ownership: duplicate stable IDs, even foreign ones,
     // cannot be used to pick whichever row happens to agree with get.
-    const matches = listed.sessions.filter((row) => row?.sessionId === session.sessionId);
-    check(matches.length === 1, 'Session stable ID is missing or ambiguous');
-    const row = matches[0];
-    check(['ownerPluginId', 'visibility', 'agentId', 'cwd', 'path'].every((key) => row[key] === session[key]), 'Session projections disagree on identity');
-    check(!Object.hasOwn(row, 'namespace') || row.namespace === session.namespace, 'Session projections disagree on namespace');
-    check(Object.hasOwn(row, 'kind') && (row.kind === null || text(row.kind))
-      && ['active', 'archived'].includes(row.lifecycle), 'Session list lacks public kind/lifecycle');
-    for (const key of ['kind', 'lifecycle']) check(!Object.hasOwn(session, key) || session[key] === row[key], `Session projections disagree on ${key}`);
+    const matches = listed.sessions.filter((row) => row?.sessionId === sessionId);
+    check(matches.length <= 1, 'Session stable ID is ambiguous', 'list.duplicate');
+    if (opening) {
+      check(!listed.sessions.some(row => row?.path === path && row.sessionId !== sessionId),
+        'Session locator has a different stable ID', 'list.sessionId');
+    }
+    if (!session && !matches.length) return { sessionListEvidence: 'missing' };
+    // A present get projection must still prove kind and activity without a list row.
+    check(matches.length || opening && session.lifecycle === 'active' && session.kind === opening.kind,
+      'Session stable ID is missing', 'list.missing');
+    const row = matches[0] ?? session;
+    let sessionListEvidence = matches.length ? 'matched' : 'missing';
+    for (const [key, expected] of Object.entries({ ...ownership, agentId, cwd, path })) {
+      // The get or create receipt already proves these optional list fields.
+      if (['agentId', 'cwd', 'namespace'].includes(key) && row[key] == null) {
+        sessionListEvidence = 'partial';
+        continue;
+      }
+      check(row[key] === expected, `Session projections disagree on ${key}`, `list.${key}`);
+    }
+    check(Object.hasOwn(row, 'kind') && (row.kind === null || text(row.kind)), 'Session list lacks public kind', 'list.kind');
+    check(['active', 'archived'].includes(row.lifecycle), 'Session list lacks public lifecycle', 'list.lifecycle');
+    if (session) for (const key of ['kind', 'lifecycle']) check(!Object.hasOwn(session, key) || session[key] === row[key], `Session projections disagree on ${key}`, `list.${key}`);
+    if (opening) {
+      check(row.kind === opening.kind, 'Created session kind mismatch', 'binding.kind');
+      check(row.lifecycle === 'active' && row.archivedAt == null && session?.archivedAt == null,
+        'Created session is not active', 'binding.lifecycle');
+      if (!session) return { sessionListEvidence };
+    }
     const modelProjection = namespace === 'home' ? { get: modelFields(session), list: modelFields(row) } : null;
     if (modelProjection) for (const key of ['modelId', 'modelProvider']) {
       const left = modelProjection.get[key], right = modelProjection.list[key];
@@ -54,8 +96,8 @@ export async function readResearchSessionInfo(sdk, reference, options = { namesp
         throw Object.assign(invalid(`Session model projections are invalid or disagree on ${key}`), { modelProjection });
       }
     }
-    return { sessionId: session.sessionId, ownerPluginId: session.ownerPluginId, visibility: session.visibility,
-      namespace: session.namespace, agentId: session.agentId, cwd: session.cwd, path: session.path, kind: row.kind, lifecycle: row.lifecycle,
+    return { sessionId, ...ownership, agentId, cwd, path, kind: row.kind, lifecycle: row.lifecycle,
+      ...(opening && { sessionListEvidence }),
       ...(modelProjection ? { modelId: modelProjection.get.modelId.value ?? null,
         modelProvider: modelProjection.get.modelProvider.value ?? null, modelProjection } : {}) };
   })();
