@@ -2219,11 +2219,12 @@ test('C03 C08 F01 only public roster changes reach Main, mode changes preserve a
   await worker.standby();
 });
 
-test('Objective: replacement Main inherits notes and working membership without restarting the Worker or keeping the old authority', options, async t => {
+test('Objective: replacement Main gets concise tool-only recovery guidance and reads notes/objectives on demand without restarting the Worker or keeping the old authority', options, async t => {
   const h = await privateIntegration(t);
-  const notes = 'Keep the original endpoint hypotheses.';
+  const notes = 'Keep the original endpoint hypotheses.\n' + 'LONG_PROJECT_NOTE_BODY '.repeat(2500);
   good(await h.raw({ action: 'write', content: notes }, 'project_notes'));
-  const { objectiveId, root } = await h.start('Check the endpoint.');
+  const objStatement = 'Check the endpoint.\n' + 'LONG_OBJECTIVE_STATEMENT '.repeat(2500);
+  const { objectiveId, root } = await h.start(objStatement);
   const worker = await h.turn();
   const oldCount = h.main.turn;
   const first = good(await h.raw({ action: 'status' }, 'goal'));
@@ -2232,15 +2233,30 @@ test('Objective: replacement Main inherits notes and working membership without 
   assert.ok(next.generation > first.generation);
   const main = [...h.hosts.values()].find(s => s.agentId === 'saved-main' && s !== h.main);
   const prompt = await h.wait(`main-send:${main.sessionId}:1`);
-  assert.ok(prompt.text.includes('Project Notes: ' + notes));
-  assert.ok(prompt.text.includes(`Objective ${objectiveId} · Boundary\nCheck the endpoint.\nTeam: Iris\nLeader: none`));
+  // Replacement Main first prompt stays concise (recovery guidance only; never inlines notes, objectives, or full problem).
+  assert.ok(Buffer.byteLength(prompt.text) < 2500, `handoff prompt too large: ${Buffer.byteLength(prompt.text)} bytes`);
+  assert.ok(prompt.text.includes('Main · restored context'));
+  assert.match(prompt.text, /project_notes/);
+  assert.match(prompt.text, /objective/);
+  assert.match(prompt.text, /team/);
+  assert.match(prompt.text, /math_material_read/);
+  assert.equal(prompt.text.includes(`Project ${h.pid} · Goal`), false);
+  assert.equal(prompt.text.includes('Keep the original endpoint hypotheses.'), false);
+  assert.equal(prompt.text.includes('LONG_PROJECT_NOTE_BODY'), false);
+  assert.equal(prompt.text.includes('Check the endpoint.'), false);
+  assert.equal(prompt.text.includes('LONG_OBJECTIVE_STATEMENT'), false);
   assert.doesNotMatch(prompt.text, /person-|saved-worker|worker-1|机密|acknowledge/);
   assert.equal((await h.raw({ action: 'write', content: 'Stale.' }, 'project_notes')).isError, true);
   const withdraw = { action: 'withdraw', researcher: 'Iris' };
   assert.equal((await h.raw(withdraw, 'team')).isError, true);
   const call = (name, args) => h.tool(name, args, main.context).then(good);
-  assert.equal((await call('project_notes', { action: 'read' })).content, notes);
+  // Replacement Main reads Project Notes, objectives, team status, and PROBLEM.md on demand via tools.
+  const firstNotesPage = await call('project_notes', { action: 'read' });
+  assert.ok((firstNotesPage.content ?? firstNotesPage.fragment?.text ?? '').includes('Keep the original endpoint hypotheses.'));
+  const listedObjectives = await call('objective', { action: 'list' });
+  assert.ok(listedObjectives.objectives.some(o => o.objectiveId === objectiveId));
   assert.equal((await call('team', { action: 'status' })).remaining, 1);
+  assert.equal((await call('math_material_read', { path: 'PROBLEM.md' })).content.trimEnd(), 'Research the equality case.');
   await worker.standby();
   const event = await h.wait(`main-send:${main.sessionId}:2`);
   assert.ok(event.text.includes(`Iris entered standby · ${objectiveId} · Boundary`));

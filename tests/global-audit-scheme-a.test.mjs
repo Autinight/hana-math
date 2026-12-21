@@ -109,6 +109,8 @@ test('S1 #3: refinement confirmed_error calls objective_fact_revoke (in PROJECT_
 import { existsSync } from 'node:fs';
 import { createManagedReadOwner, managedDashboardReadOwnerFor, managedReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
 import { createDashboardView } from '../packages/hana-math/dashboard-view.mjs';
+import { createProjectRoster, restoredContext } from '../packages/hana-math/project/roster.mjs';
+import { createMainDelivery } from '../packages/hana-math/main-delivery.mjs';
 import { LIVE_APP, LIVE_PROVIDER, LIVE_ROUTE, LIVE_ACTIVATE, EPOCH_HEADER, SEQUENCE_HEADER } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
@@ -283,6 +285,59 @@ test('S2 A2b: dashboard-view keeps live lease bound on Core lock busy (RESEARCH_
   assert.equal(rOk.status, 200);
   assert.deepEqual(await rOk.json(), { ok: true });
   view.dispose();
+});
+
+test('Main handoff and resumeText send concise tool-only recovery guidance without full-text injection', async () => {
+  const project = {
+    meta: {
+      projectId: 'project-handoff-slim',
+      title: 'Bounded Title',
+      researchMode: 'focused',
+      startup: { state: 'accepted' },
+    },
+  };
+  const roster = createProjectRoster({
+    pool: {
+      async roster(pid) {
+        assert.equal(pid, 'project-handoff-slim');
+        return { revision: 1, capacity: 4, remaining: 2, researchers: [{ romanName: 'Iris', description: 'D'.repeat(2000), cost: 2, status: 'busy' }] };
+      },
+    },
+    store: {
+      async readJson() { throw new Error('handoff must NOT read input.json to inline problem/operatorProfile'); },
+    },
+    objectiveContext: async () => { throw new Error('handoff must NOT call objectiveContext to inline notes/objectives'); },
+    referenceReader: {
+      async getObjectiveMounted() { return [{ projectId: 'project-ref-1', label: 'Ref', note: 'Short ref note' }]; },
+    },
+    location: (_, name) => name,
+  });
+  const handoffText = await roster.handoff(project);
+  assert.ok(Buffer.byteLength(handoffText) < 2500, `handoff prompt too large: ${Buffer.byteLength(handoffText)} bytes`);
+  assert.ok(handoffText.includes('Project project-handoff-slim · Bounded Title'));
+  assert.ok(handoffText.includes('Read-only reference project-ref-1 · Ref · Short ref note'));
+  assert.ok(handoffText.includes(restoredContext()));
+  assert.match(handoffText, /math_material_read/);
+  assert.match(handoffText, /project_notes/);
+  assert.match(handoffText, /objective_notes/);
+  assert.match(handoffText, /objective_memory/);
+  assert.match(handoffText, /fact_graph/);
+  assert.equal(handoffText.includes('D'.repeat(100)), false, 'must not inline researcher bios');
+  assert.equal(await roster.kickoff(project, null), handoffText, 'non-initial kickoff(p, null) delegates to handoff(p)');
+
+  // Delivery resumeText() also never calls objectiveContext or duplicates restoredContext on handoff/resume.
+  const delivery = createMainDelivery({
+    sdk: {}, store: {}, now: () => 1000, active: () => true, save: async () => {}, bounded: p => p,
+    track: (_, p) => p, block: async () => {}, check: () => {},
+    checkBinding: async () => {}, collectDue: () => false, arm: async () => {},
+    currentMode: () => 'default',
+    objectiveContext: async () => { throw new Error('resumeText must NOT call objectiveContext'); },
+  });
+  const handoffResume = await delivery.resumeText({ meta: { projectId: 'project-handoff-slim' }, startupPrefix: handoffText });
+  assert.equal(handoffResume, handoffText);
+  const plainResume = await delivery.resumeText({ meta: { projectId: 'project-handoff-slim' }, startupPrefix: null });
+  assert.ok(Buffer.byteLength(plainResume) < 1200, `plain resume too large: ${Buffer.byteLength(plainResume)} bytes`);
+  assert.ok(plainResume.includes(restoredContext()));
 });
 
 test('S2 A5: horizons/dialogue retires dangling task when project disappears before horizonProject check', async (t) => {

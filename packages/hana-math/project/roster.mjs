@@ -23,15 +23,8 @@ export function currentWork({ objectives }) {
       + (notes ? `\nObjective Notes: ${notes}` : '')).join('\n\n') || 'none';
 }
 
-export function restoredContext(context, available = SESSION_PROMPT_BYTES) {
-  const team = context.team?.researchers && teamText(context.team);
-  const roster = !team ? '' : Buffer.byteLength(team) < available - 256 ? team : 'team.status';
-  const compose = (notes, work) => [`Main · restored context\nProject Notes: ${notes}\nCurrent objectives and assignments: ${work}`, roster].filter(Boolean).join('\n\n');
-  const notes = context.projectNotes || 'none';
-  const text = compose(notes, currentWork(context));
-  if (Buffer.byteLength(text) <= available) return text;
-  const compact = compose(notes, 'objective.list');
-  return Buffer.byteLength(compact) <= available ? compact : compose('project_notes.read', 'objective.list');
+export function restoredContext() {
+  return objectiveEvent('mainRestored');
 }
 
 export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator, reconcileLease, objectiveContext, referenceReader }) {
@@ -161,8 +154,31 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
     const text = await render();
     if (text && guard()) await controller.rosterChanged(projectId, { text, confirm: async () => text === await render() });
   }
+  async function handoff(p) {
+    const { projectId, researchMode = 'default' } = p.meta;
+    // Main handoff (newMain): send only role duty, project header, strategy, mounted reference locators,
+    // and on-demand tool recovery guidance. Never inline Project Notes, objectives, or research history.
+    const [team, referenceProjects] = await Promise.all([
+      pool.roster(projectId),
+      referenceReader.getObjectiveMounted(projectId),
+    ]);
+    check(team?.researchers, 'POOL_ROSTER_REQUIRED');
+    const references = referenceText(referenceProjects);
+    const refLine = references && Buffer.byteLength(references) <= 4096
+      ? references
+      : (referenceProjects?.length ? 'Read-only references: math_reference_read (action: "list")' : '');
+    const title = typeof p.meta.title === 'string' && p.meta.title.trim() ? p.meta.title.trim().slice(0, 128) : '';
+    return [
+      objectiveSessionInstructions('main'),
+      `Project ${projectId}${title ? ` · ${title}` : ''}`,
+      [strategyText(researchMode), refLine].filter(Boolean).join('\n'),
+      restoredContext(),
+    ].filter(Boolean).join('\n\n');
+  }
   async function kickoff(p, info) {
     const { projectId, researchMode = 'default' } = p.meta;
+    const isInitial = Boolean(info) || p.meta.startup?.state === 'skipped';
+    if (!isInitial) return handoff(p);
     const [{ problem, operatorProfile }, context, referenceProjects] = await Promise.all([
       store.readJson(location(p, 'input.json')),
       objectiveContext(projectId),
@@ -177,9 +193,8 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
       [strategyText(researchMode), 'math_material_read: PROBLEM.md, OPERATOR.md, skills', referenceText(referenceProjects)]
         .filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
     const available = SESSION_PROMPT_BYTES - Buffer.byteLength(prefix) - 512;
-    const work = info || p.meta.startup?.state === 'skipped' ? currentWork(context)
-      : restoredContext({ ...context, team: null }, available);
+    const work = currentWork(context);
     return prefix + '\n\n' + (Buffer.byteLength(work) <= available ? work : 'objective.list');
   }
-  return { privateProjectList, privateProjectSettings, staffing, researcher, kickoff, publicProject, status, update };
+  return { privateProjectList, privateProjectSettings, staffing, researcher, kickoff, handoff, publicProject, status, update };
 }

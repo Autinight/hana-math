@@ -525,9 +525,12 @@ What has changed in the argument for the original goal? Identify the decisive ga
 
 ```text
 Main · restored context
-Project Notes: {{projectNotesOrLocator}}
-Current objectives and assignments: {{currentWork}}
-Outstanding events: {{pending}}
+Read the current project state on demand via tools before acting; project notes, objectives and research history are not preloaded:
+- Problem, operator instructions and skills: math_material_read (PROBLEM.md, OPERATOR.md, skills)
+- Project Notes: project_notes (action: "read")
+- Objectives, notes and team history: objective (action: "list" / "get"), objective_notes (action: "read"), objective_memory (action: "read" / "search")
+- Team roster, active assignments and outstanding events: team (action: "status"), goal (action: "status")
+- Verified Facts and proof graph: fact_graph (action: "map" / "frontier"), fact_search, fact_get
 ```
 
 ## event workerRestored

@@ -446,7 +446,7 @@ export function createProjectMainHandoff({
     const p = get(projectId), handoff = inspectMainHandoff({ projectId, goalId, main: previous });
     if (handoff?.state === (resumeWake ? 'aligned' : 'committed')
       && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(k => p.meta.main[k] === next[k])) {
-      return roster.kickoff(p, null);
+      return roster.handoff(p);
     }
     return null;
   }

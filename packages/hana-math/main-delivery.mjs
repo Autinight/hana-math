@@ -28,9 +28,8 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   }
   async function resumeText(p) {
     const { projectId } = p.meta;
-    const context = p.startupPrefix ? null : await objectiveContext?.(projectId);
-    return join(p.startupPrefix || strategyText(currentMode(projectId)),
-      context && restoredContext(context, SESSION_PROMPT_BYTES - 512), 'Outstanding events: team.status');
+    if (p.startupPrefix) return p.startupPrefix;
+    return join(strategyText(currentMode(projectId)), restoredContext());
   }
   function wanted(p) {
     return active(p) && !p.setupPending && (p.startupPrefix || due(p.meta) || p.wake || p.checkIdle || p.pendingEvents.length > 0);
