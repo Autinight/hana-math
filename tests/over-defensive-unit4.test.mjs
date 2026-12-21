@@ -235,18 +235,25 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
   const reopened = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure' });
   assert.equal(reopened.version, 'v2');
   assert.equal(reopened.alreadyOpen, true);
+  // If v2 itself becomes an exhausted polish DRAFT, start_polish opens v3 instead of reopening v2 forever!
+  await paperStore.markVersionDraft(meta.paperId, 'v2', { blockers: [{ gate: 'referee', message: 'still open' }] });
+  await paperStore.writeJson(meta.paperId, 'versions/v2/reviews/referee-round-1.json', { role: 'paper-referee', round: 1, verdict: 'major-revision', summary: 'r1', issues: [], resolutions: [] });
+  await paperStore.writeJson(meta.paperId, 'versions/v2/reviews/referee-round-2.json', { role: 'paper-referee', round: 2, verdict: 'major-revision', summary: 'r2', issues: [], resolutions: [] });
+  const rev3 = await openRevision(paperStore, { paperId: meta.paperId }, { theme: 'structure', instructions: 'Round 3 fix.' });
+  assert.equal(rev3.version, 'v3');
+  assert.equal(rev3.alreadyOpen, false);
 
-  // Stop clears activeRuns immediately even if handle.done never resolves synchronously.
-  const completedTasks = [];
+  // Stop clears activeRuns immediately and cancels taskId WITHOUT triggering spurious tasks.fail even when handle.stop() resolves handle.done synchronously!
+  const taskEvents = [];
   let failStop = false;
   let finishSecond;
   const dispatch = createPaperDispatch({
     sdk: {
       tasks: {
         async create() { return { taskId: failStop ? 'pt-2' : 'pt-1' }; },
-        async cancel() {},
-        async complete(id) { completedTasks.push(id); },
-        async fail(id) { completedTasks.push(`fail:${id}`); },
+        async cancel(id) { taskEvents.push(`cancel:${id}`); },
+        async complete(id) { taskEvents.push(`complete:${id}`); },
+        async fail(id) { taskEvents.push(`fail:${id}`); },
       },
     },
     paperStore,
@@ -254,7 +261,18 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
     resolveRoleSelection: async () => ({ agentId: 'a-r', model: MODEL }),
     sessions: {
       start() {
-        if (!failStop) return { done: new Promise(() => {}), stop: async () => {} };
+        if (!failStop) {
+          let resolveDone;
+          const done = new Promise(res => { resolveDone = res; });
+          return {
+            done,
+            stop: async () => {
+              // Mirrors real createResearchSessions: handle.stop() resolves handle.done BEFORE returning!
+              resolveDone({ state: 'stopped', error: 'EXPLICIT_STOP' });
+              await Promise.resolve();
+            },
+          };
+        }
         return {
           done: new Promise(res => { finishSecond = res; }),
           stop: async () => { throw new Error('stop rpc failed'); },
@@ -263,18 +281,20 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
     },
   });
   const started = await dispatch.dispatch(
-    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { paperId: meta.paperId, activeVersion: 'v3', sessionPath: '/ed.jsonl' },
     { action: 'dispatch', role: 'reader', mode: 'skeleton-check', task: 'Check skeleton', async: true },
     { callToken: 'tok' },
   );
   assert.equal(started.status, 'running');
   const stopped = await dispatch.dispatch(
-    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { paperId: meta.paperId, activeVersion: 'v3', sessionPath: '/ed.jsonl' },
     { action: 'stop', runId: started.runId },
   );
   assert.equal(stopped.status, 'stopped');
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(taskEvents, ['cancel:pt-1'], 'normal stop must ONLY cancel taskId, never call tasks.fail first');
   const st = await dispatch.dispatch(
-    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { paperId: meta.paperId, activeVersion: 'v3', sessionPath: '/ed.jsonl' },
     { action: 'status' },
   );
   assert.equal(st.activeCount, 0);
@@ -282,17 +302,17 @@ test('U4 #5: paper-studio openRevision breaks Round-2 DRAFT review budget deadlo
   // If handle.stop() rejects, stop must NOT strand taskId via stopRequested: later completion settles task cleanly.
   failStop = true;
   const started2 = await dispatch.dispatch(
-    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { paperId: meta.paperId, activeVersion: 'v3', sessionPath: '/ed.jsonl' },
     { action: 'dispatch', role: 'reader', mode: 'skeleton-check', task: 'Check skeleton 2', async: true },
     { callToken: 'tok' },
   );
   await assert.rejects(dispatch.dispatch(
-    { paperId: meta.paperId, activeVersion: 'v2', sessionPath: '/ed.jsonl' },
+    { paperId: meta.paperId, activeVersion: 'v3', sessionPath: '/ed.jsonl' },
     { action: 'stop', runId: started2.runId },
   ), /stop rpc failed/);
   finishSecond({ state: 'completed', finalText: 'done' });
   await new Promise(r => setTimeout(r, 20));
-  assert.ok(completedTasks.includes('pt-2'), 'task pt-2 must settle cleanly after failed stop');
+  assert.ok(taskEvents.includes('complete:pt-2'), 'task pt-2 must settle cleanly after failed stop');
 });
 
 test('U4 #6: project-report-service retries prepareHistory after transient list failure and heals damaged', async () => {

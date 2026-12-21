@@ -224,8 +224,9 @@ async function revisionPlan(store, { meta, status: base, latest }, args, writes)
   const { paperId, currentVersion, latestVersion } = meta;
   let baseVersion = currentVersion;
   let baseStatus = base;
-  // Reopen an already-open polish version cleanly even when opened from an exhausted DRAFT (where currentVersion is null).
-  if (latest && !isFrozenVersionStatus(latest) && latest.pipeline === 'polish' && latest.baseVersion) {
+  const latestExhausted = await isExhaustedDraft(store, paperId, latest);
+  // Reopen an already-open polish version cleanly unless it has itself exhausted its review budget.
+  if (latest && !isFrozenVersionStatus(latest) && latest.pipeline === 'polish' && latest.baseVersion && !latestExhausted) {
     const matchesReadyBase = baseVersion && latestVersion !== baseVersion
       && isReadyBaselineStatus(baseStatus) && latest.baseVersion === baseVersion;
     let matchesExhaustedDraft = false;
@@ -239,10 +240,10 @@ async function revisionPlan(store, { meta, status: base, latest }, args, writes)
       return { meta, version: latestVersion, alreadyOpen: true, plan };
     }
   }
-  // Break Round-2 review budget deadlock: if the latest DRAFT version exhausted its
+  // Break Round-2 review budget deadlock: if the latest DRAFT/polish version exhausted its
   // review budget (cannot be promoted to READY and cannot run another review round),
-  // allow opening a fresh polish/revision version from that DRAFT.
-  if (!(baseVersion && isReadyBaselineStatus(baseStatus)) && await isExhaustedDraft(store, paperId, latest)) {
+  // allow opening a fresh polish/revision version from that version.
+  if (latestExhausted && (!(baseVersion && isReadyBaselineStatus(baseStatus)) || latest.pipeline === 'polish')) {
     baseVersion = latest.version;
     baseStatus = latest;
   }
@@ -712,7 +713,8 @@ export function createPaperDispatch({
       }
       record.result = result;
       activeRuns.delete(runId);
-      if (taskId && !record.stopRequested) {
+      if (taskId && !record.stopRequested && !record.taskSettled) {
+        record.taskSettled = true;
         if (result.ok) await sdk.tasks.complete?.(taskId, result).catch(() => {});
         else await sdk.tasks.fail?.(taskId, result.error).catch(() => {});
       }
@@ -786,11 +788,23 @@ export function createPaperDispatch({
     if (action === 'stop') {
       const rec = requirePaperRun(editorBinding.paperId, args.runId);
       const entry = activeRuns.get(rec.runId);
-      if (entry?.handle?.stop) {
-        await Promise.resolve(entry.handle.stop());
-      }
+      const prevStop = rec.stopRequested;
       rec.stopRequested = true;
-      if (rec.taskId && typeof sdk?.tasks?.cancel === 'function') {
+      if (entry?.handle?.stop) {
+        try {
+          await Promise.resolve(entry.handle.stop());
+        } catch (stopErr) {
+          rec.stopRequested = prevStop;
+          if (rec.taskId && !rec.stopRequested && rec.result && !rec.taskSettled) {
+            rec.taskSettled = true;
+            if (rec.result.ok) await sdk.tasks.complete?.(rec.taskId, rec.result).catch(() => {});
+            else await sdk.tasks.fail?.(rec.taskId, rec.result.error).catch(() => {});
+          }
+          throw stopErr;
+        }
+      }
+      if (rec.taskId && !rec.taskSettled && typeof sdk?.tasks?.cancel === 'function') {
+        rec.taskSettled = true;
         await sdk.tasks.cancel(rec.taskId, 'Stopped by paper_dispatch').catch(() => {});
       }
       if (rec.state === 'running') {

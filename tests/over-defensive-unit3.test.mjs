@@ -414,6 +414,50 @@ test('U3 #5 & #7: main-delivery tolerates transient RPC errors before blocking a
   await new Promise(r => setTimeout(r, 80));
   assert.equal(dupSendAttempts, 1, 'finish(unknown) timeout after sending.invoked must NEVER resend wake');
   assert.equal(pFinishHang.meta.state, 'blocked');
+
+  // 7) Transient error on second confirm() re-queues changedMode signal so backoff retry delivers it cleanly!
+  let sigConfirm = 0;
+  const sigSent = [];
+  const pSig = {
+    meta: {
+      projectId: 'project-u3-sig', goalId: 'g1', generation: 1, state: 'active',
+      main: { sessionId: 'main-s1', sessionPath: '/fixture/main.jsonl', identityConfirmed: true },
+      due: { control: null, audit: null }, send: null, handoffWake: { state: 'settled' },
+      workerStop: { state: 'not-requested' }, pendingResults: [],
+    },
+    setupPending: false, wake: null, startupPrefix: null, checkIdle: false,
+    pendingEvents: [{ generation: 1, change: 'changedMode' }],
+    sendJob: null,
+  };
+  const sigDelivery = createMainDelivery({
+    sdk: { sessions: { async send({ text }) { sigSent.push(text); return { accepted: true, sessionId: 'main-s1', sessionPath: '/fixture/main.jsonl' }; } } },
+    store: { async readJson() { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }, async write() {} },
+    now: () => 1000,
+    active: (proj) => proj.meta.state === 'active',
+    save: async () => {},
+    bounded: pr => pr,
+    track: (_proj, job) => job,
+    block: (proj) => { proj.meta.state = 'blocked'; },
+    check: (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }); },
+    checkBinding: async () => pSig.meta.main,
+    verifyRecipient: async () => {
+      sigConfirm++;
+      if (sigConfirm === 2) throw Object.assign(new Error('rpc hiccup on 2nd confirm'), { code: 'RPC_TIMEOUT' });
+      return true;
+    },
+    collectDue: () => {},
+    arm: async () => {},
+    currentMode: () => 'default',
+    recoveryReadiness: async () => ({ ready: true }),
+    workerStopSettled: () => true,
+    refreshDashboardTerminal: () => {},
+  });
+  sigDelivery.kick(pSig);
+  await pSig.sendJob;
+  assert.equal(pSig.pendingEvents.length, 1, 'changedMode signal must be re-queued on 2nd-confirm transient RPC error');
+  await new Promise(r => setTimeout(r, 80));
+  while (pSig.sendJob) await pSig.sendJob;
+  assert.equal(sigSent.length, 1, 're-queued changedMode signal must be delivered on retry');
 });
 
 test('U3 #9a: createTerminalReadFence accepts same-millisecond write.endedAt === token.endedAt and rejects later writes', () => {

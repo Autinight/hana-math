@@ -9,6 +9,7 @@ const fits = text => Buffer.byteLength(text) <= SESSION_PROMPT_BYTES;
 const join = (...parts) => parts.filter(Boolean).join('\n\n');
 const due = m => m.due.control || m.due.audit;
 const reviewPoints = m => ({ control: m.due.control?.at ?? null, audit: m.due.audit?.at ?? null });
+const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
 
 function reviewFor(points) {
   return points.audit != null
@@ -119,17 +120,18 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     const review = !wake && !startupPrefix && !input && due(m);
     let idle;
     if (!wake && !startupPrefix && !input && !review) {
-      p.checkIdle = false;
       idle = await idleKey(p);
-      if (!idle) return;
+      if (!idle) { p.checkIdle = false; return; }
     }
     if (!await confirm(p, main, input, generation)) {
       if (current() && input && p.pendingEvents[0] === input) p.pendingEvents.shift();
+      if (current() && idle) p.checkIdle = false;
       return;
     }
     const resume = wake && await bounded(resumeText(p));
     if (!current()) return;
     if (input && p.pendingEvents[0] === input) p.pendingEvents.shift();
+    if (idle) p.checkIdle = false;
     const { projectId } = m;
     const points = review ? reviewPoints(m) : { control: null, audit: null };
     const sending = { id: 'send-' + randomUUID(), generation, state: 'pending', invoked: false,
@@ -188,6 +190,12 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       check(text && fits(text), 'MAIN_CONTROL_MESSAGE_TOO_LARGE');
       sending.invoked = true;
       raw = sendToMain(main, text).catch(() => 'unknown');
+    } catch (error) {
+      if (!sending.invoked && current() && TRANSIENT_DELIVERY_ERRORS.has(error?.code)) {
+        if (input && !row) p.pendingEvents.unshift(input);
+        if (idle) p.checkIdle = true;
+      }
+      throw error;
     } finally {
       if (m.send === sending && !sending.invoked) {
         sending.notSent = true;
@@ -215,7 +223,6 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       throw error;
     }
   }
-  const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
   function cancelRetry(p) {
     if (p.retryTimer) { clearTimeout(p.retryTimer); p.retryTimer = null; }
     p.retryDelayMs = 0;
