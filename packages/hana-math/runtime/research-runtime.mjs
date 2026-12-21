@@ -1282,7 +1282,9 @@ function buildResearchRuntime(sdk, { packageRoot = ROOT, platform = process.plat
           && s.error?.code !== 'RESEARCH_RUNTIME_READ_SLOT_FENCED'
           && (s.cancelled || signal?.aborted || s.error?.code === 'RESEARCH_RUNTIME_TIMEOUT'
             || (settled && cleanRejectionError && s.error === cleanRejectionError)
-            || ['WORKSPACE_MONITOR_UNAVAILABLE', 'PROJECT_DASHBOARD_VIEW_DENIED', 'PROJECT_DASHBOARD_VIEW_CHANGED', 'PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(s.error?.cause?.code))) {
+            || ['WORKSPACE_MONITOR_UNAVAILABLE', 'PROJECT_DASHBOARD_VIEW_DENIED', 'PROJECT_DASHBOARD_VIEW_CHANGED',
+              'PROJECT_DASHBOARD_SNAPSHOT_CHANGED', 'DASHBOARD_VIEW_EXPIRED', 'DASHBOARD_VIEW_REPLACED',
+              'DASHBOARD_VIEW_HOST_DENIED', 'PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED'].includes(s.error?.cause?.code))) {
           s.frame.retire?.();
         } else s.frame.fence();
       }

@@ -107,7 +107,9 @@ test('S1 #3: refinement confirmed_error calls objective_fact_revoke (in PROJECT_
 });
 
 import { existsSync } from 'node:fs';
-import { createManagedReadOwner, managedReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
+import { createManagedReadOwner, managedDashboardReadOwnerFor, managedReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
+import { createDashboardView } from '../packages/hana-math/dashboard-view.mjs';
+import { LIVE_APP, LIVE_PROVIDER, LIVE_ROUTE, LIVE_ACTIVATE, EPOCH_HEADER, SEQUENCE_HEADER } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
 import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
@@ -174,16 +176,110 @@ test('S2 A2: managed-read-owner retires clean factSlots, preserves ioError cause
     data: dataDir, projectId: 'p2', requestId: '77777777-7777-4777-8777-777777777777', request: req.replace('11111111-1111-4111-8111-111111111111', '77777777-7777-4777-8777-777777777777'),
     reserve, guard: () => true, beforeStart: () => {},
   }), { code: 'RESEARCH_RUNTIME_READ_SLOT_FENCED' });
+  // Timeout and dashboard lease lifecycle errors during prepare() or takePublished() must NOT permanently fence slots.
+  const prepareDash = managedDashboardReadOwnerFor(owner, sdk);
+  for (const [idx, code] of ['RESEARCH_RUNTIME_TIMEOUT', 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED', 'DASHBOARD_VIEW_EXPIRED', 'DASHBOARD_VIEW_REPLACED', 'DASHBOARD_VIEW_HOST_DENIED'].entries()) {
+    const pid = `p-life-${idx}`;
+    const mkReq = (rid) => JSON.stringify({ schemaVersion: 1, requestId: rid, operation: 'dashboard_memory', context: { projectId: pid, role: 'main' }, arguments: { view: 'overview' } });
+    const rid1 = `8888888${idx}-8888-4888-8888-888888888888`;
+    const rid2 = `9999999${idx}-9999-4999-8999-999999999999`;
+    let guardCount = 0;
+    await assert.rejects(prepareDash({
+      data: dataDir, projectId: pid, requestId: rid1, request: mkReq(rid1),
+      reserve,
+      guard: () => { if (++guardCount === 3) throw Object.assign(new Error(code), { code }); },
+      beforeStart: () => {},
+    }), (err) => err?.code === code || err?.cause?.code === code);
+    const recovered = await prepareDash({
+      data: dataDir, projectId: pid, requestId: rid2, request: mkReq(rid2),
+      reserve, guard: () => true, beforeStart: () => {},
+    });
+    assert.equal(recovered.retire(), true, `slot must recover after ${code}`);
+  }
+  // RESEARCH_RUNTIME_TIMEOUT during takePublished() must rethrow intact without marking tampered.
+  let tpFail = false;
+  const tpReq = JSON.stringify({ schemaVersion: 1, requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', operation: 'fact_get', context: { projectId: 'p-tp', role: 'main' }, arguments: { fact_id: '0123456789abcdef' } });
+  const tpFrame = await prepareFact({
+    data: dataDir, projectId: 'p-tp', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', request: tpReq,
+    reserve,
+    guard: () => { if (tpFail) throw Object.assign(new Error('deadline'), { code: 'RESEARCH_RUNTIME_TIMEOUT' }); },
+    beforeStart: () => {},
+  });
+  tpFail = true;
+  await assert.rejects(tpFrame.takePublished(), { code: 'RESEARCH_RUNTIME_TIMEOUT' });
+  assert.equal(tpFrame.retire(), true, 'takePublished timeout must allow clean retire()');
+  tpFail = false;
+  const tpRecovered = await prepareFact({
+    data: dataDir, projectId: 'p-tp', requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', request: tpReq.replace('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
+    reserve, guard: () => true, beforeStart: () => {},
+  });
+  assert.equal(tpRecovered.retire(), true);
+
   await owner.dispose();
+});
+
+test('S2 A2b: dashboard-view keeps live lease bound on Core lock busy (RESEARCH_RUNTIME_REJECTED) and PROJECT_CORE_QUEUE_TIMEOUT', async () => {
+  const routes = new Map();
+  let registeredTool = null;
+  const epoch = 'a'.repeat(32);
+  const stampCtx = { documentId: 'doc-1', clientId: 'cli-1', viewId: 'view-1', providerId: LIVE_PROVIDER, appId: LIVE_APP, generation: 1, capabilities: ['read'] };
+  const docObj = { access: 'acc-1', context: stampCtx };
+  const sdk = {
+    documents: {
+      async requestView() { return { revision: 0, data: { epoch } }; },
+      async read() { return { ok: true, content: '{}' }; },
+    },
+    tools: {
+      async register(tool) { registeredTool = tool; },
+    },
+  };
+  let nextErr = null;
+  const view = createDashboardView(sdk, {
+    authorizeDashboardView: async () => async () => {
+      if (nextErr) { const e = nextErr; nextErr = null; throw e; }
+      return { ok: true };
+    },
+  });
+  view.registerRoutes({ get(routePath, handler) { routes.set(routePath, handler); } });
+  await view.registerTool();
+  const bindRes = await registeredTool.execute({
+    action: 'bind', projectId: 'project-busy-test', documentId: 'doc-1', clientId: 'cli-1', viewId: 'view-1', expectedRevision: 0,
+    context: { document: docObj },
+  });
+  assert.equal(bindRes.isError, false);
+  const makeCtx = (p) => {
+    const req = new Request(`http://localhost${p}`, { headers: { [EPOCH_HEADER]: epoch, [SEQUENCE_HEADER]: '1' } });
+    const appRequestContext = { appId: LIVE_APP, agentId: null, document: docObj };
+    return { req: { raw: req }, get(key) { return key === 'appRequestContext' ? appRequestContext : undefined; } };
+  };
+  const act = await routes.get(LIVE_ACTIVATE)(makeCtx(LIVE_ACTIVATE));
+  assert.equal(act.status, 204);
+
+  const overviewRoute = routes.get(`${LIVE_ROUTE}/api/overview`);
+  nextErr = Object.assign(new Error('project is busy'), { code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: 'busy', message: 'project is busy' } });
+  const rBusy = await overviewRoute(makeCtx(`${LIVE_ROUTE}/api/overview`));
+  assert.equal(rBusy.status, 503);
+  assert.equal((await rBusy.json()).error.code, 'PROJECT_CORE_BUSY');
+
+  nextErr = Object.assign(new Error('queue timeout'), { code: 'PROJECT_CORE_QUEUE_TIMEOUT' });
+  const rTimeout = await overviewRoute(makeCtx(`${LIVE_ROUTE}/api/overview`));
+  assert.equal(rTimeout.status, 503);
+  assert.equal((await rTimeout.json()).error.code, 'PROJECT_CORE_QUEUE_TIMEOUT');
+
+  const rOk = await overviewRoute(makeCtx(`${LIVE_ROUTE}/api/overview`));
+  assert.equal(rOk.status, 200);
+  assert.deepEqual(await rOk.json(), { ok: true });
+  view.dispose();
 });
 
 test('S2 A5: horizons/dialogue retires dangling task when project disappears before horizonProject check', async (t) => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-hz-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const projPath = path.join(dataDir, 'research', 'projects', 'p-gone', 'project.json');
+  const projId = 'project-gone';
+  const projPath = path.join(dataDir, 'research', 'projects', projId, 'project.json');
   await fs.mkdir(path.dirname(projPath), { recursive: true });
   await fs.writeFile(projPath, JSON.stringify({
-    schemaVersion: 2, collaboration: 'objective', projectId: 'p-gone', state: 'ready',
+    schemaVersion: 2, collaboration: 'objective', projectId: projId, state: 'ready',
     main: { privatePool: true, state: 'ready', sessionId: 'main-s1', agentId: 'a-main' },
   }));
   const tasks = new Map();
@@ -218,8 +314,11 @@ test('S2 A5: horizons/dialogue retires dangling task when project disappears bef
   });
   const actor = { role: 'operator', agentId: 'session-' + 'b'.repeat(24) };
   const ctx = { callToken: 'tok', sessionPath: '/caller.jsonl', sessionId: 'caller-s1' };
-  const asked = await dialogue.ask(actor, { projectId: 'p-gone', mode: 'discussion', body: 'Hi', idempotencyKey: 'k-gone' }, ctx, () => true);
+  const asked = await dialogue.ask(actor, { projectId: projId, mode: 'discussion', body: 'Hi', idempotencyKey: 'k-gone' }, ctx, () => true);
   assert.equal(asked.status, 'accepted');
+  // Check while project is still live on disk: remains accepted (proving live -> deleted transition).
+  const whileLive = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);
+  assert.equal(whileLive.status, 'accepted');
   // Delete project on disk: check() must retire and cancel task cleanly instead of throwing HORIZONS_DIALOGUE_DENIED!
   await fs.rm(projPath);
   const checked = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);

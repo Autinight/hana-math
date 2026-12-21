@@ -224,14 +224,18 @@ export function createHorizonDialogue({ sdk, projects, access }) {
       if (fingerprint) throw failure();
       const previous = { ...record };
       if (record.status === 'retired') return view(record, guard, previous);
-      if (record.status === 'replied' && record.settlement === 'unconfirmed') {
-        await reconcileReply(record, replyNotice(record.requestId)).catch(() => {});
-        if (record.settlement !== previous.settlement) await save(record);
+      if (record.status === 'replied') {
+        if (record.settlement === 'unconfirmed') {
+          await reconcileReply(record, replyNotice(record.requestId)).catch(() => {});
+          if (record.settlement !== previous.settlement) await save(record);
+        }
         return view(record, guard, previous);
       }
-      if (record.status === 'failed' && (record.taskId || record.cleanupPending) && !stopped.includes(record.settlement)) {
-        await settleFailure(record);
-        await save(record);
+      if (record.status === 'failed') {
+        if ((record.taskId || record.cleanupPending) && !stopped.includes(record.settlement)) {
+          await settleFailure(record);
+          await save(record);
+        }
         return view(record, guard, previous);
       }
       if (!['accepted', 'unconfirmed'].includes(record.status) || !record.taskId) throw failure();

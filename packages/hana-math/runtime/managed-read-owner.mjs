@@ -232,7 +232,7 @@ export function createManagedReadOwner(sdk) {
             s.previous = stamp; s.phase = 'waiting-for-validation'; return envelope;
           } catch (e) {
             s.phase = 'fenced';
-            if (e?.code === 'RESEARCH_RUNTIME_CANCELLED') throw e;
+            if (e?.code === 'RESEARCH_RUNTIME_CANCELLED' || e?.code === 'RESEARCH_RUNTIME_TIMEOUT') throw e;
             s.tampered = true;
             throw ioError(e);
           }
@@ -267,10 +267,13 @@ export function createManagedReadOwner(sdk) {
     try { return await activity; }
     catch (e) {
       s.phase = 'fenced';
-      const callerCancelled = e?.code === 'RESEARCH_RUNTIME_CANCELLED' || e?.code === 'RESEARCH_RUNTIME_CAPACITY'
-        || e?.code === 'WORKSPACE_MONITOR_UNAVAILABLE'
-        || e?.code === 'PROJECT_DASHBOARD_VIEW_DENIED' || e?.code === 'PROJECT_DASHBOARD_VIEW_CHANGED'
-        || e?.code === 'PROJECT_OWNER_DENIED' || e?.code === 'PROJECT_MAIN_DENIED';
+      const callerCancelled = [
+        'RESEARCH_RUNTIME_CANCELLED', 'RESEARCH_RUNTIME_TIMEOUT', 'RESEARCH_RUNTIME_CAPACITY',
+        'WORKSPACE_MONITOR_UNAVAILABLE',
+        'PROJECT_DASHBOARD_VIEW_DENIED', 'PROJECT_DASHBOARD_VIEW_CHANGED', 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED',
+        'DASHBOARD_VIEW_EXPIRED', 'DASHBOARD_VIEW_REPLACED', 'DASHBOARD_VIEW_HOST_DENIED',
+        'PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED',
+      ].includes(e?.code);
       if (fresh && !s.creationAttempted) slots.delete(projectId);
       else {
         if (!callerCancelled) s.tampered = true;

@@ -171,10 +171,12 @@ export function createDashboardView(sdk, projects, { now = () => performance.now
         return result;
       } catch (error) {
         if (req.signal.aborted) return deny('DASHBOARD_VIEW_REQUEST_ABORTED', 403);
-        const transient = ['PROJECT_CORE_BUSY', 'RESEARCH_RUNTIME_BUSY', 'RESEARCH_RUNTIME_TIMEOUT',
+        const coreBusy = error?.code === 'RESEARCH_RUNTIME_REJECTED' && error?.coreError?.code === 'busy';
+        const transient = ['PROJECT_CORE_BUSY', 'PROJECT_CORE_QUEUE_TIMEOUT', 'RESEARCH_RUNTIME_TIMEOUT',
           'PROJECT_CORE_TIMEOUT', 'CONTROL_TIMEOUT', 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED'];
-        if (transient.includes(error?.code)) {
-          return deny(error.code, error.code === 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED' ? 409 : 503);
+        if (coreBusy || transient.includes(error?.code)) {
+          const code = coreBusy ? 'PROJECT_CORE_BUSY' : error.code;
+          return deny(code, code === 'PROJECT_DASHBOARD_SNAPSHOT_CHANGED' ? 409 : 503);
         }
         if (eligible) invalidate(lease);
         return deny('DASHBOARD_VIEW_INVALIDATED', 403);
