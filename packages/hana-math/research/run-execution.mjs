@@ -191,7 +191,8 @@ export function createResearchRunExecution({
           const cause = matches && objectiveSessionFailure(r.meta, entry, result);
           if (cause) throw failure(cause.code);
         }
-        const stopped = r.meta.stopRequested && result.state === 'stopped' && result.error === 'HOST_TURN_ABORTED';
+        const stopped = r.meta.stopRequested && result.state === 'stopped'
+          && ['HOST_TURN_ABORTED', 'EXPLICIT_STOP'].includes(result.error);
         check(result.sessionId === entry.sessionId && result.modelTurn === turn && (stopped || result.state === 'running' && result.turnEnded === true)
           && !result.finalizing && !result.cleanupPending && !result.sendPending && !result.setupPending && !result.updateFailed, 'SESSION_NOT_COMPLETED');
         if (!stopped && started !== turn) await onStart(turn);

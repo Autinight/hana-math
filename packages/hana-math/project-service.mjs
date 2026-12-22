@@ -1135,6 +1135,8 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     taskReceipt,
     jobStatus,
     historicalRunRefs,
+    reconcileCleanupOnlyRuns: workerControl.reconcileCleanupOnlyRuns,
+    recoverObjectives: dispatch.recoverObjectives,
     invalidateDashboardProjectAvailability,
     getGoals: () => goals,
   });
@@ -1222,12 +1224,21 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     verifyRecipient: results.verifyRecipient, checkOutstanding: results.checkOutstanding, teamStatus,
     includesProject: id => projects.has(id),
     deferHistoricalWork, nextMonitorActivation,
-    recoveryReadiness: async input => {
+    recoveryReadiness: async (input, options) => {
       const p = get(input.projectId);
       // Before the wake, Main delivery rechecks readiness after activation.
       // Only the pre-activation pass may prepare interrupted work or change tools.
       const preparing = !freshProjects.has(p) && !goals.isActive(input.projectId);
-      if (preparing) await dispatch.recoverObjectives(p, undefined, { requireAll: false });
+      if (preparing) await dispatch.recoverObjectives(p, undefined, { requireAll: false, allowRebinding: true });
+      // Auto-heal pure Host cleanup residue only on explicit creator-authorized pre-activation resume.
+      if (options?.creatorAuthorized === true && !goals.isActive(input.projectId)) {
+        await workerControl.reconcileCleanupOnlyRuns(p, {
+          guard: () => {
+            options?.guard?.(false);
+            check(p.meta.main?.sessionId === input.main?.sessionId && !goals.isActive(input.projectId), 'PROJECT_RECOVERY_CHANGED');
+          },
+        });
+      }
       const readiness = await results.withRecipientTools(p, async () => {
         const result = await recoveryReadiness(input);
         if (result.ready && preparing && needsMainToolUpgrade(p.meta.main)) await upgradeMainTools(p, input.main);
@@ -1259,7 +1270,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (action !== 'status') assertNotSuperseded(p);
       return actor;
     },
-    inspectMainHandoff, checkRetiredMain, acceptMainRebind,
+    inspectMainHandoff,
+    checkRetiredMain: async input => {
+      const p = get(input.projectId);
+      await workerControl.reconcileCleanupOnlyRuns(p, { guard: () => input.guard?.(false) });
+      return checkRetiredMain(input);
+    },
+    acceptMainRebind,
     getMainBinding: async (ctx, { projectId }) => {
       const p = get(projectId);
       await authorize(p, ctx);
@@ -1408,6 +1425,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'newMain')) : args, ctx);
     openForBusiness();
     if ((action === 'start' || action === 'resume') && result?.state === 'active') {
+      await dispatch.reconcile(result.projectId).catch(() => {});
       await dashboard.syncGoalActiveDashboard(projects.get(result.projectId), result, ctx, action);
     }
     return goalReply(result);

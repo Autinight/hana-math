@@ -240,22 +240,37 @@ export function createResearchRunStore({
     }
   }
 
-  function persist(r, { preserveRunError = false, commit = null } = {}) {
+  function persist(r, { preserveRunError = false, commit = null, guard = null } = {}) {
     if (r.recoveryReadOnly) return Promise.resolve(); // Cleanup of historical terminal runs must not rewrite their evidence.
     if (commit !== null) check(typeof commit === 'function', 'INVALID_INPUT');
-    const job = r.writes.catch(() => {}).then(async () => {
-      let payload = r.meta;
-      if (commit) {
-        payload = copy(r.meta);
-        commit(payload);
+    if (guard !== null) check(typeof guard === 'function', 'INVALID_INPUT');
+    let admissionRefused = false;
+    const checkedGuard = guard ? () => {
+      try { guard(); } catch (err) { admissionRefused = true; throw err; }
+    } : null;
+    let job;
+    job = r.writes.catch(() => {}).then(async () => {
+      try {
+        if (checkedGuard) checkedGuard();
+        let payload = r.meta;
+        if (commit) {
+          payload = copy(r.meta);
+          commit(payload);
+        }
+        if (checkedGuard) {
+          await store.writeGuarded(pathOf(r), encoded(payload), { guard: checkedGuard, recheck: async () => { checkedGuard(); } });
+        } else {
+          await store.write(pathOf(r), encoded(payload), true);
+        }
+        if (commit) commit(r.meta);
+      } finally {
+        if (r.writePending === job) r.writePending = null;
       }
-      await store.write(pathOf(r), encoded(payload), true);
-      if (commit) commit(r.meta);
     });
     r.writePending = job;
-    job.finally(() => { if (r.writePending === job) r.writePending = null; }).catch(() => {});
     r.writes = job;
     job.catch((e) => {
+      if (admissionRefused) return;
       r.persistenceFailed = true;
       r.meta.cleanupPending = true;
       if (r.meta.submissionDiagnostics) r.meta.submissionDiagnostics.recordingComplete = false;
@@ -327,8 +342,18 @@ export function createResearchRunStore({
     });
   }
 
-  const isScheduleMissing = (e) => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(e?.code);
-  const isTaskMissing = (e) => e?.code === 'NOT_FOUND' || e?.code === 'TASK_NOT_FOUND';
+  const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const isMissingResourceMessage = (message, noun, id) => {
+    if (typeof message !== 'string') return false;
+    const trimmed = message.trim();
+    const verb = '(?:not[\\s_-]?found|does not exist|was deleted|is deleted|deleted)';
+    const exactId = typeof id === 'string' && id.length > 0 ? `(?:\\s+${escapeRegex(id)})?` : '';
+    return new RegExp(`^(?:${noun}${exactId}\\s+${verb}(?:$|[\\s:.,;!?])|(?:no such|unknown)\\s+${noun}(?:$|[\\s:.,;!?]))`, 'i').test(trimmed);
+  };
+  const isScheduleMissing = (e, scheduleId = null) => ['NOT_FOUND', 'SCHEDULE_NOT_FOUND'].includes(e?.code)
+    || (e?.code === 'APP_HOST_ERROR' && isMissingResourceMessage(e?.message, 'schedule', scheduleId));
+  const isTaskMissing = (e, taskId = null) => e?.code === 'NOT_FOUND' || e?.code === 'TASK_NOT_FOUND'
+    || (e?.code === 'APP_HOST_ERROR' && isMissingResourceMessage(e?.message, 'task', taskId));
 
   async function unschedule(r, id, host = sdk) {
     if (!id) return;
@@ -338,12 +363,12 @@ export function createResearchRunStore({
     r.scheduleIds.add(id); r.meta.scheduleIds = [...r.scheduleIds];
     const removal = Promise.resolve().then(() => host.tasks.unschedule(id)).then(
       (receipt) => {
-        check((receipt?.ok === true && !receipt.error) || isScheduleMissing(receipt?.error), 'HOST_OPERATION_FAILED');
+        check((receipt?.ok === true && !receipt.error) || isScheduleMissing(receipt?.error, id), 'HOST_OPERATION_FAILED');
         r.scheduleIds.delete(id); r.meta.scheduleIds = [...r.scheduleIds];
         return persist(r);
       },
       (err) => {
-        if (!isScheduleMissing(err)) throw err;
+        if (!isScheduleMissing(err, id)) throw err;
         r.scheduleIds.delete(id); r.meta.scheduleIds = [...r.scheduleIds];
         return persist(r);
       },
@@ -362,7 +387,7 @@ export function createResearchRunStore({
     catch (e) { r.meta.delivery = { state: 'unknown', delivered: false, error: errorInfo(e) }; }
   }
 
-  async function settleCoreTask(r, outcome = 'failed', host = sdk) {
+  async function settleCoreTask(r, outcome = 'failed', host = sdk, { allowFailedReconcile = false } = {}) {
     const meta = r.meta;
     if (!meta.coreTaskId) {
       check(!meta.coreTaskCreatePending && !meta.coreTaskSettlementPending, 'CORE_TASK_CREATE_UNCONFIRMED'); return;
@@ -385,7 +410,9 @@ export function createResearchRunStore({
       check(expected === 'canceled' ? ['canceled', 'aborted'].includes(receipt.status) : receipt.status === expected, 'CORE_TASK_RECEIPT_MISMATCH');
       settledHere = receipt.status;
     } else {
-      if (meta.coreTaskTerminalExpected && !['canceled', 'aborted'].includes(task.status)) {
+      if (allowFailedReconcile && meta.coreTaskSettlementPending && task.status === 'failed') {
+        meta.coreTaskTerminalExpected = 'failed';
+      } else if (meta.coreTaskTerminalExpected && !['canceled', 'aborted'].includes(task.status)) {
         check(task.status === meta.coreTaskTerminalExpected, 'CORE_TASK_RECEIPT_MISMATCH');
       }
       if (!meta.coreTaskTerminalExpected) meta.coreTaskTerminalExpected = task.status === 'aborted' ? 'canceled' : task.status;
@@ -417,7 +444,12 @@ export function createResearchRunStore({
     return rows;
   }
 
-  async function reconcile(r, host = sdk, { allowUnlistedKnownTasks = false, allowUnconfirmedSend = allowUnlistedKnownTasks, allowEvictedSettledTasks = allowUnlistedKnownTasks } = {}) {
+  async function reconcile(r, host = sdk, {
+    allowUnlistedKnownTasks = false,
+    allowUnconfirmedSend = allowUnlistedKnownTasks,
+    allowEvictedSettledTasks = allowUnlistedKnownTasks,
+    allowMissingSession = allowUnlistedKnownTasks || allowEvictedSettledTasks,
+  } = {}) {
     const meta = r.meta, errors = [];
     const attempt = async (fn) => { try { await fn(); return true; } catch (e) { errors.push(errorInfo(e)); return false; } };
     const schedulesKnown = await attempt(async () => {
@@ -478,7 +510,7 @@ export function createResearchRunStore({
         for (const sessionId of ids) {
           const receipt = await confirmResearchSessionStop(host, { ...entry, sessionId }, {
             allowUnconfirmedSend,
-            allowMissingSession: allowUnlistedKnownTasks,
+            allowMissingSession,
           });
           entry.sessionId = sessionId;
           if (receipt.sessionPath) entry.sessionPath = receipt.sessionPath;
@@ -495,11 +527,17 @@ export function createResearchRunStore({
         let fetched;
         try { fetched = await bounded(host.tasks.get(taskId)); }
         catch (e) {
-          if (priorRootTaskSettled && taskId === meta.taskId && !listedTaskIds.has(taskId) && isTaskMissing(e)) return;
+          if ((allowUnlistedKnownTasks || priorRootTaskSettled) && taskId === meta.taskId && !listedTaskIds.has(taskId) && isTaskMissing(e, taskId)) {
+            meta.taskTerminalExpected ||= 'failed';
+            return;
+          }
           throw e;
         }
         if (fetched === null) {
-          if (priorRootTaskSettled && taskId === meta.taskId && !listedTaskIds.has(taskId)) return;
+          if ((allowUnlistedKnownTasks || priorRootTaskSettled) && taskId === meta.taskId && !listedTaskIds.has(taskId)) {
+            meta.taskTerminalExpected ||= 'failed';
+            return;
+          }
           throw failure('TASK_RECONCILIATION_MISSING');
         }
         const task = rootTaskReceipt(fetched, { ...meta, taskId });
@@ -507,6 +545,8 @@ export function createResearchRunStore({
           meta.taskTerminalExpected = 'failed'; await persist(r);
           const receipt = rootTaskReceipt(await bounded(host.tasks.fail(taskId, taskFailure(meta, 'INTERRUPTED'))), { ...meta, taskId });
           check(receipt.status === 'failed', 'TASK_RECEIPT_MISMATCH');
+        } else if (allowUnlistedKnownTasks && meta.taskSettlementPending && task.status === 'failed') {
+          meta.taskTerminalExpected = 'failed';
         } else if (meta.taskTerminalExpected && !['aborted', 'canceled'].includes(task.status)) check(task.status === meta.taskTerminalExpected, 'TASK_RECEIPT_MISMATCH');
       });
       settled = settled && confirmed;
@@ -518,15 +558,23 @@ export function createResearchRunStore({
             let fetched;
             try { fetched = await bounded(host.tasks.get(taskId)); }
             catch (e) {
-              if (priorCoreTaskSettled && isTaskMissing(e)) { meta.coreTaskSettlementPending = false; return; }
+              if ((allowUnlistedKnownTasks || priorCoreTaskSettled) && isTaskMissing(e, taskId)) {
+                meta.coreTaskSettlementPending = false;
+                meta.coreTaskTerminalExpected ||= 'failed';
+                return;
+              }
               throw e;
             }
             if (fetched === null) {
-              if (priorCoreTaskSettled) { meta.coreTaskSettlementPending = false; return; }
+              if (allowUnlistedKnownTasks || priorCoreTaskSettled) {
+                meta.coreTaskSettlementPending = false;
+                meta.coreTaskTerminalExpected ||= 'failed';
+                return;
+              }
               throw failure('CORE_TASK_RECONCILIATION_MISSING');
             }
           }
-          return settleCoreTask(r, false, host);
+          return settleCoreTask(r, false, host, { allowFailedReconcile: allowUnlistedKnownTasks });
         }
         const task = coreTaskReceipt(await bounded(host.tasks.get(taskId)), meta.runId, taskId);
         if (!TASK_TERMINAL.has(task.status)) {
@@ -678,7 +726,13 @@ export function createResearchRunStore({
     }]));
     const host = observing ? {
       agents: observe('agents', { list: 'listQueries' }),
-      sessions: observe('sessions', { list: 'listQueries', get: 'getQueries', context: 'getQueries', abort: 'historicalSessionAbortAttempts' }),
+      sessions: observe('sessions', {
+        list: 'listQueries',
+        get: 'getQueries',
+        context: 'getQueries',
+        abort: 'historicalSessionAbortAttempts',
+        ...(typeof sdk.sessions?.archive === 'function' ? { archive: null } : {}),
+      }),
       tasks: observe('tasks', { list: 'listQueries', listSchedules: 'listQueries', get: 'getQueries', getDelivery: 'deliveryQueries', unschedule: null, fail: null, complete: null }),
     } : sdk;
     reportProgress();
@@ -991,7 +1045,7 @@ export function createResearchRunStore({
           if (m.taskId) {
             let fetched;
             try { fetched = await bounded(sdk.tasks.get(m.taskId)); }
-            catch (e) { if (!isTaskMissing(e)) throw e; fetched = null; }
+            catch (e) { if (!isTaskMissing(e, m.taskId)) throw e; fetched = null; }
             if (fetched !== null) {
               const task = rootTaskReceipt(fetched, m);
               check(TASK_TERMINAL.has(task.status), 'RECOVERY_BLOCKED');
@@ -1000,7 +1054,7 @@ export function createResearchRunStore({
           if (m.coreTaskId) {
             let fetched;
             try { fetched = await bounded(sdk.tasks.get(m.coreTaskId)); }
-            catch (e) { if (!isTaskMissing(e)) throw e; fetched = null; }
+            catch (e) { if (!isTaskMissing(e, m.coreTaskId)) throw e; fetched = null; }
             if (fetched !== null) {
               const task = coreTaskReceipt(fetched, m.runId, m.coreTaskId);
               check(TASK_TERMINAL.has(task.status), 'RECOVERY_BLOCKED');
@@ -1212,14 +1266,14 @@ export function createResearchRunStore({
     });
     const targetProof = targets();
     const sets = ['pending', 'operations', 'readCores', 'runtimeDisposals', 'runtimeCleanupOwners', 'scheduleIds'].map((key) => [key, r[key], [...r[key]]]);
-    const scalars = ['admissionPending', 'pipelinePending', 'finishing', 'core', 'runtimeCleanupUnowned', 'runtimeCleanupInherited', 'unsettledMutation'].map((key) => [key, r[key]]);
+    const scalars = ['admissionPending', 'pipelinePending', 'finishing', 'core', 'runtimeCleanupUnowned', 'runtimeCleanupInherited', 'unsettledMutation', 'reconciling'].map((key) => [key, r[key]]);
     const job = {
       mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 }, pending: new Set(), done: false, invalid: false,
       state: 'unknown', code: 'RECHECK_PENDING',
     };
     job.guard = () => {
       try {
-        check(!job.invalid && (!strict || !isDisposed()) && runs.get(runId) === r && r.meta === meta && targets() === targetProof
+        check(!job.invalid && (!strict || !isDisposed()) && !r.reconciling && runs.get(runId) === r && r.meta === meta && targets() === targetProof
           && (!strict || cleanWorkerTerminal(meta) && !r.persistenceFailed)
           && sets.every(([key, set, members]) => r[key] === set && set.size === members.length && members.every((value) => set.has(value)))
           && scalars.every(([key, value]) => r[key] === value), 'RECHECK_GUARD_INVALID');
@@ -1252,6 +1306,7 @@ export function createResearchRunStore({
     };
     host.tasks.unschedule = forward('tasks', 'unschedule', 'scheduleRemove'); host.tasks.fail = forward('tasks', 'fail', 'taskFail');
     host.sessions.abort = forward('sessions', 'abort', 'sessionAbort');
+    if (typeof sdk.sessions?.archive === 'function') host.sessions.archive = forward('sessions', 'archive');
     // No await between the initial proof and publishing the singleflight slot.
     const drainPending = async () => {
       const drainUntil = Date.now() + CLEANUP_BOUNDED_MS;
@@ -1354,9 +1409,65 @@ export function createResearchRunStore({
     return dto(timeout ? 'unknown' : job.state, timeout ? 'RECHECK_TIMEOUT' : job.code, initiated, !initiated, job.mutationAttempts, job);
   }
 
-  async function projectWorkerReconcile({ projectId, targets, mode }, options) {
+  const CLEANUP_ONLY_BLOCKERS = new Set([
+    'CLEANUP_PENDING',
+    'FINALIZING_PENDING',
+    'PHASE_MISMATCH',
+    'ENDED_AT_MISSING',
+    'ABORT_OUTCOME_UNCONFIRMED',
+    'TASK_SETTLEMENT_PENDING',
+    'TASK_SETTLEMENT_UNCONFIRMED',
+    'CORE_TASK_SETTLEMENT_PENDING',
+    'SCHEDULE_PENDING',
+    'SCHEDULE_REMAINING',
+    'SESSION_UNSETTLED',
+    'WORKER_SETTLEMENT_UNCONFIRMED',
+  ]);
+
+  function isPureCleanupOnlyRun(r, blockersBefore) {
+    const m = r.meta;
+    const hasCleanupResidue = blockersBefore.some(b => CLEANUP_ONLY_BLOCKERS.has(b.code))
+      || (blockersBefore.some(b => b.code === 'RECOVERY_UNSETTLED') && Array.isArray(m.cleanupErrors) && m.cleanupErrors.length > 0);
+    const prefix = `math-research:${m.runId}:`;
+    const hasValidSessions = Array.isArray(m.sessions)
+      && m.sessions.every(s => typeof s.sessionId === 'string' && s.sessionId.length > 0
+        && typeof s.agentId === 'string' && s.agentId.length > 0
+        && typeof s.kind === 'string' && s.kind.startsWith(prefix) && /^\d+$/.test(s.kind.slice(prefix.length))
+        && (!m.selections || m.selections[s.role]?.agentId === s.agentId)
+        && (!s.binding || (s.binding.runId === m.runId && s.binding.projectId === m.projectId
+          && ['role', 'agentId', 'cwd', 'sessionId', 'sessionPath', 'submissionId'].every(key => s.binding[key] === s[key])))
+        && s.submitted !== true && s.sendPending !== true
+        && ['accepted', 'not-sent', 'rejected'].includes(s.sendState))
+      && new Set(m.sessions.map(s => s.sessionId)).size === m.sessions.length
+      && new Set(m.sessions.map(s => s.kind)).size === m.sessions.length;
+    return hasCleanupResidue
+      && blockersBefore.every(b => CLEANUP_ONLY_BLOCKERS.has(b.code) || b.code === 'RECOVERY_UNSETTLED')
+      && !ACTIVE.has(m.state)
+      && ['failed', 'stopped', 'interrupted'].includes(m.state)
+      && !interruptedObjective(m)
+      && !r.persistenceFailed
+      && !m.runtimeCleanupPending
+      && !r.runtimeCleanupInherited
+      && !r.runtimeCleanupUnowned
+      && !m.indeterminate
+      && !m.error?.indeterminate
+      && m.error?.cleanup?.confirmed !== false
+      && m.lastResultError?.cleanup?.confirmed !== false
+      && !r.unsettledMutation
+      && !candidatePending(m)
+      && !(Array.isArray(m.pendingMutations) && m.pendingMutations.length > 0)
+      && !m.resourceBlocked
+      && !m.taskCreatePending
+      && !m.coreTaskCreatePending
+      && m.sendingInput === undefined
+      && !m.submissions.some(sub => !['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state))
+      && hasValidSessions;
+  }
+
+  async function projectWorkerReconcile({ projectId, targets, mode, cleanupOnly = false }, options) {
     contextId(projectId);
     check(mode === 'inspect' || mode === 'apply', 'INVALID_INPUT');
+    check(typeof cleanupOnly === 'boolean', 'INVALID_INPUT');
     check(Array.isArray(targets) && targets.length > 0 && targets.length <= 64, 'INVALID_INPUT');
     const invocationGuard = options?.guard;
     check(typeof invocationGuard === 'function', 'INVALID_INPUT');
@@ -1416,7 +1527,7 @@ export function createResearchRunStore({
       }
       // mode === 'apply'
       if (alreadySettled) {
-        if (loadedDeferred) { callerGuard(); runs.set(runId, r); }
+        if (loadedDeferred && !cleanupOnly) { callerGuard(); runs.set(runId, r); }
         results.push({
           workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
           status: 'already-settled', settled: true, persisted: false,
@@ -1432,13 +1543,23 @@ export function createResearchRunStore({
       if (r.checkingInterruption) hardBlockers.push({ kind: 'runtime', code: 'COORDINATOR_ACTIVE' });
       if (ACTIVE.has(r.meta.state) && !deferredActive) hardBlockers.push({ kind: 'run', code: 'RUN_ACTIVE', state: r.meta.state, phase: r.meta.phase });
       else if (!ACTIVE.has(r.meta.state) && !['finished', 'failed', 'stopped', 'interrupted'].includes(r.meta.state)) hardBlockers.push({ kind: 'run', code: 'RUN_NOT_TERMINAL', state: r.meta.state });
-      if (coordinatorBusy(r) || r.pending.size > 0 || r.operations.size > 0 || r.readCores.size > 0
+      if (r.reconciling || r.recoveryCheck || r.writePending || coordinatorBusy(r) || r.pending.size > 0 || r.operations.size > 0 || r.readCores.size > 0
         || r.runtimeDisposals.size > 0 || r.runtimeCleanupOwners.size > 0) hardBlockers.push({ kind: 'runtime', code: 'COORDINATOR_ACTIVE' });
       if (hardBlockers.length > 0) {
         results.push({
           workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
           status: 'blocked', settled: false, persisted: false,
           blockers: blockersBefore, missingEvidence: hardBlockers.map((b) => b.code),
+          mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 },
+          view: view(r),
+        });
+        continue;
+      }
+      if (cleanupOnly && !isPureCleanupOnlyRun(r, blockersBefore)) {
+        results.push({
+          workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
+          status: 'skipped-non-cleanup', settled: false, persisted: false,
+          blockers: blockersBefore, missingEvidence: [],
           mutationAttempts: { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 },
           view: view(r),
         });
@@ -1458,11 +1579,13 @@ export function createResearchRunStore({
       host.tasks.unschedule = forward('tasks', 'unschedule', 'scheduleRemove');
       host.tasks.fail = forward('tasks', 'fail', 'taskFail');
       host.sessions.abort = forward('sessions', 'abort', 'sessionAbort');
+      if (typeof sdk.sessions?.archive === 'function') host.sessions.archive = forward('sessions', 'archive');
       const cleanup = runtime(copy(r.meta));
       cleanup.recoveryReadOnly = true;
       if (r.deferredHistory) projectPreparations.delete(projectId);
       r.reconciling = true;
       let verificationError = null;
+      let missingEvidence = [];
       try {
         if (draftOwner) {
           // Only the submission is unsettled. Observe the old owner; do not abort
@@ -1480,129 +1603,136 @@ export function createResearchRunStore({
             cleanup.meta.recovery = null;
             verificationError = batch.errors?.get(cleanup) ?? null;
           }
-        } else await reconcile(cleanup, host, { allowUnlistedKnownTasks: true });
-      } finally { r.reconciling = false; }
-      callerGuard();
-      const missingEvidence = [];
-      if (cleanup.meta.recovery?.schedules !== true || cleanup.scheduleIds.size > 0) missingEvidence.push('HOST_SCHEDULES_UNCONFIRMED');
-      if (cleanup.meta.recovery?.tasks !== true || cleanup.meta.taskCreatePending || cleanup.meta.taskSettlementPending) missingEvidence.push('HOST_ROOT_TASK_UNCONFIRMED');
-      if (cleanup.meta.recovery?.coreTasks !== true || cleanup.meta.coreTaskCreatePending || cleanup.meta.coreTaskSettlementPending) missingEvidence.push('HOST_CORE_TASK_UNCONFIRMED');
-      if (cleanup.meta.recovery?.sessions !== true || cleanup.meta.sessions.some((s) => s.cleanupPending || !confirmedSessionStop(s))) {
-        missingEvidence.push('HOST_SESSIONS_UNCONFIRMED');
-      }
-      if (missingEvidence.length > 0) {
-        results.push({
-          workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
-          status: 'insufficient-evidence', settled: false, persisted: false,
-          blockers: inspectWorkerRunBlockers(cleanup), missingEvidence,
-          ...(verificationError ? { verificationError } : {}),
-          mutationAttempts,
-          view: view(r),
-        });
-        continue;
-      }
-      // All Host tasks, schedules, core tasks, and sessions are confirmed terminal/stopped.
-      // Preserve true terminal state and error; transition pre-restart active runs to interrupted.
-      // Never promote unverified submissions to facts.
-      const m = r.meta;
-      const clearedAudit = [];
-      if (deferredActive) {
-        clearedAudit.push('RUN_ACTIVE');
-        m.state = 'interrupted';
-        m.error ||= errorInfo(failure('INTERRUPTED'));
-      }
-      if (m.runtimeCleanupPending || r.runtimeCleanupInherited || r.runtimeCleanupUnowned) clearedAudit.push('RUNTIME_CLEANUP_PENDING');
-      if (m.indeterminate) clearedAudit.push('RUN_INDETERMINATE');
-      if (m.sendingInput !== undefined) {
-        delete m.sendingInput;
-        clearedAudit.push('SENDING_INPUT_PENDING');
-      }
-      if (m.error) {
-        if (m.error.indeterminate) { m.error.indeterminate = false; clearedAudit.push('ERROR_INDETERMINATE'); }
-        if (m.error.cleanup?.confirmed === false) { m.error.cleanup.confirmed = true; clearedAudit.push('ERROR_CLEANUP_UNCONFIRMED'); }
-      }
-      if (m.lastResultError?.cleanup?.confirmed === false) m.lastResultError.cleanup.confirmed = true;
-      if (candidatePending(m)) clearedAudit.push('CANDIDATE_SETTLEMENT_PENDING');
-      if (Array.isArray(m.pendingMutations) && m.pendingMutations.length > 0) clearedAudit.push('PENDING_MUTATIONS');
-      if (!m.taskId && cleanup.meta.taskId) m.taskId = cleanup.meta.taskId;
-      if (!m.coreTaskId && cleanup.meta.coreTaskId) m.coreTaskId = cleanup.meta.coreTaskId;
-      m.phase = m.state;
-      if (!validTerminalEnd(m.endedAt)) m.endedAt = Date.now();
-      m.finalizing = false;
-      m.abortOutcome = 'confirmed';
-      m.cleanupPending = false;
-      m.runtimeCleanupPending = false;
-      m.runtimeCleanupError = null;
-      r.runtimeCleanupInherited = false;
-      r.runtimeCleanupUnowned = false;
-      m.indeterminate = false;
-      m.candidateSettlement = null;
-      m.pendingMutations = [];
-      r.unsettledMutation = false;
-      r.persistenceFailed = false;
-      m.taskCreatePending = false;
-      m.coreTaskCreatePending = false;
-      m.schedulePending = false;
-      m.scheduleIds = [];
-      r.scheduleIds.clear();
-      m.taskSettlementPending = false;
-      m.coreTaskSettlementPending = false;
-      if (cleanup.meta.taskTerminalExpected && !m.taskTerminalExpected) m.taskTerminalExpected = cleanup.meta.taskTerminalExpected;
-      if (cleanup.meta.coreTaskTerminalExpected && !m.coreTaskTerminalExpected) m.coreTaskTerminalExpected = cleanup.meta.coreTaskTerminalExpected;
-      m.resourceBlocked = false;
-      delete m.workerSettledAt;
-      m.recovery = copy(cleanup.meta.recovery);
-      m.reconciledAt = Date.now();
-      if (cleanup.meta.delivery && (!m.delivery
-        || ['pending', 'failed', 'unknown'].includes(m.delivery.state) && !['failed', 'unknown'].includes(cleanup.meta.delivery.state))) {
-        m.delivery = copy(cleanup.meta.delivery);
-      }
-      const keptSessions = [];
-      for (let i = 0; i < m.sessions.length; i++) {
-        const dst = m.sessions[i], src = cleanup.meta.sessions[i];
-        if (!dst.sessionId && !src?.sessionId && src?.abortOutcome === 'idle-confirmed') {
-          clearedAudit.push('SESSION_NOT_CREATED');
+        } else await reconcile(cleanup, host, { allowUnlistedKnownTasks: true, allowUnconfirmedSend: !cleanupOnly });
+        callerGuard();
+        if (cleanup.meta.recovery?.schedules !== true || cleanup.scheduleIds.size > 0) missingEvidence.push('HOST_SCHEDULES_UNCONFIRMED');
+        if (cleanup.meta.recovery?.tasks !== true || cleanup.meta.taskCreatePending || cleanup.meta.taskSettlementPending) missingEvidence.push('HOST_ROOT_TASK_UNCONFIRMED');
+        if (cleanup.meta.recovery?.coreTasks !== true || cleanup.meta.coreTaskCreatePending || cleanup.meta.coreTaskSettlementPending) missingEvidence.push('HOST_CORE_TASK_UNCONFIRMED');
+        if (cleanup.meta.recovery?.sessions !== true
+          || cleanup.meta.sessions.some((s) => s.cleanupPending || !confirmedSessionStop(s) || (s.sessionId && !(typeof s.sessionPath === 'string' && s.sessionPath)))) {
+          missingEvidence.push('HOST_SESSIONS_UNCONFIRMED');
+        }
+        if (missingEvidence.length > 0) {
+          results.push({
+            workerId, runId, state: r.meta.state, phase: r.meta.phase, error: r.meta.error ? { code: r.meta.error.code } : null,
+            status: 'insufficient-evidence', settled: false, persisted: false,
+            blockers: inspectWorkerRunBlockers(cleanup), missingEvidence,
+            ...(verificationError ? { verificationError } : {}),
+            mutationAttempts,
+            view: view(r),
+          });
           continue;
         }
-        dst.active = false;
-        dst.cleanupPending = false;
-        dst.sendPending = false;
-        dst.setupPending = false;
-        dst.finalizing = false;
-        if (dst.submitted) dst.submitted = false;
-        if (!['accepted', 'not-sent', 'rejected', 'unconfirmed'].includes(dst.sendState)) dst.sendState = 'unconfirmed';
-        if (src?.sessionId) dst.sessionId = src.sessionId;
-        if (src?.sessionPath) dst.sessionPath = src.sessionPath;
-        if (src?.abortOutcome) dst.abortOutcome = src.abortOutcome;
-        if (['creating', 'queued', 'running', 'starting', 'stopping'].includes(dst.state) || dst.state === 'stopped' && dst.phase !== 'stopped') {
-          dst.state = 'stopped'; dst.phase = 'stopped';
-        } else if (['failed', 'timed-out'].includes(dst.state) && dst.phase === 'finalizing') {
-          dst.phase = dst.state;
+        // All Host tasks, schedules, core tasks, and sessions are confirmed terminal/stopped.
+        // Stage all mutations into a copy and commit via guarded write before updating in-memory state.
+        // Preserve true terminal state and error; transition pre-restart active runs to interrupted.
+        // Never promote unverified submissions to facts.
+        const now = Date.now();
+        const runtimeCleanupInherited = r.runtimeCleanupInherited;
+        const runtimeCleanupUnowned = r.runtimeCleanupUnowned;
+        const applyReconciled = (m) => {
+          const clearedAudit = [];
+          if (deferredActive) {
+            clearedAudit.push('RUN_ACTIVE');
+            m.state = 'interrupted';
+            m.error ||= errorInfo(failure('INTERRUPTED'));
+          }
+          if (m.runtimeCleanupPending || runtimeCleanupInherited || runtimeCleanupUnowned) clearedAudit.push('RUNTIME_CLEANUP_PENDING');
+          if (m.indeterminate) clearedAudit.push('RUN_INDETERMINATE');
+          if (m.sendingInput !== undefined) {
+            delete m.sendingInput;
+            clearedAudit.push('SENDING_INPUT_PENDING');
+          }
+          if (m.error) {
+            if (m.error.indeterminate) { m.error.indeterminate = false; clearedAudit.push('ERROR_INDETERMINATE'); }
+            if (m.error.cleanup?.confirmed === false) { m.error.cleanup.confirmed = true; clearedAudit.push('ERROR_CLEANUP_UNCONFIRMED'); }
+          }
+          if (m.lastResultError?.cleanup?.confirmed === false) m.lastResultError.cleanup.confirmed = true;
+          if (candidatePending(m)) clearedAudit.push('CANDIDATE_SETTLEMENT_PENDING');
+          if (Array.isArray(m.pendingMutations) && m.pendingMutations.length > 0) clearedAudit.push('PENDING_MUTATIONS');
+          if (!m.taskId && cleanup.meta.taskId) m.taskId = cleanup.meta.taskId;
+          if (!m.coreTaskId && cleanup.meta.coreTaskId) m.coreTaskId = cleanup.meta.coreTaskId;
+          m.phase = m.state;
+          if (!validTerminalEnd(m.endedAt)) m.endedAt = now;
+          m.finalizing = false;
+          m.abortOutcome = 'confirmed';
+          m.cleanupPending = false;
+          m.runtimeCleanupPending = false;
+          m.runtimeCleanupError = null;
+          m.indeterminate = false;
+          m.candidateSettlement = null;
+          m.pendingMutations = [];
+          m.taskCreatePending = false;
+          m.coreTaskCreatePending = false;
+          m.schedulePending = false;
+          m.scheduleIds = [];
+          m.taskSettlementPending = false;
+          m.coreTaskSettlementPending = false;
+          if (cleanup.meta.taskTerminalExpected && cleanup.meta.taskTerminalExpected !== m.taskTerminalExpected) {
+            m.taskTerminalExpected = cleanup.meta.taskTerminalExpected;
+          }
+          if (cleanup.meta.coreTaskTerminalExpected && cleanup.meta.coreTaskTerminalExpected !== m.coreTaskTerminalExpected) {
+            m.coreTaskTerminalExpected = cleanup.meta.coreTaskTerminalExpected;
+          }
+          m.resourceBlocked = false;
+          delete m.workerSettledAt;
+          m.recovery = copy(cleanup.meta.recovery);
+          m.reconciledAt = now;
+          if (cleanup.meta.delivery && (!m.delivery
+            || ['pending', 'failed', 'unknown'].includes(m.delivery.state) && !['failed', 'unknown'].includes(cleanup.meta.delivery.state))) {
+            m.delivery = copy(cleanup.meta.delivery);
+          }
+          const keptSessions = [];
+          for (let i = 0; i < m.sessions.length; i++) {
+            const dst = m.sessions[i], src = cleanup.meta.sessions[i];
+            if (!dst.sessionId && !src?.sessionId && src?.abortOutcome === 'idle-confirmed') {
+              clearedAudit.push('SESSION_NOT_CREATED');
+              continue;
+            }
+            dst.active = false;
+            dst.cleanupPending = false;
+            dst.sendPending = false;
+            dst.setupPending = false;
+            dst.finalizing = false;
+            if (dst.submitted) dst.submitted = false;
+            if (!['accepted', 'not-sent', 'rejected', 'unconfirmed'].includes(dst.sendState)) dst.sendState = 'unconfirmed';
+            if (src?.sessionId) dst.sessionId = src.sessionId;
+            if (src?.sessionPath) dst.sessionPath = src.sessionPath;
+            if (src?.abortOutcome) dst.abortOutcome = src.abortOutcome;
+            if (['creating', 'queued', 'running', 'starting', 'stopping'].includes(dst.state) || dst.state === 'stopped' && dst.phase !== 'stopped') {
+              dst.state = 'stopped'; dst.phase = 'stopped';
+            } else if (['failed', 'timed-out'].includes(dst.state) && dst.phase === 'finalizing') {
+              dst.phase = dst.state;
+            }
+            keptSessions.push(dst);
+          }
+          m.sessions = keptSessions;
+          if (draftOwner) clearedAudit.push('SUBMISSION_UNSETTLED');
+          for (const sub of m.submissions) {
+            if (!['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state)) {
+              sub.state = 'not-recorded';
+              if (!clearedAudit.includes('SUBMISSION_UNSETTLED')) clearedAudit.push('SUBMISSION_UNSETTLED');
+            }
+          }
+          if (objectivePending && !clearedAudit.includes('OBJECTIVE_SETTLEMENT_PENDING')) {
+            clearedAudit.push('OBJECTIVE_SETTLEMENT_PENDING');
+          }
+          if (clearedAudit.length > 0) m.reconciledBlockers = clearedAudit;
+        };
+        await persist(r, { preserveRunError: true, commit: applyReconciled, guard: callerGuard });
+        r.runtimeCleanupInherited = false;
+        r.runtimeCleanupUnowned = false;
+        r.unsettledMutation = false;
+        r.persistenceFailed = false;
+        r.scheduleIds.clear();
+        r.recoveryUnsettled = false;
+        if (r.deferredHistory) r.deferredHistoryReconciled = true;
+        for (let i = recoveryErrors.length - 1; i >= 0; i--) {
+          if (recoveryErrors[i].runId === runId && recoveryErrors[i].error?.code === 'RECOVERY_CLEANUP_PENDING') recoveryErrors.splice(i, 1);
         }
-        keptSessions.push(dst);
-      }
-      m.sessions = keptSessions;
-      if (draftOwner) {
-        draftOwner.submitted = false;
-        clearedAudit.push('SUBMISSION_UNSETTLED');
-      }
-      for (const sub of m.submissions) {
-        if (!['accepted', 'rejected', 'not-recorded', 'interrupted'].includes(sub?.state)) {
-          sub.state = 'not-recorded';
-          if (!clearedAudit.includes('SUBMISSION_UNSETTLED')) clearedAudit.push('SUBMISSION_UNSETTLED');
-        }
-      }
-      if (objectivePending && !clearedAudit.includes('OBJECTIVE_SETTLEMENT_PENDING')) {
-        clearedAudit.push('OBJECTIVE_SETTLEMENT_PENDING');
-      }
-      if (clearedAudit.length > 0) m.reconciledBlockers = clearedAudit;
-      await persist(r, { preserveRunError: true });
+      } finally { r.reconciling = false; }
       callerGuard();
-      r.recoveryUnsettled = false;
-      if (r.deferredHistory) r.deferredHistoryReconciled = true;
-      for (let i = recoveryErrors.length - 1; i >= 0; i--) {
-        if (recoveryErrors[i].runId === runId && recoveryErrors[i].error?.code === 'RECOVERY_CLEANUP_PENDING') recoveryErrors.splice(i, 1);
-      }
+      const m = r.meta;
       results.push({
         workerId, runId, state: m.state, phase: m.phase, error: m.error ? { code: m.error.code } : null,
         status: 'settled', settled: true, persisted: true,

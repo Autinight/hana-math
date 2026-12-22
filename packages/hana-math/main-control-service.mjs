@@ -665,8 +665,9 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       check(receipt.state === 'settled' || creatorAlignedRecovery, 'MAIN_CONTROL_SEND_UNSETTLED');
     }
     // An aligned handoff needs fresh settlement evidence for an uncertain stop.
-    const allowAlignedWorkerStopRecovery = transfer?.state === 'aligned'
-      && (receipt.state === 'settled' || !selfResume && !p.sendJob)
+    const liveSendJob = Boolean(p.sendJob) && !(retiredUnsettled && p.sendJobSessionId === p.meta.main.sessionId);
+    const allowAlignedWorkerStopRecovery = ['aligned', 'committed'].includes(transfer?.state)
+      && (receipt.state === 'settled' || !selfResume && !liveSendJob)
       && !p.historical
       && (p.meta.workerStop.state === 'unknown' || p.meta.workerStop.state === 'requested' && !workerStopSettled(p));
     if (selfResume) check(p.meta.state === 'stopped', 'MAIN_CONTROL_FORBIDDEN');
@@ -710,21 +711,33 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const handoff = (replace || resumeWake) && await acceptMainRebind?.({ projectId: args.projectId, goalId: p.meta.goalId, previous, next: main, resumeWake });
     check(['agentId', 'cwd', 'kind'].every(k => main[k] === previous[k])
       && (!(replace || resumeWake) || typeof handoff === 'string' && handoff.length > 0), 'MAIN_CONTROL_BINDING_MISMATCH');
+    const boundedGuarded = async (fn, ms = 60000) => {
+      let active = true;
+      const stepGuard = (observe = true) => { check(active, 'MAIN_CONTROL_TIMEOUT'); guard(observe); };
+      try { return await bounded(Promise.resolve().then(() => fn(stepGuard)), ms); }
+      finally { active = false; }
+    };
     if (retired) {
       check(replace && main.sessionId === transfer.sessionId && main.sessionPath !== previous.sessionPath, 'MAIN_CONTROL_BINDING_MISMATCH');
-      await bounded(Promise.resolve().then(() => checkRetiredMain({ projectId: args.projectId, main: copy(previous), guard })), 60000);
+      await boundedGuarded(stepGuard => checkRetiredMain({ projectId: args.projectId, main: copy(previous), guard: stepGuard }));
       guard();
     }
     if (historical) {
       guard();
-      const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
+      const readiness = await boundedGuarded(stepGuard => recoveryReadiness(
+        { projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) },
+        { creatorAuthorized: !selfResume && !retired, guard: stepGuard },
+      ));
       guard();
       check(readiness?.ready === true, 'MAIN_CONTROL_RECOVERY_NOT_READY');
       check(workerStopSettled(p) || workerStopVerifiedByRetirement(), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
     } else if (allowAlignedWorkerStopRecovery) {
       if (typeof recoveryReadiness === 'function') {
         guard();
-        const readiness = await bounded(Promise.resolve().then(() => recoveryReadiness({ projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) })), 60000);
+        const readiness = await boundedGuarded(stepGuard => recoveryReadiness(
+          { projectId: args.projectId, main: copy(main), ...(selfResume ? { allowBusyMain: true } : {}) },
+          { creatorAuthorized: !selfResume && !retired, guard: stepGuard },
+        ));
         guard();
         check(readiness?.ready === true, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       } else if (p.meta.workerStopScope && typeof observeWorkerStopScope === 'function') {
@@ -732,6 +745,8 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
         check(Boolean(scope), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
         const targets = stopObservation(observeWorkerStopScope({ projectId: args.projectId, goalId: p.meta.goalId, main: copy(main), scope }), args.projectId, scope);
         check(Boolean(targets) && combineSettlement(targets.map(target => target.state)) === 'settled', 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+      } else {
+        check(false, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
       }
     }
     if (p.alarm && !p.alarm.creating && !p.alarm.meta.id && (p.alarm.meta.creation === 'unknown' || retiredUnsettled && p.alarm.meta.creation === 'pending')) {

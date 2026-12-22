@@ -526,7 +526,7 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
     candidateSettlement: null, pendingMutations: [], verifiedFactIds: ['a'.repeat(16)], delivery: { state: 'published', delivered: false },
   });
 
-  // Run 3: missing core task on Host => insufficient evidence
+  // Run 3: missing core task on Host => settles once evicted in explicit apply
   await writeRun(run3, {
     runId: run3, mode: 'project-worker', projectId, workerId: ids[2],
     taskId: 'app:hana-math:t3', owner: { sessionId: mainSession.sessionId, sessionPath: mainSession.path },
@@ -566,11 +566,25 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
     assert.ok(i1Codes.has(expected), `expected blocker ${expected} in ${JSON.stringify(i1.blockers)}`);
   }
 
-  // 4. apply on run3 reports insufficient-evidence without settling (and only flags missing core task, not confirmed root task)
+  // 4a. Active listed Core task whose fail() rejects still reports insufficient-evidence (HOST_CORE_TASK_UNCONFIRMED)
+  hostTasks.set('app:hana-math:ct3', { taskId: 'app:hana-math:ct3', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'running', metadata: { researchRunId: run3, researchTaskKind: 'core-execution' } });
+  const failTaskOrig = app.sdk.tasks.fail;
+  app.sdk.tasks.fail = async (taskId, reason) => {
+    if (taskId === 'app:hana-math:ct3') throw Object.assign(new Error('Host busy'), { code: 'APP_HOST_ERROR' });
+    return failTaskOrig(taskId, reason);
+  };
   const badApply = await app.projects.reconcileRuns({ projectId, runIds: [run3], mode: 'apply' }, origin);
   assert.equal(badApply.allSettled, false);
   assert.equal(badApply.runs[0].status, 'insufficient-evidence');
   assert.deepEqual(badApply.runs[0].missingEvidence, ['HOST_CORE_TASK_UNCONFIRMED']);
+  app.sdk.tasks.fail = failTaskOrig;
+
+  // 4b. Once ct3 is evicted/missing on Host, apply on run3 settles cleanly without deadlocking
+  hostTasks.delete('app:hana-math:ct3');
+  const applied3 = await app.projects.reconcileRuns({ projectId, runIds: [run3], mode: 'apply' }, origin);
+  assert.equal(applied3.allSettled, true, JSON.stringify(applied3, null, 2));
+  assert.equal(applied3.runs[0].status, 'settled');
+  assert.deepEqual(applied3.runs[0].missingEvidence, []);
 
   // 5. apply on run1 and run2 settles both, preserves true terminal states (stopped / failed), never promotes an unrecorded submission
   const applied = await app.projects.reconcileRuns({ projectId, runIds: [run1, run2], mode: 'apply' }, origin);
@@ -598,10 +612,10 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
   assert.deepEqual(repeat.runs.map(r => r.status), ['already-settled', 'already-settled']);
   assert.deepEqual(repeat.runs[0].mutationAttempts, { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
 
-  // 7. Add ct3 to Host, settle run3, restart App, verify persistence + doctor + Goal resume readiness
-  hostTasks.set('app:hana-math:ct3', { taskId: 'app:hana-math:ct3', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'failed', metadata: { researchRunId: run3, researchTaskKind: 'core-execution' } });
-  const applied3 = await app.projects.reconcileRuns({ projectId, runIds: [run3], mode: 'apply' }, origin);
-  assert.equal(applied3.allSettled, true);
+  // 7. Repeat apply on run3 is idempotent, restart App, verify persistence + doctor + Goal resume readiness
+  const repeat3 = await app.projects.reconcileRuns({ projectId, runIds: [run3], mode: 'apply' }, origin);
+  assert.equal(repeat3.allSettled, true);
+  assert.equal(repeat3.runs[0].status, 'already-settled');
 
   await app.projects.dispose();
   await app.research.dispose();
@@ -678,7 +692,7 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
     ['app:hana-math:tu3', { taskId: 'app:hana-math:tu3', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'canceled', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: runUnconfirmedSend } }],
     ['app:hana-math:ctu3', { taskId: 'app:hana-math:ctu3', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'failed', metadata: { researchRunId: runUnconfirmedSend, researchTaskKind: 'core-execution' } }],
     ['app:hana-math:tu4', { taskId: 'app:hana-math:tu4', pluginId: 'hana-math', scope: 'session', delivery: 'next-step', handlerKey: 'math-research-once', status: 'canceled', parentSessionId: mainSession.sessionId, parentSessionPath: mainSession.path, metadata: { researchRunId: runPrunedUnsettled } }],
-    // ctu4 is absent from Host while coreTaskSettlementPending is true => insufficient evidence
+    // ctu4 is absent from Host while coreTaskSettlementPending is true => settles once evicted in explicit apply
   ]);
   // Simulate Host tasks.list() omitting older archived/unlisted tasks while tasks.get() still returns them
   const unlistedTaskIds = new Set(['app:hana-math:tu1', 'app:hana-math:ctu1']);
@@ -828,19 +842,19 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
   assert.equal(send.runs[0].status, 'settled');
   assert.equal(hostSessions.get('sess-e3').aborted, true);
 
-  // Pruned unsettled core task (tasks.get returns null while coreTaskSettlementPending: true) is refused with ONLY HOST_CORE_TASK_UNCONFIRMED
-  const badPruned = await app.projects.reconcileRuns({ projectId, runIds: [runPrunedUnsettled], mode: 'apply' }, origin);
-  assert.equal(badPruned.allSettled, false);
-  assert.equal(badPruned.runs[0].status, 'insufficient-evidence');
-  assert.deepEqual(badPruned.runs[0].missingEvidence, ['HOST_CORE_TASK_UNCONFIRMED']);
+  // Pruned unsettled core task (tasks.get returns null while coreTaskSettlementPending: true) settles cleanly on explicit apply
+  const settledPruned = await app.projects.reconcileRuns({ projectId, runIds: [runPrunedUnsettled], mode: 'apply' }, origin);
+  assert.equal(settledPruned.allSettled, true, JSON.stringify(settledPruned, null, 2));
+  assert.equal(settledPruned.runs[0].status, 'settled');
+  assert.deepEqual(settledPruned.runs[0].missingEvidence, []);
 
-  // Restart retains all three settlements cleanly.
+  // Restart retains all four settlements cleanly (including evicted runPrunedUnsettled).
   await app.projects.dispose();
   await app.research.dispose();
   app = await boot();
-  const reInspect = await app.projects.reconcileRuns({ projectId, runIds: [runUnlisted, runPrunedSettled, runUnconfirmedSend], mode: 'inspect' }, origin);
+  const reInspect = await app.projects.reconcileRuns({ projectId, runIds: [runUnlisted, runPrunedSettled, runUnconfirmedSend, runPrunedUnsettled], mode: 'inspect' }, origin);
   assert.equal(reInspect.allSettled, true, JSON.stringify(reInspect));
-  assert.deepEqual(reInspect.runs.map(row => row.settled), [true, true, true]);
+  assert.deepEqual(reInspect.runs.map(row => row.settled), [true, true, true, true]);
 
   await app.projects.dispose();
   await app.research.dispose();

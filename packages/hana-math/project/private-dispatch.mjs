@@ -58,12 +58,12 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     const { goalId, generation, state } = getGoals().peekState(idOf(p));
     return { projectId: idOf(p), sessionId, sessionPath, agentId, cwd, kind, goalId, generation, state };
   }
-  function guardFor(p, ctx, before, ticket) {
+  function guardFor(p, ctx, before, ticket, { allowRebinding = false } = {}) {
     const guard = () => {
       ready(p); assertNotSuperseded(p);
       if (ticket) getGoals().assertAdmission(ticket);
       check(p.meta.main.privatePool
-        && !p.rebindingMain && !p.recoveringSetup
+        && (!p.rebindingMain || allowRebinding && !ctx) && !p.recoveringSetup
         && fingerprint(scope(p)) === fingerprint(before), 'POOL_DECISION_STALE');
     };
     async function recheck() {
@@ -345,7 +345,7 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
   // Project-only. Before Goal readiness, observe the exact interrupted runs so
   // they can pass the ordinary idle check. After resume the first bound Main
   // invocation supplies the fresh session capability; never persist that token.
-  async function recoverObjectives(p, ctx, { requireAll = true } = {}) {
+  async function recoverObjectives(p, ctx, { requireAll = true, allowRebinding = false } = {}) {
     if (!research.recoverObjective) return [];
     const projectId = idOf(p);
     const leases = await pool.transaction(({ index }) => Object.values(index.reservations)
@@ -354,7 +354,7 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     await getGoals().prepareProject(projectId);
     const before = scope(p);
     if (!before.goalId || ctx && before.state !== 'active') return [];
-    const authority = guardFor(p, ctx, before, ctx && getGoals().admit(projectId));
+    const authority = guardFor(p, ctx, before, ctx && getGoals().admit(projectId), { allowRebinding });
     const guard = () => {
       authority.guard(); coreGate(p);
       check(!isClosing() && !p.persistenceFailed && !p.mathematicalFences.size && !p.meta.cleanupPending

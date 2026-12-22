@@ -4,7 +4,7 @@ import { resetManagedDashboardSlot } from '../runtime/research-runtime.mjs';
 import { runSettlementState } from '../worker-stop-reconciliation.mjs';
 import { isResearcherId } from '../project-workers.mjs';
 import {
-  copy, check, fields, json, code, workersOf, workerRecordValid, coreUnsettled, jobUnsettled, hasRecord,
+  copy, check, fields, json, code, workersOf, workerRecordValid, coreUnsettled, jobUnsettled, hasRecord, assertNotSuperseded,
 } from './primitives.mjs';
 
 export function createProjectWorkerControl({
@@ -221,6 +221,90 @@ export function createProjectWorkerControl({
     const result = await research.projectWorkerRecheck({ projectId, workerId, runId }, { guard: membership });
     const { workerId: _, ...receipt } = result;
     return { ...receipt, researcher };
+  }
+
+  async function reconcileCleanupOnlyRuns(p, { guard: extraGuard, allowJob = null } = {}) {
+    const projectId = p.meta.projectId;
+    if (typeof research.projectWorkerReconcile !== 'function') return new Set();
+    const runBody = async (ownControl) => {
+      const guard = () => {
+        ready(p); assertNotSuperseded(p); coreGate(p);
+        check(projects.get(projectId) === p && p.meta.projectId === projectId, 'PROJECT_RECONCILE_CHANGED');
+        check(!p.setup && !p.coreBusy && !p.coreDraining && !p.coreQueue.length && !p.coreWaiting.size
+          && !p.mathematicalFences.size
+          && ![...p.jobs].some(job => job !== allowJob)
+          && (!p.control || ownControl || (allowJob !== null && p.jobs.has(allowJob))), 'PROJECT_RECOVERY_UNSETTLED');
+        extraGuard?.();
+      };
+      guard();
+      await bounded(Promise.all([p.writes, p.coreWrites, p.targetWrites]));
+      guard();
+      const workers = workersOf(p.meta);
+      if (workers.some(w => !['idle', 'started', 'settled'].includes(w.start?.state)
+        || !['unassigned', 'assigned'].includes(w.assignment?.state)
+        || (w.start?.state === 'started' && typeof w.start.runId !== 'string'))) {
+        return new Set();
+      }
+      const ownerByRun = new Map();
+      for (const w of workers) {
+        const ids = new Set([...(Array.isArray(w.runs) ? w.runs : []), ...(w.lastRun ? [w.lastRun] : []), ...(w.start?.runId ? [w.start.runId] : [])]);
+        for (const runId of ids) {
+          if (ownerByRun.has(runId) && ownerByRun.get(runId) !== w) return new Set();
+          ownerByRun.set(runId, w);
+        }
+      }
+      const targets = [...ownerByRun.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([runId, w]) => ({ workerId: w.workerId, runId }));
+      if (targets.length === 0) return new Set();
+      const settledIds = new Set();
+      const settledViews = new Map();
+      let allTargetsSettled = true;
+      for (let i = 0; i < targets.length; i += 64) {
+        const chunk = targets.slice(i, i + 64);
+        const outcome = await research.projectWorkerReconcile({ projectId, targets: chunk, mode: 'apply', cleanupOnly: true }, { guard });
+        guard();
+        for (const row of outcome.runs) {
+          if (!row.settled || !row.view) {
+            allTargetsSettled = false;
+            continue;
+          }
+          if (row.status === 'settled') settledIds.add(row.runId);
+          settledViews.set(row.runId, copy(row.view));
+        }
+      }
+      if (settledViews.size > 0 && (settledIds.size > 0 || allTargetsSettled)) {
+        const applyChanges = meta => {
+          let changed = false;
+          for (const w of workersOf(meta)) {
+            if (w.lastRun && settledViews.has(w.lastRun)) {
+              const nextStatus = settledViews.get(w.lastRun);
+              if (json(w.status ?? null) !== json(nextStatus)) {
+                w.status = copy(nextStatus);
+                changed = true;
+              }
+              if (Object.hasOwn(w, 'statusError')) {
+                delete w.statusError;
+                changed = true;
+              }
+            }
+            if (w.start?.runId && settledViews.has(w.start.runId) && w.start.state === 'started') {
+              w.start = { ...w.start, state: 'settled' };
+              changed = true;
+            }
+          }
+          return changed;
+        };
+        if (applyChanges(copy(p.meta))) {
+          await save(p, meta => { applyChanges(meta); }, guard, async () => { guard(); });
+          guard();
+          resetManagedDashboardSlot(createCore, projectId);
+        }
+      }
+      return settledIds;
+    };
+    if (allowJob !== null) return runBody(false);
+    return control(p, () => runBody(true));
   }
 
   async function reconcileRuns(args, ctx) {
@@ -467,6 +551,7 @@ export function createProjectWorkerControl({
     verificationReads,
     readWorkerDiagnostic,
     recheck,
+    reconcileCleanupOnlyRuns,
     reconcileRuns,
     status,
     captureWorkerStopScope,

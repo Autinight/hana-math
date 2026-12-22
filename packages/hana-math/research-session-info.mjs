@@ -41,7 +41,8 @@ async function readSessionInfo(sdk, reference, options, opening) {
     const result = await sdk.sessions.get(reference);
     const session = result?.session;
     check(object(result) && result.ok !== false && !result.error && (object(session) || opening && session === null),
-      'Session get is unavailable', session === null ? 'get.missing' : 'get.invalid');
+      'Session get is unavailable',
+      object(result) && result.ok !== false && !result.error && session === null ? 'get.missing' : 'get.invalid');
     // A newly created session may not be indexed yet. Check any visible row
     // against the bound receipt; don't manufacture a get or lifecycle result.
     const { sessionId, agentId, cwd } = session ?? opening;

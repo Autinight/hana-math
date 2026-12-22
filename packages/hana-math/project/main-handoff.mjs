@@ -41,6 +41,8 @@ export function createProjectMainHandoff({
   taskReceipt,
   jobStatus,
   historicalRunRefs,
+  reconcileCleanupOnlyRuns,
+  recoverObjectives,
   invalidateDashboardProjectAvailability,
   getGoals, roster, pool,
 }) {
@@ -267,11 +269,26 @@ export function createProjectMainHandoff({
         check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
         const retirement = goal.managed ? await goals.prepareMainHandoff(projectId, { forceUnsettled: true }) : null;
         let checkRetirement;
+        const checkRebindScope = () => {
+          ready(p); assertNotSuperseded(p);
+          check(get(projectId) === p && p.meta.main === old && p.rebindingMain && p.meta.mainHandoff === priorHandoff, 'PROJECT_CONTROL_BUSY');
+        };
+        if (goal.historicalDeferred && !freshProjects.has(p) && !goals.isActive(projectId)) {
+          await recoverObjectives?.(p, undefined, { requireAll: false, allowRebinding: true });
+          checkRebindScope();
+        }
         if (retirement) {
           check(goal.main.sessionId === old.sessionId
             && (!retirement.retiredReview || goal.main.sessionPath === old.sessionPath), 'MAIN_CONTROL_BINDING_MISMATCH');
+          await reconcileCleanupOnlyRuns?.(p, {
+            allowJob: rebindJob,
+            guard: () => { checkRebindScope(); retirement.guard(false); },
+          });
           checkRetirement = await checkRetiredMain({ projectId, main: goal.main, guard: retirement.guard }, rebindJob);
           checkRetirement();
+        } else if (goal.historicalDeferred || (goal.workerStop?.state === 'requested' && goal.workerStop?.cleanupPending !== false)) {
+          await reconcileCleanupOnlyRuns?.(p, { allowJob: rebindJob, guard: checkRebindScope });
+          await requireIdleWorkers(p, checkRebindScope, { reportRun: true });
         }
         const attempt = { state: 'creating', previousSessionId: old.sessionId, candidate: null, error: null };
         const guard = () => {
