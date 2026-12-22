@@ -186,14 +186,30 @@ function workerRecord(tool, selection) {
   return { ...tool, description, [key]: parameters };
 }
 
+const factGetFields = objectiveTools.fact_get.parameters.properties;
+const factGetFieldCount = Object.keys(factGetFields).length;
+
+function verifierFactGet(tool, selection) {
+  const key = ['parameters', 'input_schema', 'parametersJsonSchema'].find(k => tool?.[k]?.properties?.factId);
+  if (!key || !(selection.pendingToolNames ?? selection.resolved).includes(tool.name)) return tool;
+  const schema = tool[key];
+  const keys = Object.keys(schema.properties);
+  if (keys.length !== factGetFieldCount || !keys.every(k => Object.hasOwn(factGetFields, k))) return tool;
+  const allowed = new Set(['factId', 'cursor']);
+  const properties = Object.fromEntries(Object.entries(schema.properties).filter(([k]) => allowed.has(k)));
+  const description = prompts.tool.fact_get['description.verifier'] || tool.description;
+  const parameters = { ...schema, properties };
+  if (Array.isArray(schema.required)) parameters.required = schema.required.filter(k => allowed.has(k));
+  return { ...tool, description, [key]: parameters };
+}
+
 function mapField(owner, key, project) {
   if (!Array.isArray(owner?.[key])) return owner;
   const items = owner[key].map(project);
   return items.some((item, i) => item !== owner[key][i]) ? { ...owner, [key]: items } : owner;
 }
 
-export function workerToolRequest(payload, selection) {
-  const project = fn => workerRecord(fn, selection);
+function projectToolDeclarations(payload, project) {
   const declarations = container => mapField(container, 'tools', tool => {
     if (tool?.functionDeclarations) return mapField(tool, 'functionDeclarations', project);
     if (!tool?.function) return project(tool);
@@ -207,6 +223,14 @@ export function workerToolRequest(payload, selection) {
   const config = declarations(payload?.config);
   if (config !== payload?.config) next = { ...next, config };
   if (next !== payload) return { payload: next };
+}
+
+export function workerToolRequest(payload, selection) {
+  return projectToolDeclarations(payload, fn => workerRecord(fn, selection));
+}
+
+export function verifierToolRequest(payload, selection) {
+  return projectToolDeclarations(payload, fn => verifierFactGet(fn, selection));
 }
 
 function invalid(message) { throw Object.assign(new Error(message), { code: errorCode }); }

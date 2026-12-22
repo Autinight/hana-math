@@ -202,6 +202,7 @@ cursor — Continue reading the previous search results.
 
 ```text
 description — Read a verified Fact by ID. Returns its statement by default.
+description.verifier — Read the verified statement of a Fact by ID. Verifiers can only read verified statements, not proofs or intuition.
 section.statement — Read the mathematical statement.
 section.proof — Read the proof and its direct dependencies.
 section.intuition — Read the author's mathematical intuition, if available.

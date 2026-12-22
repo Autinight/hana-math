@@ -1162,13 +1162,14 @@ export function createResearchRunExecution({
         });
       }
       if (name === 'fact_get' && binding.role === 'verifier') {
-        fields(args, ['factId', 'section', 'cursor'], ['factId']);
-        const { factId, section = 'statement', cursor } = args;
-        check(typeof factId === 'string' && FID.test(factId) && section === 'statement', 'ROLE_DENIED');
         const { projectId, sessionId, submissionId, objectiveId } = binding;
         const review = r.handles.find(item => item.entry === entry);
         const sub = r.meta.submissions.find(item => item.submissionId === submissionId);
         check(review?.readStatement && objectiveId && objectiveId === r.meta.privateAssignment?.objectiveId, 'ROLE_DENIED');
+        fields(args, ['factId', 'section', 'proofId', 'cursor'], ['factId']);
+        const { factId, section = 'statement', cursor } = args;
+        check(typeof factId === 'string' && FID.test(factId), 'VERIFIER_FACT_ID_INVALID');
+        check(!Object.hasOwn(args, 'proofId') && section === 'statement', 'VERIFIER_STATEMENT_ONLY');
         const live = () => {
           invocationLive();
           const snapshot = review.handle.snapshot();

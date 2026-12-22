@@ -887,6 +887,18 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
     case 'RESEARCH_TOOL_INPUT_LIMIT':
       return { category: 'invalid_input', retryable: false, message: 'Shorten the input, reduce nesting or send fewer items in one request.' };
+    case 'VERIFIER_STATEMENT_ONLY':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: 'Verifiers can only read verified Fact statements. Call fact_get with factId only (or section="statement") and omit proofId.',
+      };
+    case 'VERIFIER_FACT_ID_INVALID':
+      return {
+        category: 'invalid_input',
+        retryable: false,
+        message: 'factId must be a 16-character lowercase hexadecimal verified Fact ID from the listed premises.',
+      };
     case 'FORK_BRANCH_FACT_OUT_OF_SCOPE':
     case 'PROJECT_ROLLBACK_INVALID':
     case 'SEED_NOT_FOUND':

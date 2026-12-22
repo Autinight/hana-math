@@ -8,7 +8,7 @@ import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js'
 import { validateWorkerSelection } from './worker-selection.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
-import { workerToolRequest } from './objective-tools.mjs';
+import { verifierToolRequest, workerToolRequest } from './objective-tools.mjs';
 import { matchesWorkerTools, sameToolNames } from './worker-context.mjs';
 
 const APP = 'hana-math';
@@ -689,9 +689,12 @@ export function createResearchSessions(sdk) {
     if (disposed || !(sessionId || sessionPath)) return;
     for (const { record } of runs) {
       if (sessionId ? sessionId !== record.sessionId : sessionPath !== record.sessionPath) continue;
-      if (record.role === 'worker' && record.bound && ACTIVE.has(record.state)
-        && record.toolSelection?.requested.includes('objective')) {
+      if (!record.bound || !ACTIVE.has(record.state) || !record.toolSelection) continue;
+      if (record.role === 'worker' && record.toolSelection.requested.includes('objective')) {
         return workerToolRequest(request.payload, record.toolSelection);
+      }
+      if (record.role === 'verifier' && record.toolSelection.requested.includes('fact_get')) {
+        return verifierToolRequest(request.payload, record.toolSelection);
       }
     }
   }
