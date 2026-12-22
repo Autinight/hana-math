@@ -140,6 +140,9 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     if (row) await results(p).begin(row, sending, body, complete);
     const previous = m.send;
     const finish = async state => {
+      // Once Goal has moved to a replacement Main, a late receipt from the retired Main
+      // must never overwrite the new Main's send/lateDelivery fields or race its saves.
+      if (m.main.sessionId !== main.sessionId) return;
       if (row && state === 'unknown' && m.send === sending) m.send = previous;
       sending.state = state;
       sending.acceptance = state;
@@ -196,7 +199,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       }
       throw error;
     } finally {
-      if (m.send === sending && !sending.invoked) {
+      if (m.main.sessionId === main.sessionId && m.send === sending && !sending.invoked) {
         sending.notSent = true;
         await finish('rejected');
       }
@@ -213,7 +216,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
         return;
       }
       await bounded(finish(receipt));
-      if ((wake || p.startupPrefix) && !sending.late) check(sending.state === 'accepted',
+      if (m.main.sessionId === main.sessionId && (wake || p.startupPrefix) && !sending.late) check(sending.state === 'accepted',
         sending.state === 'rejected' ? 'MAIN_CONTROL_SEND_REJECTED' : 'MAIN_CONTROL_SEND_UNKNOWN');
     } catch (error) {
       if (sending.invoked && error && typeof error === 'object') {
@@ -231,7 +234,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     if (p.sendJob || !wanted(p)) return;
     const { generation } = p.meta;
     const job = Promise.resolve().then(() => submit(p, generation)).then(
-      () => { p.consecutiveDeliveryErrors = 0; },
+      () => { if (active(p, generation)) p.consecutiveDeliveryErrors = 0; },
       error => {
         if (!active(p, generation)) return;
         const errCode = error?.code;
@@ -246,13 +249,15 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       },
     );
     p.sendJob = track(p, job);
+    p.sendJobSessionId = p.meta.main?.sessionId ?? null;
     job.finally(() => {
-      if (p.sendJob === job) p.sendJob = null;
+      if (p.sendJob === job) { p.sendJob = null; p.sendJobSessionId = null; }
       refreshDashboardTerminal(p.meta.projectId);
+      if (!active(p, generation)) return;
       const delayMs = p.retryDelayMs || 0;
       p.retryDelayMs = 0;
       if (delayMs > 0) {
-        if (active(p, generation) && wanted(p)) {
+        if (wanted(p)) {
           if (p.retryTimer) clearTimeout(p.retryTimer);
           p.retryTimer = setTimeout(() => {
             p.retryTimer = null;

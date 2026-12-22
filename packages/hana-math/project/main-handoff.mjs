@@ -4,7 +4,6 @@ import {
   assertOriginalSetupFailure, verifyPristineSetupWorkspace, verifyResumeMain,
   restoreSetupTools, verifyRecoveredSetupTools,
 } from '../project-setup-recovery.mjs';
-import { retireHorizonTasks } from '../horizons/dialogue.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
 import { formatMainSessionTitle } from '../session-naming.mjs';
 import {
@@ -24,7 +23,6 @@ export function createProjectMainHandoff({
   deferHistoricalWork,
   projects,
   freshProjects,
-  replyRetirements,
   setupAbortOwners,
   followConsent,
   workspaceDashboardGrants,
@@ -80,6 +78,13 @@ export function createProjectMainHandoff({
         || attempt.candidate?.sessionId !== main.sessionId || attempt.candidate?.sessionPath !== main.sessionPath) return mismatch('retiredReview');
       handoff.retiredReview = { generation: r.generation, sendGeneration: r.sendGeneration, sendId: r.sendId, wakeSendId: r.wakeSendId };
     }
+    if (changed && Object.hasOwn(record, 'retiredUnsettled')) {
+      const r = record.retiredUnsettled;
+      if (!object(r) || !Number.isSafeInteger(r.generation) || r.generation <= 0
+        || attempt?.state !== 'bound' || attempt.previousSessionId !== previous.sessionId
+        || attempt.candidate?.sessionId !== main.sessionId || attempt.candidate?.sessionPath !== main.sessionPath) return mismatch('retiredUnsettled');
+      handoff.retiredUnsettled = { generation: r.generation };
+    }
     return handoff;
   }
 
@@ -109,30 +114,77 @@ export function createProjectMainHandoff({
     }
   }
 
-  async function confirmRetiredMainIdle(main, guard) {
+  function isSessionMissing(error) {
+    return ['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
+      || (error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing');
+  }
+
+  function isSessionContextIdle(context, sessionId) {
+    if (!object(context) || context.ok === false || context.error || context.sessionId !== sessionId) return false;
+    const unloaded = context.pendingMessageCount === null && context.systemPrompt == null && context.model == null;
+    if (typeof context.isStreaming !== 'boolean' || typeof context.isCompacting !== 'boolean') return false;
+    if (!Number.isSafeInteger(context.pendingMessageCount) && !unloaded) return false;
+    return !context.isStreaming && !context.isCompacting && (context.pendingMessageCount === 0 || unloaded);
+  }
+
+  async function terminateRetiredMain(main, guard) {
     const { sessionId } = main;
     let info;
     try {
       info = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' }));
     } catch (error) {
       guard();
-      if (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
-        || error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing') return;
+      if (isSessionMissing(error)) return;
       throw error;
     }
     guard();
     if (['archived', 'deleted'].includes(info.lifecycle) && info.agentId === main.agentId
       && info.cwd === main.cwd && info.kind === main.kind) return;
-    check(info.lifecycle === 'active' && info.path === main.sessionPath && info.agentId === main.agentId
-      && info.cwd === main.cwd && info.kind === main.kind, 'MAIN_CONTROL_BINDING_MISMATCH');
-    const context = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId })))
-      .catch(() => { throw failure('MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED'); });
-    guard();
-    check(context?.sessionId === sessionId, 'MAIN_CONTROL_BINDING_MISMATCH');
-    const unloaded = context.pendingMessageCount === null && context.systemPrompt === null && context.model === null;
-    check(typeof context.isStreaming === 'boolean' && typeof context.isCompacting === 'boolean'
-      && (Number.isSafeInteger(context.pendingMessageCount) || unloaded), 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED');
-    check(!context.isStreaming && !context.isCompacting && (context.pendingMessageCount === 0 || unloaded), 'MAIN_CONTROL_MAIN_NOT_IDLE');
+    check(info.lifecycle === 'active'
+      && info.agentId === main.agentId && info.cwd === main.cwd && info.kind === main.kind, 'MAIN_CONTROL_BINDING_MISMATCH');
+
+    const readContext = async () => {
+      try {
+        const ctx = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId })));
+        guard();
+        return ctx;
+      } catch (err) {
+        guard();
+        if (isSessionMissing(err)) return { missing: true };
+        return null;
+      }
+    };
+
+    // If old Main is already idle/unloaded, proceed immediately without mutating it.
+    let context = await readContext();
+    if (context?.missing || isSessionContextIdle(context, sessionId)) return;
+
+    // Stuck/streaming/unresponsive old Main: actively abort first, never waiting for it to respond.
+    if (typeof sdk.sessions?.abort === 'function') {
+      await bounded(Promise.resolve().then(() => sdk.sessions.abort({ sessionId, reason: 'Hana Math Main replacement requested' }))).catch(() => null);
+      guard();
+      context = await readContext();
+      if (context?.missing || isSessionContextIdle(context, sessionId)) return;
+    }
+
+    // Still busy or context unreadable: archive the hung session and confirm non-active lifecycle.
+    if (typeof sdk.sessions?.archive === 'function') {
+      await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId }))).catch(() => null);
+      guard();
+      try {
+        const after = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' }));
+        guard();
+        if (['archived', 'deleted'].includes(after.lifecycle)) return;
+      } catch (err) {
+        guard();
+        if (isSessionMissing(err)) return;
+      }
+    }
+
+    const confirmedBusy = object(context) && context.sessionId === sessionId
+      && (context.isStreaming === true || context.isCompacting === true
+        || (Number.isSafeInteger(context.pendingMessageCount) && context.pendingMessageCount > 0));
+    throw failure(confirmedBusy ? 'MAIN_CONTROL_MAIN_NOT_IDLE' : 'MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED');
   }
 
   async function checkRetiredMain({ projectId, main, guard }, rebindJob) {
@@ -149,7 +201,7 @@ export function createProjectMainHandoff({
     const loading = () => { current(false); check(p.writes === writes, 'PROJECT_RECOVERY_CHANGED'); };
     loading(); await bounded(Promise.all([writes, coreWrites, targetWrites])); loading();
     await requireIdleWorkers(p, loading, { reportRun: true });
-    current(); await confirmRetiredMainIdle(main, current);
+    current(); await terminateRetiredMain(main, current);
     return current;
   }
 
@@ -209,17 +261,18 @@ export function createProjectMainHandoff({
         check(goal.mainHandoff?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
         check(goal.mainHandoff?.state !== 'mismatch', 'MAIN_CONTROL_BINDING_MISMATCH');
         check(goal.mainHandoff?.state !== 'committed' && !['not-sent', 'rejected'].includes(goal.mainHandoff?.wakeState), 'PROJECT_MAIN_HANDOFF_PENDING');
-        check(!['pending', 'unknown'].includes(goal.workerStop?.state), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
-        const retirement = goal.managed ? await goals.prepareMainHandoff(projectId) : null;
+        check(goal.workerStop?.state !== 'pending', 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+        // Pause scheduler input first so no new beats/events target the old Main during retirement.
+        if (goal.state === 'active') goal = await goals.pause({ projectId }, ctx);
+        check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
+        const retirement = goal.managed ? await goals.prepareMainHandoff(projectId, { forceUnsettled: true }) : null;
         let checkRetirement;
         if (retirement) {
-          check(goal.main.sessionId === old.sessionId && goal.main.sessionPath === old.sessionPath, 'MAIN_CONTROL_BINDING_MISMATCH');
+          check(goal.main.sessionId === old.sessionId
+            && (!retirement.retiredReview || goal.main.sessionPath === old.sessionPath), 'MAIN_CONTROL_BINDING_MISMATCH');
           checkRetirement = await checkRetiredMain({ projectId, main: goal.main, guard: retirement.guard }, rebindJob);
           checkRetirement();
         }
-        // Pause scheduler input without waiting for the old model turn or stopping Workers.
-        if (goal.state === 'active') goal = await goals.pause({ projectId }, ctx);
-        check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
         const attempt = { state: 'creating', previousSessionId: old.sessionId, candidate: null, error: null };
         const guard = () => {
           ready(p); assertNotSuperseded(p);
@@ -269,11 +322,12 @@ export function createProjectMainHandoff({
               goalId: goal.goalId,
               previousSessionId: goal.main.sessionId,
               sessionId: next.sessionId,
-              ...(retirement ? { retiredReview: retirement.retiredReview } : {}),
+              ...(retirement?.retiredReview ? { retiredReview: retirement.retiredReview } : {}),
+              ...(retirement?.retiredUnsettled ? { retiredUnsettled: retirement.retiredUnsettled } : {}),
             },
           }, guard, async () => {
             check(await authorize(p, ctx, false, guard, { readOnly: true }) === 'creator', 'PROJECT_OWNER_DENIED');
-            if (retirement) await confirmRetiredMainIdle(goal.main, guard);
+            if (retirement) await terminateRetiredMain(goal.main, guard);
           }));
         } catch (error) {
           if (typeof sdk.sessions?.archive === 'function' && next?.sessionId && next.sessionId !== old.sessionId) {
@@ -287,10 +341,6 @@ export function createProjectMainHandoff({
         }
         workspaceDashboardGrants.delete(p);
         invalidateDashboardProjectAvailability(projectId);
-        // Drain reply cleanup at shutdown, not in the recovery fence for mathematical work.
-        const retiring = retireHorizonTasks(sdk, r => r.projectId === projectId && r.mainSessionId === old.sessionId);
-        replyRetirements.add(retiring);
-        retiring.finally(() => replyRetirements.delete(retiring)).catch(() => {});
       });
       await track(p, rebindJob);
       return await goals.resume(args, ctx);

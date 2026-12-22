@@ -13,7 +13,6 @@ import { deliverRefinerKickoff } from '../packages/hana-math/refiner-session.mjs
 import { createIdempotencyStore } from '../packages/hana-math/idempotency-store.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createPaperDispatch, openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
-import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
 import { createProjectReportService } from '../packages/hana-math/project-report-service.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -360,43 +359,6 @@ test('U4 #6: project-report-service retries prepareHistory after transient list 
   assert.equal(listAttempts, 2);
   assert.equal(svc.dashboardShutdownIdle(), true, 'project should heal damaged and open history on retry');
   await svc.dispose();
-});
-
-test('U4 #7: horizons/dialogue settleFailure settles cleanly when tasks.create failed before creating a task', async (t) => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-u4-hz-')));
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const sdk = {
-    dataDir,
-    sessions: {
-      async get() { return { ok: true, session: { sessionId: 'caller-s1', path: '/caller.jsonl', ownerPluginId: null, lifecycle: 'active' } }; },
-      async send() { throw new Error('should not be called'); },
-    },
-    tasks: {
-      async create() { throw new Error('task create rejected before persistence'); },
-      async list() { return []; },
-      async get() { return null; },
-      async complete() {},
-      async fail() {},
-    },
-  };
-  const dialogue = createHorizonDialogue({
-    sdk,
-    projects: {
-      async horizonTarget(projectId) {
-        return { projectId, sessionId: 'main-s1', agentId: 'a-main', assertCurrent() {} };
-      },
-      async prepareHorizonReply() { return true; },
-    },
-  });
-  const res = await dialogue.ask(
-    { role: 'operator', agentId: 'session-' + 'a'.repeat(24) },
-    { projectId: 'project-u4-hz', mode: 'discussion', body: 'Hello', idempotencyKey: 'k1' },
-    { callToken: 'tok', sessionPath: '/caller.jsonl', sessionId: 'caller-s1' },
-    () => true,
-  );
-  assert.equal(res.status, 'failed');
-  assert.equal(res.settlement, undefined);
-  assert.equal(res.cleanupPending, undefined, 'must NOT leave cleanupPending true when zero Host tasks were created');
 });
 
 test('U4 #8: Python Core tolerates OS ancestor symlink on data_dir and prunes old completed UUID journals at capacity', async (t) => {

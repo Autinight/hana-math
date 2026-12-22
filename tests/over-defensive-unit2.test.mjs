@@ -15,11 +15,10 @@ import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool
 import { createPrivateDispatch } from '../packages/hana-math/project/private-dispatch.mjs';
 import { createProjectStore } from '../packages/hana-math/project/store.mjs';
 import { objectiveToolNames } from '../packages/hana-math/objective-tools.mjs';
-import { HORIZON_REPLY_TOOL } from '../packages/hana-math/tool-contracts.mjs';
 import { NATIVE_WEB_TOOLS } from '../packages/hana-math/native-literature.mjs';
 
 const MODEL = { provider: 'fixture-provider', id: 'fixture-model' };
-const APP_TOOLS = [...objectiveToolNames('main'), HORIZON_REPLY_TOOL];
+const APP_TOOLS = [...objectiveToolNames('main')];
 
 function mainFixture() {
   const identity = {
@@ -318,7 +317,6 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
     deferHistoricalWork: false,
     projects,
     freshProjects: new WeakSet(),
-    replyRetirements: new Set(),
     setupAbortOwners: new WeakMap(),
     followConsent: {
       async rebind(_p, _next, commit) {

@@ -6,11 +6,11 @@
 
 ## 档案归属与助手身份
 
-[全局档案](../../packages/hana-math/horizons/archive.mjs)位于 App 数据目录的 `horizons/archive.json`，不属于某个项目、会话或 Director。普通外部助手和 Director 共用[六个工具](../../packages/hana-math/horizons/tools.mjs)：`math_horizons` 查档，`math_horizons_write` 编辑，`math_horizons_curate` 审阅提名和整理候选，`math_horizons_sources` 查来源，`math_horizons_contact` 联系 Main，`math_horizons_handoff` 交接选题。
+[全局档案](../../packages/hana-math/horizons/archive.mjs)位于 App 数据目录的 `horizons/archive.json`，不属于某个项目、会话或 Director。普通外部助手和 Director 共用[五个工具](../../packages/hana-math/horizons/tools.mjs)：`math_horizons` 查档，`math_horizons_write` 编辑，`math_horizons_curate` 审阅提名和整理候选，`math_horizons_sources` 查来源，`math_horizons_handoff` 交接选题。
 
 [绑定](../../packages/hana-math/horizons/access.mjs)与授权项目名单分开。普通助手可以整理档案，不能扩大项目授权。只有通过可信入口确认的当前 Director 可经 `math_staffing` 代为保存指定名单。换绑不转移历史署名或原任务。`horizons/access.json` 只存助手标识、绑定代次和凭证摘要。工具调用时由宿主的 `storage.agent()` 隐式定位调用者，核对凭证、当前代次和助手资格，不接受自报身份。换任不改历史署名，原助手保留普通权限。已按 Director 身份受理的操作失败后，不换身份重试。
 
-在 [2.0.3 的协作流程](objective.md)中，Main 固定选用 `math_horizons_dialogue`，其 `reply` 只能答复发给本人的有效请求。外部助手和 Director 通过独立研究视野工具查阅档案、处理审阅和追溯来源。审阅可采纳、合并、暂缓或拒绝；合并同时核对提名与灵感版本，保留原文、来源和理由。[回顾](../../packages/hana-math/horizons/reviews.mjs)逐项收录或跳过，启动时只补读已有进度的项目，新项目按需读。
+在 [Objective 协作流程](objective.md)中，外部助手和 Director 通过独立研究视野工具查阅档案、处理审阅和追溯来源。审阅可采纳、合并、暂缓或拒绝；合并同时核对提名与灵感版本，保留原文、来源和理由。[回顾](../../packages/hana-math/horizons/reviews.mjs)逐项收录或跳过，启动时只补读已有进度的项目，新项目按需读。
 
 ## 从线索核对证据
 
@@ -36,7 +36,7 @@ Markdown 用于阅读。[JSON 备份](../../packages/hana-math/horizons/transfer
 
 ## 本地验证
 
-在仓库根目录运行，布局输出须用新目录。合成测试覆盖[身份与恢复](../../tests/horizons-integration.test.mjs)、[投递与换任](../../tests/horizons-dialogue.test.mjs)及页面状态；[事实核对](../../tests/horizons-fact-service.test.mjs)部分用例调用真实 Python Core。[受限写入测试](../../tests/permission-writes.test.mjs)另起 `--permission` 子进程核对绑定和档案回执，不可用页面握手代替。
+在仓库根目录运行，布局输出须用新目录。合成测试覆盖[身份与恢复](../../tests/horizons-integration.test.mjs)及页面状态；[事实核对](../../tests/horizons-fact-service.test.mjs)部分用例调用真实 Python Core。[受限写入测试](../../tests/permission-writes.test.mjs)另起 `--permission` 子进程核对绑定和档案回执，不可用页面握手代替。
 
 ```sh
 node --test tests/horizons-*.test.mjs tests/permission-writes.test.mjs

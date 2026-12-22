@@ -114,7 +114,6 @@ import { createMainDelivery } from '../packages/hana-math/main-delivery.mjs';
 import { LIVE_APP, LIVE_PROVIDER, LIVE_ROUTE, LIVE_ACTIVATE, EPOCH_HEADER, SEQUENCE_HEADER } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
-import { createHorizonDialogue } from '../packages/hana-math/horizons/dialogue.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -343,65 +342,6 @@ test('Main handoff and resumeText send concise tool-only recovery guidance witho
   const plainResume = await delivery.resumeText({ meta: { projectId: 'project-handoff-slim' }, startupPrefix: null });
   assert.ok(Buffer.byteLength(plainResume) < 1200, `plain resume too large: ${Buffer.byteLength(plainResume)} bytes`);
   assert.ok(plainResume.includes(restoredContext()));
-});
-
-test('S2 A5: horizons/dialogue retires dangling task when project disappears before horizonProject check', async (t) => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-s2-hz-')));
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const projId = 'project-gone';
-  const projPath = path.join(dataDir, 'research', 'projects', projId, 'project.json');
-  await fs.mkdir(path.dirname(projPath), { recursive: true });
-  await fs.writeFile(projPath, JSON.stringify({
-    schemaVersion: 2, collaboration: 'objective', projectId: projId, state: 'ready',
-    main: { privatePool: true, state: 'ready', sessionId: 'main-s1', agentId: 'a-main' },
-  }));
-  const tasks = new Map();
-  const canceled = [];
-  const sdk = {
-    dataDir,
-    sessions: {
-      async get() { return { ok: true, session: { sessionId: 'caller-s1', path: '/caller.jsonl', ownerPluginId: null, lifecycle: 'active' } }; },
-      async send() { return { accepted: true, ok: true, sessionId: 'main-s1' }; },
-    },
-    tasks: {
-      async create(input) {
-        const row = {
-          taskId: 't-hz-1', scope: 'session', delivery: 'next-step', pluginId: 'hana-math',
-          metadata: input.metadata, parentSessionId: 'caller-s1', parentSessionPath: '/caller.jsonl', status: 'running',
-        };
-        tasks.set(row.taskId, row);
-        return row;
-      },
-      async get(id) { return tasks.get(id); },
-      async cancel(id) { canceled.push(id); const row = { ...tasks.get(id), status: 'canceled' }; tasks.set(id, row); return row; },
-      async complete() {},
-      async fail() {},
-    },
-  };
-  const dialogue = createHorizonDialogue({
-    sdk,
-    projects: {
-      async horizonTarget(projectId) { return { projectId, sessionId: 'main-s1', agentId: 'a-main', assertCurrent() {} }; },
-      async prepareHorizonReply() { return true; },
-    },
-  });
-  const actor = { role: 'operator', agentId: 'session-' + 'b'.repeat(24) };
-  const ctx = { callToken: 'tok', sessionPath: '/caller.jsonl', sessionId: 'caller-s1' };
-  const asked = await dialogue.ask(actor, { projectId: projId, mode: 'discussion', body: 'Hi', idempotencyKey: 'k-gone' }, ctx, () => true);
-  assert.equal(asked.status, 'accepted');
-  // Check while project is still live on disk: remains accepted (proving live -> deleted transition).
-  const whileLive = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);
-  assert.equal(whileLive.status, 'accepted');
-  // Delete project on disk: check() must retire and cancel task cleanly instead of throwing HORIZONS_DIALOGUE_DENIED!
-  await fs.rm(projPath);
-  const checked = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);
-  assert.equal(checked.status, 'retired');
-  assert.equal(checked.settlement, 'canceled');
-  assert.deepEqual(canceled, ['t-hz-1']);
-  // Repeated check() on the already-retired dialogue returns the retired view instead of throwing.
-  const checkedAgain = await dialogue.check(actor, { requestId: asked.requestId }, ctx, () => true);
-  assert.equal(checkedAgain.status, 'retired');
-  assert.equal(checkedAgain.settlement, 'canceled');
 });
 
 test('S2 A6: paper-studio openRevision unblocks failing exhausted IN_PROGRESS version while rejecting passing IN_PROGRESS version', async (t) => {

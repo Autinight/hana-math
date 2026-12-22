@@ -18,7 +18,7 @@
 | 连续研究、待机、投递、核验等待 | [运行与交接](design/context-delivery.md) | [研究运行时](architecture/research.md) · [共享运行时](architecture/runtime.md) |
 | Fact、Proof、换证、结题 | [数学成果接口](design/research-tools.md) | [证明版本与精炼](architecture/proofs.md) · [Core 合同](../engine/CONTRACTS.md) |
 | 论文写作、审稿与编译 | [论文工作流](design/paper-studio-2.0-methodology.md) | [论文来源读取](../packages/hana-math/paper-studio/paper-source-reader.mjs) |
-| 研究视野、Director 与外部来信 | [档案和身份](architecture/horizons.md) | [对话服务](../packages/hana-math/horizons/dialogue.mjs) |
+| 研究视野与 Director | [档案和身份](architecture/horizons.md) | [研究视野工具](../packages/hana-math/horizons/tools.mjs) |
 | 看板与快照 | [实施路线](roadmap.md#界面和外部入口) | [看板服务](../packages/hana-math/project/workspace-dashboard.mjs) · [预览解码](../packages/hana-math/ui/dashboard/snapshot.mjs) |
 | 模型看到的文字与工具 | [角色](design/role-writing-contract.md) · [工具](design/tool-writing-contract.md) | [正式提示词库](prompts/README.md) · [装配复查](prompts/checks.md) |
 | 测试与已有故障 | [合成场景](design/worker-validation.md) · [待查问题](confirmed-fixes.md) | [隔离宿主](checklist.md#隔离验证) |

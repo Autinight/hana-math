@@ -73,12 +73,10 @@
 
 | 注册名与文案 | 会话 | 用途 | 样例数 |
 |---|---|---|---|
-| [`math_horizons_dialogue`](tools/horizons.md#t53-math_horizons_dialogue) | Main | Main 对指定请求正式回信 | [T53 · 1](calls.md#t53-math_horizons_dialogue) |
 | [`math_horizons`](tools/horizons.md#t49-math_horizons) | 外部（按权限） | 摘要、原文与证据状态 | [T49 · 3](calls.md#t49-math_horizons) |
 | [`math_horizons_write`](tools/horizons.md#t50-math_horizons_write) | 外部（按权限） | 版本、证据和共享范围 | [T50 · 5](calls.md#t50-math_horizons_write) |
 | [`math_horizons_curate`](tools/horizons.md#t51-math_horizons_curate) | 外部（按权限） | 提名决定与候选选题 | [T51 · 3](calls.md#t51-math_horizons_curate) |
 | [`math_horizons_sources`](tools/horizons.md#t52-math_horizons_sources) | 外部（按权限） | 回顾出处、有效证明与逐项采纳 | [T52 · 7](calls.md#t52-math_horizons_sources) |
-| [`math_horizons_contact`](tools/horizons.md#t53-math_horizons_contact) | 外部（按权限） | 发送正式来信，原会话查回信 | [T53 · 2](calls.md#t53-math_horizons_contact) |
 | [`math_horizons_handoff`](tools/horizons.md#t54-math_horizons_handoff) | 外部（按权限） | 显式人员与额度，准备、执行、首次启动分别授权 | [T54 · 6](calls.md#t54-math_horizons_handoff) |
 
 ## 诊断、设置和看板

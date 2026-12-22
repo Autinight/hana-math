@@ -1160,40 +1160,6 @@ Citation 只读获准材料，引文另走登记工具。
 ]
 ```
 
-## T53 math_horizons_dialogue
-
-[工具文案](tools/horizons.md#t53-math_horizons_dialogue) · 1 组
-
-Main 对指定请求正式回信
-
-```json
-[
-  {
-    "action": "reply", "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111",
-    "body": "The origin case has been checked. The other case remains open."
-  }
-]
-```
-
-## T53 math_horizons_contact
-
-[工具文案](tools/horizons.md#t53-math_horizons_contact) · 2 组
-
-发送正式来信，原会话查回信
-
-```json
-[
-  {
-    "action": "ask", "cursor": null, "projectId": "project-example-001", "mode": "discussion",
-    "body": "Which endpoint still needs a proof?", "requestId": null, "idempotencyKey": "question-1"
-  },
-  {
-    "action": "check", "cursor": null, "projectId": null, "mode": null, "body": null,
-    "requestId": "hd-1111111111111111111111111111111111111111111111111111111111111111", "idempotencyKey": null
-  }
-]
-```
-
 ## T54 math_horizons_handoff
 
 [工具文案](tools/horizons.md#t54-math_horizons_handoff) · 6 组

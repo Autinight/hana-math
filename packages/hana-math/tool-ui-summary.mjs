@@ -152,8 +152,6 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
     case 'math_horizons_curate':
     case 'math_horizons_sources':
     case 'math_horizons_handoff':
-    case 'math_horizons_contact':
-    case 'math_horizons_dialogue':
       // Search text and mathematical content stay out of activity summaries.
       if (action) parts.push(action);
       break;

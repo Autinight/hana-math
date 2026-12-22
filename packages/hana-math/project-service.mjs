@@ -10,7 +10,7 @@ import { createProjectRoster } from './project/roster.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { createContextStore, contextId } from './context-service.mjs';
 import { normalizeProjectCoreArguments } from './project-core-access.mjs';
-import { canReceiveMainLetter, createProjectMainSession, ensureProjectMainGoalTools, needsMainToolUpgrade, prepareProjectMainReply } from './project-main-session.mjs';
+import { createProjectMainSession, ensureProjectMainGoalTools, needsMainToolUpgrade, upgradeProjectMainTools } from './project-main-session.mjs';
 import { createMainControlService } from './main-control-service.mjs';
 import { MATERIAL_READ, readMaterial } from './material-read.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from './human-summary.mjs';
@@ -59,7 +59,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   const bounded = (promise, ms = CONTROL_MS) => boundedFor(promise, ms);
   const { dataDir } = sdk;
   const store = createContextStore(dataDir);
-  const replyRetirements = new Set();
   const idempotency = createIdempotencyStore({ dataDir });
   const lineages = createProjectLineageService({ dataDir });
   let goals = null, reports = null, dashboard = null, workerObservation = null, mainHandoff = null, refinementOrchestration = null;
@@ -276,7 +275,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   const {
     listAgents, ownSessions,
     orderedOperator, readOperatorAnswers, externalCaller, authorizeOperator, operatorRead, operatorSave,
-    authorize, boundMain, horizonMain, horizonReceipt, horizonTarget,
+    authorize, boundMain, horizonReceipt,
     handles, paperCreatorGuard, list,
   } = access;
   const records = createObjectiveRecords({ store, pool });
@@ -917,22 +916,21 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function summaryStop(args, ctx) { fields(args, ['projectId', 'reportId'], ['projectId', 'reportId']); return reports.stop(get(contextId(args.projectId)), args, ctx, { kind: 'summary' }); }
   // Called inside withRecipientTools so a recipient cannot observe a Host
   // upgrade before its matching project receipt is durable.
-  async function prepareMainReply(p, recipient) {
-    const target = await bounded(horizonTarget(p.meta.projectId));
-    const guard = target.assertCurrent;
+  async function upgradeMainTools(p, recipient) {
+    const projectId = p.meta.projectId, main = p.meta.main;
+    const { sessionId, agentId } = main ?? {};
+    const guard = () => {
+      ready(p); assertNotSuperseded(p);
+      check(get(projectId) === p && p.meta.collaboration === 'objective' && main?.privatePool === true
+        && (p.meta.lifecycle == null || p.meta.lifecycle === 'active')
+        && !p.rebindingMain && p.meta.mainRebind?.state !== 'creating' && p.meta.main === main
+        && main.sessionId === sessionId && main.agentId === agentId
+        && sessionId === recipient.sessionId && agentId === recipient.agentId, 'PROJECT_MAIN_DENIED');
+    };
     guard();
-    check(target.sessionId === recipient.sessionId && target.agentId === recipient.agentId, 'PROJECT_MAIN_DENIED');
-    const { selection, available } = await prepareProjectMainReply(sdk, { profiles, binding: p.meta.main, guard });
+    const { selection } = await upgradeProjectMainTools(sdk, { profiles, binding: p.meta.main, guard });
     guard();
     if (selection) await save(p, meta => { meta.main.toolSelection = selection; }, guard, guard);
-    return available;
-  }
-  function prepareHorizonReply(target) {
-    const p = get(target.projectId);
-    return bounded(results.withRecipientTools(p, async () => {
-      if (!await prepareMainReply(p, target)) return false;
-      return canReceiveMainLetter(sdk, p.meta.main);
-    }));
   }
 
   async function invokeObjective(name, args, ctx) {
@@ -1095,7 +1093,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         if (ownsSetup && p.meta.taskSettlement !== 'confirmed') await settle(p, false);
       } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
     }
-    try { await bounded(Promise.allSettled([...replyRetirements])); } catch (e) { errors.push({ code: code(e) }); }
     if (registration?.disposeAsync) await registration.disposeAsync(); else if (typeof registration === 'function') registration();
     await referenceReader.dispose().catch(() => {});
     await proofRefinement.dispose().catch(() => {});
@@ -1120,7 +1117,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     deferHistoricalWork,
     projects,
     freshProjects,
-    replyRetirements,
     setupAbortOwners,
     followConsent,
     workspaceDashboardGrants,
@@ -1234,7 +1230,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       if (preparing) await dispatch.recoverObjectives(p, undefined, { requireAll: false });
       const readiness = await results.withRecipientTools(p, async () => {
         const result = await recoveryReadiness(input);
-        if (result.ready && preparing && needsMainToolUpgrade(p.meta.main)) await prepareMainReply(p, input.main);
+        if (result.ready && preparing && needsMainToolUpgrade(p.meta.main)) await upgradeMainTools(p, input.main);
         return result;
       });
       if (readiness?.ready) {
@@ -1274,7 +1270,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       const tools = await results.withRecipientTools(p, async () => {
         const binding = p.meta.main;
         const result = await ensureProjectMainGoalTools(sdk, { profiles, binding });
-        if (needsMainToolUpgrade(binding)) await prepareMainReply(p, binding);
+        if (needsMainToolUpgrade(binding)) await upgradeMainTools(p, binding);
         return result;
       });
       live(p); check(tools?.state === 'ready' && object(tools.selection), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
@@ -1430,7 +1426,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, researcher: roster.researcher,
     authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setResearchMode, attachReference, detachReference, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard: (args, ctx) => readDashboard(args, ctx), authorizeDashboardView, dashboardFollow, dashboardUnfollow,
-    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, horizonMain, horizonTarget, horizonReceipt, setHorizonRevocationNotifier, prepareHorizonReply, handlesRefiner, invokeRefiner, goal, workspaceMonitor, workspaceDashboard, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,
+    verificationReads, recheck, reconcileRuns, doctor, invoke, handles, horizonReceipt, setHorizonRevocationNotifier, handlesRefiner, invokeRefiner, goal, workspaceMonitor, workspaceDashboard, proofArtifacts, proofRefinement, refinement, startRefinement, startRefinementFromProposal, manageProofArtifact, decideRefinementReview, setPaperRevocationNotifier, broadcastFactRevocation,
     forkFromProof, rollbackSuccession, lineageInfo, lineages, invalidateProjectSeed, listSeedReviewAlerts, seedStatus,
     activateRestarts: () => runGoalAction(() => goals.activateRestarts()), dispose });
 }

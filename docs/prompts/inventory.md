@@ -47,7 +47,6 @@
 | [研究会话](../../packages/hana-math/research-sessions.mjs)、[运行](../../packages/hana-math/research/run-execution.mjs) | 限时规划、取题与总结，分支 Worker 续轮 | [研究消息](research.md) · [精炼](refinement.md) |
 | [`research/verification.mjs`](../../packages/hana-math/research/verification.mjs)、[`verification-report.mjs`](../../packages/hana-math/verification-report.mjs)、[`verification-read-evidence.mjs`](../../packages/hana-math/verification-read-evidence.mjs)、[`submission-diagnostics.mjs`](../../packages/hana-math/submission-diagnostics.mjs) | 候选与覆盖二选一。判词、登记和回读分开。原始读证及诊断是证据，不能当作判词 | [核验](research.md) · [T10](tools/study.md) · [T20](tools/knowledge.md) |
 | [参考项目](../../packages/hana-math/project-references.mjs)、[文献](../../packages/hana-math/literature-service.mjs) | 挂载摘要、原文查证 | [研究消息](research.md) |
-| [研究视野对话](../../packages/hana-math/horizons/dialogue.mjs) | 按原发件人和请求性质传递来信，按需回信 | [Main 消息](main.md#d1-研究视野来信) |
 | [`refiner-session.mjs`](../../packages/hana-math/refiner-session.mjs)、[`project/refinement-orchestration.mjs`](../../packages/hana-math/project/refinement-orchestration.mjs)、[`refinement/review.mjs`](../../packages/hana-math/refinement/review.mjs)、[`refinement/decisions.mjs`](../../packages/hana-math/refinement/decisions.mjs) | 精炼简报、分支委托、结清、覆盖、决定和续办，消息只去相应分支 | [精炼消息](refinement.md) |
 | [`paper-studio/paper-service.mjs`](../../packages/hana-math/paper-studio/paper-service.mjs)、[`paper-studio/paper-editor-session.mjs`](../../packages/hana-math/paper-studio/paper-editor-session.mjs)、[`paper-studio/paper-dispatch.mjs`](../../packages/hana-math/paper-studio/paper-dispatch.mjs) | 首稿、续写、受指导修订、分角色与分阶段派工、返修、异步结果 | [论文消息](paper.md) |
 | [`paper-studio/paper-store.mjs`](../../packages/hana-math/paper-studio/paper-store.mjs)、[`paper-studio/paper-source-reader.mjs`](../../packages/hana-math/paper-studio/paper-source-reader.mjs)、[`paper-studio/paper-review-schema.mjs`](../../packages/hana-math/paper-studio/paper-review-schema.mjs)、[`paper-studio/paper-citation-context.mjs`](../../packages/hana-math/paper-studio/paper-citation-context.mjs) | 样式指南、规划空稿、来源种子、差异与交付证据。空稿标记保持程序可识别 | [论文消息](paper.md) · [交付](tools/review.md) |
@@ -77,13 +76,13 @@
 | 适用范围 | 工具或职责 |
 |---|---|
 | Main 和组内成员 | `objective`、`project_notes`、`objective_notes`、`objective_memory`、`fact_search`、`fact_graph`、`math_material_read`、`math_reference_read`。Main 管课题、写项目笔记、读课题笔记和讨论，成员在本题交流。 |
-| Main | `team`、`goal`、`fact_prune`、`fact_revoke`，另有 `math_horizons_dialogue`。切换证明是 `fact_graph` 的 Main 动作。 |
+| Main | `team`、`goal`、`fact_prune`、`fact_revoke`。切换证明是 `fact_graph` 的 Main 动作。 |
 | 组内成员 | `research_mode`、`fact_submit`。Leader 可写课题笔记，另有 `objective_report`。 |
 | Main、组内成员、Verifier | 共用 `fact_get`，另有 `search_arxiv_theorems`。 |
 | Verifier | `math_verification_report`。首条请求提供候选原文，列出的直接前件须逐一核查。 |
 
 **工作区读取。** T60 只给 Main、Worker 提供材料入口。Verifier 的候选命题与证明随请求全文提供。其他研究会话使用 [T58 受限材料读取](roster.md#受限材料读取)，论文会话使用 T37。宿主的文件读取不提供逐角色的路径保证。
 
-**权限表的用法。** 当前声明取 [researchAppToolNames](../../packages/hana-math/research-bindings.mjs)、[Main 的额外工具](../../packages/hana-math/project-main-session.mjs)、[Refiner](../../packages/hana-math/refiner-session.mjs) 与[论文角色](../../packages/hana-math/paper-studio/paper-roles.mjs)。[Core 的角色常量](../../engine/src/hana_math_engine/roles.py)不是 App 当前注册表。`read` 等原生能力单独核对，只有模板需要且会话实有的入口才写入。T60 的职务变化和 T53 回信须同时检查可发现、可调用和结果可读三个环节。
+**权限表的用法。** 当前声明取 [researchAppToolNames](../../packages/hana-math/research-bindings.mjs)、[Main 的额外工具](../../packages/hana-math/project-main-session.mjs)、[Refiner](../../packages/hana-math/refiner-session.mjs) 与[论文角色](../../packages/hana-math/paper-studio/paper-roles.mjs)。[Core 的角色常量](../../engine/src/hana_math_engine/roles.py)不是 App 当前注册表。`read` 等原生能力单独核对，只有模板需要且会话实有的入口才写入。T60 的职务变化须同时检查可发现、可调用和结果可读三个环节。
 
 **范围外的文字。** 原题、用户偏好正文、史料、原始委托、笔记、证明、反馈和直接引文是保真输入。UI 普通按钮、用户可见通知、附件清单、格式化源码和本地化文案无模型指示作用时保留。Host 自有提示、第三方依赖、打包副本、历史归档、离线原型和测试夹具不作生产文案源。模型可见的自动消息、错误补救、文件内指引和可复制调用仍在范围内。

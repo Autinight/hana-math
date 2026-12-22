@@ -245,27 +245,6 @@ export function createProjectAccess({
     return matches[0];
   }
 
-  function horizonBinding(p) {
-    const { projectId, main } = p.meta;
-    const { sessionId, agentId } = main ?? {};
-    function assertCurrent() {
-      ready(p); assertNotSuperseded(p);
-      check(get(projectId) === p && p.meta.collaboration === 'objective' && main?.privatePool === true
-        && (p.meta.lifecycle == null || p.meta.lifecycle === 'active')
-        && !p.rebindingMain && p.meta.mainRebind?.state !== 'creating' && p.meta.main === main
-        && main.sessionId === sessionId && main.agentId === agentId, 'PROJECT_MAIN_DENIED');
-    }
-    assertCurrent();
-    return { projectId, agentId, sessionId, assertCurrent };
-  }
-
-  async function horizonMain(projectId, ctx) {
-    const p = await boundMain(ctx, { readOnly: true });
-    check((projectId === undefined || projectId === p.meta.projectId) && ctx.document == null && ctx.principal?.kind !== 'app' && ctx.appId == null
-      && (ctx.sessionId == null || ctx.sessionId === p.meta.main.sessionId), 'PROJECT_MAIN_DENIED');
-    return horizonBinding(p);
-  }
-
   async function horizonReceipt(projectId, ctx) {
     const p = get(projectId);
     openForBusiness();
@@ -313,16 +292,6 @@ export function createProjectAccess({
       referenceProjectIds: Array.isArray(referenceProjects) ? referenceProjects.map(ref => ref?.projectId) : null,
       startGoal: input.startGoal,
     };
-  }
-
-  async function horizonTarget(projectId) {
-    const p = get(projectId), target = horizonBinding(p);
-    const info = await readResearchSessionInfo(sdk, { sessionId: target.sessionId }, { namespace: 'home' });
-    assertMainAgent(await listAgents(), target.agentId);
-    target.assertCurrent();
-    check(info.lifecycle === 'active' && ['sessionId', 'agentId', 'cwd', 'kind', 'namespace', 'visibility', 'ownerPluginId']
-      .every(key => info[key] === p.meta.main[key]), 'PROJECT_MAIN_DENIED');
-    return target;
   }
 
   async function handles(ctx) {
@@ -402,9 +371,7 @@ export function createProjectAccess({
     operatorSave,
     authorize,
     boundMain,
-    horizonMain,
     horizonReceipt,
-    horizonTarget,
     handles,
     paperCreatorGuard,
     list,

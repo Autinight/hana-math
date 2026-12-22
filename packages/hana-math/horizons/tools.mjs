@@ -1,12 +1,8 @@
 import { toolDeclaration } from '../tool-text.mjs';
 import { readCursorSchema, readPages } from '../read-pages.mjs';
-import { MODEL_TOOL_TEXT_BYTES } from '../fact-page.mjs';
-import { defineActionTool, validateStrictJsonSchemaValue } from '../action-registry.mjs';
+import { defineActionTool } from '../action-registry.mjs';
 import { names as researchers, capacity } from '../team-tools.mjs';
 import { checkEvidence, evidencePolicy } from './evidence.mjs';
-import { replyNotice } from './dialogue.mjs';
-import { horizonOutcome } from '../tool-metrics.mjs';
-import { HORIZON_REPLY_TOOL } from '../tool-contracts.mjs';
 import { isOperator } from './actors.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
@@ -76,22 +72,6 @@ const sources = defineActionTool({
     decide_contribution: change(['projectId', 'reviewId', 'contributionId', 'decision', 'reason'], ['inspirationId']),
     check_fact: paged(['projectId', 'factId']), check_artifact: paged(['projectId', 'artifactId', 'contentHash']) },
 });
-
-const conversation = defineActionTool({
-  name: 'math_horizons_contact',
-  properties: { cursor: readCursorSchema, projectId, mode: oneOf('discussion', 'instruction'), body: text(8192), requestId: id, idempotencyKey },
-  actions: { ask: change(['projectId', 'mode', 'body']), check: paged(['requestId']) },
-});
-
-export { HORIZON_REPLY_TOOL };
-const replyParameters = {
-  type: 'object', additionalProperties: false, required: ['action', 'requestId', 'body'],
-  properties: {
-    action: { ...oneOf('reply'), description: 'Choose reply.\nreply — Send one reply to the original requester.' },
-    requestId: { ...id, pattern: '^hd-[a-f0-9]{64}$', description: 'The request ID in the incoming message.' },
-    body: { ...body, description: 'Your answer to this request.' },
-  },
-};
 
 const handoff = defineActionTool({
   name: 'math_horizons_handoff',
@@ -257,26 +237,9 @@ async function withAuthor({ access, projects }, context, run) {
 }
 
 export async function registerHorizonTools(sdk, services) {
-  const { archive, dialogue, pool } = services;
-  await sdk.tools.register({ name: HORIZON_REPLY_TOOL, description: 'Reply to a research request addressed to you.',
-    parameters: structuredClone(replyParameters),
-    async execute({ context, ...input }) {
-      if (!validateStrictJsonSchemaValue(input, replyParameters).ok) return reply({ error: { code: 'HORIZONS_INVALID_INPUT' } }, true);
-      try {
-        const result = await dialogue.main(input, context);
-        if (result.status === 'aborted') {
-          return reply({ ...result, error: { code: 'HORIZONS_REQUEST_ABORTED', category: 'recoverable_state' } }, true);
-        }
-        return reply(result);
-      } catch (error) {
-        const code = error?.code === 'HORIZONS_IDEMPOTENCY_CONFLICT' ? error.code : 'HORIZONS_DIALOGUE_DENIED';
-        return reply({ error: { code } }, true);
-      }
-    },
-  });
-  for (const spec of [horizonReader, editor, curation, sources, conversation, handoff]) {
-    await sdk.tools.register({ ...toolDeclaration(spec.name, spec.strictSchema,
-      spec === conversation ? 'math_horizons_dialogue' : spec.name),
+  const { archive, pool } = services;
+  for (const spec of [horizonReader, editor, curation, sources, handoff]) {
+    await sdk.tools.register({ ...toolDeclaration(spec.name, spec.strictSchema, spec.name),
       async execute(args) {
         try {
           const { context, ...raw } = args;
@@ -284,20 +247,6 @@ export async function registerHorizonTools(sdk, services) {
           const { cursor, ...input } = query;
           const result = await withAuthor(services, context, async (actor, guard) => {
             const page = data => readPages([spec.name, actor], query, () => data, guard);
-            if (spec === conversation) {
-              const data = await dialogue[input.action](actor, input, context, guard);
-              const { reply, delivery, settlement, ...receipt } = data;
-              if (input.action === 'ask' && reply) return { ...receipt, settlement, delivery,
-                ...(receipt.status === 'replied' && replyNotice(receipt.requestId)) };
-              if (!cursor && Buffer.byteLength(JSON.stringify(data)) <= MODEL_TOOL_TEXT_BYTES) return data;
-              // Notification progress can change mid-read. Reserve the longest status
-              // on the wire without tying the saved answer's cursor to either status.
-              const part = await page({ ...receipt, settlement: 'unconfirmed', delivery: 'unconfirmed', reply });
-              if (part.settlement) part.settlement = settlement;
-              if (part.delivery) part.delivery = delivery;
-              part[horizonOutcome] = data[horizonOutcome];
-              return part;
-            }
             if (spec === handoff) {
               if (input.action === 'links') {
                 const { action, ...selector } = input;
@@ -319,9 +268,6 @@ export async function registerHorizonTools(sdk, services) {
               : undefined;
             return archive.write(actor, input, guard, verifySource);
           });
-          if (spec === conversation && input.action === 'ask' && result.status === 'failed') {
-            return reply({ ...result, error: { code: 'HORIZONS_REQUEST_NOT_SENT', category: 'recoverable_state' } }, true);
-          }
           return reply(result);
         } catch (error) {
           // Never forward the Host exception, filesystem paths or another actor's source text.

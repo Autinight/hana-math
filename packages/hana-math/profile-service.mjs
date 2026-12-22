@@ -3,7 +3,6 @@ import { researchAppToolNames, researchOperations } from './research-bindings.mj
 import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
 import { REFINER_APP_TOOLS } from './refiner-session.mjs';
 import { objectiveRole, objectiveTools } from './objective-tools.mjs';
-import { HORIZON_REPLY_TOOL } from './tool-contracts.mjs';
 import researchTemplate from './researcher-template.generated.mjs';
 
 export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'full']);
@@ -31,7 +30,7 @@ const ROLE_STATUS_APP_TOOLS = new Set([
   ...['main', 'worker', 'verifier'].flatMap(role => researchAppToolNames(role, { timed: true })),
   ...researchAppToolNames('worker', { refinement: true }),
   ...REFINER_APP_TOOLS, 'math_coverage_report',
-  'math_project', 'math_goal', 'math_proof_refinement', HORIZON_REPLY_TOOL,
+  'math_project', 'math_goal', 'math_proof_refinement',
   'math_paper', ...ALL_PAPER_INTERNAL_TOOLS,
 ]);
 const previousToolName = {

@@ -114,7 +114,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
     tools: {
       async list() {
         return [
-          ...objectiveToolNames('main'), 'math_horizons_dialogue',
+          ...objectiveToolNames('main'),
           'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors',
           'math_coverage_report', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors',
           'math_material_read', 'math_reference_read', 'math_worker_handoff', 'math_verification_report',

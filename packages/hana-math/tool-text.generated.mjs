@@ -903,19 +903,5 @@ export default {
     "endLine": "Last line to read, inclusive. Defaults to the end of the file.",
     "lineNumbers": "Prefix each returned line with its number for locating passages. Defaults to false.",
     "cursor": "Continue the same file range or directory from the returned position. Retain the version and line-number setting."
-  },
-  "math_horizons_dialogue": {
-    "$": "Ask the current Main a question or send a research instruction. Read the reply from the original session. Use math_goal for Goal control.",
-    "action=ask": "Send one request to this project’s current Main. Use a new request for a distinct follow-up.",
-    "action=check": "Check the original request and read any recorded reply from its addressee.",
-    "mode=discussion": "Ask for an assessment without changing the research plan.",
-    "mode=instruction": "Give a direction within existing project authority and ask what was actually carried out.",
-    "action": "Send one request or check it by its original ID.",
-    "projectId": "For ask, identify the project whose current Main should receive this request.",
-    "mode": "Choose discussion for advice or instruction for a requested research action.",
-    "body": "Give the mathematical question or concrete direction, including the necessary context for a follow-up.",
-    "requestId": "For check, copy the full request ID from the receipt or reply notice.",
-    "idempotencyKey": "For ask, a unique key for this write; reuse it only when retrying the identical request.",
-    "cursor": "Continue an incomplete record using the position supplied for this version."
   }
 };

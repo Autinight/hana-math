@@ -24,9 +24,6 @@ export default {
   "B3": [
     "Final summary only. Read PROBLEM.md, compare the registered statements against the original target, and state what was established and what remains open.\nWorker assignment\n{{assignment}}\n\nRegistered, non-revoked Fact IDs from this run — {{runFactIdsOrNone}}.\n\nPreserve every hypothesis, quantifier, exception and conclusion of the original problem. Compare verified conclusions with what remains to be shown. Treat notes as leads, not proof. When assigning work, choose a task that advances the argument and give a precise objective and its assumptions. Reconsider a route when its assumptions fail or a better argument emerges. Before declaring success, explain how the verified results together cover every required case. Leave any gap explicit."
   ],
-  "D1": [
-    "{{senderRole}} · {{requestId}}\n{{modeLine}}\nChoose the tool for replying to a research request addressed to you. Set action=reply, requestId to the ID above, and body to your answer. A normal chat reply will not reach the sender.\n{{body}}"
-  ],
   "Q1": [
     "Refinement task {{taskId}} on branch {{branchId}} of {{projectId}}.\nRead REFINEMENT_BRIEF.md and compare the proposed change with the baseline and the branch constraints. Identify the precise implication a replacement must preserve.",
     "This task arose from an authorized manuscript proposal. The paper still uses its original source."

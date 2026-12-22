@@ -20,7 +20,6 @@ import { registerWorkflowTools } from './workflow-tools.mjs';
 import { createToolMetrics } from './tool-metrics.mjs';
 import { createHorizonArchive } from './horizons/archive.mjs';
 import { createHorizonAccess } from './horizons/access.mjs';
-import { createHorizonDialogue } from './horizons/dialogue.mjs';
 import { checkedSources, registerHorizonTools } from './horizons/tools.mjs';
 import { registerSettingsTool } from './settings-tools.mjs';
 import { createHorizonAlerts } from './horizons/alerts.mjs';
@@ -52,9 +51,8 @@ export default defineApp(async sdk => {
   const alerts = createHorizonAlerts({ dataDir: root, archive });
   const reviews = createHorizonReviews({ dataDir: root, proofRefinement: delegate(() => projects.proofRefinement) });
   const bridge = { projects: delegate(() => projects), archive, access, reviews, proofArtifacts: delegate(() => projects.proofArtifacts) };
-  const dialogue = createHorizonDialogue({ sdk: boot.guardedSdk, ...bridge });
   const handoffs = createHorizonHandoffs({ dataDir: root, ...bridge, checkSources: (...args) => checkedSources(bridge, ...args) });
-  const horizons = { ...bridge, pool, dialogue, sources, alerts, handoffs };
+  const horizons = { ...bridge, pool, sources, alerts, handoffs };
   const view = createDashboardView(boot.guardedSdk, delegate(() => projects));
   const texCompiler = createPaperCompileService(boot.guardedSdk);
   try {

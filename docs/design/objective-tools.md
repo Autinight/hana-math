@@ -1025,33 +1025,6 @@ Objective Notes: {{notesOrLocator}}
 </details>
 
 <details>
-<summary>外部来信 · Main 固定入口，仅答复有效请求</summary>
-
-Main 仅使用 `math_horizons_dialogue.reply`。原请求的讨论与指令二选一。
-
-```text
-Description · Main
-Reply to a research request addressed to you.
-
-Action
-reply — Send one reply to the original requester.
-
-Parameters
-action — Choose reply.
-requestId — The request ID in the incoming message.
-body — Your answer to this request.
-```
-
-```text
-{{senderRole}} · {{requestId}}
-Discussion: Answer without changing the research plan.
-Instruction: Act within the project's authority and report what you did or could not do.
-{{body}}
-```
-
-</details>
-
-<details>
 <summary>需要处理的异常 · 仅在发生时发送</summary>
 
 ```text

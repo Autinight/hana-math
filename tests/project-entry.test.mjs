@@ -91,7 +91,7 @@ test('production index and project dependencies import and register through the 
     'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_writer_file', 'paper_review_file', 'paper_citation_file', 'paper_reader_file',
     'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
     'start_refinement', 'submit_refinement_review', 'create_paper_from_artifact', 'fork_project_from_proof', 'manage_proof_artifact', 'decide_refinement_review',
-    'math_horizons_dialogue', 'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_contact', 'math_horizons_handoff', 'math_settings']);
+    'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_handoff', 'math_settings']);
   assert.deepEqual(tools.get('math_dashboard_view').view, { providerId: 'app:hana-math/live-dashboard' });
   const { LIVE_ACTIVATE, LIVE_ROUTE, livePaths } = await import(new URL('ui/dashboard/live-protocol.mjs', appRoot));
   assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],

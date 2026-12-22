@@ -82,7 +82,7 @@
 在仓库根目录按改动选跑，使用合成项目：
 
 ```sh
-node --test tests/project-assistant-access.test.mjs tests/horizons-dialogue.test.mjs
+node --test tests/project-assistant-access.test.mjs
 node --test tests/researcher-host.test.mjs tests/project-service.test.mjs tests/main-goal-worker-integration.test.mjs tests/phase5-wave5c-stability.test.mjs
 node --test tests/project-succession-phase*.test.mjs tests/revocation-precedence-phase0.test.mjs
 ```

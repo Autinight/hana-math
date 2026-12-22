@@ -58,7 +58,7 @@
 ```sh
 NODE26=$(node --input-type=module -e 'import {selectNode} from "./scripts/test.mjs"; console.log(selectNode())')
 "$NODE26" --test tests/research-sessions.test.mjs tests/research-bindings.test.mjs tests/main-goal-worker-integration.test.mjs tests/verification-read-evidence.test.mjs
-"$NODE26" --test tests/objective-*.test.mjs tests/dashboard-objective.test.mjs tests/horizons-dialogue.test.mjs tests/horizons-archive.test.mjs
+"$NODE26" --test tests/objective-*.test.mjs tests/dashboard-objective.test.mjs tests/horizons-archive.test.mjs
 "$NODE26" --test tests/proof-artifact*.test.mjs tests/proof-refinement-e2e-integration.test.mjs tests/dashboard-snapshot.test.mjs tests/fact-sections.test.mjs
 (cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)
 npm test

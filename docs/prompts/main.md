@@ -29,19 +29,3 @@
 |---|---|
 | 换代项目启动，基座已确认 | This workspace continues the original question with the read-only proof closure from {{sourceProjectId}}, artifact {{artifactId}}. Check which results still apply. |
 | 新题派生，基座已确认 | This is a new question. The mounted proof closure from {{sourceProjectId}}, artifact {{artifactId}}, is available as read-only evidence. Compare its hypotheses with the new problem. |
-
-## D1 研究视野来信
-
-按真实署名选择 `Director` 或 `Operator`。`modeLine` 二选一。正文原样附上，不将发信人写成用户本人，也不把讨论变成指令。只回复原请求。外部发信和查信走 `math_horizons_contact`，Main 从启动起就有 [math_horizons_dialogue](tools/horizons.md#t53-math_horizons_dialogue) 的 `reply`。正文由[对话服务](../../packages/hana-math/horizons/dialogue.mjs)组装。
-
-```text
-{{senderRole}} · {{requestId}}
-{{modeLine}}
-Choose the tool for replying to a research request addressed to you. Set action=reply, requestId to the ID above, and body to your answer. A normal chat reply will not reach the sender.
-{{body}}
-```
-
-| 分支 | `modeLine` |
-|---|---|
-| 讨论 | Discussion: Answer without changing the research plan. |
-| 指令 | Instruction: Act within the project's authority and report what you did or could not do. |

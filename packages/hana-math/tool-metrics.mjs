@@ -3,7 +3,7 @@
 // Privacy & Security Guarantees (enforced by strict allowlist construction):
 //   - NEVER persists or retains mathematical text, proofs, statements, prompts, file paths,
 //     session IDs, callTokens, raw arguments, error messages, or stack traces.
-//   - Eight common scalar fields, plus fixed-enum transitions on Horizons receipts only.
+//   - Eight common scalar fields only.
 //   - Non-blocking hot path: in-memory O(1) bounded ring buffer + coalesced async JSONL flush
 //     under <dataDir>/telemetry/tool-metrics.jsonl (0o600, bounded size rotation, symlink-safe).
 //   - Telemetry failures NEVER break or delay tool execution.
@@ -27,24 +27,6 @@ const ERROR_CODE_RE = /^(?:[A-Z0-9_]{1,96}|app_[a-z0-9_]{1,60})$/;
 const DEFAULT_MAX_MEMORY_EVENTS = 2000;
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_LINE_BYTES = 512;
-
-// Internal receipt annotation, never serialized in model-facing tool content.
-export const horizonOutcome = Symbol('horizonOutcome');
-const horizonStages = {
-  acceptance: ['accepted', 'failed', 'unconfirmed'],
-  requestDelivery: ['delivered', 'not_sent'],
-  reply: ['replied'],
-  settlement: ['completed', 'failed', 'canceled', 'aborted', 'unconfirmed'],
-};
-function horizonTransitions(tool, values) {
-  if (!values || !['math_horizons_contact', 'math_horizons_dialogue'].includes(tool)) return {};
-  const horizons = {};
-  for (const [stage, allowed] of Object.entries(horizonStages)) {
-    const status = values[stage];
-    if (allowed.includes(status)) horizons[stage] = status;
-  }
-  return Object.keys(horizons).length ? { horizons: Object.freeze(horizons) } : {};
-}
 
 function fail(code, message) {
   const err = new Error(message || code);
@@ -96,7 +78,6 @@ export function sanitizeMetricEvent(raw = {}) {
     errorCode,
     latencyMs: sanitizeLatencyMs(raw?.latencyMs),
     idempotentHit: raw?.idempotentHit === true,
-    ...horizonTransitions(raw?.tool, raw?.horizons),
   };
 }
 
@@ -382,7 +363,6 @@ export function createToolMetrics({
     let windowEndTs = null;
 
     const buckets = new Map();
-    const horizons = Object.fromEntries(Object.keys(horizonStages).map(stage => [stage, {}]));
     const errorsOnly = [];
 
     for (const ev of filtered) {
@@ -391,9 +371,6 @@ export function createToolMetrics({
       latencies.push(ev.latencyMs);
       latencySum += ev.latencyMs;
       if (ev.idempotentHit) idempotentHitCount += 1;
-      if (ev.horizons) for (const [stage, status] of Object.entries(ev.horizons)) {
-        horizons[stage][status] = (horizons[stage][status] ?? 0) + 1;
-      }
       if (ev.ok) {
         successCount += 1;
       } else {
@@ -475,7 +452,6 @@ export function createToolMetrics({
         maxMemoryEvents: cap,
       },
       byToolAction,
-      horizons,
       byErrorCategory,
       recentErrors,
     };
@@ -511,13 +487,7 @@ export function createToolMetrics({
             errorCode: isError ? errObj?.code : null,
             latencyMs,
             idempotentHit,
-            horizons: details?.[horizonOutcome],
           });
-          // Stage transitions are private to this wrapper, not part of the tool receipt.
-          if (details && Object.hasOwn(details, horizonOutcome)) {
-            const { [horizonOutcome]: _, ...receipt } = details;
-            return { ...result, details: receipt };
-          }
           return result;
         } catch (err) {
           const latencyMs = performance.now() - start;

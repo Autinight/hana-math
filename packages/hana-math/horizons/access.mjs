@@ -2,7 +2,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
 import path from 'node:path';
 import { publicAssistant } from '../profile-service.mjs';
-import { retireHorizonTasks } from './dialogue.mjs';
 import { dashboardHeaders } from '../dashboard-request.mjs';
 import { LIVE_APP } from '../ui/dashboard/live-protocol.mjs';
 
@@ -112,13 +111,7 @@ export function createHorizonAccess(sdk) {
         } catch { unavailable(); }
       }
       await saveBinding(file, next);
-      const result = snapshot(agents, next);
-      if (sameDirector) return result;
-      const retired = ({ actor }) => actor.role === 'director' && actor.revision < next.revision;
-      if (current.revision > 0 && sdk.tasks && !(await retireHorizonTasks(sdk, retired).catch(() => false))) {
-        result.cleanupPending = true;
-      }
-      return result;
+      return snapshot(agents, next);
     });
   }
 

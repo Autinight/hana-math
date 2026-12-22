@@ -9,7 +9,7 @@ import { createProjectService } from '../../packages/hana-math/project-service.m
 
 const teamNames = ['objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
   'objective_fact_search', 'objective_fact_get', 'objective_reference_read', 'fact_graph', 'objective_fact_prune',
-  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems', 'math_horizons_dialogue'];
+  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems'];
 const availableAppTools = [...teamNames, 'math_team_refinement', 'submit_refinement_review',
   'math_material_read', 'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'gm_search', 'gm_recent', 'gm_get'];
 export const APP = 'hana-math';

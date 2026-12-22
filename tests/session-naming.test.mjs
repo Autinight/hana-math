@@ -109,7 +109,7 @@ test('createProjectMainSession applies title via sessions.update without passing
     },
     tools: {
       async list() {
-        return [...researchAppToolNames('main', { objective: true }), 'math_horizons_dialogue'].map(name => ({
+        return [...researchAppToolNames('main', { objective: true })].map(name => ({
           name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true },
         }));
       },

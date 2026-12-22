@@ -405,7 +405,7 @@ test('restore rechecks the target workspace and never treats old verification as
 });
 
 test('activity summaries omit search terms and proposed content, even on denial', () => {
-  for (const [tool, action] of [['math_horizons', 'search'], ['math_horizons_write', 'create'], ['math_horizons_contact', 'ask']]) {
+  for (const [tool, action] of [['math_horizons', 'search'], ['math_horizons_write', 'create'], ['math_horizons_handoff', 'check']]) {
     const result = attachToolUiSummary(tool, { action, query: 'private query', body: 'private text' },
       { details: { error: { code: 'HORIZONS_ACCESS_DENIED' } }, isError: true });
     assert.ok(result.details.summary.includes(action));

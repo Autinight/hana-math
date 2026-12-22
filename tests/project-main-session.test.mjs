@@ -3,14 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
-import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness, prepareProjectMainReply } from '../packages/hana-math/project-main-session.mjs';
+import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness, upgradeProjectMainTools } from '../packages/hana-math/project-main-session.mjs';
 
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const builtins = ['web_search', 'web_fetch'];
-const reply = 'math_horizons_dialogue';
 const appTools = ['objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
   'objective_fact_search', 'objective_fact_get', 'objective_reference_read', 'fact_graph', 'objective_fact_prune',
-  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems', reply];
+  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems'];
 const requested = [...builtins, ...appTools];
 const resolved = [...builtins, ...appTools.map((_, i) => 'opaque-' + i)];
 function fixture() {
@@ -312,17 +311,18 @@ function assertExistingOnly(f) {
   assert.equal(f.states.length, 0);
 }
 
-function legacyMain() {
+function legacyDialogueMain({ hostDropped = false } = {}) {
   const f = fixture();
-  f.binding.toolSelection.requested.pop();
-  f.binding.toolSelection.resolved.pop();
-  f.replies[toolSelectionVerb.get].toolNames.pop();
+  const retiredAlias = 'opaque-retired-dialogue';
+  f.binding.toolSelection.requested = [...requested, 'math_horizons_dialogue'];
+  f.binding.toolSelection.resolved = [...resolved, retiredAlias];
+  f.replies[toolSelectionVerb.get].toolNames = hostDropped ? [...resolved] : [...resolved, retiredAlias];
   return f;
 }
-const prepare = f => prepareProjectMainReply(f.sdk, { profiles: f.input.profiles, binding: f.binding, guard() {} });
+const upgrade = f => upgradeProjectMainTools(f.sdk, { profiles: f.input.profiles, binding: f.binding, guard() {} });
 
-for (const drift of ['before', 'after', 'replace']) test('legacy upgrade rejects tool drift: ' + drift, async () => {
-  const f = legacyMain();
+for (const drift of ['before', 'after', 'replace']) test('legacy dialogue-removal upgrade rejects tool drift: ' + drift, async () => {
+  const f = legacyDialogueMain();
   if (drift === 'before') f.replies[toolSelectionVerb.get].toolNames[2] = 'different';
   f.hooks[toolSelectionVerb.set] = () => {
     const pending = { ...f.replies[toolSelectionVerb.get], effective: 'next-turn', pendingToolNames: [...resolved] };
@@ -331,44 +331,46 @@ for (const drift of ['before', 'after', 'replace']) test('legacy upgrade rejects
     if (drift === 'after') f.replies[toolSelectionVerb.get].toolNames[2] = 'different';
     return pending;
   };
-  await assert.rejects(prepare(f), { code: 'TOOL_SELECTION_UNCONFIRMED' });
+  await assert.rejects(upgrade(f), { code: 'TOOL_SELECTION_UNCONFIRMED' });
   assert.equal(f.calls.filter(c => c.verb === toolSelectionVerb.set).length, drift === 'before' ? 0 : 1);
 });
 
-for (const state of ['pending', 'applied']) test('2.0.2 Horizon reply can be read after restart: ' + state, async () => {
-  const f = legacyMain();
-  const pending = { ...f.replies[toolSelectionVerb.get], effective: 'next-turn', pendingToolNames: [...resolved] };
-  f.hooks[toolSelectionVerb.set] = ({ toolNames }) => {
-    assert.deepEqual(toolNames, requested);
-    f.replies[toolSelectionVerb.get] = structuredClone(pending);
-    return pending;
-  };
-  const { selection: saved, available } = await prepare(f);
-  assert.equal(available, false);
-  assert.equal(saved.effective, 'next-turn');
-  assert.deepEqual(saved.pendingToolNames, pending.pendingToolNames);
-  assert.equal(saved.replyAlias, resolved.at(-1));
-  const g = fixture();
-  g.binding.toolSelection = saved;
-  idleMainContext(g);
-  const applied = { ...g.selection, toolNames: [...pending.pendingToolNames].reverse() };
-  g.replies[toolSelectionVerb.get] = state === 'pending' ? structuredClone(pending) : applied;
-  assert.equal((await g.recovery()).ready, true);
-  assert.equal((await g.ensure()).state, 'ready');
-  assert.equal((await prepare(g)).available, state === 'applied');
-  g.replies[toolSelectionVerb.get].toolNames[2] = 'foreign';
-  await assert.rejects(g.ensure(), { code: 'TOOL_SELECTION_UNCONFIRMED' });
-  assert.equal(g.calls.some(c => c.verb === toolSelectionVerb.set), false);
-});
+for (const hostDropped of [false, true]) for (const state of ['pending', 'applied']) {
+  test(`legacy pre-removal Main selection upgrades cleanly (hostDropped=${hostDropped}, state=${state})`, async () => {
+    const f = legacyDialogueMain({ hostDropped });
+    const pending = { ...f.replies[toolSelectionVerb.get], effective: 'next-turn', pendingToolNames: [...resolved] };
+    f.hooks[toolSelectionVerb.set] = ({ toolNames }) => {
+      assert.deepEqual(toolNames, requested);
+      f.replies[toolSelectionVerb.get] = structuredClone(pending);
+      return pending;
+    };
+    const { selection: saved } = await upgrade(f);
+    assert.deepEqual(saved.requested, requested);
+    assert.equal(saved.effective, 'next-turn');
+    assert.deepEqual(saved.pendingToolNames, pending.pendingToolNames);
+    const g = fixture();
+    g.binding.toolSelection = saved;
+    idleMainContext(g);
+    const applied = { ...g.selection, toolNames: [...pending.pendingToolNames].reverse() };
+    g.replies[toolSelectionVerb.get] = state === 'pending' ? structuredClone(pending) : applied;
+    assert.equal((await g.recovery()).ready, true);
+    assert.equal((await g.ensure()).state, 'ready');
+    assert.equal((await upgrade(g)).selection, null);
+    g.replies[toolSelectionVerb.get].toolNames[2] = 'foreign';
+    await assert.rejects(g.ensure(), { code: 'TOOL_SELECTION_UNCONFIRMED' });
+    assert.equal(g.calls.some(c => c.verb === toolSelectionVerb.set), false);
+  });
+}
 
-for (const alias of [resolved.at(-1), 'different']) test('queued 2.0.2 withdrawal preserves the original alias: ' + alias, async () => {
-  const f = legacyMain();
-  const pendingToolNames = resolved.slice(0, -1);
-  Object.assign(f.binding.toolSelection, { resolved, effective: 'next-turn', pendingToolNames });
-  f.replies[toolSelectionVerb.get] = { ...f.selection, effective: 'next-turn', pendingToolNames };
-  f.hooks[toolSelectionVerb.set] = () => f.replies[toolSelectionVerb.get] = { ...f.selection, toolNames: [alias, ...pendingToolNames] };
-  if (alias === 'different') await assert.rejects(prepare(f), { code: 'TOOL_SELECTION_UNCONFIRMED' });
-  else assert.equal((await prepare(f)).available, true);
+test('legacy pre-removal Main selection upgrades immediately when Host drops math_horizons_dialogue', async () => {
+  const f = legacyDialogueMain({ hostDropped: true });
+  idleMainContext(f);
+  assert.equal((await f.recovery()).ready, true);
+  assert.equal((await f.ensure()).state, 'ready');
+  const { selection } = await upgrade(f);
+  assert.deepEqual(selection.requested, requested);
+  assert.deepEqual(selection.resolved, resolved);
+  assert.equal(selection.effective, 'current');
 });
 
 for (const change of [
@@ -403,7 +405,6 @@ for (const [label, change, code] of [
   ['context missing model', f => { f.replies['session:context'].model = null; }, 'SESSION_MODEL_READBACK_INVALID'],
   ['App disabled', f => { f.status.appEnabled = false; }, 'ROLE_TOOLS_DISABLED'],
   ['Goal disabled', f => { f.status.disabledTools = ['goal']; }, 'ROLE_TOOLS_DISABLED'],
-  ['reply disabled', f => { f.status.disabledTools = [reply]; }, 'ROLE_TOOLS_DISABLED'],
   ['original tool disabled', f => { f.status.disabledTools = ['team']; }, 'ROLE_TOOLS_DISABLED'],
   ['non-full role', f => { f.status.resolvedMode = 'light'; }, 'ROLE_TOOLS_REQUIRE_FULL'],
   ['missing Goal catalog', f => { f.tools.pop(); }, 'TOOL_NOT_AVAILABLE'],
@@ -686,7 +687,7 @@ for (const [label, patch] of [
   ['pending missing', { pendingToolNames: undefined }], ['extra tools', { toolNames: [...resolved, 'extra'] }],
   ...['web_search'].map((name) => [`missing builtin ${name}`, { toolNames: resolved.map((tool) => tool === name ? 'other' : tool) }]),
   ['duplicates', { toolNames: [...resolved.slice(0, -1), resolved[builtins.length]] }],
-  ...['exec', 'exec_command', 'write', 'tool_call', 'agent', 'task', 'subagent', 'math_assign'].map((name) => [name, { toolNames: [...resolved.slice(0, -1), name] }]),
+  ...['exec', 'exec_command', 'write', 'tool_call', 'agent', 'task', 'subagent', 'math_assign', 'math_horizons_dialogue', 'math_horizons_contact'].map((name) => [name, { toolNames: [...resolved.slice(0, -1), name] }]),
 ]) test(`tool receipt ${label} is not ready`, async () => {
   const f = fixture(); Object.assign(f.selection, patch); const error = await rejected(f, 'TOOL_SELECTION_UNCONFIRMED');
   assert.equal(error.state.identityConfirmed, true); assert.equal(error.state.createState, 'confirmed');
