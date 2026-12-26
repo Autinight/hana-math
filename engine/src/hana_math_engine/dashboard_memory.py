@@ -11,7 +11,9 @@ import re
 
 from .dashboard_factgraph import _parse_fact_frontmatter
 from .objective_graph import PROOFS, REVOKED, ROOT
-from .research import FID, VERIFICATION_REASONS, matches, report as validate_report, require
+from .research_contract import (
+    FID, MAX_TREE_FILES, VERIFICATION_REASONS, matches, report as validate_report, require,
+)
 from .subproject import SubprojectError, _decode_json_strict
 
 CHANNELS = (
@@ -222,7 +224,6 @@ def build_dashboard_memory(project_id, inventory, args, *, updated_at):
         p for p in inventory
         if p.parent == Path('fact_graph/facts') and p.suffix == '.md' and revoked_dir / p.name not in inventory
     )
-    from .research import MAX_TREE_FILES
     require(len(paths) <= MAX_TREE_FILES, 'size_limit', f'dashboard fact index exceeds {MAX_TREE_FILES} facts')
     by_author = Counter()
     with_predecessors = 0

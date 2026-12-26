@@ -82,28 +82,21 @@ Statements relevant to the change
 {{directPremiseRows}}
 ```
 
-每条 `targetRows` / `directPremiseRows` 先给 `{{relation}} · {{factId}} · {{availability}}`，再给已核对的完整命题。禁用项的编号不授予正文权限。按号登记记录须满足[跨模块验收](../design/worker-validation.md#正式数学文本的跨模块验收)；未确认完整时只发 `Preview only. Check the complete Fact before relying on it.` 和获准预览，不可读用 `Statement unavailable.`。只有可用的前件才可引用。
+每条 `targetRows` / `directPremiseRows` 先给 `{{relation}} · {{factId}} · {{availability}}`，再给已核对的完整命题。禁用项的编号不授予正文权限。按号登记记录须满足[跨模块验收](../checklist.md#数学原文)；未确认完整时只发 `Preview only. Check the complete Fact before relying on it.` 和获准预览，不可读用 `Statement unavailable.`。只有可用的前件才可引用。
 
-Q3 首行后接下列提示。送审走 T20，独立 V1 只取允许的实际前件。私池首条 Fact 确认登记后无需 T09，不再唤醒；退稿且仍可续答时，原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)。
+Q3 首行后接下列提示。送审走 T20，独立 V1 只取允许的实际前件。私池 Worker 的首条 Fact 确认登记后，本次运行自动结束，不再唤醒该 Worker；退稿且仍可续答时，原会话只补本次 [V3](research.md#v3-反馈)，新会话用 Q3＋[R4](research.md#r4-接续)。
 
 | 情境 | 英文提示 |
 |---|---|
-| 分支 Worker 首轮 | Aim for one Fact, even if it settles only part of the assignment. You may revise a rejected submission. Once your first Fact passes review and is registered, this run ends automatically with no handoff needed. |
+| 分支 Worker 首轮 | Aim for one Fact, even if it settles only part of the assignment. You may revise a rejected submission. This run ends automatically once your first Fact passes review and is registered. |
 
 ## Q4 交回分支
 
-只按本次分支、任务、运行和实际状态送给协调者。私池单条 Fact 结算不代表精炼任务完成，不通知主线 Main。附卷编号是引用清单，不是闭包检查结果。不得由交卷推断已通过分支约束或已成审核快照。无交卷不生成摘要。只能送达节选时保留原文记录并明确标注。首次确认结清才随相应回执给 Refiner 补 [T33](tools/refinement.md) 的余额行；放在摘要前，不重复报账，不另行唤醒。
-
-```text
-Refinement handoff · branch {{branchId}} · task {{taskId}} · run {{runId}}
-Status {{status}} · cited Fact IDs {{factIdsOrNone}}
-{{summary}}
-```
+Worker 退出时，只通知本分支的 Refiner 核对任务记录，不通知主线 Main。通知列出运行、任务、分支和实际退出状态。首次确认结清时才随通知附上 [T33](tools/refinement.md) 的余额行，不重复报账，不另行唤醒。单条 Fact 登记不代表精炼任务完成。
 
 | 场合 | 英文 |
 |---|---|
-| 退出无交卷 | Refinement run {{runId}} for task {{taskId}} on branch {{branchId}} ended in state {{state}} without a handoff. Check the task record for any registered results. |
-| 原交卷未完整送到 | The handoff for task {{taskId}} was recorded. The full summary could not be delivered. |
+| Worker 退出 | Refinement run {{runId}} for task {{taskId}} on branch {{branchId}} ended in state {{state}}. Check the task record for any registered results. |
 | 独立覆盖未确立 | The conclusion did not establish the whole target. Check the missing implication. |
 | 有实际修订建议才追加 | Available repair guidance follows. {{repairHints}} |
 | 覆盖运行中断 | The coverage check ended without a reliable result. Check the current task and proof before requesting a new review. |

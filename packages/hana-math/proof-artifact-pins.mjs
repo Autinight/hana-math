@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
 
 // Only the frontmatter selects a proof. A heading or example inside the proof is not a pin.
 export function selectedProofId(markdown) {
@@ -29,7 +28,7 @@ export async function assertProofPin(store, projectId, factId, live, { proofId, 
   const base = `context/projects/${projectId}/shared/fact_graph`;
   for (const id of new Set([proofId, selected])) {
     try {
-      await lstat(store.absolute(`${base}/_revoked_proofs/${factId}/${id}.json`));
+      await store.fileIdentity(`${base}/_revoked_proofs/${factId}/${id}.json`);
       throw Object.assign(new Error(`Proof ${id} of ${factId} was revoked before atomic commit`),
         { code: revokedCode, details: { factId, revokedProofId: id } });
     } catch (err) {

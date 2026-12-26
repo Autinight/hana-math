@@ -12,13 +12,16 @@ Hana Math 是运行在 Hana App v2 中的数学研究和论文写作系统。Mai
 
 ## 调整研究工作
 
-- **派工与指导。** Main 用 `objective` 新建或修订课题，`team assign` 一次派遣多人。所有成员得到同一陈述；个人建议只发给指定成员。Main 可以追加指导、换任 Leader 或调动成员。转组须先等原委派结清，再以新会话加入。
+- **派工与指导。** Main 用 `main_objective` 新建或修订课题，`team assign` 一次派遣多人。所有成员得到同一陈述；个人建议只发给指定成员。Main 可以追加指导、换任 Leader 或调动成员。转组须先等原委派结清，再以新会话加入。
+- **项目笔记。** Main 把各条路线放在一起，写下团队对原题的整体理解、已经确立的结论，以及哪些尚待证明的想法有数学依据。下次接手时，Main 和成员都能从这里读起。具体课题的共识和难点由 Leader 维护在课题笔记里。
 - **持续研究。** 成员可以多次送审和修订，首条 Fact 不结束委派。待机只停止自主续研，仍占用点数；新消息能唤醒待机成员。Leader 在待机中仍能更新课题笔记和汇报。Leader 离开后须由 Main 明确另任。
-- **撤回与停止。** Main 使用 `team withdraw` 撤回一人，或 `team disband` 撤回全组。课题材料保留。外部助手用 `math_project stop` 时可指定研究员；停止 Goal 则用 `math_goal stop`。默认等在途回复和核验收尾，结清后才退点。
+- **撤回与停止。** Main 使用 `team withdraw` 撤回一人，或 `team disband` 撤回全组。课题材料保留。Director 或普通外部助手可用 `math_project stop` 指定研究员，或用 `math_goal stop` 停止整个项目的调度。默认等在途回复和核验收尾，结清后才退点。
 
-- **Main 初始化停在工具配置时。** 在任一普通助手或 Director 会话中用 `math_project status` 加 `projectId` 查看 `main.failurePhase`、`main.toolSelectionFailure`（新版失败可提供）和 `startup.state`。`APP_HOST_ERROR` 本身不能说明哪个工具不可用。Hana 1.6.7 存在工具集合正确但顺序回执不一致的情形；App 只针对这个确切错误重新配置，并在独立读回工具前不发送启动消息。其他错误保留原状。
+## 初始化与恢复
+
+- **Main 停在工具配置时。** 用 `math_project status` 加 `projectId` 查看 `main.failurePhase`、`main.toolSelectionFailure` 和 `startup.state`。`APP_HOST_ERROR` 本身不能说明哪个工具不可用。先确认原会话是否收到启动消息，不要重复建项。
 - **续接同一个项目。** 若原建项任务已确认失败，Main 停在工具配置，且 `startup.state` 为 `not-sent`，外部助手可调用 `math_project resume_setup`，只传 `projectId`。App 会核对原 Main、模型、空闲状态和无工作记录；核对通过后沿用原项目和原稿，向同一个 Main 发送一次原启动消息。启动消息待确认、送达不明、已经发送或已有工作记录时不可续接。原建项任务保留失败记录；若续接曾开始配置，不要重试，用 `status` 查看结果。
-- **恢复与换任。** 普通 `math_goal resume` 沿用现任 Main。只有明确要换任才传 `newMain: true`。若 `status` 显示 `mainHandoff.state` 为 `committed`，Project 已换任，Goal 尚未续上。核对 `workerStopReconciliation.targets` 的原始运行及其他阻塞项后，用普通 `resume` 续办，不再换任。`active` 是调度状态，宿主受理唤醒不代表 Main 已执行。
+- **恢复与换任。** 请 Director 或普通外部助手用 `math_goal resume` 恢复调度，默认沿用现任 Main。Main 的 `goal` 仅支持查看状态和提交结题。只有明确要换任才传 `newMain: true`。若 `status` 显示 `mainHandoff.state` 为 `committed`，Project 已换任，Goal 尚未续上。核对 `workerStopReconciliation.targets` 的原始运行及其他阻塞项后，用普通 `resume` 续办，不再换任。`active` 是调度状态，宿主受理唤醒不代表 Main 已执行。
 - **收件不明。** 宿主受理不等于模型已读。若显示 `unsettled`，先核对原会话、任务和未决写入，不要重发。恢复委派需要核实原任务确已结束，由当前 Main 的新调用授权创建替换任务。
 - **核验与纠错。** 独立 Verifier 按完整陈述和证明核验，引用的前件只交付正式陈述。核验中断不算数学退稿。新 Fact 只广播给同题其他成员，Main 接收 Leader 报告和重要状态变化。笔记、研究判断和文献线索不是已验事实。
 - **原有资料。** 旧版研究项目不参与本版运行或挂载。与其关联的研究视野条目不再列出。独立灵感、野望、人员档案、授权与已有论文文件保留，不删除旧文件。
@@ -41,15 +44,25 @@ Hana Math 是运行在 Hana App v2 中的数学研究和论文写作系统。Mai
 
 ## Worker 如何取材料
 
-**按职务显示课题工具。** 2.0.5 声明了 Hana 的 `app/hooks.provider-before-request` 权限。该权限允许 App 在发送前读取和修改模型请求。Hana Math 仅在已绑定的课题 Worker 会话中裁剪课题、课题笔记和组内交流的工具声明，不改消息，不保存请求。Worker 按当前委派定位课题，Leader 同样不需要选题。Main 仍按编号查阅。未授予该权限时，宿主仍会展示共用参数表，Worker 调用仍按当前委派执行。
+**按身份静态注册工具。** 五组工具分别注册 Main 与 Worker 的说明、动作和参数。
 
-Worker 在首条消息中收到课题、成员、Leader、个人指导和课题笔记或读取位置。用 `objective get` 重读当前课题，`objective_memory` 查看交流。本人本次委派中的长退稿可通过 `math_material_read` 按回执路径分段读取。挂载资料只读，不能把外部编号当作本项目的证明前件。
+| 能力 | Main | Worker |
+|---|---|---|
+| 课题 | `main_objective` | `worker_objective` |
+| 项目笔记 | `main_project_notes` | `worker_project_notes` |
+| 课题笔记 | `main_objective_notes` | `worker_objective_notes` |
+| 组内交流 | `main_objective_memory` | `worker_objective_memory` |
+| 证明图 | `main_fact_graph` | `worker_fact_graph` |
+
+Leader 仅用 `leader_objective_notes` 替换 `worker_objective_notes`，并增加 `objective_report`，其余沿用 Worker 的工具名。Refiner 使用 `refiner_fact_graph` 查询证明图。调用时仍核实绑定和当前职务。
+
+Worker 在首条消息中收到课题、成员、Leader、个人指导和课题笔记或读取位置。用 `worker_objective get` 重读当前委派的课题，`worker_objective_memory` 查看本题交流，无需传课题编号。Main 按编号查阅课题。本人本次委派中的长退稿可通过 `math_material_read` 按回执路径分段读取。挂载资料只读，不能把外部编号当作本项目的证明前件。
 
 限时研究由 `math_research run` 发起，最长 900 秒。Main 在规划轮给出委托，Worker 在接题时收到原文。正常流程以一次总结结束，区分未解决的问题和已验事实。
 
 内部研究用英文和 TeX，原题和直接引文保持原样。独立 Verifier 的问题分类为 `incorrect`、`incomplete` 或 `unresolved`，也可以不填。没有分类时仍应查看实际问题和修订建议。核验不通过的候选不会成为已验事实。
 
-`fact_search` 查找已验命题。Main、Worker 和 Verifier 共用 `fact_get`，传 `factId` 默认读取陈述。Verifier 直接阅读核验请求中的候选命题与证明，逐一核查所列直接前件。Main 和 Worker 还可读取证明。`section: "proofs"` 列出各版；指定 `proofId` 读取某一版。收到 `nextCursor` 时保持原查询，按下一页位置读完。换版后从头读，不混拼两版。
+`fact_search` 查找已验命题。Main 和 Worker 使用 `fact_get`，传 `factId` 默认读取陈述，还可读取证明（`section: "proofs"` 列出各版，指定 `proofId` 读取某一版）。普通项目的 Verifier 直接阅读候选命题与证明，须核对列出的直接前件。`verifier_fact_get` 可按编号查阅本项目已验命题的正式陈述，不提供证明正文。收到 `nextCursor` 时保持原查询，按下一页位置读完。换版后从头读，不混拼两版。
 
 **模板更新。** 旧实例有自定义指令或 Skill 时，先在角色详情对照差异，再选择要合并的内容。正在执行的委托沿用本次配置。不要手工修改 Hana 管理的工作区。
 
@@ -59,7 +72,7 @@ Worker 在首条消息中收到课题、成员、Leader、个人指导和课题�
   - 用「仅待审」筛选提名。可以勾选多条记录比较，在详情中分别查看推演、评价、调查、来源和主张。项目内核验不代表首创；调查和精炼回顾不是证明。「重要变更」供主动查阅，未出现提醒不代表旧证据仍然有效。
   - 在 Hana 对话中确定问题、来源、拟用的罗马名、额度和可选的固定证明。`math_horizons_handoff prepare` 保留交接草稿。`execute` 建项目但不启动。待名单实际获准且项目准备好后，`start` 才可启动。换会话后用 `links` 按候选或项目编号找回 `handoffId`，再用 `check` 查看原交接。
   - 可以从灵感或野望详情导出 Markdown。设置中的 JSON 备份只保存数学档案，不备份项目、助手绑定或待执行动作。可信备份（最多 16 MiB）可恢复到空档案，不改变当前 Director。缺少原始项目时，旧引用不能当作仍然有效的依据。
-- **设置。** 普通助手和 Director 都可用 `math_settings get` 查看设置。角色编辑用 `get_role` 和 `save_role`，绑定变更用 `bind_director` 或 `unbind_director`。重复保存有效的同一绑定不会换任或取消回信。如版本冲突，先读取新版本。用 `save_tex` 保存编译器路径，另用 `test_tex` 测试。`backup` 导出研究视野档案；`restore` 从已授权附件恢复到空档案，不恢复助手或任务。
+- **设置。** 普通助手和 Director 都可用 `math_settings get` 查看设置。角色编辑用 `get_role` 和 `save_role`，绑定变更用 `bind_director` 或 `unbind_director`。重复保存同一有效绑定不会换任。如版本冲突，先读取新版本。用 `save_tex` 保存编译器路径，另用 `test_tex` 测试。`backup` 导出研究视野档案；`restore` 从已授权附件恢复到空档案，不恢复助手或任务。
 - **实时看板。** 在 Σ「研究看板」看课题、成员、Leader、待机／核验状态和点数。笔记页可查项目笔记、课题笔记与组内交流。图中点开命题可切换查看各证明和前件。实时图按当前采用的证明连边，保存的快照固定当时版本。
 - **查阅已结束的项目。** 在 Σ 的「切换项目」栏选择本版项目，可只读查看总览、事实图、笔记和组内交流。归档 Main 会话或让研究员退役不等于删除项目。查阅不会唤醒会话或恢复研究。已取消展示、已删除 Main 会话或缺少共享目录的项目不会列入切换栏。
 - **结束后。** 无活动项目时，Σ 可显示最近一次可信的终态快照或获准展示的已保存结果。快照标明项目和结束时间，正常重启后可读回。无法确认状态或授权时显示不可用。
@@ -97,7 +110,7 @@ Paper Studio 是独立于源研究项目的论文出版板块，**开放给任�
 
 ## 排查
 
-- **宿主任务记录。** 0.38.10 保留每次项目读取的独立运行授权。事实详情、事实分页和看板读取成功后，若宿主已确认结算、资源已释放且本地操作审计已保存，Math 才用宿主接口回收本次无交付的临时任务。旧记录、写操作、失败或归属不明的任务不动。宿主不支持回收时保留记录；若回执超时，Math 不把它记作已回收，也不重试。外部助手定稿时显式选定 2 至 64 条不同事实，只创建一个有审计记录的任务，在同一把项目锁内核对这些事实的正文摘要；其中一条失效，就不更新定稿目标。此机制不能修复旧宿主在重载时重复扫描现有历史的卡顿。
+- **宿主任务记录。** 事实和看板读取完成后，系统只回收已结算、资源已释放且审计已保存的无交付临时任务。宿主不支持回收或结果未确认时，记录可能保留。不能仅凭任务记录仍在就判断研究没有停止。
 - **运行目录配额。** macOS arm64 上，App 对满足结算条件的新一次性 Core 交换自动释放临时目录。旧目录、复用槽、失败或状态未明的调用不按名称或时间清理。普通助手或 Director 调用 `math_project ipc_usage` 时传 `projectId`，查看整个 App 的交换目录余量；不回收目录，也不读取或清理原稿、事实图和报告。达到上限时，换项目或重试不能腾出空间。
 - **诊断与修复。** Main 用 `team status` 查看人员与占点，外部管理者用 `math_project doctor` 只读诊断。研究员受理后立即失败时，创建者可查看 `runs[].sessionFailure` 中可确认的错误码、阶段和发送状态。没有这项记录时，不据此推断模型已开始工作。`unknown` 不能证明任务已结束。`reconcile_runs` 的 `inspect` 只读。明确需要修复时才执行 `apply` 或指定 `projectId`、`researcher` 和 `runId` 的 `recheck`；这些操作可能取消调度、终止原会话或结清失败任务。
 - 真实研究数据只走授权接口。模型凭据由 Hana 管理；App 不自动发布论文或推送 Git。

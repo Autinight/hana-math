@@ -347,7 +347,7 @@ export function mountPapersView(root, { fetchApi, saveFile = null, selection = {
       secPanel.appendChild(ul);
     }
 
-    const legacyAudRev = activeVerObj.latestReviews?.legacyAuditor || activeVerObj.latestReviews?.auditor || null;
+    const legacyAudRev = activeVerObj.latestReviews?.legacyAuditor;
     if (activeVerObj.latestReviews?.referee || activeVerObj.latestDiagnosis || legacyAudRev) {
       secPanel.appendChild(el('div', 'panel-h paper-sub-heading', '最新审稿与冷读体检摘要'));
       for (const [label, rev] of [

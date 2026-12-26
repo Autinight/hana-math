@@ -1,6 +1,5 @@
 import { verificationPrompt } from '../packages/hana-math/verification-report.mjs';
 import { objectiveRole } from '../packages/hana-math/objective-tools.mjs';
-import { objectiveSessionInstructions } from '../packages/hana-math/profile-service.mjs';
 import templates from '../packages/hana-math/messages.generated.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,7 +57,7 @@ test('current role cards meet strict byte budgets, preserve core invariants, and
     assert.equal(writing, 'Write all mathematical notation in TeX.\nIn Markdown, use $...$ inline and $$...$$ for displays.');
     assert.equal(card.prompts.agents.split(writing).length, 2);
     if (role.startsWith('paper-')) assert.match(standards, /Write internal communications in English/);
-    else assert.equal(standards, 'Use English for internal communication and research records.\nTreat the statements of verified Facts as established theorems.');
+    else if (role !== 'verifier') assert.equal(standards, 'Use English for internal communication and research records.\nTreat the statements of verified Facts as established theorems.');
     assert.equal(card.prompts.agents.includes(card.prompts.identity), false);
     const factRule = 'Treat the statements of verified Facts as established theorems.';
     assert.equal(card.prompts.agents.split(factRule).length - 1, role.startsWith('paper-') ? 0 : 1, role);
@@ -79,11 +78,11 @@ test('current role cards meet strict byte budgets, preserve core invariants, and
   assert.match(verifierCard.prompts.agents, /Never supply an omitted argument/);
   const verifier = objectiveRole('verifier');
   assert.equal(verifierCard.prompts.identity, verifier.identity);
-  const citation = objectiveSessionInstructions('verifier');
   assert.ok(verifierCard.prompts.agents.includes(verifier.duty));
-  assert.ok(verifier.common.endsWith(citation) && !verifierCard.prompts.agents.includes(citation));
+  assert.ok(verifierCard.prompts.agents.includes(verifier.common));
+  assert.match(verifier.common, /When citing a Fact, rely only on its statement/);
   for (const line of verifier.common.split('\n').filter(Boolean)) {
-    assert.equal((verifierCard.prompts.agents + citation).split(line).length, 2);
+    assert.equal(verifierCard.prompts.agents.split(line).length, 2);
   }
   const prompts = templates;
   for (const [variant, expected] of [['V1', 'math_verification_report'], ['V2', 'math_coverage_report']]) {
@@ -148,7 +147,7 @@ test('registered research + paper tool descriptions meet strict byte budgets, En
   await reg.dispose();
 
   const main = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'roles/main/card.json'), 'utf8'));
-  const objective = registered.find(tool => tool.name === 'objective');
+  const objective = registered.find(tool => tool.name === 'main_objective');
   for (const prompt of [main.prompts.agents, objective.description]) {
     assert.doesNotMatch(prompt, /\d+\s*[-–]\s*\d+ (?:verified )?facts each/i, 'Objectives have no Fact quota');
   }

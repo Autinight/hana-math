@@ -20,7 +20,9 @@ async function loadStore(f) {
 }
 async function projectView(f, projectId) {
   const store = await loadStore(f);
-  return store.view(store.get(projectId));
+  const project = store.get(projectId);
+  await store.ensureProjectDetails(project);
+  return store.view(project);
 }
 
 async function createTwo(t) {

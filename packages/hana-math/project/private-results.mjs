@@ -20,18 +20,18 @@ export function assertObjectiveReceipt(request) {
     && ['not-started', 'settled'].includes(result.state), 'POOL_LEDGER_INVALID');
 }
 
-export function createPrivateResults({ sdk, pool, store, research, get, getGoals, live, bounded, freshProjects }) {
-  async function register(projectId, event) {
-    check(await getGoals().notifyEvent(projectId, event, { confirmRegistration: true }), 'MAIN_RESULT_UNCONFIRMED');
-  }
+export function createPrivateResults({
+  sdk, pool, store, readProjectWorkerDiagnostic, get, registerMainEvent, live, bounded, freshProjects,
+}) {
   async function terminal(request) {
     assertObjectiveReceipt(request);
     const { projectId, attempt: runId, version, person, result, snapshot, key } = request;
     if (result.state === 'not-started') return;
     const path = `research/runs/${runId}/run.json`;
-    const [run, diagnostic] = await Promise.all([store.readJson(path),
-      typeof research.readProjectWorkerDiagnostic === 'function' ? bounded(research.readProjectWorkerDiagnostic(projectId, runId))
-        : research.projectWorkerDiagnostic(projectId, runId)]);
+    const [run, diagnostic] = await Promise.all([
+      store.readJson(path),
+      bounded(readProjectWorkerDiagnostic(projectId, runId)),
+    ]);
     const a = run.privateAssignment;
     check(isPrivateWorkerRun(run) && run.projectId === projectId && run.runId === runId
       && run.workerId === person && !run.refinementScope && a.kind === 'goal'
@@ -119,6 +119,6 @@ export function createPrivateResults({ sdk, pool, store, research, get, getGoals
   }
   return { checkOutstanding, verifyRecipient, withRecipientTools, recover,
     settle: (p, receipt) => observe(p, terminal(receipt), null, receipt.key),
-    fact: (p, event) => observe(p, register(event.projectId, event), event.runId),
+    fact: (p, event) => observe(p, registerMainEvent(event), event.runId),
   };
 }

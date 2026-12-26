@@ -14,6 +14,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { appendSeedReviewAlert } from '../packages/hana-math/seed-provenance.mjs';
 import { registerWorkflowTools, buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
 import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
@@ -21,7 +22,7 @@ import { createProjectLineageController } from '../packages/hana-math/ui/dashboa
 import { createProofRefinementController } from '../packages/hana-math/ui/dashboard/refinement-view.mjs';
 import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 import { LIVE_APP } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
-import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { fixture, origin, initialCollaboration } from './helpers/project-service-fixture.mjs';
 import { branchRefiner, forkMain, startGoal } from './helpers/objective-proof-project.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -582,6 +583,7 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     }, origin);
     await startGoal(f, d1.projectId);
     const d1MainCtx = await forkMain(f, d1.projectId);
+    const initial = await initialCollaboration(f, d1.projectId);
     const { objectiveId } = await svc.invokeObjective('objective', {
       action: 'create', title: 'Boundary Regularity', statement: 'Verify boundary regularity along triple junctions.',
     }, d1MainCtx);
@@ -627,7 +629,9 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     assert.equal(selD1Body.projectId, d1.projectId);
     assert.deepEqual(new Set(selD1Body.projects.map(p => p.projectId)), new Set([gen2.projectId, d1.projectId, plainProj.projectId]));
     const { objectives } = await svc.invokeObjective('objective', { action: 'list' }, d1MainCtx);
-    assert.deepEqual(objectives.map(row => row.objectiveId), [objectiveId]);
+    assert.deepEqual(objectives.map(row => [row.objectiveId, row.title]), [
+      [initial.objectives[0].objectiveId, 'Free Exploration'], [objectiveId, 'Boundary Regularity'],
+    ].sort(([a], [b]) => a.localeCompare(b)));
     assert.equal(selD1Body.projects.some((p) => p.projectId === gen1.projectId), false, 'Superseded Gen 1 still excluded');
 
     // --- File a downstream seed-invalidation alert from D1 targeting Gen 1 ---
@@ -832,7 +836,7 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
   }
 });
 
-test('P4-2 & P4-4: Same-project polling dynamically syncs seed alerts (0 -> 1 -> 2 -> 0) with full 16-char copyable Fact IDs', async (t) => {
+test('P4-2 & P4-4: Same-project polling keeps pending seed alerts visible across the preview limit with full 16-char copyable Fact IDs', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
@@ -982,7 +986,24 @@ test('P4-2 & P4-4: Same-project polling dynamically syncs seed alerts (0 -> 1 ->
     assert.equal(codes[0].dataset.factId, gen1.fidB);
     assert.equal(root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA'].includes(n.tagName)).length, 0);
 
-    // Cycle 2: Downstream D1 ALSO invalidates Lemma A -> pendingCount becomes 2 -> expand list exposes BOTH full 16-char IDs!
+    // Newer reports may fill the entire preview. Revoking C should reveal B again.
+    for (let i = 0; i < 20; i++) {
+      await appendSeedReviewAlert(f.dataDir, gen1.projectId, {
+        reporterProjectId: `project-reporter-${i}`, sourceFactId: gen1.fidC, reason: 'Check Theorem C',
+      });
+    }
+    await runOnePollCycle();
+    assert.match(root.allText(), /待复核基座告警（21）/);
+    assert.match(root.allText(), /查看最近 20 条/);
+    await dispatchRealCore(f.dataDir, {
+      projectId: gen1.projectId, operation: 'fact_revoke',
+      args: { fact_id: gen1.fidC, reason: 'Confirmed issue in C alone' },
+    });
+    await runOnePollCycle();
+    assert.match(root.allText(), /待复核基座告警（1）/);
+    assert.ok(root.allText().includes(gen1.fidB));
+
+    // Cycle 2: Downstream D1 also invalidates Lemma A. Expand the two remaining alerts.
     await svc.invalidateProjectSeed({
       projectId: d1.projectId,
       factId: gen1.fidA,
@@ -1007,7 +1028,6 @@ test('P4-2 & P4-4: Same-project polling dynamically syncs seed alerts (0 -> 1 ->
       operation: 'fact_revoke',
       args: { fact_id: gen1.fidA, reason: 'Confirmed error via downstream review' },
     });
-    await svc.broadcastFactRevocation(gen1.projectId, [gen1.fidA, gen1.fidB], { reason: 'Confirmed error via downstream review' });
 
     await runOnePollCycle();
     assert.equal(root.findAll((n) => n.dataset.role === 'seed-review-alert-banner').length, 0, 'Banner must clear immediately on same-project poll once pendingCount returns to 0');

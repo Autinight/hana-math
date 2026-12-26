@@ -1,14 +1,14 @@
 # 开发与验证
 
-[开发交接](README.md) · [运行架构](architecture/runtime.md) · [实施路线](roadmap.md) · [新版验收](checklist.md)
+[开发索引](README.md) · [运行架构](architecture/runtime.md) · [实施路线](roadmap.md) · [交付验收](checklist.md)
 
 在仓库根目录工作。先读 [AGENTS.md](../AGENTS.md)，执行 `git status --short --branch`，核对当前分支和已有改动。下面的命令都从仓库根目录执行。只改文档时不需要 SDK、Python 或 Electron。
 
 ## 只改文档
 
-运行 `node scripts/check-docs.mjs` 和 `git diff --check -- docs scripts/check-docs.mjs`。
+运行 `node scripts/check-docs.mjs` 和 `git diff --check`。涉及提示词库时另跑 `node scripts/sync-prompt-library.mjs --check`；只改说明文字不应改变运行时模板。
 
-新文档同时加入[索引](README.md)和[检查清单](../scripts/check-docs.mjs)。检查脚本只校验文件、相对路径和篇幅；另查跨文档 `#` 锚点、未跟踪文件的行尾与终止换行。交付前对照 `git status`，特别确认新设计书已包含在提交或交接包中。历史见[归档](roadmap.md#查阅历史资料)。
+优先更新已有主题页。新增或合并文档时，同步[索引](README.md)、[检查清单](../scripts/check-docs.mjs)和所有入站链接。检查脚本只校验文件、相对路径和篇幅；另查 `#` 锚点、新文件的行尾与终止换行。用 `git status` 核对交付范围。
 
 ## 首次准备开发环境
 
@@ -31,7 +31,7 @@ mkdir -p "$app/sdk" &&
 
 ## 重构与测试取舍
 
-**测试服从设计，设计服从实际需求。** 目标与基线差异见[实施路线](roadmap.md#现行边界)。本次普通持久研究不要求运行旧项目。状态归属或生命周期变化时，围绕新对象替换实现，保留仍有独立价值的保护和共用入口。
+**测试服从设计，设计服从实际需求。** 先核对[现行边界](roadmap.md#现行边界)。按公开入口、实际调用与兼容承诺确定保留范围。区分历史只读、当前项目恢复和新任务运行，不因一种行为仍有用途而保留另一整套实现。
 
 旧测试失败时，先问：**没有这条断言，哪种错误会漏过？谁会受影响？** 对照新设计和仍须履行的兼容承诺，判断这项保证是否必要，能否用更简单的结构实现。如果允许操作明确失败，评估调用者会实际失去什么。
 
@@ -47,35 +47,34 @@ mkdir -p "$app/sdk" &&
 
 ## 按改动选择验证
 
-各模块指南末尾列出了定向测试。改 Worker 工具时，先验证注册、分发和接收方，联调后再跑全量回归。软件夹具不能代替真实的数学核验、宿主授权或 TeX 编译。
+按[软件回归](checklist.md#软件回归)取得 `NODE26` 并选择定向用例。改 Worker 工具时，先核对[注册与样本](prompts/checks.md#从工作树复查)、实际分发和接收方。联调后再跑全量回归：
 
 ```sh
-node --test tests/research-service.test.mjs tests/research-tools.test.mjs
 npm test
 (cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)
 ```
 
-新版跨模块与定向测试命令见[软件回归](checklist.md#软件回归)。用[提示词检查](prompts/checks.md#从工作树复查)中的注册器统计入口，单独验证实际会话的选择，不要把二者混为一谈。以下 macOS [布局测试](../tests/dashboard-layout.cjs)用合成数据检查研究看板和论文工作室的宽窄窗口与明暗主题，不启动完整宿主。先建父目录 `dist/`，最后一级由脚本创建；重复运行时换一个尚不存在的输出目录。研究视野另见[布局和权限测试](architecture/horizons.md#本地验证)。
+以下 macOS [布局测试](../tests/dashboard-layout.cjs)用合成数据检查研究看板和论文工作室的宽窄窗口与明暗主题，不启动完整宿主。先建父目录 `dist/`，最后一级由脚本创建；重复运行时换一个尚不存在的输出目录。研究视野另见[布局和权限测试](architecture/horizons.md#本地验证)。
 
 ```sh
 mkdir -p dist
 ./node_modules/.bin/electron tests/dashboard-layout.cjs packages/hana-math/ui dist/dashboard-layout-01
 ```
 
-发布前用匹配的官方校验器和隔离 Host 检查后端加载，以及研究看板、论文工作室、研究视野、快照预览、实时预览和设置六页的渲染及 SDK 握手。本次验收使用 Hana Server 与官方 SDK `1.6.74-beta`。`app-validation-smoke.mjs` 从 Server 目录启动 Electron。先在仓库根目录取得可执行文件的绝对路径，再在同一终端运行官方冒烟脚本：
+用与目标版本匹配的官方校验器和隔离 Host 做[启动验收](checklist.md#隔离验证)。将 `HANA_SERVER` 指向含 `APPS.md` 的 Server 目录。指定 Electron 绝对路径，让子进程从 Server 目录也能找到它：
 
 ```sh
 export HANA_APP_ELECTRON="$(node -p 'require("electron")')"
-test -x "$HANA_APP_ELECTRON"
+test -x "$HANA_APP_ELECTRON" && "$NODE26" "$HANA_SERVER/scripts/validate-app.mjs" --dir packages/hana-math --smoke --json
 ```
 
-生成发布包后，将 `RELEASE_ZIP` 指向目标文件，运行 `python3 scripts/check-package.py "$RELEASE_ZIP"`，核对源码与包内清单。
+获准打包后，在同一份隔离副本中完成[离线包构建与核验](checklist.md#macos-离线包)。验证成品时将上面的 `--dir packages/hana-math` 换成 `--archive "$RELEASE_ZIP"`。分别用合成快照和[实时看板示例](../examples/live-dashboard.hanamathboard)检查文档预览。
 
 ## 限制的设计与验收
 
-**信任模型能理解工作契约，程序只强制必要的工程约束。** 说清目标、权限、已确认的结果和必要的下一步。数学判断、研究方法和表达交给研究员。除非下游接口要求固定格式，不规定措辞、句数或思考步骤。例如 [Worker 送审](design/objective-tools.md#提交与核验)后，回执说明已送审并等待核验；程序负责防止重复登记和提前释放点数。不要为假想的误解叠加提醒、计数器或恢复分支。
+**信任模型能理解工作契约，程序只强制必要的工程约束。** 说清目标、权限、已确认的结果和必要的下一步。数学判断、研究方法和表达交给研究员。除非下游接口要求固定格式，不规定措辞、句数或思考步骤。例如 [Worker 送审](architecture/research.md#从候选到可引用的-fact)后，回执说明已送审并等待核验；程序负责防止重复登记和提前释放点数。不要为假想的误解叠加提醒、计数器或恢复分支。
 
-**允许明确失败，不强求自动恢复。** 过期的停止请求不得作用于下一份委托。启动回执丢失时先查原请求；仍无法确认就报告待核实，保留占用和对账依据，不重复启动或提前还点。只暂停依赖该结果的动作。新增、收紧或保留限制时，说明保护什么、风险依据、最少需要拦哪一步、正常任务如何继续。验收应确认合法操作取得完整结果，越界操作未产生副作用。见[审查方法与实例](design/research-tools.md#如何审查一项限制)。
+**允许明确失败，不强求自动恢复。** 过期的停止请求不得作用于下一份委托。启动回执丢失时先查原请求；仍无法确认就报告待核实，保留占用和对账依据，不重复启动或提前还点。只暂停依赖该结果的动作。新增、收紧或保留限制时，说明保护什么、风险依据、最少需要拦哪一步、正常任务如何继续。验收应确认合法操作取得完整结果，越界操作未产生副作用。例如核验期间前件合法换证，陈述和资格未变，登记应能继续；若前件被撤销，旧核验不能支持登记。
 
 只用合成数据。工作树之外的研究数据、凭据和原始会话由 Hana 管理；不伪造 `ctx` 或 `callToken`，不放开 `UNSAFE_TOOLS`。候选证明统一经 `fact_submit` 送审，每次由新开的 Verifier 独立核验；TeX 编译保持隔离。汇报时区分软件夹具、真实 Core、隔离 Host 与实际会话。部署、发布和推送均需当次授权。
 

@@ -15,7 +15,7 @@ import {
 } from './primitives.mjs';
 
 
-export function createProjectStore({ store, dataDir, deferHistoricalWork = false, lineages, peekGoalState = () => null }) {
+export function createProjectStore({ store, dataDir, lineages, peekGoalState = () => null }) {
   const projects = new Map();
   const damaged = new Set();
   const freshProjects = new WeakSet();
@@ -329,9 +329,9 @@ export function createProjectStore({ store, dataDir, deferHistoricalWork = false
           && meta.main.cwd === store.absolute(`context/projects/${projectId}/main`) && meta.main.kind === `math-project:${projectId}:main`
           && typeof meta.main.sessionId === 'string' && typeof meta.main.agentId === 'string', 'PROJECT_RECORD_INVALID');
         else { meta.error ||= 'PROJECT_SETUP_INTERRUPTED'; }
-        const p = wrap(meta); projects.set(projectId, p);
-        p.detailsDeferred = deferHistoricalWork;
-        if (!deferHistoricalWork) await loadProjectDetails(p);
+        const p = wrap(meta);
+        p.detailsDeferred = true;
+        projects.set(projectId, p);
       } catch { damaged.add(projectId); }
     }
     await lineages.reconcile({

@@ -1,6 +1,6 @@
 import { contextId } from '../context-service.mjs';
 import { MAX_TARGET_STATEMENT_BYTES } from '../tool-contracts.mjs';
-import { mintVerifierCoverageAttestation } from '../proof-artifact-service.mjs';
+import { mintVerifierCoverageAttestation } from '../proof/coverage.mjs';
 import {
   normalizeReplacementMap,
   validateCandidateClosure,

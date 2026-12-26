@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { validTerminalEnd, validSnapshotName } from './terminal-dashboard-read.mjs';
 import { types } from 'node:util';
-import { createDashboardRequest, dashboardHeaders, dashboardSelection } from './dashboard-request.mjs';
+import { createDashboardRequest, dashboardSelection } from './dashboard-request.mjs';
 import { projectCoreManagedIpcRefusal } from './project-core-access.mjs';
 import { livePaths } from './ui/dashboard/live-protocol.mjs';
 
-const PREFIX = '/workspace-monitor';
-const GENERATION = 'x-hana-math-monitor-generation';
 const routes = new Map(livePaths.map(path => [dashboardSelection(path), path]));
 const FACT_ID = /^[0-9a-f]{16}$/;
 function selectionPath(selection) {
@@ -30,7 +28,6 @@ export const workspaceIpcCapacityRefusal = error => ipcCapacity.get(projectCoreM
 export const isWorkspaceIpcCapacity = value => ipcCapacityPackets.has(value);
 const idle = Object.freeze({ state: 'idle' });
 const refused = () => Object.assign(new Error('Workspace monitor unavailable'), { code: 'WORKSPACE_MONITOR_UNAVAILABLE' });
-const response = (value, status = 200) => Response.json(value, { status, headers: dashboardHeaders });
 const opaque = value => value !== null && typeof value === 'object' && !types.isPromise(value);
 function synchronous(value) {
   if (!types.isPromise(value)) return value;
@@ -102,52 +99,4 @@ export function createWorkspaceDashboard({ workspaceMonitor, lookupReader } = {}
     }
   }
   return Object.freeze({ current: observe, read });
-}
-
-// In-process integration seam for an eventual trusted host channel. Only the
-// backend composition root can supply channel.current(); request data cannot.
-// It must return an opaque current-binding object (null when unavailable),
-// never reused across replacement/revocation. This is not a Hana API shim or
-// proof that a normal App route has such a binding. There is no default channel.
-export function createWorkspaceMonitorTransport(dashboard, channel) {
-  let bound, disposed = false;
-  function channelBinding() { return synchronous(channel?.current?.()); }
-  function guard() { return !disposed && opaque(bound) && channelBinding() === bound; }
-  return Object.freeze({
-    async ready() {
-      check(!disposed);
-      const next = channelBinding();
-      check(opaque(next) && (bound === undefined || bound === next));
-      bound = next;
-      check(guard());
-    },
-    async fetch(path, options) {
-      try {
-        if (!opaque(options) || Reflect.ownKeys(options).some(key => !['method', 'cache', 'signal', 'headers'].includes(key))) return response(unavailable, 400);
-        const { method, signal, headers } = options;
-        const active = () => !signal?.aborted && guard();
-        check(active());
-        if (method !== 'GET' || typeof path !== 'string' || !path.startsWith(PREFIX + '/')) return response(unavailable, 400);
-        const route = path.slice(PREFIX.length), input = new Headers(headers);
-        if (route === '/current') {
-          if ([...input].length) return response(unavailable, 400);
-          const current = await dashboard.current(active);
-          check(active());
-          return response(current);
-        }
-        if ([...input].length !== 1 || !input.has(GENERATION)) return response(unavailable, 400);
-        const selection = dashboardSelection(route);
-        if (!selection) return response(unavailable, 404);
-        const generation = input.get(GENERATION);
-        const data = await dashboard.read(selection, generation, active);
-        check(active() && data !== unavailable && (await dashboard.current(active)).generation === generation && active());
-        return response(data, data === workspaceProjectBusy || isWorkspaceIpcCapacity(data) ? 409 : 200);
-      } catch { return response(unavailable, 403); }
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true; bound = undefined;
-      dashboard.current(() => false); // Retire the pending selection and release the captured grant.
-    },
-  });
 }

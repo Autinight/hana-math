@@ -11,7 +11,6 @@ export function createProjectWorkerControl({
   research,
   createCore,
   bounded,
-  deferHistoricalWork,
   projects,
   freshProjects,
   dashboardViewAdmissions,
@@ -26,7 +25,6 @@ export function createProjectWorkerControl({
   boundMain,
   isClosing,
   isDisposeComplete,
-  isDisposeScopeObservation,
   publisher,
   inspectMainHandoff,
 }) {
@@ -140,7 +138,6 @@ export function createProjectWorkerControl({
   }
 
   async function prepareWorkerAdmission(p, guard) {
-    if (!deferHistoricalWork) return;
     const fresh = freshProjects.has(p);
     const checkScope = () => { live(p); guard(); check(projects.get(p.meta.projectId) === p, 'PROJECT_HISTORY_UNCONFIRMED'); return true; };
     checkScope();
@@ -195,9 +192,7 @@ export function createProjectWorkerControl({
   }
 
   function readWorkerDiagnostic(projectId, runId) {
-    const read = research.readProjectWorkerDiagnostic ?? research.projectWorkerDiagnostic;
-    check(typeof read === 'function', 'PROJECT_DOCTOR_RUN_UNAVAILABLE');
-    return bounded(read(projectId, runId));
+    return bounded(research.readProjectWorkerDiagnostic(projectId, runId));
   }
 
   async function recheck(args, ctx) {
@@ -223,9 +218,8 @@ export function createProjectWorkerControl({
     return { ...receipt, researcher };
   }
 
-  async function reconcileCleanupOnlyRuns(p, { guard: extraGuard, allowJob = null } = {}) {
+  async function reconcileCleanupOnlyRuns(p, { guard: extraGuard, allowJob = null, stopScope, force = false } = {}) {
     const projectId = p.meta.projectId;
-    if (typeof research.projectWorkerReconcile !== 'function') return new Set();
     const runBody = async (ownControl) => {
       const guard = () => {
         ready(p); assertNotSuperseded(p); coreGate(p);
@@ -240,36 +234,46 @@ export function createProjectWorkerControl({
       await bounded(Promise.all([p.writes, p.coreWrites, p.targetWrites]));
       guard();
       const workers = workersOf(p.meta);
-      if (workers.some(w => !['idle', 'started', 'settled'].includes(w.start?.state)
-        || !['unassigned', 'assigned'].includes(w.assignment?.state)
-        || (w.start?.state === 'started' && typeof w.start.runId !== 'string'))) {
-        return new Set();
-      }
-      const ownerByRun = new Map();
-      for (const w of workers) {
-        const ids = new Set([...(Array.isArray(w.runs) ? w.runs : []), ...(w.lastRun ? [w.lastRun] : []), ...(w.start?.runId ? [w.start.runId] : [])]);
-        for (const runId of ids) {
-          if (ownerByRun.has(runId) && ownerByRun.get(runId) !== w) return new Set();
-          ownerByRun.set(runId, w);
+      let targets;
+      if (stopScope) {
+        // A later assignment, even to the same person, is not part of this stop.
+        targets = [];
+        for (const { workerId, runId, complete } of stopScope.targets) {
+          const w = workers.find(row => row.workerId === workerId);
+          check(complete && w && (runId === null || runOwner(p.meta, runId) === workerId
+            && (w.start.runId !== runId || ['started', 'settled'].includes(w.start.state))), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
+          if (runId !== null) targets.push({ workerId, runId });
         }
+      } else {
+        if (workers.some(w => !['idle', 'started', 'settled'].includes(w.start?.state)
+          || !['unassigned', 'assigned'].includes(w.assignment?.state)
+          || (w.start?.state === 'started' && typeof w.start.runId !== 'string'))) return new Set();
+        const ownerByRun = new Map();
+        for (const w of workers) {
+          const ids = new Set([...(Array.isArray(w.runs) ? w.runs : []), ...(w.lastRun ? [w.lastRun] : []), ...(w.start?.runId ? [w.start.runId] : [])]);
+          for (const runId of ids) {
+            if (ownerByRun.has(runId) && ownerByRun.get(runId) !== w) return new Set();
+            ownerByRun.set(runId, w);
+          }
+        }
+        targets = [...ownerByRun.entries()].sort(([a], [b]) => a.localeCompare(b))
+          .map(([runId, w]) => ({ workerId: w.workerId, runId }));
       }
-      const targets = [...ownerByRun.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([runId, w]) => ({ workerId: w.workerId, runId }));
       if (targets.length === 0) return new Set();
       const settledIds = new Set();
       const settledViews = new Map();
       let allTargetsSettled = true;
       for (let i = 0; i < targets.length; i += 64) {
         const chunk = targets.slice(i, i + 64);
-        const outcome = await research.projectWorkerReconcile({ projectId, targets: chunk, mode: 'apply', cleanupOnly: true }, { guard });
+        const outcome = await bounded(research.projectWorkerReconcile({ projectId, targets: chunk, mode: 'apply', cleanupOnly: true },
+          { guard, ...(stopScope && { stopIntent: force ? 'force' : 'resume' }) }));
         guard();
         for (const row of outcome.runs) {
           if (!row.settled || !row.view) {
             allTargetsSettled = false;
             continue;
           }
-          if (row.status === 'settled') settledIds.add(row.runId);
+          if (stopScope || row.status === 'settled') settledIds.add(row.runId);
           settledViews.set(row.runId, copy(row.view));
         }
       }
@@ -278,6 +282,13 @@ export function createProjectWorkerControl({
           let changed = false;
           for (const w of workersOf(meta)) {
             if (w.lastRun && settledViews.has(w.lastRun)) {
+              // An interrupted Objective would otherwise be relaunched on Main's first write.
+              const owner = w.runOwnership?.[w.lastRun];
+              if (stopScope && !w.stopRequested && w.start.runId === w.lastRun && owner?.kind === 'goal'
+                && owner.decision === w.start.decision) {
+                w.stopRequested = true;
+                changed = true;
+              }
               const nextStatus = settledViews.get(w.lastRun);
               if (json(w.status ?? null) !== json(nextStatus)) {
                 w.status = copy(nextStatus);
@@ -380,7 +391,7 @@ export function createProjectWorkerControl({
     if (p.persistenceFailed && !p.control) await save(p).catch(() => {});
     for (const worker of workersOf(p.meta)) {
       const runId = worker.lastRun;
-      const history = deferHistoricalWork && workerRunsStartedHere.get(worker) !== runId;
+      const history = workerRunsStartedHere.get(worker) !== runId;
       try { await refreshWorker(p, worker, false, { guard: openForBusiness, history }); }
       catch (error) { openForBusiness(); if (worker.lastRun === runId) worker.statusError = code(error); }
       openForBusiness();
@@ -418,7 +429,7 @@ export function createProjectWorkerControl({
     return { targets };
   }
 
-  function observeWorkerStopScope({ projectId, goalId, main, scope, disposeCheck = false }) {
+  function observeWorkerStopScope({ projectId, goalId, main, scope }) {
     const p = get(projectId), meta = p.meta, binding = meta.main;
     // The receipt owns the run IDs. Only a committed handoff can change the
     // session used to guard this synchronous observation of those same IDs.
@@ -428,7 +439,7 @@ export function createProjectWorkerControl({
     }
     const stamp = () => json({ meta: p.meta, control: p.control, jobs: p.jobs.size, failed: p.persistenceFailed });
     const before = stamp();
-    const guard = () => check((!isClosing() || isDisposeScopeObservation() && disposeCheck === true) && !p.persistenceFailed && get(projectId) === p && p.meta === meta && meta.projectId === projectId
+    const guard = () => check(!isClosing() && !p.persistenceFailed && get(projectId) === p && p.meta === meta && meta.projectId === projectId
       && meta.main === binding && ['sessionId', 'sessionPath', 'agentId', 'cwd', 'kind'].every(key => binding?.[key] === main?.[key])
       && before === stamp(), 'WORKER_STOP_PROJECT_CHANGED');
     guard();
@@ -526,7 +537,7 @@ export function createProjectWorkerControl({
         let st = w.status;
         if (!st || jobUnsettled(st) || w.start?.state === 'started') {
           try {
-            const history = deferHistoricalWork && workerRunsStartedHere.get(w) !== w.lastRun;
+            const history = workerRunsStartedHere.get(w) !== w.lastRun;
             st = await refreshWorker(p, w, false, { history });
           } catch {
             return true;

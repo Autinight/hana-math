@@ -3,13 +3,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { AppSdkError } from '../packages/hana-math/sdk/app-contract/sdk-error.js';
-import { createProjectMainSession, ensureProjectMainGoalTools, readProjectMainRecoveryReadiness, upgradeProjectMainTools } from '../packages/hana-math/project-main-session.mjs';
+import { createProjectMainSession, ensureProjectMainGoalTools, matchesMainToolSelection, needsMainToolUpgrade,
+  readProjectMainRecoveryReadiness, upgradeProjectMainTools } from '../packages/hana-math/project-main-session.mjs';
 
 const model = { provider: 'fixture-provider', id: 'fixture-model' };
 const builtins = ['web_search', 'web_fetch'];
-const appTools = ['objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
+const appTools = ['main_objective', 'team', 'goal', 'main_project_notes', 'main_objective_notes', 'main_objective_memory',
+  'fact_search', 'fact_get', 'main_fact_graph', 'fact_prune', 'fact_revoke', 'math_material_read', 'math_reference_read', 'search_arxiv_theorems'];
+const unified = [...builtins, 'objective', 'team', 'goal', 'project_notes', 'objective_notes', 'objective_memory',
+  'fact_search', 'fact_get', 'fact_graph', 'fact_prune', 'fact_revoke', 'math_material_read', 'math_reference_read', 'search_arxiv_theorems'];
+const dialogue = [...unified, 'math_horizons_dialogue'];
+const legacy203 = [...builtins, 'objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
   'objective_fact_search', 'objective_fact_get', 'objective_reference_read', 'fact_graph', 'objective_fact_prune',
-  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems'];
+  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems', 'math_horizons_dialogue'];
 const requested = [...builtins, ...appTools];
 const resolved = [...builtins, ...appTools.map((_, i) => 'opaque-' + i)];
 function fixture() {
@@ -97,11 +103,19 @@ test('D04 readonly recovery observes saved opaque tools, current model and idle 
   assert.equal(f.calls.some(c => /session:create|set-active-tools|agent:create/.test(c.verb)), false);
 });
 
+test('an unloaded Main keeps its saved selection without inventing a live model', async () => {
+  const f = fixture();
+  Object.assign(f.replies['session:context'], { isStreaming: false, isCompacting: false, pendingMessageCount: null, model: null });
+  assert.deepEqual(await f.recovery(), { ready: true, model: null });
+  assert.deepEqual(await f.ensure(), { state: 'ready', selection: f.binding.toolSelection, model: null });
+  assert.equal(f.calls.some(({ verb }) => verb === 'session:set-active-tools'), false);
+});
+
 test('D04 readonly recovery refuses unknown/busy idle and mismatched or pending tools without repairing', async () => {
   const unknownModel = fixture(); unknownModel.binding.sessionModel = null;
   await assert.rejects(unknownModel.recovery(), { code: 'SESSION_MODEL_READBACK_INVALID' }); assert.equal(unknownModel.calls.length, 0);
   for (const patch of [{}, { isStreaming: true, isCompacting: false, pendingMessageCount: 0 },
-    { isStreaming: false, isCompacting: false, pendingMessageCount: null },
+    { isStreaming: false, isCompacting: false, pendingMessageCount: 1 },
     { isStreaming: false, isCompacting: true, pendingMessageCount: 0 }]) {
     const f = fixture(); Object.assign(f.replies['session:context'], patch);
     await assert.rejects(f.recovery(), { code: 'MAIN_CONTROL_MAIN_NOT_IDLE' });
@@ -167,18 +181,18 @@ for (const operation of ['run', 'ensure']) for (const lane of ['custom', 'absent
   if (operation === 'ensure') assertExistingOnly(f);
 });
 for (const [label, code, message] of [['permission', 'APP_CAPABILITY_DENIED', 'PRIVATE'], ['unknown host', 'APP_HOST_ERROR', 'opaque host failure'],
-  ['named base-tool refusal', 'APP_HOST_ERROR', 'session tool selection contains unavailable tool names: read, objective']]) test(`Main selection does not mask ${label}`, async () => {
+  ['named base-tool refusal', 'APP_HOST_ERROR', 'session tool selection contains unavailable tool names: read, main_objective']]) test(`Main selection does not mask ${label}`, async () => {
   const f = fixture(), sets = f.calls.filter(c => c.verb === 'session:set-active-tools').length;
   f.hooks['session:set-active-tools'] = () => { throw new AppSdkError({ code, kind: code === 'APP_CAPABILITY_DENIED' ? 'permission' : 'host', operation: 'session:set-active-tools', message }); };
   const error = await rejected(f, code); assert.equal(error.state.failurePhase, 'tool-selection');
   assert.equal(f.calls.filter(c => c.verb === 'session:set-active-tools').length, sets + 1);
 });
 for (const [code, operation, message] of [
-  ['APP_CAPABILITY_DENIED', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: objective'],
-  ['RPC_TIMEOUT', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: objective'],
+  ['APP_CAPABILITY_DENIED', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: main_objective'],
+  ['RPC_TIMEOUT', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: main_objective'],
   ['session_tool_selection_persistence_failed', 'session:set-active-tools', 'session tool selection names tools that are not configured for this session'],
-  ['APP_HOST_ERROR', 'session:get', 'setSessionActiveTools: requested tools are unavailable for this session: objective'],
-  ['APP_HOST_ERROR', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: objective, read'],
+  ['APP_HOST_ERROR', 'session:get', 'setSessionActiveTools: requested tools are unavailable for this session: main_objective'],
+  ['APP_HOST_ERROR', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: main_objective, read'],
   ['APP_HOST_ERROR', 'session:set-active-tools', 'setSessionActiveTools: requested tools are unavailable for this session: other_tool'],
 ]) test(`no optional fallback for ${code}/${operation}/${message}`, async () => {
   const f = fixture();
@@ -200,8 +214,8 @@ function assertToolSelectionFailure(f, error, expected, operations) {
 }
 
 for (const [label, operation, message, reason, names] of [
-  ['Host availability list', 'set', `${unavailablePrefix}main_material_read, web_fetch`, 'unavailable-tools', ['web_fetch', 'main_material_read']],
-  ['mixed Host preflight list', 'set', 'session tool selection contains unavailable tool names: objective, PRIVATE_TOKEN, math_goal_main, write, opaque-private', 'unavailable-tools', ['objective']],
+  ['Host availability list', 'set', `${unavailablePrefix}math_material_read, web_fetch`, 'unavailable-tools', ['web_fetch', 'math_material_read']],
+  ['mixed Host preflight list', 'set', 'session tool selection contains unavailable tool names: main_objective, PRIVATE_TOKEN, math_goal_main, write, opaque-private', 'unavailable-tools', ['main_objective']],
   ['only unknown names', 'set', `${unavailablePrefix}PRIVATE_TOKEN, math_goal_main`, 'unknown'],
   ['non-public prefix', 'set', `PRIVATE: ${unavailablePrefix}read`, 'unknown'],
   ['path in list', 'set', `${unavailablePrefix}read, /PRIVATE/path`, 'unknown'],
@@ -223,7 +237,7 @@ for (const [label, operation, message, reason, names] of [
 test('main tool-selection diagnostic does not trust mismatched operation metadata or classify a permission failure', async () => {
   for (const [code, operation] of [['APP_HOST_ERROR', 'session:get'], ['APP_CAPABILITY_DENIED', toolSelectionVerb.set]]) {
     const f = fixture();
-    f.hooks[toolSelectionVerb.set] = () => { throw new AppSdkError({ code, operation, message: `${unavailablePrefix}objective` }); };
+    f.hooks[toolSelectionVerb.set] = () => { throw new AppSdkError({ code, operation, message: `${unavailablePrefix}main_objective` }); };
     assertToolSelectionFailure(f, await rejected(f, code), { operation: 'set', reason: 'unknown' }, ['set']);
   }
 });
@@ -289,8 +303,8 @@ for (const [stage, defect, code, operations, diagnostic] of [
   ['empty get', { toolNames: ['read'] }, 'TOOL_SELECTION_UNCONFIRMED', ['set', 'set', 'get'], { operation: 'get', reason: 'unknown' }],
   ['empty get', { sessionId: 'foreign' }, 'TOOL_SELECTION_UNCONFIRMED', ['set', 'set', 'get'], { operation: 'get', reason: 'unknown' }],
   ['empty get', new Error('PRIVATE read failure'), 'APP_HOST_ERROR', ['set', 'set', 'get'], { operation: 'get', reason: 'unknown' }],
-  ['empty set', new Error(`${unavailablePrefix}objective`), 'APP_HOST_ERROR', ['set', 'set'], { operation: 'set', reason: 'unknown' }],
-  ['final set', new Error(`${unavailablePrefix}objective`), 'APP_HOST_ERROR', ['set', 'set', 'get', 'set'], { operation: 'set', reason: 'unavailable-tools', names: ['objective'] }],
+  ['empty set', new Error(`${unavailablePrefix}main_objective`), 'APP_HOST_ERROR', ['set', 'set'], { operation: 'set', reason: 'unknown' }],
+  ['final set', new Error(`${unavailablePrefix}main_objective`), 'APP_HOST_ERROR', ['set', 'set', 'get', 'set'], { operation: 'set', reason: 'unavailable-tools', names: ['main_objective'] }],
   ['final set', new Error(preparedSelectionError), 'APP_HOST_ERROR', ['set', 'set', 'get', 'set'], { operation: 'set', reason: 'prepared-selection-not-applied' }],
 ]) test(`main prepared-selection order recovery stops at ${stage}: ${defect.message ?? Object.keys(defect)}`, async () => {
   const f = fixture(); idleMainContext(f);
@@ -311,22 +325,22 @@ function assertExistingOnly(f) {
   assert.equal(f.states.length, 0);
 }
 
-function legacyDialogueMain({ hostDropped = false } = {}) {
+const alias = name => resolved[requested.indexOf(name)] ?? `old-${name}`;
+function legacyMain(names, live = names) {
   const f = fixture();
-  const retiredAlias = 'opaque-retired-dialogue';
-  f.binding.toolSelection.requested = [...requested, 'math_horizons_dialogue'];
-  f.binding.toolSelection.resolved = [...resolved, retiredAlias];
-  f.replies[toolSelectionVerb.get].toolNames = hostDropped ? [...resolved] : [...resolved, retiredAlias];
+  f.binding.toolSelection.requested = [...names];
+  f.binding.toolSelection.resolved = names.map(alias);
+  f.replies[toolSelectionVerb.get].toolNames = live.map(alias);
   return f;
 }
 const upgrade = f => upgradeProjectMainTools(f.sdk, { profiles: f.input.profiles, binding: f.binding, guard() {} });
 
 for (const drift of ['before', 'after', 'replace']) test('legacy dialogue-removal upgrade rejects tool drift: ' + drift, async () => {
-  const f = legacyDialogueMain();
+  const f = legacyMain(dialogue);
   if (drift === 'before') f.replies[toolSelectionVerb.get].toolNames[2] = 'different';
   f.hooks[toolSelectionVerb.set] = () => {
     const pending = { ...f.replies[toolSelectionVerb.get], effective: 'next-turn', pendingToolNames: [...resolved] };
-    if (drift === 'replace') pending.pendingToolNames[2] = 'different';
+    if (drift === 'replace') pending.pendingToolNames[requested.indexOf('team')] = 'different';
     f.replies[toolSelectionVerb.get] = structuredClone(pending);
     if (drift === 'after') f.replies[toolSelectionVerb.get].toolNames[2] = 'different';
     return pending;
@@ -335,17 +349,24 @@ for (const drift of ['before', 'after', 'replace']) test('legacy dialogue-remova
   assert.equal(f.calls.filter(c => c.verb === toolSelectionVerb.set).length, drift === 'before' ? 0 : 1);
 });
 
-for (const hostDropped of [false, true]) for (const state of ['pending', 'applied']) {
-  test(`legacy pre-removal Main selection upgrades cleanly (hostDropped=${hostDropped}, state=${state})`, async () => {
-    const f = legacyDialogueMain({ hostDropped });
+for (const [label, names] of [['unified', unified], ['dialogue', dialogue], ['2.0.3', legacy203]]) {
+  for (const state of ['pending', 'applied']) test(`legacy ${label} Main selection upgrades cleanly (${state})`, async () => {
+    const kept = names.filter(name => requested.includes(name));
+    const f = legacyMain(names, state === 'pending' ? names : kept);
+    idleMainContext(f);
+    assert.equal(needsMainToolUpgrade(f.binding), true);
+    assert.equal((await f.recovery()).ready, true);
+    assert.equal((await f.ensure()).state, 'ready');
+    assert.equal(f.calls.some(c => c.verb === toolSelectionVerb.set), false);
     const pending = { ...f.replies[toolSelectionVerb.get], effective: 'next-turn', pendingToolNames: [...resolved] };
     f.hooks[toolSelectionVerb.set] = ({ toolNames }) => {
-      assert.deepEqual(toolNames, requested);
+      assert.deepEqual(toolNames, [...kept, ...requested.filter(name => !kept.includes(name))]);
       f.replies[toolSelectionVerb.get] = structuredClone(pending);
       return pending;
     };
     const { selection: saved } = await upgrade(f);
     assert.deepEqual(saved.requested, requested);
+    assert.equal(needsMainToolUpgrade({ toolSelection: saved }), false);
     assert.equal(saved.effective, 'next-turn');
     assert.deepEqual(saved.pendingToolNames, pending.pendingToolNames);
     const g = fixture();
@@ -363,7 +384,8 @@ for (const hostDropped of [false, true]) for (const state of ['pending', 'applie
 }
 
 test('legacy pre-removal Main selection upgrades immediately when Host drops math_horizons_dialogue', async () => {
-  const f = legacyDialogueMain({ hostDropped: true });
+  const f = legacyMain(dialogue, unified);
+  f.hooks[toolSelectionVerb.set] = () => (f.replies[toolSelectionVerb.get] = f.selection);
   idleMainContext(f);
   assert.equal((await f.recovery()).ready, true);
   assert.equal((await f.ensure()).state, 'ready');
@@ -402,7 +424,7 @@ for (const [label, change, code] of [
   ['get/list provider disagreement', f => { f.get.modelProvider = 'a'; f.row.modelProvider = 'b'; }, 'SESSION_INFO_INVALID'],
   ['context wrong SID', f => { f.replies['session:context'].sessionId = 'other'; }, 'SESSION_BINDING_MISMATCH'],
   ['context unavailable model', f => { f.replies['session:context'].model.id = 'other'; }, 'MODEL_NOT_AVAILABLE'],
-  ['context missing model', f => { f.replies['session:context'].model = null; }, 'SESSION_MODEL_READBACK_INVALID'],
+  ['context missing model', f => { delete f.replies['session:context'].model; }, 'SESSION_MODEL_READBACK_INVALID'],
   ['App disabled', f => { f.status.appEnabled = false; }, 'ROLE_TOOLS_DISABLED'],
   ['Goal disabled', f => { f.status.disabledTools = ['goal']; }, 'ROLE_TOOLS_DISABLED'],
   ['original tool disabled', f => { f.status.disabledTools = ['team']; }, 'ROLE_TOOLS_DISABLED'],
@@ -527,8 +549,8 @@ for (const [label, change, code] of [
   ['changed binding', (f) => { f.status.agentId = 'another-main'; }, 'ROLE_SELECTION_CONFLICT'],
   ['non-full tools', (f) => { f.status.resolvedMode = 'standard'; }, 'ROLE_TOOLS_REQUIRE_FULL'],
   ['App disabled', (f) => { f.status.appEnabled = false; }, 'ROLE_TOOLS_DISABLED'],
-  ['project tool disabled', (f) => { f.status.disabledTools = ['project_notes']; }, 'ROLE_TOOLS_DISABLED'],
-  ['original main tool disabled', (f) => { f.status.disabledTools = ['objective']; }, 'ROLE_TOOLS_DISABLED'],
+  ['project tool disabled', (f) => { f.status.disabledTools = ['main_project_notes']; }, 'ROLE_TOOLS_DISABLED'],
+  ['original main tool disabled', (f) => { f.status.disabledTools = ['main_objective']; }, 'ROLE_TOOLS_DISABLED'],
   ['original assign tool disabled', (f) => { f.status.disabledTools = ['team']; }, 'ROLE_TOOLS_DISABLED'],
   ['malformed disabled tools', (f) => { f.status.disabledTools = null; }, 'ROLE_TOOLS_DISABLED'],
   ['array model catalog', (f) => { f.replies['model:list'] = [model]; }, 'MODEL_CATALOG_INVALID'],

@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createContextStore } from './context-service.mjs';
+import { assertProofPin, selectedProofId } from './proof-artifact-pins.mjs';
+import { ContextError, createContextStore, contextId } from './context-service.mjs';
 import { normalizeProjectLineage } from './data-compat.mjs';
 
 const PROJECT_ID_RE = /^project-[a-z0-9][a-z0-9-]{0,59}$/;
@@ -29,21 +30,13 @@ function projectResearchDir(dataDir, projectId) {
 }
 
 async function isRealDirectory(dirPath) {
-  try {
-    const st = await fs.lstat(dirPath);
-    return !st.isSymbolicLink() && st.isDirectory();
-  } catch {
-    return false;
-  }
+  return (await optionalFile(() => fs.lstat(dirPath)))?.isDirectory() === true;
 }
 
 async function isRealFile(filePath) {
-  try {
-    const st = await fs.lstat(filePath);
-    return !st.isSymbolicLink() && st.isFile();
-  } catch {
-    return false;
-  }
+  const stat = await optionalFile(() => fs.lstat(filePath));
+  if (stat && !stat.isFile()) throw new ContextError('INVALID_FILE', 'Expected a regular file');
+  return Boolean(stat);
 }
 
 /**
@@ -66,24 +59,6 @@ export function parseFactFrontmatterPredecessors(markdownText) {
     }
   }
   return preds;
-}
-
-/**
- * Read a project's `fact_graph/seeds.json` if present and valid.
- * Returns `null` when absent; throws nothing on missing file.
- */
-export async function readSeedsStore(dataDir, projectId) {
-  const seedsPath = path.join(factGraphRoot(dataDir, projectId), 'seeds.json');
-  try {
-    const st = await fs.lstat(seedsPath);
-    if (st.isSymbolicLink() || !st.isFile()) return null;
-    const raw = await fs.readFile(seedsPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return isPlainObject(parsed) ? parsed : null;
-  } catch (err) {
-    if (err?.code === 'ENOENT') return null;
-    return null;
-  }
 }
 
 async function readRevocationReasonsMap(dataDir, projectId) {
@@ -112,138 +87,7 @@ async function readRevocationReasonsMap(dataDir, projectId) {
   return reasons;
 }
 
-async function inspectSourceFactRecursive({
-  dataDir,
-  sourceProjectId,
-  sourceFactId,
-  expectedSha256,
-  visited,
-  depth,
-  seedsCache,
-  reasonsCache,
-}) {
-  if (depth > MAX_UPSTREAM_HOPS) {
-    return { status: 'source_unavailable', reason: `Upstream provenance chain exceeded max depth (${MAX_UPSTREAM_HOPS})` };
-  }
-  const visitKey = `${sourceProjectId}:${sourceFactId}`;
-  if (visited.has(visitKey)) {
-    return { status: 'source_unavailable', reason: `Cyclic upstream seedProvenance detected at ${visitKey}` };
-  }
-  visited.add(visitKey);
-
-  const fgRoot = factGraphRoot(dataDir, sourceProjectId);
-  if (!(await isRealDirectory(fgRoot))) {
-    return {
-      status: 'source_unavailable',
-      sourceProjectId,
-      sourceFactId,
-      reason: `Source project ${sourceProjectId} fact_graph is unavailable on disk`,
-    };
-  }
-  const factsDir = path.join(fgRoot, 'facts');
-  const prunedDir = path.join(fgRoot, '_pruned');
-  const revokedDir = path.join(fgRoot, '_revoked');
-  const factPath = path.join(factsDir, `${sourceFactId}.md`);
-  const prunedPath = path.join(prunedDir, `${sourceFactId}.md`);
-  const revokedPath = path.join(revokedDir, `${sourceFactId}.md`);
-
-  const revokedExists = await isRealFile(revokedPath);
-  if (revokedExists) {
-    let reasons = reasonsCache.get(sourceProjectId);
-    if (!reasons) {
-      reasons = await readRevocationReasonsMap(dataDir, sourceProjectId);
-      reasonsCache.set(sourceProjectId, reasons);
-    }
-    return {
-      status: 'revoked',
-      sourceProjectId,
-      sourceFactId,
-      reason: reasons[sourceFactId] || `Revoked in upstream source project ${sourceProjectId}`,
-    };
-  }
-
-  const factExists = await isRealFile(factPath);
-  const prunedExists = !factExists && await isRealFile(prunedPath);
-  const livePath = factExists ? factPath : (prunedExists ? prunedPath : null);
-
-  if (!livePath) {
-    if (!(await isRealDirectory(factsDir))) {
-      return {
-        status: 'source_unavailable',
-        sourceProjectId,
-        sourceFactId,
-        reason: `Source project ${sourceProjectId} facts directory is unavailable on disk`,
-      };
-    }
-    return {
-      status: 'source_unavailable',
-      sourceProjectId,
-      sourceFactId,
-      reason: `Source fact ${sourceFactId} is missing in upstream project ${sourceProjectId}`,
-    };
-  }
-
-  if (typeof expectedSha256 === 'string' && SHA256_RE.test(expectedSha256)) {
-    try {
-      const rawBytes = await fs.readFile(livePath);
-      const actualSha = sha256Hex(rawBytes);
-      if (actualSha !== expectedSha256) {
-        return {
-          status: 'tampered',
-          sourceProjectId,
-          sourceFactId,
-          reason: `Source fact ${sourceFactId} digest changed in upstream project ${sourceProjectId}`,
-        };
-      }
-    } catch {
-      return {
-        status: 'source_unavailable',
-        sourceProjectId,
-        sourceFactId,
-        reason: `Unable to read source fact ${sourceFactId} in upstream project ${sourceProjectId}`,
-      };
-    }
-  }
-
-  let upstreamSeeds = seedsCache.get(sourceProjectId);
-  if (upstreamSeeds === undefined) {
-    upstreamSeeds = await readSeedsStore(dataDir, sourceProjectId);
-    seedsCache.set(sourceProjectId, upstreamSeeds);
-  }
-  if (upstreamSeeds && upstreamSeeds.version === 2) {
-    if (isPlainObject(upstreamSeeds.invalidated) && Object.hasOwn(upstreamSeeds.invalidated, sourceFactId)) {
-      const invRec = upstreamSeeds.invalidated[sourceFactId];
-      const invReason = isPlainObject(invRec) && typeof invRec.reason === 'string' && invRec.reason.trim()
-        ? invRec.reason.trim()
-        : `Locally invalidated in upstream project ${sourceProjectId}`;
-      return {
-        status: 'invalidated',
-        sourceProjectId,
-        sourceFactId,
-        reason: invReason,
-      };
-    }
-    const upstreamSeedEntry = isPlainObject(upstreamSeeds.seeds) ? upstreamSeeds.seeds[sourceFactId] : null;
-    const nextProv = isPlainObject(upstreamSeedEntry?.seedProvenance) ? upstreamSeedEntry.seedProvenance : null;
-    if (nextProv && typeof nextProv.sourceProjectId === 'string' && typeof nextProv.sourceFactId === 'string') {
-      return inspectSourceFactRecursive({
-        dataDir,
-        sourceProjectId: nextProv.sourceProjectId,
-        sourceFactId: nextProv.sourceFactId,
-        expectedSha256: nextProv.sourceContentSha256 ?? null,
-        visited,
-        depth: depth + 1,
-        seedsCache,
-        reasonsCache,
-      });
-    }
-  }
-
-  return { status: 'valid', sourceProjectId, sourceFactId, reason: null };
-}
-
-// Horizons cannot use the legacy best-effort reader: only ENOENT can mean
-// “not mounted”. ContextStore checks every path component and opens no-follow.
+// Only ENOENT means absent. Refused paths, corrupt records and I/O errors cannot establish validity.
 async function optionalFile(read) {
   try { return await read(); }
   catch (err) {
@@ -261,12 +105,12 @@ function matches(value, pattern) {
 }
 
 function validateSeedStore(store, meta, projectId) {
-  const lineage = normalizeProjectLineage(meta, { projectId });
-  requireEvidence(lineage.lifecycle !== 'staging');
-  const derived = lineage.derivedFrom;
-  const expectsClosure = derived || lineage.workspaceGeneration > 1;
-  const childSeeds = meta.subprojectMeta?.seedFactIds;
-  if (lineage.projectKind === 'subproject' || childSeeds !== undefined) {
+  const lineage = meta === undefined ? null : normalizeProjectLineage(meta, { projectId });
+  requireEvidence(lineage?.lifecycle !== 'staging');
+  const derived = lineage?.derivedFrom;
+  const expectsClosure = derived || lineage?.workspaceGeneration > 1;
+  const childSeeds = meta?.subprojectMeta?.seedFactIds;
+  if (lineage?.projectKind === 'subproject' || childSeeds !== undefined) {
     requireEvidence(Array.isArray(childSeeds) && childSeeds.every(id => matches(id, FACT_ID_RE)));
     requireEvidence(store?.version === 1 || (store === undefined && childSeeds.length === 0));
   }
@@ -281,7 +125,7 @@ function validateSeedStore(store, meta, projectId) {
     // Child seeds are flattened and carry no V2 provenance. Keep their IDs
     // so a targeted check cannot mistake a mounted Fact for a local one.
     requireEvidence(!expectsClosure && (store.parentProjectId === null || matches(store.parentProjectId, PROJECT_ID_RE))
-      && (!meta.parentProjectId || store.parentProjectId === meta.parentProjectId)
+      && (!meta?.parentProjectId || store.parentProjectId === meta.parentProjectId)
       && (!childSeeds || childSeeds.every(id => Object.hasOwn(store.seeds, id))));
     return;
   }
@@ -310,53 +154,75 @@ function validateSeedStore(store, meta, projectId) {
   }
 }
 
-function strictReader(dataDir) {
+async function readSeedProject(files, id, strict) {
+  if (!matches(id, PROJECT_ID_RE)) {
+    requireEvidence(!strict);
+    contextId(id);
+  }
+  const root = `context/projects/${id}/shared/fact_graph`;
+  const meta = strict ? await files.readJson(`research/projects/${id}/project.json`) : undefined;
+  const store = await optionalFile(() => files.readJson(`${root}/seeds.json`));
+  validateSeedStore(store, meta, id);
+  return { root, store };
+}
+
+function provenanceReader(dataDir, strict) {
   const files = createContextStore(dataDir);
   const cache = new Map();
   async function project(id) {
-    requireEvidence(matches(id, PROJECT_ID_RE));
-    if (!cache.has(id)) {
-      const root = `context/projects/${id}/shared/fact_graph`;
-      const meta = await files.readJson(`research/projects/${id}/project.json`);
-      const store = await optionalFile(() => files.readJson(`${root}/seeds.json`));
-      validateSeedStore(store, meta, id);
-      cache.set(id, { root, store });
-    }
+    if (!cache.has(id)) cache.set(id, await readSeedProject(files, id, strict));
     return cache.get(id);
   }
 
   async function inspect(projectId, fid) {
     const visited = new Set();
-    let expectedSha256 = null;
+    let expected = null;
     for (let depth = 0; depth <= MAX_UPSTREAM_HOPS; depth += 1) {
       requireEvidence(!visited.has(projectId));
       visited.add(projectId);
-      const { root, store } = await project(projectId);
-      const mounted = store && Object.hasOwn(store.seeds, fid);
-      if (mounted) {
+      const source = await project(projectId);
+      const { root, store } = source;
+      const mounted = store?.seeds[fid];
+      if (store && Object.hasOwn(store.seeds, fid)) {
         requireEvidence(store.version === 2);
-        if (Object.hasOwn(store.invalidated, fid)) return { status: 'invalidated', reason: 'Seed invalidated' };
+        // Non-strict callers report local invalidation separately from upstream availability.
+        if ((strict || depth > 0) && Object.hasOwn(store.invalidated, fid)) {
+          const reason = store.invalidated[fid]?.reason;
+          return { status: 'invalidated', reason: !strict && typeof reason === 'string' && reason.trim() || 'Seed invalidated' };
+        }
       }
       if (await optionalFile(() => files.fileIdentity(`${root}/_revoked/${fid}.md`))) {
-        return { status: 'revoked', reason: 'Source fact revoked' };
+        if (strict) return { status: 'revoked', reason: 'Source fact revoked' };
+        source.reasons ??= await readRevocationReasonsMap(dataDir, projectId);
+        return { status: 'revoked', reason: source.reasons[fid] || `Revoked in upstream source project ${projectId}` };
       }
       const fact = await optionalFile(() => files.readWitness(`${root}/facts/${fid}.md`))
-        ?? await files.readWitness(`${root}/_pruned/${fid}.md`);
-      const digest = sha256Hex(fact.bytes);
-      // The Core reserializes mounted markdown. Its mounted hash need not
-      // equal the hash of the next project's original bytes.
-      if ((expectedSha256 && digest !== expectedSha256) || (mounted && digest !== store.seeds[fid].mountedSha256)) {
-        return { status: 'tampered', reason: 'Source fact digest changed' };
+        ?? await optionalFile(() => files.readWitness(`${root}/_pruned/${fid}.md`));
+      if (!fact && await optionalFile(() => files.fileIdentity(`${root}/_unproved/${fid}.md`))) {
+        return { status: 'invalidated', reason: 'Source fact lost its proof' };
+      }
+      requireEvidence(fact);
+      // Legacy mounts can be reserialized. Validate each mount independently of its source hash.
+      if (mounted && sha256Hex(fact.bytes) !== mounted.mountedSha256) {
+        return { status: 'tampered', reason: 'Mounted fact digest changed' };
+      }
+      const markdown = fact.bytes.toString('utf8');
+      const proofId = mounted ? selectedProofId(markdown) : null;
+      if (expected || proofId) {
+        await assertProofPin(files, projectId, fid, fact.bytes, {
+          ...(expected ?? { proofId, sha256: mounted.mountedSha256 }),
+          historical: true, revokedCode: 'SOURCE_PROOF_REVOKED',
+        });
       }
       if (!mounted) {
         // A missing seed record must not turn a foreign Fact into a local leaf.
-        const owner = /^---\r?\nfact_id: [0-9a-f]{16}\r?\nproblem_id: ([^\r\n]+)/.exec(fact.bytes.toString('utf8'));
+        const owner = /^---\r?\nfact_id: [0-9a-f]{16}\r?\nproblem_id: ([^\r\n]+)/.exec(markdown);
         requireEvidence(!owner || owner[1] === projectId);
         return { status: 'valid' };
       }
-      const prov = store.seeds[fid].seedProvenance;
+      const prov = mounted.seedProvenance;
       projectId = prov.sourceProjectId;
-      expectedSha256 = prov.sourceContentSha256;
+      expected = { proofId, sha256: prov.sourceContentSha256 };
     }
     throw new Error('Upstream provenance depth exceeded');
   }
@@ -371,6 +237,11 @@ function strictReader(dataDir) {
  * Otherwise retain legacy best-effort behavior. Never modify either project.
  */
 export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetFactIds = null, policy = null) {
+  const strict = policy?.requireProvenance === true;
+  return evaluateSources(provenanceReader(dataDir, strict), projectId, targetFactIds, strict);
+}
+
+async function evaluateSources(reader, projectId, targetFactIds, strict) {
   const result = {
     checked: false,
     status: 'valid',
@@ -387,28 +258,21 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
     provenanceByFactId: {},
   };
   const filterSet = Array.isArray(targetFactIds) ? new Set(targetFactIds) : null;
-  let strict, seedsStore;
-  if (policy?.requireProvenance === true) {
-    try {
-      requireEvidence(targetFactIds === null || (filterSet && [...filterSet].every(id => matches(id, FACT_ID_RE))));
-      strict = strictReader(dataDir);
-      seedsStore = (await strict.project(projectId)).store;
-      if (!seedsStore) return result;
-    } catch {
-      result.checked = true;
-      result.status = 'source_unavailable';
-      result.sourceAvailable = false;
-      for (const id of filterSet ?? []) {
-        if (!matches(id, FACT_ID_RE)) continue;
-        result.upstreamUnavailableFactIds.push(id);
-        result.upstreamUnavailableReasons[id] = 'Seed provenance unavailable';
-      }
-      return result;
+  let seedsStore;
+  try {
+    requireEvidence(targetFactIds === null || (filterSet && [...filterSet].every(id => matches(id, FACT_ID_RE))));
+    seedsStore = (await reader.project(projectId)).store;
+    if (!seedsStore || (!strict && seedsStore.version === 1)) return result;
+  } catch {
+    result.checked = true;
+    result.status = 'source_unavailable';
+    result.sourceAvailable = false;
+    for (const id of filterSet ?? []) {
+      if (!matches(id, FACT_ID_RE)) continue;
+      result.upstreamUnavailableFactIds.push(id);
+      result.upstreamUnavailableReasons[id] = 'Seed provenance unavailable';
     }
-  } else {
-    if (typeof dataDir !== 'string' || !dataDir || typeof projectId !== 'string' || !projectId) return result;
-    seedsStore = await readSeedsStore(dataDir, projectId);
-    if (!seedsStore || seedsStore.version !== 2 || !isPlainObject(seedsStore.seeds)) return result;
+    return result;
   }
 
   const seedEntries = Object.entries(seedsStore.seeds)
@@ -418,40 +282,16 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
   if (seedEntries.length === 0) return result;
   result.checked = true;
 
-  const seedsCache = new Map();
-  const reasonsCache = new Map();
-
   for (const [fid, entry] of seedEntries) {
-    const prov = isPlainObject(entry?.seedProvenance) ? entry.seedProvenance : null;
     let inspected;
-    if (strict) {
-      try { inspected = await strict.inspect(projectId, fid); }
-      catch { inspected = { status: 'source_unavailable', reason: 'Seed provenance unavailable' }; }
-    } else {
-      if (!prov || typeof prov.sourceProjectId !== 'string' || !prov.sourceProjectId
-        || typeof prov.sourceFactId !== 'string' || !FACT_ID_RE.test(prov.sourceFactId)) {
-        continue;
-      }
-      inspected = await inspectSourceFactRecursive({
-        dataDir,
-        sourceProjectId: prov.sourceProjectId,
-        sourceFactId: prov.sourceFactId,
-        expectedSha256: prov.sourceContentSha256 ?? null,
-        visited: new Set([`${projectId}:${fid}`]),
-        depth: 1,
-        seedsCache,
-        reasonsCache,
-      });
+    try { inspected = await reader.inspect(projectId, fid); }
+    catch (error) {
+      if (error.code === 'PROOF_FACT_TAMPERED') inspected = { status: 'tampered', reason: 'Source fact digest changed' };
+      else if (error.code === 'SOURCE_PROOF_REVOKED') inspected = { status: 'invalidated', reason: 'Mounted proof revoked' };
+      else inspected = { status: 'source_unavailable', reason: 'Seed provenance unavailable' };
     }
     result.checkedSeedFactIds.push(fid);
-    if (!strict || inspected.status === 'valid') {
-      result.provenanceByFactId[fid] = {
-        sourceProjectId: prov.sourceProjectId,
-        sourceArtifactId: prov.sourceArtifactId ?? null,
-        sourceFactId: prov.sourceFactId,
-        sourceContentSha256: prov.sourceContentSha256 ?? null,
-      };
-    }
+    if (!strict || inspected.status === 'valid') result.provenanceByFactId[fid] = entry.seedProvenance;
 
     if (inspected.status === 'revoked') {
       result.upstreamRevokedFactIds.push(fid);
@@ -488,6 +328,11 @@ export async function evaluateUpstreamSeedProvenance(dataDir, projectId, targetF
  * Mirrors Python Core `_compute_downstream_affected`.
  */
 export async function computeLocalDownstreamAffected(dataDir, projectId, startFactIds) {
+  const { store } = await readSeedProject(createContextStore(dataDir), projectId, false);
+  return downstreamAffected(dataDir, projectId, startFactIds, store);
+}
+
+async function downstreamAffected(dataDir, projectId, startFactIds, seedsStore) {
   const starts = new Set(
     (Array.isArray(startFactIds) ? startFactIds : []).filter((id) => typeof id === 'string' && FACT_ID_RE.test(id)),
   );
@@ -499,44 +344,20 @@ export async function computeLocalDownstreamAffected(dataDir, projectId, startFa
     };
   }
 
-  const seedsStore = await readSeedsStore(dataDir, projectId);
-  const seedIdsAll = new Set(
-    seedsStore && isPlainObject(seedsStore.seeds) ? Object.keys(seedsStore.seeds) : [],
-  );
-
-  const fgRoot = factGraphRoot(dataDir, projectId);
-  const factsDir = path.join(fgRoot, 'facts');
-  const revokedDir = path.join(fgRoot, '_revoked');
+  const seedIdsAll = new Set(Object.keys(seedsStore?.seeds ?? {}));
+  const files = createContextStore(dataDir);
+  const root = `context/projects/${projectId}/shared/fact_graph`;
   const dependents = new Map();
-
-  if (await isRealDirectory(factsDir)) {
-    let entries = [];
-    try {
-      entries = await fs.readdir(factsDir);
-    } catch {
-      entries = [];
-    }
-    for (const name of entries) {
-      if (!name.endsWith('.md')) continue;
-      const fid = name.slice(0, -3);
-      if (!FACT_ID_RE.test(fid)) continue;
-      if (await isRealFile(path.join(revokedDir, name))) continue;
-      const fullPath = path.join(factsDir, name);
-      if (!(await isRealFile(fullPath))) continue;
-      try {
-        const text = await fs.readFile(fullPath, 'utf8');
-        const preds = parseFactFrontmatterPredecessors(text);
-        for (const pred of preds) {
-          let list = dependents.get(pred);
-          if (!list) {
-            list = [];
-            dependents.set(pred, list);
-          }
-          list.push(fid);
-        }
-      } catch {
-        // Ignore unreadable single file
-      }
+  const entries = await optionalFile(() => files.list(`${root}/facts`));
+  for (const name of entries ?? []) {
+    if (!name.endsWith('.md')) continue;
+    const fid = name.slice(0, -3);
+    if (!FACT_ID_RE.test(fid)) continue;
+    if (await optionalFile(() => files.fileIdentity(`${root}/_revoked/${name}`))) continue;
+    const text = await files.read(`${root}/facts/${name}`);
+    for (const pred of parseFactFrontmatterPredecessors(text)) {
+      if (!dependents.has(pred)) dependents.set(pred, []);
+      dependents.get(pred).push(fid);
     }
   }
 
@@ -571,16 +392,17 @@ export async function computeLocalDownstreamAffected(dataDir, projectId, startFa
   };
 }
 
-/**
- * Combined local + upstream seed invalidation impact for `projectId`.
- * Used by `verifyCompletion` (completion blocking) and `seedStatus`.
- */
+// Reuse the same mounted records for local invalidation, upstream checks and the downstream walk.
+export async function evaluateSeedSources(dataDir, projectId, targetFactIds = null) {
+  const reader = provenanceReader(dataDir, false);
+  const { store } = await reader.project(projectId);
+  const localInvalidatedSeedFactIds = store?.version === 2 ? Object.keys(store.invalidated).sort() : [];
+  const upstream = await evaluateSources(reader, projectId, targetFactIds, false);
+  return { store, localInvalidatedSeedFactIds, upstream };
+}
+
 export async function evaluateSeedInvalidationImpact(dataDir, projectId) {
-  const seedsStore = await readSeedsStore(dataDir, projectId);
-  const localInvalidatedSeedFactIds = seedsStore && seedsStore.version === 2 && isPlainObject(seedsStore.invalidated)
-    ? Object.keys(seedsStore.invalidated).filter((fid) => FACT_ID_RE.test(fid)).sort()
-    : [];
-  const upstream = await evaluateUpstreamSeedProvenance(dataDir, projectId);
+  const { store, localInvalidatedSeedFactIds, upstream } = await evaluateSeedSources(dataDir, projectId);
   const combinedInvalidSeedSet = new Set([
     ...localInvalidatedSeedFactIds,
     ...upstream.upstreamRevokedFactIds,
@@ -588,7 +410,7 @@ export async function evaluateSeedInvalidationImpact(dataDir, projectId) {
     ...upstream.upstreamTamperedFactIds,
   ]);
   const combinedInvalidSeedFactIds = [...combinedInvalidSeedSet].sort();
-  const downstream = await computeLocalDownstreamAffected(dataDir, projectId, combinedInvalidSeedFactIds);
+  const downstream = await downstreamAffected(dataDir, projectId, combinedInvalidSeedFactIds, store);
   return {
     localInvalidatedSeedFactIds,
     upstream,
@@ -653,7 +475,8 @@ export async function appendSeedReviewAlert(dataDir, sourceProjectId, payload) {
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
-    const fh = await fs.open(alertPath, 'a', 0o600);
+    const { O_WRONLY, O_CREAT, O_APPEND, O_NOFOLLOW } = fs.constants;
+    const fh = await fs.open(alertPath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600);
     try {
       await fh.writeFile(`${JSON.stringify(alert)}\n`, 'utf8');
       if (!process.permission) await fh.sync();
@@ -679,7 +502,7 @@ async function resolveLiveSourceFactStatus(dataDir, sourceProjectId, sourceFactI
 
 /**
  * Read all downstream seed invalidation review alerts recorded for `sourceProjectId`,
- * enriched with the live `sourceFactStatus` (`'active' | 'revoked' | 'missing' | 'source_unavailable'`).
+ * enriched with the live `sourceFactStatus`. Revocation takes precedence over active and pruned copies.
  * Purely read-only.
  */
 export async function readSeedReviewAlerts(dataDir, sourceProjectId) {
@@ -690,7 +513,7 @@ export async function readSeedReviewAlerts(dataDir, sourceProjectId) {
   if (!(await isRealFile(alertPath))) {
     return { projectId: sourceProjectId, count: 0, pendingCount: 0, alerts: [] };
   }
-  const raw = await fs.readFile(alertPath, 'utf8');
+  const raw = await fs.readFile(alertPath, { encoding: 'utf8', flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
   const parsedAlerts = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -704,6 +527,8 @@ export async function readSeedReviewAlerts(dataDir, sourceProjectId) {
       // Skip malformed line without hiding valid alerts
     }
   }
+
+  if (!parsedAlerts.length && raw.trim()) throw new ContextError('INVALID_FILE', 'No readable seed review alerts');
 
   const statusCache = new Map();
   const enriched = [];

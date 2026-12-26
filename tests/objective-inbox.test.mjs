@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createObjectiveInbox } from '../packages/hana-math/research/objective-inbox.mjs';
+import { objectiveEvent } from '../packages/hana-math/objective-tools.mjs';
 
 async function mailbox(t) {
   const dir = await mkdtemp(join(tmpdir(), 'math-inbox-'));
@@ -44,7 +45,7 @@ test('review precedes queued guidance, an unknown send is not replayed, and auto
   const next = await inbox.next(r);
   assert.equal(next.text, 'While sending');
   await next.accepted();
-  assert.equal((await inbox.next(r)).text, 'Decide whether to continue or enter standby.');
+  assert.equal((await inbox.next(r)).text, objectiveEvent('continue'));
   assert.equal(await inbox.deliver('p', 'run-old', 'Wrong assignment'), false);
   assert.equal(await inbox.deliver('other', 'run-a', 'Wrong project'), false);
 });

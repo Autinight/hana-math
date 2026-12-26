@@ -204,7 +204,7 @@ async function createStuckMainHarness(t, opts = {}) {
   let goals;
   let handoff;
 
-  async function open({ deferHistoricalWork = false } = {}) {
+  async function open() {
     p = {
       meta: structuredClone(projectMeta),
       persistenceFailed: false,
@@ -250,12 +250,11 @@ async function createStuckMainHarness(t, opts = {}) {
         return next;
       },
       bounded: (pr) => pr,
-      deferHistoricalWork,
       projects,
       freshProjects: new WeakSet(),
-      setupAbortOwners: new WeakMap(),
+      hasSetupAbortOwner: () => false,
       followConsent: { async rebind(_proj, _next, commit) { return commit({}); } },
-      workspaceDashboardGrants: new WeakMap(),
+      revokeWorkspaceGrant() {},
       get: (id) => {
         assert.equal(id, PROJECT_ID);
         return p;
@@ -293,7 +292,6 @@ async function createStuckMainHarness(t, opts = {}) {
     });
 
     goals = await createMainControlService(sdk, {
-      deferHistoricalWork,
       authorize: async () => 'creator',
       getMainBinding: async () => structuredClone(p.meta.main),
       verifyCompletion: async () => { throw new Error('unused'); },
@@ -324,9 +322,9 @@ async function createStuckMainHarness(t, opts = {}) {
     get p() { return p; },
     get goals() { return goals; },
     get handoff() { return handoff; },
-    async restart(openOpts = { deferHistoricalWork: true }) {
+    async restart() {
       await goals.dispose();
-      await open(openOpts);
+      await open();
     },
     addWorker(workerId, runId, status) {
       workers.set(runId, {
@@ -516,7 +514,7 @@ test('Stuck Main #4: unknown handoffWake + unknown workerStop across restart unb
 
   // Restart service (deferred historical load) and switch to main-s3 via explicit newMain.
   failS2 = false;
-  await h.restart({ deferHistoricalWork: true });
+  await h.restart();
   h.sessions.get('main-s2').isStreaming = true;
 
   const switched = await h.handoff.resumeWithNewMain({ projectId: PROJECT_ID }, CREATOR_CTX);
@@ -583,7 +581,7 @@ test('Stuck Main #6: crash after committing retiredUnsettled handoff finishes cl
 
   // Restart with deferred historical work; duplicate newMain refuses, plain resume finishes the committed handoff.
   h.sdk.bus.subscribe = origSubscribe;
-  await h.restart({ deferHistoricalWork: true });
+  await h.restart();
   await assert.rejects(
     h.handoff.resumeWithNewMain({ projectId: PROJECT_ID }, CREATOR_CTX),
     { code: 'PROJECT_MAIN_HANDOFF_PENDING' },
@@ -643,9 +641,12 @@ test('Dialogue removal #6: math_horizons_dialogue and math_horizons_contact are 
   const appTools = objectiveToolNames('main');
   const resolved16 = [...NATIVE_WEB_TOOLS, ...appTools.map((_, i) => `opaque-${i}`)];
   const retiredAlias = 'opaque-retired-dialogue';
+  const unified = [...NATIVE_WEB_TOOLS, 'objective', 'team', 'goal', 'project_notes', 'objective_notes', 'objective_memory',
+    'fact_search', 'fact_get', 'fact_graph', 'fact_prune', 'fact_revoke', 'math_material_read', 'math_reference_read', 'search_arxiv_theorems'];
+  const previous = unified.map(name => resolved16[TEAM_TOOL_NAMES.indexOf(name)] ?? `old-${name}`);
 
   for (const hostDropped of [false, true]) {
-    let liveTools = hostDropped ? [...resolved16] : [...resolved16, retiredAlias];
+    let liveTools = hostDropped ? [...previous] : [...previous, retiredAlias];
     const setCalls = [];
     const identity = {
       sessionId: 'legacy-main-s1',
@@ -667,8 +668,8 @@ test('Dialogue removal #6: math_horizons_dialogue and math_horizons_contact are 
       sessionModel: { ...MODEL },
       toolSelection: {
         sessionId: identity.sessionId,
-        requested: [...TEAM_TOOL_NAMES, 'math_horizons_dialogue'],
-        resolved: [...resolved16, retiredAlias],
+        requested: [...unified, 'math_horizons_dialogue'],
+        resolved: [...previous, retiredAlias],
         effective: 'current',
         pendingToolNames: null,
       },
@@ -689,7 +690,8 @@ test('Dialogue removal #6: math_horizons_dialogue and math_horizons_contact are 
         async getToolSelection() { return { sessionId: identity.sessionId, toolNames: [...liveTools], effective: 'current', pendingToolNames: null }; },
         async setActiveTools(req) {
           setCalls.push(req);
-          assert.deepEqual(req.toolNames, [...TEAM_TOOL_NAMES]);
+          assert.deepEqual(req.toolNames, [...unified.filter(name => TEAM_TOOL_NAMES.includes(name)),
+            ...TEAM_TOOL_NAMES.filter(name => !unified.includes(name))]);
           liveTools = [...resolved16];
           return { sessionId: identity.sessionId, toolNames: [...liveTools], effective: 'current', pendingToolNames: null };
         },

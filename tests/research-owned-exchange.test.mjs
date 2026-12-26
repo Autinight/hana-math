@@ -80,7 +80,7 @@ test('one last slot supports repeated new Project exchanges without changing his
   for (let i = 0; i < 2; i++) await fs.writeFile(path.join(history(i), 'request.json'), `historical-${i}`, { mode: 0o600 });
   const inventory = (await fs.readdir(f.ipc)).sort();
   for (let i = 0; i < 6; i++) {
-    assert.deepEqual(await p.call('gm_search', { query: 'synthetic' }), payload);
+    assert.deepEqual(await p.call('objective_fact_search', { query: 'synthetic' }), payload);
     const { input, request } = f.starts.at(-1);
     assert.equal(f.tasks.get(input.taskId).status, 'completed');
     const row = await read(path.join(f.audit, request.context.runId + '.json'));
@@ -113,7 +113,7 @@ test('only the original once-only evidence releases its directory, across overla
   assert.equal(takeSettledCoreExchange(a, ongoing, op, rawOld), null);
   const exact = b.call(binding, op, {}, undefined, opts), value = await exact;
   const completed = f.starts.at(-1).input.cwd;
-  for (const args of [[a, exact, op, value], [b, exact.then(x => x), op, value], [b, exact, 'gm_search', value], [b, exact, op, { ...value }]])
+  for (const args of [[a, exact, op, value], [b, exact.then(x => x), op, value], [b, exact, 'objective_fact_search', value], [b, exact, op, { ...value }]])
     assert.equal(takeSettledCoreExchange(...args), null);
   const retire = takeSettledCoreExchange(b, exact, op, value);
   assert.equal(typeof retire, 'function'); assert.equal(takeSettledCoreExchange(b, exact, op, value), null);

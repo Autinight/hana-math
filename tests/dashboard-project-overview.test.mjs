@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { fixture, initialCollaboration, origin } from './helpers/project-service-fixture.mjs';
 
 const run = promisify(execFile), repo = fileURLToPath(new URL('..', import.meta.url));
 const python = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
@@ -39,11 +39,12 @@ private = root_a.parent / 'workers/worker-1/local_memory/notes.jsonl'
 private.parent.mkdir(parents=True, exist_ok=True)
 private.write_text('PRIVATE-MEMORY-ONLY', encoding='utf-8')
 if sys.argv[6]:
-    sys.path.insert(0, sys.argv[2]); from test_dashboard_memory import oracle
-    build = oracle(Path(sys.argv[6]))['build_overview']
-    rows = [build(root) for root in (root_a, root_b)]
-    for row, project in zip(rows, (a, b)):
-        assert row.pop('project') == 'shared'; row.pop('updated_at'); row['project'] = project
+    sys.path.insert(0, sys.argv[2])
+    from test_dashboard_memory import oracle, expected_overview
+    source = oracle(Path(sys.argv[6]))
+    rows = [expected_overview(source, root, project) for root, project in ((root_a, a), (root_b, b))]
+    for row in rows:
+        row.pop('updated_at')
     print(json.dumps(rows))
 else:
     print('null')`;
@@ -126,10 +127,11 @@ test('registered overview observes one authenticated operation per project and e
     for(const ref of checks)assert.deepEqual(ref,{scope:'all',sessionPath:context.sessionPath});
     assert.equal(g.commands.length,i+1);assert.equal(g.disposals.length,i+1);
     const call=g.commands.at(-1);assert.equal(call.wire.context.projectId,p.projectId);
-    const {updated_at,collaboration,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
+    const {updated_at,collaboration,team,researchMode,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
+    assert.equal(researchMode,'default');assert.deepEqual(team,{capacity:null,remaining:null,members:[]});
     assert.ok(updated_at>=lower && updated_at<=Date.now()/1000);
-    assert.deepEqual(collaboration,{ projectNotes:'', objectives:[] });
-    assert.deepEqual(reply.details,{...g.packets.at(-1).result.data,collaboration});
+    assert.deepEqual(collaboration,await initialCollaboration(g.f,p.projectId));
+    assert.deepEqual(reply.details,{...g.packets.at(-1).result.data,collaboration,team,researchMode});
     assert.deepEqual(JSON.parse(reply.content[0].text),reply.details);
     assert.doesNotMatch(JSON.stringify(reply),/SECRET-|PRIVATE-MEMORY-ONLY|"claim"|"evidence"|"proof"|session-file/);
     const row=JSON.parse(await fs.readFile(path.join(g.f.dataDir,'research/projects',p.projectId,'core',call.wire.context.runId+'.json')));

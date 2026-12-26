@@ -16,13 +16,12 @@ export function roleDefaultAvatarUrl(id) {
     : './assets/avatars/preset.png';
 }
 
-// Shared cards already carry identity, W/R and the Verifier duty. Never swap persisted
-// role files between concurrent timed, refinement and Objective sessions.
-export function objectiveSessionInstructions(role) {
-  const { common, duty } = objectiveRole(role);
-  if (role === 'worker') return ''; // The private persona already contains the entire contract.
+// Only the shared Main card needs a session-specific Objective supplement.
+// Worker personas and the Verifier card already include their full instructions.
+export function objectiveMainInstructions() {
+  const { common, duty } = objectiveRole('main');
   const citation = common.slice(`${researchTemplate.writing}\n\n${researchTemplate.standards}\n`.length);
-  return role === 'verifier' ? citation : `${citation}\n\n${duty}`;
+  return `${citation}\n\n${duty}`;
 }
 
 const ROLE_STATUS_APP_TOOLS = new Set([
@@ -157,6 +156,7 @@ const KNOWN_BUILTIN_PROMPT_SHAS = Object.freeze({
       '245e707836a3c3048b27b08cc65c488b507b37398bd2578a5fdef6bb4ca3de45',
       '0424f260d7414c8935f573306be9031d5721ef0081249a9727711aecc1091804',
       'eae23d9ff340568d02632dd4faf6782f4f54ff4b007a177d517f9b655e97898e',
+      '6a90c3221ddc6d52c06d6ed3877fc7c556ad5f7338cee98214a1a8b20923758c',
     ]),
   }),
   'paper-editor': Object.freeze({

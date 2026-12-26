@@ -9,19 +9,21 @@ const APP = 'hana-math';
 const RETIRED_HORIZON_DIALOGUE = 'math_horizons_dialogue';
 const appTools = [...objectiveToolNames('main')];
 export const TEAM_TOOL_NAMES = Object.freeze([...NATIVE_WEB_TOOLS, ...appTools]);
-// Previously bound selections eligible for automatic in-place upgrade to TEAM_TOOL_NAMES:
-// 1. Pre-removal v2.0.4..2.0.18 selection (same tools plus retired math_horizons_dialogue).
-// 2. Legacy v2.0.3 selection (old objective tool names plus retired math_horizons_dialogue).
-const previousWithDialogue = [...TEAM_TOOL_NAMES, RETIRED_HORIZON_DIALOGUE];
+// Historical requests are migration evidence only, never registration aliases.
+const unifiedTools = [...NATIVE_WEB_TOOLS, 'objective', 'team', 'goal', 'project_notes', 'objective_notes', 'objective_memory',
+  'fact_search', 'fact_get', 'fact_graph', 'fact_prune', 'fact_revoke', 'math_material_read', 'math_reference_read', 'search_arxiv_theorems'];
+const previousWithDialogue = [...unifiedTools, RETIRED_HORIZON_DIALOGUE];
 const previousTools203 = [...NATIVE_WEB_TOOLS, 'objective', 'team', 'goal', 'project_notes',
   'main_objective_notes', 'main_objective_memory', 'objective_fact_search', 'objective_fact_get', 'objective_reference_read',
   'fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems', RETIRED_HORIZON_DIALOGUE];
-const retainedTools203 = previousTools203.filter(name => TEAM_TOOL_NAMES.includes(name));
+const legacySelections = [previousTools203, previousWithDialogue, unifiedTools];
+const knownNames = new Set([...legacySelections.flat(), ...TEAM_TOOL_NAMES]);
+const retained = (before, after) => before.filter(name => after.includes(name));
 // Host aliases are opaque, but a built-in or unrelated dispatch tool cannot be an App alias.
 const forbidden = new Set(['agent', 'task', 'subagent', 'subagent_reply', 'subagent_message', 'subagent_close',
   'wait_for_tasks', 'current_status', 'loop_control', 'math_project_main', 'math_goal_main', 'math_subgoal',
   'math_child_subgoal', 'math_explore', 'math_assign', 'math_project', 'math_goal',
-  RETIRED_HORIZON_DIALOGUE, 'math_horizons_contact']);
+  'math_horizons_contact']);
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f]/.test(value);
@@ -71,11 +73,13 @@ function selectionInfo(value, requested) {
 }
 function toolNames(value) { return Array.isArray(value) && value.every((name) => text(name, 256)) && new Set(value).size === value.length; }
 function sameTools(left, right) { return toolNames(left) && toolNames(right) && left.length === right.length && left.every((name) => right.includes(name)); }
-function confirmTarget(names, requested, { allowRetiredDialogue = false } = {}) {
-  check(toolNames(names) && names.length === requested.length && NATIVE_WEB_TOOLS.every(name => names.includes(name))
-    && names.every(name => !UNSAFE_TOOLS.has(name.toLowerCase())
-      && (!forbidden.has(name.toLowerCase()) || (allowRetiredDialogue && name.toLowerCase() === RETIRED_HORIZON_DIALOGUE))),
-  'TOOL_SELECTION_UNCONFIRMED');
+function validTarget(names, requested) {
+  return toolNames(names) && names.length === requested.length && NATIVE_WEB_TOOLS.every(name => names.includes(name))
+    && names.every(name => !UNSAFE_TOOLS.has(name.toLowerCase()) && !forbidden.has(name.toLowerCase())
+      && (!knownNames.has(name.toLowerCase()) || requested.includes(name)));
+}
+function confirmTarget(names, requested) {
+  check(validTarget(names, requested), 'TOOL_SELECTION_UNCONFIRMED');
 }
 function toolSelectionFailure(operation, error, requested) {
   const unknown = { operation, reason: 'unknown' };
@@ -109,67 +113,52 @@ function confirmSelection(value, sessionId) {
   'TOOL_SELECTION_UNCONFIRMED');
 }
 function selectedTarget(value) { return value.pendingToolNames === null ? value.toolNames : value.pendingToolNames; }
-// The Host may apply a deferred selection between the two observations.
-// It must not introduce another pending selection or change the live aliases.
-function confirmReadback(current, receipt, sessionId, legacyKind = null) {
+// A Host reload may have removed retired tools at the unified or current release.
+function survivingSelections(source) {
+  return [retained(source, unifiedTools), retained(source, TEAM_TOOL_NAMES)];
+}
+// Host aliases are unordered. Require the exact overlap and preserve every
+// retained name that is visible literally on either side of the transition.
+function preservesSelection(before, after, source, target) {
+  const shared = retained(source, target);
+  return retained(before, after).length === shared.length
+    && shared.every(name => before.includes(name) === after.includes(name));
+}
+function confirmReadback(current, receipt, sessionId, legacy = null) {
   confirmSelection(current, sessionId);
-  // A reloaded Host can already have removed retired names (e.g. math_horizons_dialogue
-  // or 2.0.3 tool names). Accept the exact surviving subset only for upgrade.
-  if (legacyKind === 'dialogue' && current.effective === 'current') {
-    const saved = selectedTarget(receipt);
-    if (sameTools(current.toolNames, saved)) return;
-    if (current.toolNames.length === TEAM_TOOL_NAMES.length && current.toolNames.every(name => saved.includes(name))) return;
-  }
-  if (legacyKind === '2.0.3' && current.effective === 'current' && sameTools(selectedTarget(receipt), previousTools203)
-    && sameTools(current.toolNames, retainedTools203)) return;
+  const saved = selectedTarget(receipt);
   if (current.effective === 'next-turn') {
     check(receipt.effective === 'next-turn' && sameTools(current.toolNames, receipt.toolNames), 'TOOL_SELECTION_UNCONFIRMED');
+  } else if (legacy && !sameTools(current.toolNames, saved)) {
+    const surviving = survivingSelections(legacy).find(names => validTarget(current.toolNames, names)
+      && preservesSelection(saved, current.toolNames, legacy, names));
+    check(surviving, 'TOOL_SELECTION_UNCONFIRMED');
+    return surviving;
   }
-  check(sameTools(selectedTarget(current), selectedTarget(receipt)), 'TOOL_SELECTION_UNCONFIRMED');
+  check(sameTools(selectedTarget(current), saved), 'TOOL_SELECTION_UNCONFIRMED');
+  return legacy;
 }
-// The Host confirms a whole request, not a positional alias map. Keep the
-// unchanged portion across the replacement.
-function confirmUpgrade(before, after, legacyKind) {
-  if (legacyKind === 'dialogue') {
-    confirmTarget(after, TEAM_TOOL_NAMES);
-    check(after.every(name => before.includes(name)), 'TOOL_SELECTION_UNCONFIRMED');
-    return;
-  }
-  check(!sameTools(before, after) && before.filter(name => after.includes(name)).length >= retainedTools203.length
-    && retainedTools203.every(name => !before.includes(name) || after.includes(name))
-    && !previousTools203.some(name => !retainedTools203.includes(name) && after.includes(name)), 'TOOL_SELECTION_UNCONFIRMED');
-}
-function legacyUpgradeKind(binding) {
-  const requested = binding?.toolSelection?.requested;
-  if (sameTools(requested, previousWithDialogue)) return 'dialogue';
-  if (sameTools(requested, previousTools203)) return '2.0.3';
-  return null;
+function legacySelection(binding) {
+  return legacySelections.find(names => sameTools(binding?.toolSelection?.requested, names));
 }
 export function needsMainToolUpgrade(binding) {
-  return legacyUpgradeKind(binding) !== null;
+  return Boolean(legacySelection(binding));
 }
 function savedMainSelection(binding) {
   const { sessionId, toolSelection: saved } = binding;
-  const legacyKind = legacyUpgradeKind(binding);
-  check(legacyKind !== null || sameTools(saved?.requested, TEAM_TOOL_NAMES), 'TOOL_SELECTION_UNCONFIRMED');
+  const legacy = legacySelection(binding);
+  const target = legacy ?? TEAM_TOOL_NAMES;
+  check(legacy || sameTools(saved?.requested, target), 'TOOL_SELECTION_UNCONFIRMED');
   const receipt = { sessionId: saved.sessionId, toolNames: saved.resolved, effective: saved.effective, pendingToolNames: saved.pendingToolNames };
   confirmSelection(receipt, sessionId);
-  confirmTarget(selectedTarget(receipt), saved.requested, { allowRetiredDialogue: legacyKind !== null });
-  if (receipt.effective === 'next-turn') {
-    if (legacyKind === 'dialogue') {
-      confirmTarget(receipt.toolNames, previousWithDialogue, { allowRetiredDialogue: true });
-    } else if (!legacyKind && receipt.toolNames.length === TEAM_TOOL_NAMES.length) {
-      check(sameTools(receipt.toolNames, receipt.pendingToolNames), 'TOOL_SELECTION_UNCONFIRMED');
-    } else if (legacyKind === '2.0.3' || !sameTools(receipt.toolNames, retainedTools203)) {
-      const priorAllowed = receipt.toolNames.length === previousWithDialogue.length ? previousWithDialogue : previousTools203;
-      confirmTarget(receipt.toolNames, priorAllowed, { allowRetiredDialogue: true });
-    }
-    if (!legacyKind && receipt.toolNames.length !== TEAM_TOOL_NAMES.length) {
-      const kind = receipt.toolNames.length === previousWithDialogue.length ? 'dialogue' : '2.0.3';
-      confirmUpgrade(receipt.toolNames, receipt.pendingToolNames, kind);
-    }
+  confirmTarget(selectedTarget(receipt), target);
+  if (receipt.effective === 'next-turn' && !sameTools(receipt.toolNames, receipt.pendingToolNames)) {
+    // A saved deferred upgrade can still have the previous generation live.
+    const prior = legacySelections.slice(0, legacy ? legacySelections.indexOf(legacy) : legacySelections.length);
+    check(prior.some(source => [source, ...survivingSelections(source)].some(names => validTarget(receipt.toolNames, names)
+      && preservesSelection(receipt.toolNames, receipt.pendingToolNames, names, target))), 'TOOL_SELECTION_UNCONFIRMED');
   }
-  return { legacy: legacyKind, receipt };
+  return { legacy, receipt };
 }
 export function matchesMainToolSelection(binding, current) {
   try {
@@ -481,10 +470,13 @@ export async function ensureProjectMainGoalTools(sdk, input) {
     return { state: 'ready', selection: snapshot.toolSelection, model: current.model };
   } catch (error) {
     if (error?.code !== 'TOOL_SELECTION_UNCONFIRMED' || typeof sdk.sessions?.setActiveTools !== 'function'
-      || needsMainToolUpgrade(snapshot) || !snapshot?.sessionId || snapshot.identityConfirmed !== true) {
+      || !snapshot?.sessionId || snapshot.identityConfirmed !== true) {
       throw failure(codeOf(error));
     }
-    // In-place resync when a healthy idle Main's active tools drifted after Host reload, avoiding a full session rebind.
+    // Only a confirmed current binding is eligible for idle drift repair. Never
+    // bypass a rejected receipt or a pending/legacy upgrade through this path.
+    const { legacy, receipt } = savedMainSelection(snapshot);
+    check(!legacy && receipt.effective === 'current', 'TOOL_SELECTION_UNCONFIRMED');
     try {
       check(await hasIdleMainContext(sdk, snapshot.sessionId, snapshot.sessionModel ?? snapshot.model), 'TOOL_SELECTION_UNCONFIRMED');
       const selected = await profiles.getRoleModel('main');
@@ -515,8 +507,7 @@ export async function ensureProjectMainGoalTools(sdk, input) {
   }
 }
 
-// Upgrade a verified legacy selection (with retired math_horizons_dialogue or 2.0.3 names)
-// to the current TEAM_TOOL_NAMES without creating a new Main session.
+// Upgrade a verified historical selection without creating a new Main session.
 export async function upgradeProjectMainTools(sdk, { profiles, binding, guard }) {
   const { sessionId, agentId } = binding;
   guard();
@@ -526,14 +517,13 @@ export async function upgradeProjectMainTools(sdk, { profiles, binding, guard })
   confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
   const live = await sdk.sessions.getToolSelection({ sessionId });
   guard();
-  confirmReadback(live, previous, sessionId, legacy);
+  const source = confirmReadback(live, previous, sessionId, legacy);
   if (!legacy) return { selection: null };
 
-  const requested = legacy === '2.0.3'
-    ? [...binding.toolSelection.requested.filter(name => retainedTools203.includes(name)),
-      ...TEAM_TOOL_NAMES.filter(name => !retainedTools203.includes(name))]
-    : [...TEAM_TOOL_NAMES];
-  const receipt = await sdk.sessions.setActiveTools({ sessionId, toolNames: [...requested] });
+  // Pi keeps retained tools in their prior order, then appends the new ones.
+  const kept = retained(binding.toolSelection.requested, source).filter(name => TEAM_TOOL_NAMES.includes(name));
+  const requested = [...kept, ...TEAM_TOOL_NAMES.filter(name => !kept.includes(name))];
+  const receipt = await sdk.sessions.setActiveTools({ sessionId, toolNames: requested });
   guard();
   confirmSelection(receipt, sessionId);
   confirmTarget(selectedTarget(receipt), TEAM_TOOL_NAMES);
@@ -541,7 +531,8 @@ export async function upgradeProjectMainTools(sdk, { profiles, binding, guard })
     check(sameTools(receipt.toolNames, live.toolNames) || sameTools(receipt.toolNames, live.pendingToolNames), 'TOOL_SELECTION_UNCONFIRMED');
   }
   const after = selectedTarget(receipt);
-  confirmUpgrade(selectedTarget(previous), after, legacy);
+  check(preservesSelection(selectedTarget(previous), after, legacy, TEAM_TOOL_NAMES)
+    && preservesSelection(selectedTarget(live), after, source, TEAM_TOOL_NAMES), 'TOOL_SELECTION_UNCONFIRMED');
   const current = await sdk.sessions.getToolSelection({ sessionId });
   guard();
   confirmReadback(current, receipt, sessionId);

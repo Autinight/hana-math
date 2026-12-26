@@ -41,7 +41,7 @@ function fixture() {
     claims: [{ statement: '若每经过一个坏尺度，面积比至少下降 $\\varepsilon$，那么坏尺度不应无限多。', status: 'needs_review',
       proofs: [{ projectId: 'project-fixture', artifactId: 'pa-000000000001', factId: 'c'.repeat(16), contentHash: 'a'.repeat(64), validity: 'source_unavailable' }] }],
     sourceLocations: [{ projectId: 'project-fixture', workspaceGeneration: 1, lifecycle: 'superseded',
-      parentProjectId: 'project-parent', activeProjectId: 'project-live' }, { projectId: 'project-unreadable', lifecycle: 'unavailable' }],
+      activeProjectId: 'project-live' }, { projectId: 'project-unreadable', lifecycle: 'unavailable' }],
     annotations: [{ ...base, annotationId: 'note-i', type: 'investigation', body: '核查边界条件', scope: '曲面情形', source: '合成文献', claimIndexes: [0] },
       { ...base, annotationId: 'note-a', type: 'assessment', body: '结构上的类比' },
       { ...base, annotationId: 'note-r', type: 'reasoning', body: '逐项求和' }],
@@ -168,10 +168,11 @@ async function check(isolated, width, height) {
   assert.doesNotMatch(await content(), /项目内部已验证/);
   await click('[data-key="source"] summary');
   assert.match(await content(), /合成笔记/);
-  assert.match(await content(), /原代际 · 第 1 代 · 已换代/);
-  assert.match(await content(), /现役项目[\s\S]*project-live/);
-  assert.match(await content(), /父项目 project-parent/);
-  assert.match(await content(), /代际暂不可读/);
+  assert.deepEqual(await run(() => Array.from(document.querySelectorAll('[data-key="source"] .lineage > div'),
+    item => [item.querySelector('.meta').textContent, item.querySelector('code').textContent])), [
+    ['原代际 · 第 1 代 · 已换代', 'project-fixture'], ['现役项目', 'project-live'],
+  ]);
+  assert.match(await content(), /代际暂不可读 · project-unreadable/);
   assert.doesNotMatch(await content(), /undefined|核查边界条件|结构上的类比|逐项求和/);
   await click('[data-key="source"] button');
   assert.deepEqual(await run(() => fake.cards), [['research-dashboard-page']]);

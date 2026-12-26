@@ -94,7 +94,8 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (stmt) parts.push(stmt);
       break;
     }
-    case 'fact_get': {
+    case 'fact_get':
+    case 'verifier_fact_get': {
       const fid = shortHex(own(input, 'factId') ?? own(input, 'fact_id'));
       parts.push(fid ? `读定理 ${fid}` : '读定理');
       const stmt = !isError ? extractFactStatement(d) : '';
@@ -108,7 +109,9 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
       if (count !== null) parts.push(`${count} 条`);
       break;
     }
-    case 'fact_graph': {
+    case 'main_fact_graph':
+    case 'worker_fact_graph':
+    case 'refiner_fact_graph': {
       if (action) parts.push(action);
       const fact = shortHex(own(input, 'factId'));
       if (fact) parts.push(fact);
@@ -117,7 +120,8 @@ export function formatToolUiSummary(name, rawInput, details, isError = false) {
     case 'fact_revoke': {
       const fid = shortHex(own(input, 'factId'));
       const reason = cleanText(own(input, 'reason'), 40);
-      parts.push(fid ? `撤销定理 ${fid}` : '撤销定理');
+      const label = action === 'preview' ? '预览撤销' : action === 'revoke_proof' ? '撤销证明' : '撤销定理';
+      parts.push(fid ? `${label} ${fid}` : label);
       if (reason) parts.push(reason);
       break;
     }

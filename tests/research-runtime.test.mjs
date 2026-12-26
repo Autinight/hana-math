@@ -66,7 +66,7 @@ async function fixture(t, behavior = {}, options = {}) {
 const rejects = (p, code) => assert.rejects(p, (e) => { assert.equal(e.code, `RESEARCH_RUNTIME_${code}`); assert.match(e.requestId, /^[a-f0-9-]{36}$/); assert.equal(typeof e.indeterminate, 'boolean'); assert.ok(e.cleanup); return true; });
 test('fixed isolated command, private request, Python envelope and concurrent call isolation', async (t) => {
   const f = await fixture(t);
-  const results = await Promise.all([f.bridge.call(binding, 'fact_list'), f.bridge.call(binding, 'gm_search', { query: 'original' })]);
+  const results = await Promise.all([f.bridge.call(binding, 'fact_list'), f.bridge.call(binding, 'fact_search', { query: 'original' })]);
   assert.notEqual(results[0].id, results[1].id);
   for (const input of f.starts) {
     assert.deepEqual(input.args.slice(0, 4), ['-I', '-S', '-B', path.join(f.packageRoot, 'runtime/research_entry.py')]);
@@ -83,7 +83,7 @@ test('Windows x64 fixes native/external Python launch to the original task and r
   const taskId = 'fixture-app-task';
   const f = await fixture(t, { windows: true }, { taskId });
   const a = await f.bridge.call(binding, 'fact_list');
-  const b = await f.bridge.call(binding, 'gm_search', { query: 'synthetic' });
+  const b = await f.bridge.call(binding, 'fact_search', { query: 'synthetic' });
   assert.equal(f.starts.length, 2);
   for (const [input, result] of [[f.starts[0], a], [f.starts[1], b]]) {
     const cwd = path.join(f.sdk.dataDir, 'research/core-calls', result.id);
@@ -157,17 +157,17 @@ test('Windows controlled project reads refuse before IPC allocation without an e
 
 test('strict JSON, binding, whitelist and internal verification reject before starting', async (t) => {
   const f = await fixture(t); const cycle = {}; cycle.self = cycle;
-  for (const args of [[{ ...binding, role: 'admin' }, 'fact_list'], [{ ...binding, projectId: '../bad' }, 'fact_list'], [binding, 'spawn'], [binding, 'gm_add', cycle], [binding, 'gm_add', { x: undefined }], [binding, 'gm_add', { x: 'a'.repeat(1 << 20) }], [binding, 'fact_list', {}, {}]]) await rejects(f.bridge.call(...args), 'INVALID_REQUEST');
+  for (const args of [[{ ...binding, role: 'admin' }, 'fact_list'], [{ ...binding, projectId: '../bad' }, 'fact_list'], [binding, 'spawn'], [binding, 'fact_submit', cycle], [binding, 'fact_submit', { x: undefined }], [binding, 'fact_submit', { x: 'a'.repeat(1 << 20) }], [binding, 'fact_list', {}, {}]]) await rejects(f.bridge.call(...args), 'INVALID_REQUEST');
   assert.equal(f.starts.length, 0);
 });
 test('optional trusted workerId is transported unchanged with independent run identity', async (t) => {
   const f = await fixture(t);
   for (const context of [{ ...binding, workerId: 'logical-worker' }, { ...binding, runId: 'run-b', workerId: 'logical-worker' },
     { ...binding, workerId: 'a'.repeat(64) }, binding]) {
-    await f.bridge.call(context, 'local_memory_read');
+    await f.bridge.call(context, 'fact_list');
     const request = JSON.parse(await fs.readFile(f.starts.at(-1).args[4], 'utf8'));
     assert.deepEqual(request.context, context);
-    assert.equal(request.operation, 'local_memory_read'); assert.deepEqual(request.arguments, {});
+    assert.equal(request.operation, 'fact_list'); assert.deepEqual(request.arguments, {});
   }
   assert.equal(f.starts.length, 4); assert.equal(new Set(f.starts.map((start) => start.cwd)).size, 4);
   await f.bridge.dispose();
@@ -177,14 +177,14 @@ test('workerId remains worker-only, strictly ID-bounded, and cannot select arbit
   const f = await fixture(t);
   for (const workerId of [undefined, null, true, 7, {}, [], '', '.', '..', '../outside', '/absolute', 'a/b', 'a\\b',
     'worker_id', 'Worker', 'é', 'worker\n', 'a\0b', 'x'.repeat(65)]) {
-    await rejects(f.bridge.call({ ...binding, workerId }, 'local_memory_read'), 'INVALID_REQUEST');
+    await rejects(f.bridge.call({ ...binding, workerId }, 'fact_list'), 'INVALID_REQUEST');
   }
   for (const role of ['main', 'verifier']) await rejects(f.bridge.call({ ...binding, role, workerId: 'logical-worker' }, 'fact_list'), 'INVALID_REQUEST');
   for (const key of ['projectId', 'runId', 'role', 'author']) {
     const missing = { ...binding, workerId: 'logical-worker' }; delete missing[key];
     await rejects(f.bridge.call(missing, 'fact_list'), 'INVALID_REQUEST');
   }
-  for (const key of ['path', 'privateDir', 'root']) await rejects(f.bridge.call({ ...binding, workerId: 'logical-worker', [key]: '/opaque/not-used' }, 'local_memory_read'), 'INVALID_REQUEST');
+  for (const key of ['path', 'privateDir', 'root']) await rejects(f.bridge.call({ ...binding, workerId: 'logical-worker', [key]: '/opaque/not-used' }, 'fact_list'), 'INVALID_REQUEST');
   assert.equal(f.starts.length, 0); await f.bridge.dispose();
 });
 
@@ -236,15 +236,15 @@ async function expire(t, f, operation, entered = f.watched) {
 }
 test('timeout and host cancellation stop owned process and cancel watcher', async (t) => {
   const f = await fixture(t, { hang: true }, { timeoutMs: deadlineMs });
-  await rejects(expire(t, f, 'gm_add'), 'TIMEOUT'); assert.equal(f.stops.length, 1); assert.equal(f.cancellations, 1);
+  await rejects(expire(t, f, 'fact_submit'), 'TIMEOUT'); assert.equal(f.stops.length, 1); assert.equal(f.cancellations, 1);
   const g = await fixture(t, { hang: true }); const controller = new AbortController();
-  const pending = g.bridge.call(binding, 'gm_search', {}, undefined, { signal: controller.signal });
+  const pending = g.bridge.call(binding, 'fact_search', {}, undefined, { signal: controller.signal });
   const rejected = rejects(pending, 'CANCELLED'); await g.watched.promise; controller.abort(); await rejected;
   assert.equal(g.stops.length, 1); await g.bridge.dispose();
 });
 test('late start is stopped, uncertainty remains visible until cleanup confirms', async (t) => {
   const start = deferred(); const f = await fixture(t, { start }, lateReceipt);
-  const error = await expire(t, f, 'gm_add', f.started).catch(e => e);
+  const error = await expire(t, f, 'fact_submit', f.started).catch(e => e);
   const info = await f.started.promise;
   assert.equal(error.indeterminate, true); assert.equal(error.cleanup.confirmed, false);
   start.resolve(info); await f.bridge.dispose(); assert.equal(f.stops.length, 1); assert.equal(error.cleanup.confirmed, true);
@@ -256,16 +256,16 @@ test('late watch is cancelled and failed stop is not hidden', async (t) => {
   watch.resolve(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
   await f.bridge.dispose(); assert.equal(cancelled, true);
   const g = await fixture(t, { hang: true, stopError: true }, { timeoutMs: deadlineMs });
-  await assert.rejects(expire(t, g, 'gm_add'), (e) => e.indeterminate && !e.cleanup.confirmed);
+  await assert.rejects(expire(t, g, 'fact_submit'), (e) => e.indeterminate && !e.cleanup.confirmed);
   await assert.rejects(g.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
 });
 test('late stop confirmation is preserved, start rejection after effect stays indeterminate', async (t) => {
   const stop = deferred(); const f = await fixture(t, { hang: true, stop }, lateReceipt);
-  const pending = expire(t, f, 'gm_add'); const info = await f.started.promise;
+  const pending = expire(t, f, 'fact_submit'); const info = await f.started.promise;
   await assert.rejects(pending, (e) => e.indeterminate && !e.cleanup.confirmed);
   stop.resolve({ ...info, state: 'stopped' }); await f.bridge.dispose();
   const g = await fixture(t, { startError: true });
-  await assert.rejects(g.bridge.call(binding, 'gm_add'), (e) => e.indeterminate && !e.cleanup.confirmed);
+  await assert.rejects(g.bridge.call(binding, 'fact_submit'), (e) => e.indeterminate && !e.cleanup.confirmed);
   await assert.rejects(g.bridge.dispose());
 });
 const callsRoot = (f) => path.join(f.sdk.dataDir, 'research/core-calls');
@@ -303,7 +303,7 @@ const unsafeMessage = 'Unsafe or excessive managed IPC entries';
 test('disk byte capacity rejects before runtime.start and does not delete retained IPC', async (t) => {
   const f = await fixture(t);
   const retainedDir = await retained(f, 'completed-fixture', { complete: true, bytes: CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1 });
-  await capacityReason(f.bridge, 'gm_add', { kind: 'direction', claim: 'opaque' }, 'byte-limit', reserveMessage);
+  await capacityReason(f.bridge, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'byte-limit', reserveMessage);
   assert.equal(f.starts.length, 0);
   assert.deepEqual(await fs.readdir(callsRoot(f)), ['completed-fixture']);
   assert.equal((await fs.stat(path.join(retainedDir, 'request.json'))).size, CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1);
@@ -314,7 +314,7 @@ test('restart conservatively reserves unfinished directories but completed small
   const count = CORE_CALLS_MAX_BYTES / CORE_CALL_RESERVATION_BYTES;
   for (let index = 0; index < count; index++) await retained(f, `unfinished-${index}`);
   const recovered = anotherBridge(f);
-  await capacityReason(recovered, 'local_memory_append', { text: 'opaque' }, 'byte-limit', reserveMessage);
+  await capacityReason(recovered, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'byte-limit', reserveMessage);
   assert.equal(f.starts.length, 0);
   assert.equal((await fs.readdir(callsRoot(f))).length, count);
   // Separate fixture emulates disk records whose cleanup was confirmed before restart.
@@ -341,7 +341,7 @@ test('directory capacity includes completed history, precedes simultaneous byte 
   const f = await fixture(t, {}, { timeoutMs: 20000 });
   for (let index = 0; index < CORE_CALLS_MAX_DIRECTORIES; index++) await retained(f, `retained-${index}`, { complete: true,
     bytes: index === 0 ? CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1 : 0 });
-  await capacityReason(f.bridge, 'gm_add', { kind: 'direction', claim: 'opaque' }, 'directory-limit', reserveMessage);
+  await capacityReason(f.bridge, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'directory-limit', reserveMessage);
   assert.equal(f.starts.length, 0);
   assert.equal((await fs.readdir(callsRoot(f))).length, CORE_CALLS_MAX_DIRECTORIES);
 });
@@ -427,11 +427,11 @@ test('two bridge instances serialize disk reservation; confirmed cleanup release
 test('unconfirmed cleanup retains disk reservation across a new bridge', async (t) => {
   const f = await fixture(t, { startError: true }, { timeoutMs: 20000 });
   await retained(f, 'near-capacity', { complete: true, bytes: CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES - 1024 });
-  await assert.rejects(f.bridge.call(binding, 'gm_add'), (error) => error.indeterminate && !error.cleanup.confirmed);
+  await assert.rejects(f.bridge.call(binding, 'fact_submit'), (error) => error.indeterminate && !error.cleanup.confirmed);
   assert.equal(f.starts.length, 1);
   await assert.rejects(fs.stat(path.join(f.starts[0].cwd, '.complete')), { code: 'ENOENT' });
   const recovered = anotherBridge(f);
-  await capacityRejected(recovered.call(binding, 'gm_add'));
+  await capacityRejected(recovered.call(binding, 'fact_submit'));
   assert.equal(f.starts.length, 1);
 });
 
@@ -445,7 +445,7 @@ test('dispose during request preparation cannot release a reservation while file
     return original(file, ...args);
   };
   t.after(() => { fs.open = original; release.resolve(); });
-  const pending = f.bridge.call(binding, 'gm_add').catch((error) => error);
+  const pending = f.bridge.call(binding, 'fact_submit').catch((error) => error);
   const directory = await entered.promise;
   await assert.rejects(f.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
   await assert.rejects(fs.stat(path.join(directory, '.complete')), { code: 'ENOENT' });

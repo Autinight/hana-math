@@ -14,6 +14,7 @@ import { auditVerificationReads } from '../verification-read-audit.mjs';
 import { workerSubmission, hasReview, workerVerificationFeedback, verificationPrompt, reviewText, SESSION_PROMPT_BYTES } from '../verification-report.mjs';
 import {
   FID,
+  trackOperation,
   SHA,
   verifierReportPath,
   copy,
@@ -24,7 +25,7 @@ import {
   text,
   encoded,
   canonical,
-  passedPreparationMatches,
+  preparationMatches,
   canonicalLookupMatches,
   report,
   errorInfo,
@@ -49,31 +50,11 @@ export function createResearchVerification({
   sessions,
   bindings,
   sessionCleanup,
-  deferHistoricalWork,
   isDisposed,
   coverageShutdownSignal,
-  runStore,
-  runRuntime,
+  runs, persist, ensure, assertRound, readPriorRun, notifyWorkerEvent,
+  terminate, phase, coreCall, round, workspace, workerToolStillEnabled, assertInvocation, authorizedInvocation,
 }) {
-  const {
-    runs,
-    persist,
-    assertRound,
-    readPriorRun,
-    notifyWorkerEvent,
-  } = runStore;
-
-  const {
-    terminate,
-    phase,
-    coreCall,
-    round,
-    workspace,
-    workerToolStillEnabled,
-    assertInvocation,
-    authorizedInvocation,
-  } = runRuntime;
-
   const operationalFailures = new WeakMap();
   const coverageReports = new Map();
 
@@ -368,7 +349,7 @@ export function createResearchVerification({
     check(typeof options?.recheck === 'function', 'DEPENDENCY_MISSING');
     const ids = { ...identity };
     let observed;
-    const recheck = !deferHistoricalWork ? options.recheck : async () => {
+    const recheck = async () => {
       await options.recheck();
       if (!runs.has(ids.runId) && !observed) {
         const r = await readPriorRun(ids.runId, (m) => check(m?.mode === 'project-worker' && m.projectId === ids.projectId
@@ -390,8 +371,8 @@ export function createResearchVerification({
     const { r, binding } = authorized;
     if (r.meta.privateAssignment && r.roundSubmission && binding.assignmentVersion === r.meta.assignmentVersion) return false;
     beginSubmissionAttempt(r, binding, 'tool-validation', 'input-rejected', diagnosticCode(safeCode, 'SUBMISSION_INPUT_REJECTED'));
-    const job = persist(r); r.operations.add(job);
-    try { await job; return true; } finally { r.operations.delete(job); }
+    const job = persist(r), finish = trackOperation(r, job);
+    try { await job; return true; } finally { finish(); }
   }
 
   async function notSubmitted(r, reason) {
@@ -501,75 +482,110 @@ export function createResearchVerification({
     }
   }
 
-  async function handleFactSubmit({ r, binding, entry, args, hostContext, invocationLive, releaseAfterAuthority, attempt, setSubmissionStage, setPrepareBusyError }) {
-    const objective = r.meta.privateAssignment?.objectiveId;
+  async function handleFactSubmit({ r, binding, entry, args, hostContext, invocationLive, releaseAfterAuthority }) {
     check(binding.role === 'worker', 'ROLE_DENIED');
-    if (!objective) {
-      setSubmissionStage('slot');
-      check(!entry.submitted, 'SUBMISSION_ALREADY_PENDING');
-      setSubmissionStage('input');
-    }
-    if (objective) {
-      const claim = args.factId === undefined ? ['title', 'statement'] : ['factId'];
-      fields(args, [...claim, 'proof', 'predecessors', 'intuition', 'external_refs'], [...claim, 'proof']);
-      if (args.factId !== undefined) check(typeof args.factId === 'string' && FID.test(args.factId), 'INVALID_INPUT');
-      else text(args.title, 4096);
-    } else fields(args, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
-    text(args.proof, 256 * 1024);
-    if (!args.factId) { text(args.statement, 256 * 1024); verifierPrompt(args, objective); }
-    const input = coreSubmission(args, objective);
-    const submissionId = `submission-${randomUUID()}`;
-    if (!objective) entry.submitted = true;
-    setSubmissionStage('prepare');
-    await persist(r); runStore.ensure(r);
-    let prepared, retirePreparation;
-    try { prepared = await coreCall(r, binding, 'prepare_submission', input, undefined, { guard: invocationLive, offerRetirement: (retire) => { retirePreparation = retire; } }); }
-    catch (error) { if (confirmedCoreBusy(error, 'prepare_submission')) setPrepareBusyError(error); throw error; }
-    if (prepared?.precheck?.passed === false) {
-      attempt.outcome = 'precheck-rejected'; attempt.code = 'SUBMISSION_PRECHECK_REJECTED'; attempt.precheck = precheckDiagnostic(prepared.precheck);
-      if (objective) return notSubmitted(r, prepared.precheck.detail || prepared.precheck.status || attempt.code);
-      r.roundFeedback = { accepted: false, pending: false, precheck: prepared.precheck };
-      await persist(r);
-      await releaseSubmissionSlot(r, binding, entry, hostContext);
-      return r.roundFeedback;
-    }
-    check(passedPreparationMatches(input, prepared), 'PREPARATION_INVALID');
-    const candidateArgs = { ...args };
-    if (args.factId) {
-      check(prepared.statement && prepared.title, 'PREPARATION_INVALID');
-      candidateArgs.statement = prepared.statement; candidateArgs.title = prepared.title;
-      verifierPrompt(candidateArgs, objective);
-    }
-    const candidateFile = pathOf(r, `submissions/${submissionId}/candidate.json`);
-    const { candidateDigest, predecessorDigests, precheck } = prepared;
-    const candidate = encoded({ binding: coreBinding(binding), arguments: candidateArgs,
-      prepared: { candidateDigest, predecessorDigests, precheck, ...(objective && { title: prepared.title ?? args.title }) },
-      ...(binding.assignmentVersion && { assignmentVersion: binding.assignmentVersion }) });
-    await store.write(candidateFile, candidate); runStore.ensure(r);
-    const submission = { submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId,
-      ...(objective && { candidateSha256: createHash('sha256').update(candidate).digest('hex') }),
-      workerAgentId: binding.agentId,
-      attemptId: attempt.attemptId,
-      ...(r.meta.privateAssignment && { assignmentVersion: binding.assignmentVersion }) };
-    r.meta.submissions.push(submission);
-    if (objective) entry.submitted = true; // Recovery evidence, never an admission check.
-    else r.roundSubmission = submissionId;
-    attempt.outcome = 'registered'; attempt.code = 'SUBMISSION_REGISTERED'; attempt.submissionId = submissionId;
-    await persist(r); runStore.ensure(r);
-    if (objective) r.submissionReady(submissionId);
-    if (retirePreparation) {
-      const saved = () => r.meta.submissions.includes(submission) && (!!objective || entry.submitted && submission.state === 'pending');
-      try { await releaseAfterAuthority(retirePreparation, saved); }
-      catch (error) {
-        // Leave the exchange intact on a lookup timeout. An explicit denial or codeless error still fails the call, not the review.
-        if (!objective || !error?.code || !['RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'AUTHORITY_TIMEOUT', 'APP_RUNTIME_IPC_TIMEOUT'].includes(error.code)) throw error;
-        invocationLive();
+    const objective = r.meta.privateAssignment?.objectiveId;
+    const attempt = beginSubmissionAttempt(r, binding, 'backend');
+    let failureOutcome = 'input-rejected', busy = false;
+    try {
+      encoded(args); check(object(args), 'INVALID_INPUT');
+      if (!objective) {
+        if (entry.submitted) {
+          failureOutcome = 'slot-rejected';
+          throw failure('SUBMISSION_ALREADY_PENDING');
+        }
+        const { title, ...submission } = args;
+        args = submission;
+        fields(args, ['statement', 'proof', 'predecessors', 'glossary_introduces', 'intuition', 'source_id', 'external_refs'], ['statement', 'proof']);
+      } else {
+        const claim = args.factId === undefined ? ['title', 'statement'] : ['factId'];
+        fields(args, [...claim, 'proof', 'predecessors', 'intuition', 'external_refs'], [...claim, 'proof']);
+        if (args.factId !== undefined) check(typeof args.factId === 'string' && FID.test(args.factId), 'INVALID_INPUT');
+        else text(args.title, 4096);
       }
+      text(args.proof, 256 * 1024);
+      if (!args.factId) { text(args.statement, 256 * 1024); verifierPrompt(args, objective); }
+      const input = coreSubmission(args, objective);
+      const submissionId = `submission-${randomUUID()}`;
+      if (!objective) entry.submitted = true;
+      failureOutcome = 'prepare-error';
+      await persist(r); ensure(r);
+      let prepared, retirePreparation;
+      try { prepared = await coreCall(r, binding, 'prepare_submission', input, undefined, { guard: invocationLive, offerRetirement: (retire) => { retirePreparation = retire; } }); }
+      catch (error) { busy = confirmedCoreBusy(error, 'prepare_submission'); throw error; }
+      check(preparationMatches(input, prepared), 'PREPARATION_INVALID');
+      if (!prepared.precheck.passed) {
+        attempt.outcome = 'precheck-rejected'; attempt.code = 'SUBMISSION_PRECHECK_REJECTED'; attempt.precheck = precheckDiagnostic(prepared.precheck);
+        if (objective) return notSubmitted(r, prepared.precheck.detail || prepared.precheck.status || attempt.code);
+        r.roundFeedback = { accepted: false, pending: false, precheck: prepared.precheck };
+        await persist(r);
+        await releaseSubmissionSlot(r, binding, entry, hostContext);
+        return r.roundFeedback;
+      }
+      const candidateArgs = { ...args };
+      if (args.factId) {
+        check(prepared.statement && prepared.title, 'PREPARATION_INVALID');
+        candidateArgs.statement = prepared.statement; candidateArgs.title = prepared.title;
+        verifierPrompt(candidateArgs, objective);
+      }
+      const candidateFile = pathOf(r, `submissions/${submissionId}/candidate.json`);
+      const { candidateDigest, predecessorDigests, precheck } = prepared;
+      const candidate = encoded({ binding: coreBinding(binding), arguments: candidateArgs,
+        prepared: { candidateDigest, predecessorDigests, precheck, ...(objective && { title: prepared.title ?? args.title }) },
+        ...(binding.assignmentVersion && { assignmentVersion: binding.assignmentVersion }) });
+      await store.write(candidateFile, candidate); ensure(r);
+      const submission = { submissionId, state: 'pending', candidateFile, workerSessionId: binding.sessionId,
+        ...(objective && { candidateSha256: createHash('sha256').update(candidate).digest('hex') }),
+        workerAgentId: binding.agentId,
+        attemptId: attempt.attemptId,
+        ...(r.meta.privateAssignment && { assignmentVersion: binding.assignmentVersion }) };
+      r.meta.submissions.push(submission);
+      if (objective) entry.submitted = true; // Recovery evidence, never an admission check.
+      else r.roundSubmission = submissionId;
+      attempt.outcome = 'registered'; attempt.code = 'SUBMISSION_REGISTERED'; attempt.submissionId = submissionId;
+      await persist(r); ensure(r);
+      if (objective) r.submissionReady(submissionId);
+      if (retirePreparation) {
+        const saved = () => r.meta.submissions.includes(submission) && (!!objective || entry.submitted && submission.state === 'pending');
+        try { await releaseAfterAuthority(retirePreparation, saved); }
+        catch (error) {
+          // Leave the exchange intact on a lookup timeout. An explicit denial or codeless error still fails the call, not the review.
+          if (!objective || !error?.code || !['RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'AUTHORITY_TIMEOUT', 'APP_RUNTIME_IPC_TIMEOUT'].includes(error.code)) throw error;
+          invocationLive();
+        }
+      }
+      if (!objective) r.submissionReady?.(submissionId);
+      return { pending: true, submissionId, accepted: false,
+        ...(objective ? { text: objectiveEvent('submitted') }
+          : { nextAction: line(r.meta.mode === 'project-worker' ? 'submissionPending' : 'timedSubmissionPending') }) };
+    } catch (error) {
+      if (attempt.outcome !== 'processing') throw error;
+      attempt.outcome = failureOutcome;
+      attempt.code = diagnosticCode(error?.code, 'SUBMISSION_FAILED');
+      if (['revoked_candidate', 'revoked'].includes(error?.coreError?.code)) attempt.coreCode = error.coreError.code;
+      if (objective && failureOutcome === 'input-rejected') return notSubmitted(r, attempt.code);
+      if (objective && !busy && failureOutcome === 'prepare-error'
+        && (error.code === 'VERIFIER_INPUT_TOO_LARGE' || error.code === 'RESEARCH_RUNTIME_REJECTED'
+          && error.indeterminate === false && error.cleanup?.confirmed !== false)) {
+        ensure(r);
+        return notSubmitted(r, diagnosticCode(error.coreError?.code, attempt.code));
+      }
+      if (busy) {
+        await persist(r); // No retry permission until this attempt's diagnostic is durable.
+        if (objective) invocationLive();
+        else await releaseSubmissionSlot(r, binding, entry, hostContext, () => confirmedCoreBusy(error, 'prepare_submission'));
+        throw Object.assign(failure('SUBMISSION_CORE_BUSY'), { runtime: runtimeFailureInfo(error) });
+      }
+      if (failureOutcome === 'prepare-error' && error?.code === 'RESEARCH_RUNTIME_REJECTED'
+        && ['predecessor_forbidden_in_refinement', 'predecessor_out_of_refinement_scope'].includes(error?.coreError?.code)
+        && error?.indeterminate === false) {
+        await persist(r);
+        await releaseSubmissionSlot(r, binding, entry, hostContext);
+        throw error;
+      }
+      await persist(r).catch(() => {}); // persist latches storage uncertainty; preserve the original submission error.
+      throw error;
     }
-    if (!objective) r.submissionReady?.(submissionId);
-    return { pending: true, submissionId, accepted: false,
-      ...(objective ? { text: objectiveEvent('submitted') }
-        : { nextAction: line(r.meta.mode === 'project-worker' ? 'submissionPending' : 'timedSubmissionPending') }) };
   }
 
   function recordDigest(value) { return createHash('sha256').update(encoded(value)).digest('hex'); }
@@ -609,7 +625,7 @@ export function createResearchVerification({
         const target = meta.submissions.find((s) => s.submissionId === sub.submissionId);
         if (target) { target.reportDigest = digest; target.reportWritten = true; }
       } });
-      runStore.ensure(r);
+      ensure(r);
       sub.reportWriting = false;
       return receipt;
     } catch (e) {
@@ -619,37 +635,7 @@ export function createResearchVerification({
     }
   }
 
-  async function handleSubmissionAttemptError({ r, binding, entry, hostContext, attempt, submissionStage, prepareBusyError, error }) {
-    if (attempt && attempt.outcome === 'processing') {
-      attempt.outcome = submissionStage === 'slot' ? 'slot-rejected' : submissionStage === 'input' ? 'input-rejected' : 'prepare-error';
-      attempt.code = diagnosticCode(error?.code, 'SUBMISSION_FAILED');
-      if (['revoked_candidate', 'revoked'].includes(error?.coreError?.code)) attempt.coreCode = error.coreError.code;
-      if (binding.objectiveId && submissionStage === 'input') return notSubmitted(r, attempt.code);
-      if (binding.objectiveId && submissionStage === 'prepare'
-        && (error.code === 'VERIFIER_INPUT_TOO_LARGE' || error.code === 'RESEARCH_RUNTIME_REJECTED'
-          && error.indeterminate === false && error.cleanup?.confirmed !== false)) {
-        runStore.ensure(r);
-        return notSubmitted(r, diagnosticCode(error.coreError?.code, attempt.code));
-      }
-      if (prepareBusyError === error) {
-        await persist(r); // No retry permission until this attempt's diagnostic is durable.
-        await releaseSubmissionSlot(r, binding, entry, hostContext, () => confirmedCoreBusy(error, 'prepare_submission'));
-        throw Object.assign(failure('SUBMISSION_CORE_BUSY'), { runtime: runtimeFailureInfo(error) });
-      }
-      if (submissionStage === 'prepare' && error?.code === 'RESEARCH_RUNTIME_REJECTED'
-        && ['predecessor_forbidden_in_refinement', 'predecessor_out_of_refinement_scope'].includes(error?.coreError?.code)
-        && error?.indeterminate === false) {
-        await persist(r);
-        await releaseSubmissionSlot(r, binding, entry, hostContext);
-        throw error;
-      }
-      await persist(r).catch(() => {}); // persist latches storage uncertainty; preserve the original submission error.
-    }
-    throw error;
-  }
-
   return Object.freeze({
-    beginSubmissionAttempt,
     operationalFailure,
     verifySubmission,
     projectVerificationReads,
@@ -663,6 +649,5 @@ export function createResearchVerification({
     handleFactSubmit,
     handleVerificationReport,
     readReview,
-    handleSubmissionAttemptError,
   });
 }

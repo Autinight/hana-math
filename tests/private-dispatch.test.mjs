@@ -10,6 +10,7 @@ import { createMainResults } from '../packages/hana-math/main-events.mjs';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createPrivateDispatch } from '../packages/hana-math/project/private-dispatch.mjs';
 import { objectiveInput } from '../packages/hana-math/objective-tools.mjs';
+import { createRunMonitor } from '../packages/hana-math/research/run-monitor.mjs';
 import { createResearchRunStore } from '../packages/hana-math/research/run-store.mjs';
 import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 import { fixture, defer, origin } from './helpers/project-service-fixture.mjs';
@@ -30,6 +31,7 @@ async function setup(t, behavior = {}, capacity = 4) {
       changes: { romanName, displayName: '不公开', model, cost } }, operator);
   }
   const { projectId, context, status: created } = await f.create({ problem: 'Research $P$.', startGoal: true, researchers: Object.keys(profiles), capacity });
+  assert.equal(created.startup.state, 'accepted', JSON.stringify(created));
   assert.ok(context, JSON.stringify(created));
   const messages = [];
   f.research.deliverObjective = async (pid, runId, text) => {
@@ -142,9 +144,13 @@ test('D21–24 J01 verification, guidance, standby, delivery and cleanup do not 
   assert.equal(messages[0].runId, iris.runId);
   assert.ok(messages[0].text.includes('Test $x=0$.'));
   assert.equal(await fs.readFile(file('Iris'), 'utf8'), task);
-  Object.assign(iris, { verifiedFactIds: ['0123456789abcdef'], standby: true });
+  Object.assign(iris, { verifiedFactIds: ['0123456789abcdef'], standby: true, phase: 'standby' });
   assert.equal((await member('Iris')).status, 'standby');
-  Object.assign(iris, { verifying: true, recoveryUnsettled: true, cleanupPending: true });
+  assert.equal((await status()).remaining, 2);
+  // A pending review does not switch autonomous research back on.
+  Object.assign(iris, { phase: 'verifying', verifying: true });
+  assert.equal((await member('Iris')).status, 'standby');
+  Object.assign(iris, { standby: false, recoveryUnsettled: true, cleanupPending: true });
   assert.equal((await member('Iris')).status, 'verifying');
   assert.equal((await status()).remaining, 2);
   assert.equal((await withdraw('Iris')).researchers[0].state, 'cleanup');
@@ -206,23 +212,26 @@ test('D23 an older recovery cannot clear a newer failed settlement on a fresh pr
   await fs.writeFile(path.join(dir, 'run.json'), JSON.stringify({ ...first, schemaVersion: 2, assignmentVersion: 1,
     privateAssignment: { ...request.snapshot, goalId: request.goalId, romanName: 'Iris' }, submissions: [] }));
   const entered = defer(), release = defer();
+  const readDiagnostic = f.research.readProjectWorkerDiagnostic;
   f.research.readProjectWorkerDiagnostic = async (...args) => {
-    delete f.research.readProjectWorkerDiagnostic;
+    f.research.readProjectWorkerDiagnostic = readDiagnostic;
     entered.resolve(); await release.promise;
-    return f.research.projectWorkerDiagnostic(...args);
+    return readDiagnostic(...args);
   };
+  const onlyTeamMessages = status => assert.ok(status.outstanding.every(
+    row => row.kind === 'objective_message' && row.objectiveId === h.objectiveId));
   const earlier = h.status();
   try {
     await entered.promise;
     await h.assign(['Rowan']);
     const repaired = await h.status();
-    assert.equal(repaired.outstanding, undefined);
+    onlyTeamMessages(repaired);
     assert.equal(repaired.unconfirmedResults, undefined);
     end([...f.jobs.values()][1]);
     assert.ok((await h.status()).unconfirmedResults);
   } finally { release.resolve(); }
   const state = await earlier;
-  assert.equal(state.outstanding, undefined);
+  onlyTeamMessages(state);
   assert.ok(state.unconfirmedResults);
   assert.ok((await h.status()).unconfirmedResults);
 });
@@ -440,7 +449,7 @@ test('D43 a revoked assignment receives the operator stop at late publication, d
   assert.notEqual(f.calls.stops[1].runId, runId);
 });
 
-test('D44 completed Goal cleanup and automatic restart permission are independent', async t => {
+test('D44 completed Goal retains its proof and refunds the worker only after cleanup is confirmed', async t => {
   const { f, assign, context, projectId } = await setup(t, { graceful: true,
     coreCall: (binding, op, args, root) => proofCoreCaller(root, 'control-settlement')(binding.projectId, op, args),
   });
@@ -455,14 +464,19 @@ test('D44 completed Goal cleanup and automatic restart permission are independen
   Object.assign(run, { state: 'stopped', coordinatorActive: false });
   delete run.cleanupPending;
   const goal = () => f.service.goal('status', { projectId }, origin);
-  assert.equal((await goal()).workerStopReconciliation?.state, 'unknown');
+  const unknown = await goal();
+  assert.equal(unknown.workerStopReconciliation.state, 'unknown');
+  assert.equal(unknown.remaining, 3);
   run.cleanupPending = false;
-  assert.equal((await goal()).workerStopReconciliation.state, 'settled');
+  const settled = await goal();
+  assert.equal(settled.workerStopReconciliation.state, 'settled');
+  assert.equal(settled.remaining, 4);
+  assert.deepEqual(settled.completion.factIds, [root]);
+  assert.deepEqual(settled.workerStop, completed.workerStop);
   const doctor = await f.service.doctor({ projectId }, origin);
   assert.ok(!doctor.issues.includes('PROJECT_DOCTOR_GOAL_UNSETTLED'));
   assert.equal(doctor.goal.state, 'completed');
   assert.equal(doctor.goal.cleanupPending, false);
-  assert.equal(doctor.goal.restartAuthorization, 'none');
 });
 
 test('messages to a reserved member wait for the original run, not a future assignment', async t => {
@@ -532,6 +546,7 @@ for (const checkpointKind of ['reserved', 'dispatching', 'declined before releas
     try {
       await entered.promise;
       await assert.rejects(retire(), { code: 'POOL_PROFILE_BUSY' });
+      if (sent) await assert.rejects(h.assign(['Iris']), { code: 'POOL_UNAVAILABLE' });
       [lease] = await h.leases();
       files = [path.join(f.dataDir, 'research/projects', projectId, 'project.json'),
         path.join(f.dataDir, POOL_ROOT, 'index.json'), h.requestFile(lease)];
@@ -539,10 +554,9 @@ for (const checkpointKind of ['reserved', 'dispatching', 'declined before releas
     } finally { release.resolve(); }
     const receipt = await launch;
     await f.service.dispose();
-    if (declined) {
-      assert.equal(receipt.researchers[0].state, 'not-started');
-      checkpoint[2] = await fs.readFile(files[2]);
-    }
+    assert.equal(receipt.researchers[0].state, 'not-started');
+    const refusal = sent && await Promise.all([fs.readFile(files[0]), fs.readFile(files[2])]);
+    if (declined) checkpoint[2] = refusal[1];
     await Promise.all(files.map((file, i) => fs.writeFile(file, checkpoint[i])));
     for (const key of Object.keys(obstacle)) delete f.behavior[key];
     await f.open();
@@ -557,14 +571,26 @@ for (const checkpointKind of ['reserved', 'dispatching', 'declined before releas
     const state = await h.status();
     assert.equal(state.remaining, sent ? 3 : 4);
     assert.equal(state.researchers.find(row => row.romanName === 'Iris').status, sent ? 'unconfirmed' : 'available');
+    if (sent) {
+      // A historical Goal cannot resume with a pending start and no Host receipt.
+      await assert.rejects(f.service.goal('resume', { projectId }, origin), { code: 'PROJECT_WORKER_UNSETTLED' });
+      assert.equal(f.calls.starts.length, 1);
+      assert.deepEqual(await h.leases(), [lease]);
+      // Replay the actual refusal and restored start, leaving the reservation for reconciliation.
+      await f.service.dispose();
+      await fs.writeFile(files[0], refusal[0]);
+      await fs.writeFile(files[2], refusal[1]);
+      await f.open();
+      assert.equal((await h.status()).remaining, 4);
+      assert.deepEqual(await h.leases(), []);
+    }
     await f.service.goal('resume', { projectId }, origin);
     assert.equal(f.calls.starts.length, Number(sent));
-    if (sent) await assert.rejects(h.assign(['Iris']), { code: 'POOL_UNAVAILABLE' });
     const fresh = await h.assign([sent ? 'Sage' : 'Iris']);
     assert.notEqual(fresh.researchers[0].runId, lease.attempt);
     assert.equal(fresh.researchers[0].state, 'started');
     assert.equal(f.calls.starts.length, Number(sent) + 1);
-    assert.equal((await h.status()).remaining, state.remaining - 1);
+    assert.equal((await h.status()).remaining, 3);
   });
 }
 
@@ -637,11 +663,55 @@ test('D23 a mismatched terminal diagnostic or release receipt cannot refund a le
   assert.equal((await h.status()).remaining, 3);
   job.objectiveId = h.objectiveId;
   const file = h.requestFile(lease), receipt = JSON.parse(await fs.readFile(file));
-  await fs.writeFile(file, JSON.stringify({ ...receipt, snapshot: { ...receipt.snapshot, membership: 'wrong' } }));
-  await assert.rejects(h.status(), { code: 'POOL_LEDGER_INVALID' });
+  const mismatched = { ...receipt, snapshot: { ...receipt.snapshot, membership: 'wrong' } };
+  await fs.writeFile(file, JSON.stringify(mismatched));
+  // A bad receipt holds its own lease, not another researcher's refund.
+  const other = (await h.assign(['Rowan'])).researchers[0];
+  Object.assign(h.f.jobs.get(other.runId), { state: 'finished', coordinatorActive: false });
+  assert.equal((await h.status()).remaining, 3);
+  assert.deepEqual(await h.leases(), [lease]);
+  assert.deepEqual(JSON.parse(await fs.readFile(file)), mismatched);
   assert.equal((await h.pool.roster(h.projectId)).remaining, 3);
   await fs.writeFile(file, JSON.stringify(receipt));
   assert.equal((await h.status()).remaining, 4);
+});
+
+test('D23 settlement receipt EIO holds only the failed lease across a sibling commit', async t => {
+  const h = await setup(t), { f, pool, projectId, objectiveId } = h;
+  assert.equal((await h.assign(['Talent', 'Iris'])).remaining, 0);
+  const [first, second] = await h.leases();
+  for (const lease of [first, second]) Object.assign(f.jobs.get(lease.attempt), { state: 'finished', coordinatorActive: false });
+  const receipt = async lease => JSON.parse(await fs.readFile(h.requestFile(lease)));
+  const original = await receipt(first);
+  assert.equal(original.result.state, 'unconfirmed');
+  const store = createContextStore(f.dataDir), { write } = store;
+  const writes = [];
+  let failing = true;
+  store.write = async (name, bytes, ...args) => {
+    if (JSON.parse(bytes).result?.state === 'settled') {
+      writes.push(store.absolute(name));
+      if (failing && store.absolute(name) === h.requestFile(first)) throw Object.assign(new Error('Receipt EIO'), { code: 'EIO' });
+    }
+    return write(name, bytes, ...args);
+  };
+  const dispatch = createPrivateDispatch({ pool, store, research: f.research });
+  const settled = (lease, remaining) => ({ state: 'settled', runId: lease.attempt, objectiveId, capacity: 4, remaining, outcome: 'finished' });
+  assert.equal(await dispatch.reconcile(projectId), false);
+  assert.deepEqual(writes, [h.requestFile(first), h.requestFile(second)]);
+  assert.deepEqual(await receipt(first), original);
+  const refunded = await receipt(second);
+  assert.deepEqual(refunded.result, settled(second, second.cost));
+  assert.deepEqual(await h.leases(), [first]);
+  assert.equal((await pool.roster(projectId)).remaining, second.cost);
+
+  failing = false;
+  writes.length = 0;
+  assert.equal(await dispatch.reconcile(projectId), true);
+  assert.deepEqual(writes, [h.requestFile(first)]);
+  assert.deepEqual((await receipt(first)).result, settled(first, 4));
+  assert.deepEqual(await receipt(second), refunded);
+  assert.deepEqual(await h.leases(), []);
+  assert.equal((await pool.roster(projectId)).remaining, 4);
 });
 
 test('main-events recovers after a transient first-load failure', async t => {
@@ -952,9 +1022,10 @@ test('run-runtime coreCall clears pendingMutations via write-then-commit so conc
     }
     return res;
   };
+  const { beginSharedWrite, notifyIfSettled } = createRunMonitor({ isDisposed: () => false,
+    runs: runStore.runs, projectWorker: runStore.projectWorker });
   const runtime = createResearchRuntime({
-    store: flakyStore,
-    runStore,
+    store: flakyStore, persist: runStore.persist, ensure: runStore.ensure, beginSharedWrite, notifyIfSettled,
     bindings: { closeRun() {} },
     sessionCleanup: { closeRun: async () => {}, retireEntries: async () => {} },
     sessions: { stop: async () => {} },

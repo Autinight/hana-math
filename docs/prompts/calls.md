@@ -4,7 +4,7 @@
 
 **仅供开发与审阅。** 每个数组元素是一项独立调用的参数，不传外层数组，各行无执行顺序。不同用例可复用合成编号，数学背景、身份、审批、材料与运行状态相互独立。此文件不随工具下发。不得把测试中的确认值、收件人、答案、判定或标识填到真实请求。
 
-具备文档能力时注册 55 个入口，包含 204 个 `action` 分支、17 个无 `action` 的入口。共 252 个合成输入。普通持久研究从 [T60](#t60-objective) 开始。同名工具按[当前职务](inventory.md#普通持久研究的工具)使用。严格声明保留要求的空键。
+普通持久研究从 [T60](#t60-main_objective) 开始，按[当前职务](inventory.md#普通持久研究的工具)选用注册入口。严格声明保留要求的空键。
 
 ## T01 math_project
 
@@ -1351,11 +1351,9 @@ Citation 只读获准材料，引文另走登记工具。
 ]
 ```
 
-## T60 objective
+## T60 main_objective
 
-[工具文案](objective.md#tool-objective) · 5 组
-
-Main 管理课题，成员读取本题
+[工具文案](objective.md#tool-objective) · 4 组 · 创建、修订、列出和读取课题
 
 ```json
 [
@@ -1365,7 +1363,16 @@ Main 管理课题，成员读取本题
   },
   {"action":"update","objectiveId":"obj-1","title":"Spectral gap without convexity"},
   {"action":"list"},
-  {"action":"get","objectiveId":"obj-1"},
+  {"action":"get","objectiveId":"obj-1"}
+]
+```
+
+## T60 worker_objective
+
+[工具文案](objective.md#tool-objective) · 1 组 · 读取本题和团队
+
+```json
+[
   {"action":"get"}
 ]
 ```
@@ -1388,13 +1395,11 @@ Main 管理课题，成员读取本题
 
 ## T60 goal
 
-[工具文案](objective.md#tool-goal) · 4 组 · Main 调度与结题，可合用多条已验结果
+[工具文案](objective.md#tool-goal) · 2 组 · Main 查看状态与结题，可合用多条已验结果
 
 ```json
 [
   {"action":"status"},
-  {"action":"stop"},
-  {"action":"resume"},
   {"action":"complete","factIds":["7c5a91de8420b613","d0fb9ec26403982b"],"narrative":"The two verified results settle the cases with and without the origin, respectively."}
 ]
 ```
@@ -1410,11 +1415,51 @@ Main 管理课题，成员读取本题
 ]
 ```
 
-## T60 project_notes
+## T60 main_project_notes
 
-[工具文案](objective.md#tool-project_notes) · 3 组
+[工具文案](objective.md#tool-project_notes) · 3 组 · 汇总团队对原题的整体理解，修订项目笔记
 
-Main 维护项目笔记，成员只读
+```json
+[
+  {"action":"read"},
+  {"action":"write","content":"A uniform Poincaré bound would rule out functions with unit variance and vanishing energy. A thin neck may allow a change of value at little cost."},
+  {"action":"edit","oldText":"A thin neck may allow a change of value at little cost.","newText":"On two fixed lobes joined by a straight neck of unit length, a linear transition between opposite constants costs energy proportional to the cross section. The lobes keep the variance bounded below."}
+]
+```
+
+## T60 worker_project_notes
+
+[工具文案](objective.md#tool-project_notes) · 1 组 · 读取项目笔记
+
+```json
+[
+  {"action":"read"}
+]
+```
+
+## T60 main_objective_notes
+
+[工具文案](objective.md#tool-objective_notes) · 1 组 · 按 `objectiveId` 读取课题笔记
+
+```json
+[
+  {"action":"read","objectiveId":"obj-1"}
+]
+```
+
+## T60 worker_objective_notes
+
+[工具文案](objective.md#tool-objective_notes) · 1 组 · 读取本题笔记
+
+```json
+[
+  {"action":"read"}
+]
+```
+
+## T60 leader_objective_notes
+
+[工具文案](objective.md#tool-objective_notes) · 3 组 · 维护本题笔记，替代 `worker_objective_notes`
 
 ```json
 [
@@ -1424,34 +1469,26 @@ Main 维护项目笔记，成员只读
 ]
 ```
 
-## T60 objective_notes
+## T60 main_objective_memory
 
-[工具文案](objective.md#tool-objective_notes) · 4 组
-
-Leader 维护课题笔记，Main 和组员查阅
+[工具文案](objective.md#tool-objective_memory) · 2 组 · 按 `objectiveId` 读取和搜索交流记录
 
 ```json
 [
-  {"action":"read"},
   {"action":"read","objectiveId":"obj-1"},
-  {"action":"write","content":"The convex case is settled. The bottleneck construction remains to be checked."},
-  {"action":"edit","oldText":"The bottleneck construction remains to be checked.","newText":"The neck estimate now reduces to an energy bound."}
+  {"action":"search","objectiveId":"obj-1","query":"neck"}
 ]
 ```
 
-## T60 objective_memory
+## T60 worker_objective_memory
 
-[工具文案](objective.md#tool-objective_memory) · 5 组
-
-组员读写本题交流，Main 按题查阅
+[工具文案](objective.md#tool-objective_memory) · 3 组 · 读取、搜索和写入本题交流记录
 
 ```json
 [
   {"action":"read"},
   {"action":"search","query":"neck"},
-  {"action":"write","content":"Try opposite constants on the disks and a linear transition along the neck."},
-  {"action":"read","objectiveId":"obj-1"},
-  {"action":"search","objectiveId":"obj-1","query":"neck"}
+  {"action":"write","content":"Try opposite constants on the disks and a linear transition along the neck."}
 ]
 ```
 
@@ -1467,11 +1504,9 @@ Leader 向 Main 汇报
 ]
 ```
 
-## T60 fact_graph
+## T60 main_fact_graph
 
-[工具文案](objective.md#tool-fact_graph) · 7 组
-
-查询证明依赖；Main 可切换证明
+[工具文案](objective.md#tool-fact_graph) · 7 组 · 查询证明依赖、切换活跃证明
 
 ```json
 [
@@ -1482,6 +1517,36 @@ Leader 向 Main 汇报
   {"action":"frontier"},
   {"action":"diff","left":["7c5a91de8420b613"],"right":["d0fb9ec26403982b"]},
   {"action":"switch_proof","factId":"7c5a91de8420b613","proofId":"15b8dbcf533cf308"}
+]
+```
+
+## T60 worker_fact_graph
+
+[工具文案](objective.md#tool-fact_graph) · 6 组 · 只读查询证明依赖
+
+```json
+[
+  {"action":"map","mode":"structure"},
+  {"action":"dependencies","factId":"7c5a91de8420b613","depth":2},
+  {"action":"dependents","factId":"7c5a91de8420b613"},
+  {"action":"closure","factIds":["7c5a91de8420b613"],"mode":"full"},
+  {"action":"frontier"},
+  {"action":"diff","left":["7c5a91de8420b613"],"right":["d0fb9ec26403982b"]}
+]
+```
+
+## T60 refiner_fact_graph
+
+[工具文案](objective.md#tool-fact_graph) · 6 组 · 只读查询精炼范围内的证明依赖
+
+```json
+[
+  {"action":"map","mode":"structure"},
+  {"action":"dependencies","factId":"7c5a91de8420b613","depth":2},
+  {"action":"dependents","factId":"7c5a91de8420b613"},
+  {"action":"closure","factIds":["7c5a91de8420b613"],"mode":"full"},
+  {"action":"frontier"},
+  {"action":"diff","left":["7c5a91de8420b613"],"right":["d0fb9ec26403982b"]}
 ]
 ```
 
@@ -1497,5 +1562,17 @@ Leader 向 Main 汇报
   {"action":"archive","factIds":["7c5a91de8420b613"],"reason":"The direct estimate no longer uses this lemma."},
   {"action":"restore","factIds":["7c5a91de8420b613"]},
   {"action":"search","query":"spectral gap"}
+]
+```
+
+## T60 verifier_fact_get
+
+[工具文案](objective.md#tool-verifier_fact_get) · 1 组
+
+Verifier 按编号读取已验命题正式陈述
+
+```json
+[
+  {"factId":"d0fb9ec26403982b"}
 ]
 ```

@@ -1,4 +1,4 @@
-// Software-only fixtures. Never start a model, network request, Python or managed process.
+// Synthetic sessions and Host receipts. Exchange tests also execute the release Python entry.
 import test from 'node:test';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { createResearchService, submissionProjection } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
+import { confirmResearcherAdmission, recordResearcherRun } from './helpers/researcher-admission.mjs';
 import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createResearchBindings } from '../packages/hana-math/research-bindings.mjs';
@@ -32,6 +33,16 @@ const SKILL_GUIDANCE = 'To use a skill listed for this round, pass only the exac
 const fid = 'a'.repeat(16);
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const tick = () => new Promise((r) => setImmediate(r));
+// Timed research uses the shared coordinator, not the per-project Worker permit.
+async function assertSharedRunBlocked(f, runId) {
+  const { taskCreate, schedule, cores, starts } = f.calls;
+  const before = [taskCreate.length, schedule.length, cores.length, starts.length];
+  await assert.rejects(f.service.run({ problem: 'another timed run' }, origin), {
+    code: 'RECOVERY_BLOCKED', blockingRunId: runId,
+  });
+  assert.deepEqual([taskCreate.length, schedule.length, cores.length, starts.length], before);
+}
+
 async function assertFreshRunAllowed(f, problem = 'new independent project') {
   await tick();
   const originals = new Map();
@@ -56,7 +67,7 @@ async function fixture(t, behavior = {}, existing) {
   const tasks = behavior.tasks || new Map(), schedules = behavior.schedules || new Map(), hostSessions = behavior.hostSessions || new Map(), graphs = new Map(), preparedProjects = new Set(['fixture-project']);
   const finished = deferred(), taskCreated = deferred(), coreTaskCreated = deferred(), sessionStarted = deferred(), preparing = deferred(), sessionCreating = deferred();
   const handlers = new Map(); let service, sessionSequence = 0, coreSequence = 0, stopped = false;
-  const roleRounds = new Map();
+  const roleRounds = new Map(), sessionTools = new Map();
   const agents = ['main', 'worker', 'verifier'].map((role) => ({ id: `saved-${role}`, state: 'active', deletedAt: null, ownerPluginId: 'hana-math', visibility: 'plugin_private', plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: role } }));
   let sdk = { dataDir,
     agents: { list: async () => ({ agents }) },
@@ -66,6 +77,7 @@ async function fixture(t, behavior = {}, existing) {
         : { models: ['main', 'worker', 'verifier'].map((role) => ({ provider: 'saved-provider', id: `${role}-model` })) };
     } },
     sessions: {
+      tools: async ({ sessionId }) => ({ sessionId, effective: 'current', pendingToolNames: null, toolNames: sessionTools.get(sessionId) }),
       get: async ({ sessionPath, sessionId }) => {
         const session = sessionId ? hostSessions.get(sessionId) : [...hostSessions.values()].find((s) => s.path === sessionPath);
         if (!session) return { session: null };
@@ -76,13 +88,12 @@ async function fixture(t, behavior = {}, existing) {
       list: async (input) => {
         if (!input?.agentId) throw Object.assign(new Error('App session list exceeds 32 MiB'), { code: 'APP_RPC_MESSAGE_TOO_LARGE' });
         if (behavior.recoveryListError === input.agentId) throw new Error('discovery unavailable');
-        if (behavior.sessionInfoListError) throw new Error('identity list unavailable');
         const rows = [...hostSessions.values()].filter((s) => s.agentId === input.agentId).map((s) => {
-          const { namespace, ...value } = structuredClone(s); return { ...value, ...behavior.listProjectionPatch };
+          const { namespace, ...value } = structuredClone(s); return value;
         });
         return { sessions: behavior.duplicateSessionRows ? [...rows, ...structuredClone(rows)] : rows };
       },
-      abort: async ({ sessionId }) => { calls.abort.push(sessionId); return { ok: true, aborted: !behavior.abortUnconfirmed, sessionId }; },
+      abort: async ({ sessionId }) => { calls.abort.push(sessionId); return { ok: true, aborted: true, sessionId }; },
     },
     tasks: {
       registerHandler: async (key, handler) => {
@@ -111,8 +122,8 @@ async function fixture(t, behavior = {}, existing) {
         if (behavior.scheduleGate) await behavior.scheduleGate.promise;
         return schedule;
       },
-      listSchedules: async () => { if (behavior.scheduleListError) throw new Error('schedule list failed'); return [...schedules.values()]; },
-      unschedule: async (id) => { calls.unschedule.push(id); if (behavior.unscheduleError) throw new Error('unschedule failed'); schedules.delete(id); return { ok: true }; },
+      listSchedules: async () => [...schedules.values()],
+      unschedule: async (id) => { calls.unschedule.push(id); schedules.delete(id); return { ok: true }; },
       complete: async (id, result) => { calls.lifecycle.push(`complete:${id}`); const task = tasks.get(id); task.status = 'completed'; task.result = result;
         if (task.scope === 'session') finished.resolve(); return { ...task, ...(task.scope === 'app' ? behavior.coreTaskCompleteReceipt : behavior.completeReceipt) }; },
       fail: async (id, error) => {
@@ -142,7 +153,15 @@ async function fixture(t, behavior = {}, existing) {
       getDelivery: async () => ({ state: 'staged', delivered: false }),
     },
   };
-  sdk.capabilities = { get: async (input) => { assert.deepEqual(input, {}); behavior.capabilityReads = (behavior.capabilityReads ?? 0) + 1; if (behavior.capabilityError) throw behavior.capabilityError; return behavior.capabilities ?? { capabilities: [] }; } };
+  sdk.capabilities = { get: async input => {
+    if (input.sessionId) {
+      assert.ok(hostSessions.has(input.sessionId));
+      return { capabilities: [{ capability: 'app/tools.expose-to-model', enforcement: 'hard', status: 'session' }] };
+    }
+    assert.deepEqual(input, {}); behavior.capabilityReads = (behavior.capabilityReads ?? 0) + 1;
+    if (behavior.capabilityError) throw behavior.capabilityError;
+    return behavior.capabilities ?? { capabilities: [] };
+  } };
   if (behavior.officialSdk) {
     const host = sdk;
     // Standard fixed bus fixture, as in profile.test.mjs. The unmodified SDK,
@@ -153,7 +172,7 @@ async function fixture(t, behavior = {}, existing) {
         if (verb === 'model:list') { assert.equal(input, undefined); return host.models.listAvailable(); }
         if (verb === 'agent:list') return host.agents.list(input);
         if (verb === 'app:capabilities') return host.capabilities.get(input);
-        const method = { 'session:get': 'get', 'session:list': 'list', 'session:context': 'context', 'session:abort': 'abort' }[verb];
+        const method = { 'session:get': 'get', 'session:list': 'list', 'session:tools': 'tools', 'session:context': 'context', 'session:abort': 'abort' }[verb];
         assert.ok(method, `Unexpected SDK request ${verb}`); return host.sessions[method](input);
       } },
     });
@@ -181,7 +200,12 @@ async function fixture(t, behavior = {}, existing) {
       const taskFile = `context/projects/${input.projectId}/research/${input.runId}/worker/TASK.md`;
       const bytes = Buffer.from(input.task.endsWith('\n') ? input.task : `${input.task}\n`);
       await store.write(taskFile, bytes, true);
-      return { state: 'ready', projectId: input.projectId, runId: input.runId, taskFile, sha256: createHash('sha256').update(bytes).digest('hex') };
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      await store.write(path.dirname(taskFile) + '/research-workspace.json', JSON.stringify({
+        schemaVersion: 1, state: 'ready', projectId: input.projectId, runId: input.runId, role: 'worker', verificationId: null,
+        cwd: store.absolute(path.dirname(taskFile)), files: [{ path: 'TASK.md', kind: 'dynamic', sha256 }],
+      }));
+      return { state: 'ready', projectId: input.projectId, runId: input.runId, taskFile, sha256 };
     },
     prepare: async (input) => { assert.equal(scope.getStore(), 'app'); calls.contexts.push(input); preparing.resolve(); if (behavior.prepareGate) await behavior.prepareGate.promise;
       const prepared = realContexts ? await realContexts.prepare(input) : { state: 'ready', projectId: 'fixture-project', ...behavior.prepared };
@@ -204,7 +228,10 @@ async function fixture(t, behavior = {}, existing) {
         if (behavior.beforeCore) await behavior.beforeCore({ binding, operation, args });
         if (behavior.coreError?.operation === operation) throw behavior.coreError.error;
         if (operation === 'prepare_submission' && Object.hasOwn(behavior, 'prepareReply')) return structuredClone(behavior.prepareReply);
-        if (operation === 'prepare_submission') return { candidateDigest: behavior.runDigests ? createHash('sha256').update(binding.runId).digest('hex') : 'b'.repeat(64), predecessorDigests: {}, precheck: { passed: !behavior.precheckReject, status: behavior.precheckStatus ?? 'fixture', detail: behavior.precheckDetail ?? 'fixture precheck' } };
+        if (operation === 'prepare_submission') return { candidateDigest: behavior.runDigests ? createHash('sha256').update(binding.runId).digest('hex') : 'b'.repeat(64), predecessorDigests: Object.fromEntries((args.predecessors ?? []).map(id => [id, 'c'.repeat(64)])),
+          precheck: behavior.precheckReject
+            ? { passed: false, status: behavior.precheckStatus ?? 400, detail: behavior.precheckDetail ?? 'fixture precheck' }
+            : { passed: true, status: null, detail: null } };
         if (operation === 'fact_submit') {
           assert.equal(scope.getStore(), 'app'); assert.ok(verification.verifierSessionId);
           if (behavior.writeError) return { accepted: true, fact_id: null, write_error: 'fixture write failure' };
@@ -214,11 +241,8 @@ async function fixture(t, behavior = {}, existing) {
         }
         if (operation === 'fact_list_page') { assert.ok(preparedProjects.has(binding.projectId)); return fixtureFactPage(behavior.listFacts ?? [...graph.values()], args, binding.projectId); }
         if (operation === 'fact_get') { assert.ok(preparedProjects.has(binding.projectId)); if (Object.hasOwn(behavior, 'readReply')) return structuredClone(behavior.readReply); return graph.get(args.fact_id) || { fact_id: args.fact_id, markdown: 'existing fixture fact', predecessors: [] }; }
-        if (operation === 'fact_revoke') return { revoked: [args.fact_id] };
-        const memory = binding.workerId ? `context/projects/${binding.projectId}/workers/${binding.workerId}/local_memory` : `context/projects/${binding.projectId}/research/${binding.runId}/worker/local_memory`;
-        if (operation === 'local_memory_append') { await store.write(`${memory}/note.txt`, args.text, true); return { appended: true }; }
-        if (operation === 'local_memory_read') return { text: (await store.read(`${memory}/note.txt`)).toString() };
-        return { results: [] };
+        if (operation === 'fact_search') return { query: args.query, results: [] };
+        assert.fail(`Unexpected Core call ${operation}`);
       },
       dispose: async () => { calls.lifecycle.push(`dispose:${record.id}`); record.disposed = true;
         if (record.id > 1) { behavior.onReadDispose?.(); if (behavior.readDisposeError) throw behavior.readDisposeError; }
@@ -231,6 +255,8 @@ async function fixture(t, behavior = {}, existing) {
     const state = { state: 'preparing', finalText: '', cleanupPending: false, finalizing: false, setupPending: false, sendPending: false, roundEnded: false, sessionId: id, abortOutcome: 'not-requested' };
     const host = { sessionId: id, path: `/private/${id}.jsonl`, ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app', lifecycle: 'active', agentId: input.selection.agentId, cwd: input.cwd, kind: input.kind };
     hostSessions.set(id, host);
+    sessionTools.set(id, [...input.toolNames]);
+    state.toolSelection = { requested: [...input.toolNames], resolved: [...input.toolNames], pendingToolNames: null };
     const caller = { callToken: `host-token-${id}`, sessionPath: host.path };
     const invoke = (name, args) => service.invoke(name, args, caller);
     const roundKey = `${input.kind.split(':')[1]}:${input.role}`;
@@ -257,7 +283,7 @@ async function fixture(t, behavior = {}, existing) {
           let finalText = 'opaque turn complete';
           if (behavior.turn) finalText = await behavior.turn({ input: { ...input, prompt }, caller, invoke, workerIndex, verifierIndex, modelTurn: state.modelTurn, service, host, handle });
           else if ((workerIndex === 1 || behavior.allRounds) && state.modelTurn === 1) {
-            const pending = await invoke('branch_fact_submit', candidate); behavior.onPending?.(pending, calls);
+            const pending = await invoke('fact_submit', candidate); behavior.onPending?.(pending, calls);
           }
           if (state.state === 'stopped') return;
           if (behavior.modelFailureRounds?.includes(workerIndex)) {
@@ -304,8 +330,8 @@ async function fixture(t, behavior = {}, existing) {
         if (state.state === 'stopped') return;
         state.state = 'running'; state.sendState = 'accepted'; await input.onUpdate({ ...state }); sessionStarted.resolve({ input, caller, invoke, handle });
         let finalText = 'fixture final';
-        if (behavior.turn) finalText = await behavior.turn({ input, caller, invoke, workerIndex, verifierIndex, service, host, handle });
-        else if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) { if (!behavior.noAssignment) await invoke('math_timed_assign', { task: 'Bounded fixture task' }); }
+        if (behavior.turn) finalText = await behavior.turn({ input: { ...input, planning: input.role === 'main' && roleRound === 1 }, caller, invoke, workerIndex, verifierIndex, service, host, handle });
+        else if (input.role === 'main' && roleRound === 1) finalText = behavior.noAssignment ? '' : 'Bounded fixture task';
         else if (input.role === 'worker' && (workerIndex === 1 || behavior.allRounds)) {
           const pending = await invoke('fact_submit', candidate); behavior.onPending?.(pending, calls);
           assert.equal(pending.accepted, false);
@@ -317,7 +343,8 @@ async function fixture(t, behavior = {}, existing) {
           const value = behavior.report || GOOD; if (!behavior.noReport) await invoke(input.toolNames.includes('math_coverage_report') ? 'math_coverage_report' : 'math_verification_report', value); finalText = JSON.stringify(behavior.finalReport || value);
         }
         if (state.state === 'stopped') return;
-        state.finalText = finalText || 'fixture final'; state.state = 'completed'; state.roundEnded = true;
+        state.finalText = finalText ?? 'fixture final'; state.state = 'completed'; state.roundEnded = true;
+        completedSessionReceipt(state);
         state.modelStopReason = input.role === 'verifier' && Object.hasOwn(behavior, 'verifierStopReason') ? behavior.verifierStopReason : 'stop';
         await input.onUpdate({ ...state }); done.resolve({ ...state });
       } catch (e) {
@@ -359,40 +386,43 @@ async function fixture(t, behavior = {}, existing) {
 test('timed Main fact_get preserves the 32 KiB boundary and pages escaped JSON without bypassing full validation', async t => {
   const gate = deferred();
   const head = `---\nfact_id: ${fid}\npredecessors: []\n---\n\n## statement\nS\n\n## proof\n`;
-  const readReply = { fact_id: fid, markdown: head + '\\'.repeat(16000) + '\n', predecessors: [] };
   const max = 32 * 1024;
-  readReply.markdown = head + 'x'.repeat(max - Buffer.byteLength(JSON.stringify(readReply))) + '\\'.repeat(16000) + '\n';
+  const full = { factId: fid, proof: '\\'.repeat(16000), predecessors: [] };
+  full.proof += 'x'.repeat(max - Buffer.byteLength(JSON.stringify(full)));
+  const readReply = { fact_id: fid, markdown: head + full.proof + '\n', predecessors: [] };
   const f = await fixture(t, { readReply, turn: () => gate.promise });
   const { runId } = await f.service.run({ problem: 'Read a long fact' }, origin);
   await f.dispatch();
   const { input, invoke } = await f.sessionStarted.promise;
-  const read = cursor => invoke('fact_get', { fact_id: fid, cursor });
+  const read = cursor => invoke('fact_get', { factId: fid, section: 'proof', cursor });
   try {
     assert.equal(input.role, 'main');
-    assert.equal(Buffer.byteLength(JSON.stringify(readReply)), max);
-    assert.deepEqual(await read(null), readReply);
-    readReply.markdown += 'x\n';
+    assert.equal(Buffer.byteLength(JSON.stringify(full)), max);
+    assert.deepEqual(await read(null), full);
+    assert.deepEqual(await invoke('fact_get', { factId: fid }), { factId: fid, statement: 'S' });
+    readReply.markdown = head + full.proof + 'x\n';
     assert.ok(Buffer.byteLength(readReply.markdown) < max);
-    assert.deepEqual(await invoke('fact_get', { fact_id: fid }), await read('start'));
-    const first = await read('start');
+    const first = await read(null);
     assert.ok(first.nextCursor);
-    let joined = first.markdownFragment;
-    for (let cursor = first.nextCursor; cursor !== null;) {
-      const page = await read(cursor);
-      assert.ok(page.endBytes > page.offsetBytes && Buffer.byteLength(JSON.stringify(page)) <= max);
-      joined += page.markdownFragment;
-      cursor = page.nextCursor;
+    let joined = '';
+    for (let page = first;; page = await read(page.nextCursor)) {
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= max);
+      assert.equal(page.fragment.group, 'proof');
+      assert.equal(page.fragment.start, joined.length);
+      assert.ok(page.fragment.end > page.fragment.start);
+      joined += page.fragment.text;
+      if (!page.hasMore) { assert.equal(page.nextCursor, null); break; }
     }
-    assert.equal(joined, readReply.markdown);
+    assert.equal(joined, full.proof + 'x');
     const tampered = first.nextCursor.slice(0, -1) + (first.nextCursor.endsWith('a') ? 'b' : 'a');
-    await assert.rejects(read(tampered), { code: 'FACT_GET_CURSOR_INVALID' });
+    for (const cursor of [tampered, 'start', '0', 'wrong', 'x'.repeat(1025)]) {
+      await assert.rejects(read(cursor), { code: 'READ_POSITION_INVALID' });
+    }
     readReply.markdown = head + 'short\n';
-    const only = await read('start');
-    assert.equal(only.complete, true);
-    assert.equal(only.nextCursor, null);
-    assert.equal(only.markdownFragment, readReply.markdown);
+    await assert.rejects(read(first.nextCursor), { code: 'READ_POSITION_INVALID' });
+    assert.deepEqual(await read(null), { factId: fid, proof: 'short', predecessors: [] });
     readReply.markdown += '\ud800\n';
-    await assert.rejects(read('start'), { code: 'CORE_RESULT_INVALID' });
+    await assert.rejects(read(null), { code: 'INVALID_FACT_SECTION' });
     for (const call of f.calls.core) assert.deepEqual(call.args, { fact_id: fid });
   } finally { gate.resolve(); await f.waitIdle(runId); }
 });
@@ -428,7 +458,7 @@ for (const action of ['hook', 'invoke']) test(`a deterministic stop between auth
       return binding.projectId;
     } };
   }, turn: async ({ input, caller, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque stop fixture' });
+    if (input.planning) return 'opaque stop fixture';
     if (input.role === 'worker' && workerIndex === 1) {
       try {
         if (action === 'hook') assert.equal(await service.recordSubmissionInputRejection(caller, 'INVALID_INPUT'), false);
@@ -449,7 +479,7 @@ for (const [args, expected] of [[{ statement: 'opaque missing proof' }, 'INVALID
   test(`diagnostic EIO preserves the original ${expected} submission error`, async t => {
     let f, injected = false, observed = false;
     f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque failure fixture' });
+      if (input.planning) return 'opaque failure fixture';
       if (input.role === 'worker' && workerIndex === 1) {
         const destination = f.store.absolute(`research/runs/${input.kind.split(':')[1]}/run.json`), rename = fs.rename;
         const mocked = t.mock.method(fs, 'rename', async (from, to) => {
@@ -470,7 +500,7 @@ for (const [args, expected] of [[{ statement: 'opaque missing proof' }, 'INVALID
 test('real tool registration and authorized hook retain input error through EIO and safe recovery projection', async t => {
   let f, injected = false, tools = new Map(), observed = false;
   f = await fixture(t, { turn: async ({ input, invoke, caller, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque combined tool fixture' });
+    if (input.planning) return 'opaque combined tool fixture';
     if (input.role === 'worker' && workerIndex === 1) {
       const destination = f.store.absolute(`research/runs/${input.kind.split(':')[1]}/run.json`), rename = fs.rename;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => {
@@ -517,10 +547,12 @@ test('restored malformed submission metadata fails closed per record without rew
     assert.equal(Object.hasOwn(history, 'total'), false); assert.doesNotMatch(JSON.stringify(history), /SENTINEL/);
     assert.deepEqual(await f.store.read(file), before); await reopened.service.dispose();
   }
+  const settled = await f.store.read(file);
   const independent = await fixture(t, { tasks: f.tasks, hostSessions: f.hostSessions }, f.dataDir);
-  const fresh = await independent.service.run({ problem: 'opaque independent project' }, origin);
+  const fresh = await independent.service.run({ problem: 'another timed run' }, origin);
   assert.equal(fresh.state, 'queued'); assert.equal((await independent.service.status(fresh.runId, origin)).submissionDiagnostics.available, true);
   await independent.service.stop(fresh.runId, origin);
+  assert.deepEqual(await f.store.read(file), settled);
 });
 
 test('authorized submission diagnostics preserve the synchronous slot and successful verifier pipeline', async t => {
@@ -528,9 +560,9 @@ test('authorized submission diagnostics preserve the synchronous slot and succes
   let f;
   const behavior = { beforeCore: async ({ operation }) => { if (operation === 'prepare_submission') { preparing.resolve(); await release.promise; } },
     turn: async ({ input, caller, invoke, workerIndex, service, host }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
+      if (input.planning) {
         assert.equal(await service.recordSubmissionInputRejection(caller, 'INVALID_INPUT'), false);
-        await invoke('math_timed_assign', { task: 'opaque diagnostic task' });
+        return 'opaque diagnostic task';
       } else if (input.role === 'worker' && workerIndex === 1) {
         const runId = input.kind.split(':')[1], file = `research/runs/${runId}/run.json`;
         const before = await f.store.read(file);
@@ -588,7 +620,7 @@ test('prepare rejection retains the revoked candidate code but no raw Core error
 
 test('diagnostics retain the latest 256 without turning truncation into a submission quota', async t => {
   const f = await fixture(t, { turn: async ({ input, caller, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque cap task' });
+    if (input.planning) return 'opaque cap task';
     if (input.role === 'worker' && workerIndex === 1) {
       for (let n = 0; n < 257; n++) assert.equal(await service.recordSubmissionInputRejection(caller, 'INVALID_INPUT'), true);
       assert.equal((await invoke('fact_submit', candidate)).pending, true);
@@ -613,7 +645,7 @@ test('historical runs without diagnostics remain unknown rather than fabricated 
 test('input rejection hook propagates persistence failure and never claims complete recording', async t => {
   let f, injected = false;
   f = await fixture(t, { turn: async ({ input, caller, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque persistence task' });
+    if (input.planning) return 'opaque persistence task';
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => { if (to === destination) { injected = true; throw Object.assign(new Error('SENTINEL_IO'), { code: 'EIO' }); } return rename(from, to); });
@@ -673,7 +705,7 @@ for (const rejectAt of [3, 4, 6]) test(`admission guard rejection at checkpoint 
   assert.equal(meta.coreTaskCreatePending, false); assert.deepEqual(meta.sessions, []);
   if (rejectAt === 6) {
     assert.ok(Number.isSafeInteger(meta.workerSettledAt) && meta.workerSettledAt >= meta.endedAt);
-    const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+    const g = await fixture(t, {}, f.dataDir);
     const inspected = await g.service.projectWorkerReconcile({ projectId: meta.projectId, mode: 'inspect',
       targets: [{ workerId: meta.workerId, runId: meta.runId }] }, recheckOptions);
     assert.equal(inspected.runs[0].settled, true);
@@ -734,7 +766,7 @@ test('admission hook is internal, synchronous and initially checked before run a
   await assert.rejects(queueResearcher(f, 'ticket-contract', personA, undefined, { assertAdmission: true }), { code: 'INVALID_ADMISSION_GUARD' });
   await assert.rejects(queueResearcher(f, 'ticket-contract', personA, undefined, { assertAdmission: () => false }), { code: 'WORKER_ADMISSION_DENIED' });
   await assert.rejects(queueResearcher(f, 'ticket-contract', personA, undefined, { assertAdmission: async () => { throw new Error('opaque async guard'); } }), { code: 'WORKER_ADMISSION_GUARD_ASYNC' });
-  assert.deepEqual(await f.store.list('research/runs'), []);
+  await assert.rejects(f.store.list('research/runs'), { code: 'ENOENT' });
   assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.schedule.length, 0); assert.equal(f.calls.starts.length, 0);
 });
 
@@ -790,8 +822,8 @@ async function workerExchangeFixture(t, { turn, afterPython, existing } = {}) {
 
 for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-audit', 'canonical-read', 'canonical-audit', 'canonical-role']) {
   test(`worker one-shot mutation retirement: ${boundary}`, { skip: !supportsWorkerExchange, timeout: 15000 }, async t => {
-    const projectId = 'worker-ipc-' + boundary, workerId = personA, claim = 'unique synthetic worker note';
-    let f, injected = false, noteResult, noteReceipt;
+    const projectId = 'worker-ipc-' + boundary, workerId = personA;
+    let f, injected = false, submissionReceipt;
     const read = readExchangeJson, absent = absentExchange;
     const diskError = () => Object.assign(Error('synthetic persistence failure'), { code: 'EIO' });
     if (['receipt-write', 'intent-clear', 'prepare-audit', 'canonical-audit'].includes(boundary)) {
@@ -802,9 +834,9 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
           const write = handle.writeFile.bind(handle);
           handle.writeFile = async (text, ...rest) => {
             const receipt = JSON.parse(text);
-            if (receipt.operation === 'local_memory_append' && receipt.ok) {
+            if (receipt.operation === 'fact_submit' && receipt.ok) {
               if (boundary === 'receipt-write') { injected = true; throw diskError(); }
-              noteReceipt = receipt;
+              submissionReceipt = receipt;
             }
             return write(text, ...rest);
           };
@@ -814,7 +846,7 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
       const renaming = t.mock.method(fs, 'rename', async (from, to) => {
         if (!injected && to.endsWith('/run.json')) {
           const proposal = await read(from);
-          if (boundary === 'intent-clear' && noteReceipt && !injected && !proposal.pendingMutations.some(marker => marker.callTag === noteReceipt.callTag)
+          if (boundary === 'intent-clear' && submissionReceipt && !injected && !proposal.pendingMutations.some(marker => marker.callTag === submissionReceipt.callTag)
             || boundary === 'prepare-audit' && proposal.submissions.some(sub => sub.state === 'pending')
             || boundary === 'canonical-audit' && proposal.candidateSettlement === null && proposal.submissions.some(sub => sub.state === 'accepted')) {
             injected = true; throw diskError();
@@ -837,11 +869,8 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
     }, async turn({ input, invoke, modelTurn }) {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role === 'worker' && modelTurn === 1) {
-        noteResult = await invoke('math_branch_memory', { action: 'append', text: claim });
-        const search = await invoke('math_branch_memory', { action: 'search', query: claim });
-        assert.ok(search.results.some(row => row.entry.text === claim));
         await invoke('fact_search', { query: 'synthetic' });
-        assert.equal((await invoke('branch_fact_submit', nonvacuousCandidate)).pending, true);
+        assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
       }
       return 'fixture model turn complete';
     } });
@@ -850,19 +879,7 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
     await f.dispatch();
     const status = await waitResearcher(f, projectId, job.runId), run = await f.store.readJson(`research/runs/${job.runId}/run.json`);
     const op = name => f.exchanges.find(e => e.request.operation === name);
-    const note = op('local_memory_append'); assert.equal(note.response.ok, true);
-    const journalOf = e => f.store.readJson(`context/projects/${projectId}/research/control/${e.request.requestId}.json`);
-    assert.partialDeepStrictEqual(await journalOf(note), { state: 'ended', response: note.response });
-    if (boundary === 'receipt-write' || boundary === 'intent-clear') {
-      assert.equal(injected, true); assert.equal(status.state, 'failed'); assert.equal(noteResult, undefined);
-      assert.deepEqual(await read(note.input.args.at(-1)), note.response);
-      assert.ok(run.pendingMutations.some(marker => marker.operation === 'local_memory_append'));
-      return;
-    }
-    const mutationReceipts = await Promise.all((await f.store.list(run.mutationReceipts)).map(id => f.store.readJson(`${run.mutationReceipts}/${id}/receipt.json`)));
-    assert.partialDeepStrictEqual(mutationReceipts.find(r => r.operation === 'local_memory_append'), { ok: true, result: noteResult });
-    for (const name of ['local_memory_search', 'fact_search']) await absent(op(name).input.cwd);
-    await fs.lstat(op('local_memory_append').input.cwd);
+    await absent(op('fact_search').input.cwd);
     const prepare = op('prepare_submission'); assert.equal(prepare.response.result.precheck.passed, true);
     if (boundary === 'prepare-audit') {
       assert.equal(injected, true); assert.equal(status.state, 'failed'); assert.equal(op('fact_submit'), undefined);
@@ -872,7 +889,16 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
     assert.deepEqual((await f.store.readJson(run.submissions[0].candidateFile)).prepared, prepare.response.result);
     const submit = op('fact_submit'), factId = submit.response.result.fact_id;
     assert.match(factId, /^[a-f0-9]{16}$/);
-    assert.partialDeepStrictEqual(await journalOf(submit), { state: 'ended', response: submit.response });
+    const journal = await f.store.readJson(`context/projects/${projectId}/research/control/${submit.request.requestId}.json`);
+    assert.partialDeepStrictEqual(journal, { state: 'ended', response: submit.response });
+    if (boundary === 'receipt-write' || boundary === 'intent-clear') {
+      assert.equal(injected, true); assert.equal(status.state, 'failed'); assert.deepEqual(status.verifiedFactIds, []);
+      assert.deepEqual(await read(submit.input.args.at(-1)), submit.response);
+      assert.ok(run.pendingMutations.some(marker => marker.operation === 'fact_submit'));
+      return;
+    }
+    const mutationReceipts = await Promise.all((await f.store.list(run.mutationReceipts)).map(id => f.store.readJson(`${run.mutationReceipts}/${id}/receipt.json`)));
+
     assert.partialDeepStrictEqual(mutationReceipts.find(r => r.operation === 'fact_submit'), { ok: true, result: submit.response.result });
     assert.deepEqual(run.pendingMutations, []);
     const lookup = op('fact_get');
@@ -897,12 +923,9 @@ for (const boundary of ['success', 'receipt-write', 'intent-clear', 'prepare-aud
   });
 }
 
-const workerReads = [
-  ['local_memory_search', 'math_branch_memory', { action: 'search', query: 'archival fixture' }, { results: ['not a note record'] }],
-  ['fact_search', 'fact_search', { query: 'even integers' }, { query: 'even integers', results: [{ fact_id: 'bad', score: 1, statement: '' }] }],
-  ['local_memory_read', 'math_branch_memory', { action: 'read' }, { entries: ['not a note record'] }],
-];
-for (const [operation, tool, args, malformed] of workerReads) {
+{
+  const operation = 'fact_search', tool = operation, args = { query: 'even integers' };
+  const malformed = { ...args, results: [{ fact_id: 'bad', score: 1, statement: '' }] };
   test(`worker read retirement: ${operation} validates delivery and retains failures/revoked calls`, { skip: !supportsWorkerExchange, timeout: 15000 }, async t => {
     const projectId = 'worker-' + operation.replaceAll('_', '-'), workerId = personA;
     let scenario, agent, exercised = 0;
@@ -945,7 +968,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
     const projectId = 'worker-ipc-at-limit', workerId = personA;
     let job, checked, reportPath, accepted;
     const f = await workerExchangeFixture(t, { async afterPython({ request }) {
-      if (request.operation === 'fact_get' && request.context.role === 'worker') {
+      if (!accepted && request.operation === 'fact_get' && request.context.role === 'worker') {
         // The accepted mutation is still present while independent readback starts.
         const submit = f.exchanges.find(e => e.request.operation === 'fact_submit');
         await fs.lstat(submit.input.cwd);
@@ -959,7 +982,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
       if (input.role !== 'worker') return 'fixture model turn complete';
       assert.equal(modelTurn, 1);
       if (!accepted) {
-        assert.equal((await invoke('branch_fact_submit', nonvacuousCandidate)).pending, true);
+        assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
       } else {
         const run = await f.store.readJson(`research/runs/${job.runId}/run.json`);
         const [factId] = run.verifiedFactIds;
@@ -968,18 +991,21 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
         const factPath = `context/projects/${projectId}/shared/fact_graph/facts/${factId}.md`;
         const evidence = [factPath, reportPath, run.submissions[0].candidateFile, run.submissions[0].resultFile];
         const before = await Promise.all(evidence.map(p => f.store.read(p)));
-        async function observe([operation, tool, args]) {
-          const mark = f.exchanges.length, result = await invoke(tool, args);
+        async function observe(operation, args) {
+          const mark = f.exchanges.length, result = await invoke(operation, args);
           const exchange = f.exchanges.slice(mark).find(e => e.request.operation === operation); assert.ok(exchange);
-          assert.deepEqual(result, exchange.response.result);
-          if (operation === 'local_memory_search') assert.ok(result.results.some(row => row.entry.text === 'archival fixture note'));
-          if (operation === 'fact_search') assert.ok(result.results.some(row => row.fact_id === factId));
-          if (operation === 'local_memory_read') assert.deepEqual(result.entries, [{ text: 'archival fixture note' }]);
+          if (operation === 'fact_search') {
+            assert.deepEqual(result, exchange.response.result);
+            assert.ok(result.results.some(row => row.fact_id === factId));
+          } else {
+            assert.equal(result.factId, factId);
+            assert.equal(result[args.section], nonvacuousCandidate[args.section]);
+          }
           await absentExchange(exchange.input.cwd);
         }
         for (let i = 0; i < 3; i++) {
-          await Promise.all(workerReads.slice(0, 2).map(observe)); // Use both remaining directory reservations.
-          await observe(workerReads[2]);
+          await Promise.all([observe('fact_search', { query: 'even integers' }), observe('fact_get', { factId, section: 'statement' })]);
+          await observe('fact_get', { factId, section: 'proof' });
         }
         assert.deepEqual(await Promise.all(evidence.map(p => f.store.read(p))), before);
         checked = true;
@@ -987,8 +1013,6 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
       return 'fixture model turn complete';
     } });
     await f.prepareWorker(projectId, workerId);
-    await f.store.write(`context/projects/${projectId}/workers/${workerId}/local_memory/notes.jsonl`,
-      JSON.stringify({ channel: 'notes', timestamp_utc: '2025-01-01T00:00:00+00:00', record: { text: 'archival fixture note' } }) + '\n');
     const limit = CORE_CALLS_MAX_DIRECTORIES - 2; // Submit is retained until canonical get settles.
     const history = i => path.join(f.ipc, `historical-${i}`);
     await fs.mkdir(f.ipc, { mode: 0o700, recursive: true });
@@ -1015,11 +1039,10 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
     assert.deepEqual(await f.store.readJson(reportPath), GOOD);
     assert.equal(await fs.readFile(sentinel, 'utf8'), 'retained historical unknown');
     await absentExchange(path.join(history(0), '.complete'));
-    assert.deepEqual((await fs.readdir(path.dirname(f.ipc))).sort(), ['core-calls', 'private-pool', 'runs']);
+    assert.deepEqual((await fs.readdir(path.dirname(f.ipc))).sort(), ['core-calls', 'private-pool', 'projects', 'runs']);
     await f.service.dispose();
     const runFile = `research/runs/${job.runId}/run.json`, finalBytes = await f.store.read(runFile);
-    const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions,
-      createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+    const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
     await reopened.service.prepareProjectWorkerHistory({ projectId, workerId, runId: job.runId }, () => true);
     const restored = await reopened.service.projectWorkerStatus(projectId, job.runId);
     assert.equal(restored.state, 'finished'); assert.equal(restored.projectId, projectId);
@@ -1030,7 +1053,7 @@ test('project worker near capacity: nine mixed real reads, preparation and canon
 
 test('private researcher results deny run access and expose verified facts through the project',
   { skip: !supportsWorkerExchange, timeout: 20000 }, async t => {
-    const pf = await projectFixture(t, { deferHistoricalWork: true }), p = await pf.create();
+    const pf = await projectFixture(t), p = await pf.create();
     const projectId = p.projectId, workerId = personA;
     await pf.contexts.prepareProjectWorkspace({ projectId, role: 'worker', workerId });
     const assigned = await pf.contexts.assignWorkerTask({ projectId, workerId, task: 'synthetic worker result assignment' });
@@ -1040,7 +1063,7 @@ test('private researcher results deny run access and expose verified facts throu
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (input.role === 'worker' && modelTurn === 1) {
         held.resolve(); await holding.promise;
-        assert.equal((await invoke('branch_fact_submit', nonvacuousCandidate)).pending, true);
+        assert.equal((await invoke('fact_submit', nonvacuousCandidate)).pending, true);
       }
       return 'fixture model turn complete';
     } });
@@ -1101,11 +1124,8 @@ test('private researcher results deny run access and expose verified facts throu
   });
 
 test('configured four rounds keep an independent nullable run budget and strict persisted diagnostics', async t => {
-  const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ input, workerIndex, invoke }) => {
-    if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return 'Reviewed.'; }
-    if (workerIndex === 4) await invoke('branch_fact_submit', candidate);
-    return 'Progress';
-  } });
+  const f = await fixture(t, { realContexts: true, privateWorker: true, prepareReply: workerSubmission.prepareReply,
+    turn: event => event.input.role === 'verifier' || event.workerIndex === 4 ? workerSubmission.turn(event) : 'Progress' });
   await f.prepareWorker('configured-four', personA);
   const job = await queueResearcher(f, 'configured-four', personA, { maxRounds: 4, roundDelaySeconds: 0 });
   assert.equal(job.deadlineAt, null); assert.equal(job.executionPolicy.totalTimeoutSeconds, null);
@@ -1121,6 +1141,7 @@ test('configured four rounds keep an independent nullable run budget and strict 
   await f.service.dispose();
   const before = await f.store.read(`research/runs/${job.runId}/run.json`);
   const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  await reopened.service.prepareProjectWorkerHistory({ projectId: 'configured-four', workerId: personA, runId: job.runId }, () => true);
   const restored = await reopened.service.projectWorkerStatus('configured-four', job.runId);
   assert.deepEqual(restored.executionPolicy, status.executionPolicy); assert.equal(restored.submissionDiagnostics.available, true);
   assert.deepEqual(await f.store.read(`research/runs/${job.runId}/run.json`), before);
@@ -1240,7 +1261,7 @@ for (const force of [false, true]) test(`configured unlimited worker stop force=
   if (!force) {
     assert.equal(stopping.state, 'running'); assert.equal(stopping.stopping, true); assert.equal(f.calls.lifecycle.includes('session-stop'), false);
     const { invoke } = await f.sessionStarted.promise;
-    await assert.rejects(invoke('branch_fact_submit', candidate), { code: 'POOL_STOP_REQUESTED' });
+    await assert.rejects(invoke('fact_submit', candidate), { code: 'POOL_STOP_REQUESTED' });
   }
   release.resolve(); const status = await waitResearcher(f, projectId, job.runId);
   assert.equal(status.state, 'stopped'); assert.equal(status.round, 1); assert.equal(f.calls.starts.length, 1);
@@ -1253,7 +1274,7 @@ for (const [stopDuring, report] of [['working', GOOD], ['verifying', GOOD], ['ve
   const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ input, invoke, modelTurn }) => {
     if (input.role === 'worker') {
       workerTurnsSeen += 1;
-      assert.equal((await invoke('branch_fact_submit', candidate)).pending, true);
+      assert.equal((await invoke('fact_submit', candidate)).pending, true);
       if (stopDuring === 'working' && modelTurn === 1) { entered.resolve(); await release.promise; }
       return `worker turn ${modelTurn}`;
     }
@@ -1290,7 +1311,7 @@ async function waitClockedResearcher(f, projectId, runId) {
   throw new Error('researcher did not settle');
 }
 
-for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-settling', 'bad-cleanup', 'round-timeout', 'run-timeout', 'bad-core-receipt', 'pre-settled-root']) {
+for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-settling', 'bad-cleanup', 'round-timeout', 'run-timeout', 'bad-core-receipt', 'pre-settled-root', 'pre-settled-core']) {
   test(`graceful round dashboard witness: ${scenario}`, { timeout: 15000 }, async t => {
     const timeout = scenario.endsWith('timeout');
     if (timeout) t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000000000000 });
@@ -1298,7 +1319,8 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
     t.after(() => { release.resolve(); finish.resolve(); });
     const hold = async () => { entered.resolve(); await release.promise; };
     const candidateRound = ['verifying', 'submitting'].includes(scenario);
-    const f = await fixture(t, { realContexts: true, privateWorker: true,
+    const f = await fixture(t, { realContexts: true, privateWorker: true, onSessionStop: completedSessionReceipt,
+      prepareReply: workerSubmission.prepareReply,
       ...(scenario === 'bad-core-receipt' ? { coreTaskFailReceipt: { status: 'completed' }, coreTaskCancelReceipt: { status: 'completed' } } : {}),
       ...(scenario === 'bad-cleanup' ? { onSessionStop: state => { state.cleanupPending = true; } } : {}),
       beforeCore: async ({ operation }) => { if (scenario === 'submitting' && operation === 'fact_submit') await hold(); },
@@ -1307,7 +1329,7 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
           if (scenario === 'verifying') await hold();
           await event.invoke('math_verification_report', GOOD); return JSON.stringify(GOOD);
         }
-        if (candidateRound && event.modelTurn === 1) await event.invoke('branch_fact_submit', candidate);
+        if (candidateRound && event.modelTurn === 1) await event.invoke('fact_submit', candidate);
         if (!candidateRound) await hold();
         return 'opaque normal end of model turn';
       },
@@ -1328,6 +1350,7 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
     assert.deepEqual(monitor(), { state: 'active', gracefulRound: true });
     assert.deepEqual(notified, []); assert.deepEqual(settlements, []);
     if (scenario === 'pre-settled-root') f.tasks.get(job.taskId).status = 'failed';
+    if (scenario === 'pre-settled-core') [...f.tasks.values()].find(task => task.scope === 'app').status = 'failed';
     if (scenario === 'force') {
       await f.service.stopProjectWorker(projectId, job.runId, { force: true });
       assert.notEqual(monitor().gracefulRound, true);
@@ -1364,6 +1387,7 @@ for (const scenario of ['working', 'verifying', 'submitting', 'force', 'force-se
         const bytes = await f.store.read(file);
         await f.service.dispose();
         const reopened = await fixture(t, { tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+        await reopened.service.prepareProjectWorkerHistory({ projectId, workerId, runId: job.runId }, () => true);
         assert.deepEqual(reopened.service.projectWorkerMonitor(projectId, workerId, job.runId), { state: 'idle' });
         assert.deepEqual(await reopened.store.read(file), bytes);
       }
@@ -1426,7 +1450,7 @@ test('configured verifier timeout closes both old role credentials before the ne
     if (event.input.role === 'worker') {
       if (event.workerIndex === 1) oldWorker = event;
       if (event.workerIndex === 2) { nextRound.resolve(); await releaseNext.promise; }
-      await event.invoke('branch_fact_submit', candidate);
+      await event.invoke('fact_submit', candidate);
       return 'opaque end of model turn';
     }
     if (event.verifierIndex === 1) { oldVerifier = event; verifying.resolve(); await release.promise; return JSON.stringify(GOOD); }
@@ -1441,7 +1465,7 @@ test('configured verifier timeout closes both old role credentials before the ne
   assert.equal(current.state, 'running'); assert.equal(current.round, 2);
   assert.deepEqual(current.verifiedFactIds, []); assert.equal(current.lastRoundOutcome.code, 124);
   assert.equal(current.submissions[0].state, 'interrupted');
-  await assert.rejects(oldWorker.invoke('branch_fact_submit', candidate), { code: 'CALLER_UNBOUND' });
+  await assert.rejects(oldWorker.invoke('fact_submit', candidate), { code: 'CALLER_UNBOUND' });
   await assert.rejects(oldVerifier.invoke('math_verification_report', GOOD), { code: 'CALLER_UNBOUND' });
   assert.equal(oldWorker.handle.snapshot().abortOutcome, 'aborted'); assert.equal(oldVerifier.handle.snapshot().abortOutcome, 'aborted');
   release.resolve(); releaseNext.resolve(); const status = await waitClockedResearcher(f, projectId, job.runId);
@@ -1517,8 +1541,10 @@ for (const source of ['ipc', 'core']) test(`configured ${source} capacity is lat
   assert.equal(f.calls.starts.length, 1); assert.equal(f.calls.core.filter(call => call.operation === 'fact_search').length, 1);
   const file = `research/runs/${job.runId}/run.json`, bytes = await f.store.read(file);
   const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  await reopened.service.prepareProjectWorkerHistory({ projectId: 'configured-capacity', workerId: personA, runId: job.runId }, () => true);
   assert.deepEqual((await reopened.service.projectWorkerStatus('configured-capacity', job.runId)).resourceBlocked, status.resourceBlocked);
-  await assert.rejects(queueResearcher(reopened, 'configured-capacity'), { code: 'WORKER_BUSY' });
+  await assert.rejects(queueResearcher(reopened, 'configured-capacity'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(reopened.calls.taskCreate.length, 0);
   assert.equal(reopened.calls.starts.length, 0); assert.deepEqual(await f.store.read(file), bytes);
 });
 
@@ -1527,7 +1553,7 @@ test('configured oversized read can be narrowed without a capacity latch or anot
   const behavior = { realContexts: true, privateWorker: true, beforeCore: async ({ args }) => { behavior.coreError = args.query === 'wide' ? { operation: 'fact_search', error } : null; },
     turn: async ({ invoke, workerIndex }) => {
       if (workerIndex === 1) await assert.rejects(invoke('fact_search', { query: 'wide' }), e => e === error);
-      assert.deepEqual(await invoke('fact_search', { query: 'narrow' }), { results: [] }); return 'opaque normal end';
+      assert.deepEqual(await invoke('fact_search', { query: 'narrow' }), { query: 'narrow', results: [] }); return 'opaque normal end';
     } };
   const f = await fixture(t, behavior);
   const projectId = 'configured-read-limit';
@@ -1540,18 +1566,17 @@ test('configured oversized read can be narrowed without a capacity latch or anot
 
 for (const coreCode of ['size_limit', 'capacity_exceeded']) test(`configured post-mutation ${coreCode} keeps the indeterminate fence`, async t => {
   const error = Object.assign(new Error('opaque post-mutation failure'), { code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: coreCode, mutationState: 'indeterminate' }, indeterminate: true, cleanup: { confirmed: true } });
-  const f = await fixture(t, { realContexts: true, privateWorker: true, coreError: { operation: 'local_memory_append', error }, turn: async ({ invoke }) => {
-    await assert.rejects(invoke('math_branch_memory', { action: 'append', text: 'opaque' }), e => e === error); return 'opaque handled error';
-  } });
+  const f = await fixture(t, { realContexts: true, privateWorker: true, coreError: { operation: 'fact_submit', error } });
   const projectId = 'configured-mutation-limit';
   await f.prepareWorker(projectId, personA);
   const job = await queueResearcher(f, projectId, personA, { maxRounds: 4, roundDelaySeconds: 0 });
   await f.dispatch(); await waitResearcher(f, projectId, job.runId); const closed = await f.service.dispose();
   const status = closed.runs.find(row => row.runId === job.runId);
-  assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, true); assert.equal(f.calls.starts.length, 1);
+  assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, true);
+  assert.deepEqual(f.calls.starts.map(start => start.role), ['worker', 'verifier']);
   assert.equal(Boolean(status.resourceBlocked), coreCode === 'capacity_exceeded');
   const meta = await f.store.readJson(`research/runs/${job.runId}/run.json`);
-  assert.equal(meta.pendingMutations.length, 1); assert.equal(meta.pendingMutations[0].operation, 'local_memory_append');
+  assert.equal(meta.pendingMutations.length, 1); assert.equal(meta.pendingMutations[0].operation, 'fact_submit');
 });
 
 test('configured malformed persisted policy is rejected without defaults or journal rewriting', async t => {
@@ -1564,8 +1589,11 @@ test('configured malformed persisted policy is rejected without defaults or jour
   delete damaged.executionPolicy.workerPolicy.maxRounds;
   await f.store.write(file, JSON.stringify(damaged), true); const bytes = await f.store.read(file);
   const reopened = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  await assert.rejects(reopened.service.prepareProjectWorkerHistory({ projectId, workerId: personA, runId: job.runId }, () => true),
+    { code: 'WORKER_EXECUTION_POLICY_INVALID' });
   await assert.rejects(reopened.service.projectWorkerStatus(projectId, job.runId), { code: 'RUN_NOT_FOUND' });
-  await assert.rejects(queueResearcher(reopened, projectId, personA, {}), { code: 'WORKER_BUSY' });
+  await assert.rejects(queueResearcher(reopened, projectId, personA, {}), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(reopened.calls.taskCreate.length, 0);
   assert.deepEqual(await f.store.read(file), bytes); assert.equal(reopened.calls.starts.length, 0);
 });
 
@@ -1630,7 +1658,7 @@ test('controlled worker same-round reject-repair keeps one SID and cold verifier
       workerSids.push(host.sessionId);
       const runId = input.kind.split(':')[1], meta = await f.store.readJson(`research/runs/${runId}/run.json`);
       assert.equal(meta.round, 1); assert.equal(meta.phase, 'working'); assert.equal(meta.pendingMutations.length, 0);
-      if (modelTurn === 1) assert.equal((await invoke('branch_fact_submit', candidate)).pending, true);
+      if (modelTurn === 1) assert.equal((await invoke('fact_submit', candidate)).pending, true);
       else {
         assert.equal(modelTurn, 2);
         const first = meta.submissions[0];
@@ -1638,7 +1666,7 @@ test('controlled worker same-round reject-repair keeps one SID and cold verifier
         assert.ok(input.prompt.includes(BAD.repair_hints));
         assert.equal(first.assignmentVersion, meta.assignmentVersion);
         assert.ok(input.prompt.includes(`Review of ${first.assignmentVersion}`));
-        assert.equal((await invoke('branch_fact_submit', { ...candidate, proof: 'opaque revised fixture proof' })).pending, true);
+        assert.equal((await invoke('fact_submit', { ...candidate, proof: 'opaque revised fixture proof' })).pending, true);
       }
       return 'opaque model turn complete';
     } });
@@ -1670,13 +1698,13 @@ test('worker precheck leaves proof sufficiency to cold verifiers and only the re
       return JSON.stringify(report);
     }
     if (modelTurn === 1) {
-      const placeholder = await invoke('branch_fact_submit', { ...claim, proof: 'TODO' });
+      const placeholder = await invoke('fact_submit', { ...claim, proof: 'TODO' });
       assert.equal(placeholder.precheck.passed, false);
-      assert.equal((await invoke('branch_fact_submit', { ...claim, proof: incomplete })).pending, true);
+      assert.equal((await invoke('fact_submit', { ...claim, proof: incomplete })).pending, true);
     } else if (modelTurn === 2) {
       assert.ok(input.prompt.includes(BAD.repair_hints));
       assert.deepEqual(await f.store.list(facts), []);
-      assert.equal((await invoke('branch_fact_submit', { ...claim, proof: repair })).pending, true);
+      assert.equal((await invoke('fact_submit', { ...claim, proof: repair })).pending, true);
     }
     return 'fixture turn complete';
   } });
@@ -1705,9 +1733,9 @@ test('controlled precheck rejection retries in the same turn while concurrent pe
     turn: async ({ input, invoke, workerIndex, modelTurn }) => {
       if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
       if (workerIndex === 1 && modelTurn === 1) {
-        assert.equal((await invoke('branch_fact_submit', candidate)).precheck.passed, false); behavior.precheckReject = false;
-        const pending = invoke('branch_fact_submit', { ...candidate, proof: 'opaque corrected precheck fixture' }); await preparing.promise;
-        await assert.rejects(invoke('branch_fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' }); release.resolve();
+        assert.equal((await invoke('fact_submit', candidate)).precheck.passed, false); behavior.precheckReject = false;
+        const pending = invoke('fact_submit', { ...candidate, proof: 'opaque corrected precheck fixture' }); await preparing.promise;
+        await assert.rejects(invoke('fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' }); release.resolve();
         assert.equal((await pending).pending, true);
       }
       return 'opaque completion';
@@ -1752,24 +1780,24 @@ test('controlled no-candidate completion closes tool admission before awaiting h
   let checked = 0;
   const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async () => 'opaque empty mathematical round',
     onComplete: async ({ invoke }) => {
-      await assert.rejects(invoke('math_branch_memory', { action: 'append', text: 'opaque late write' }), { code: 'CALLER_UNBOUND' }); checked++;
+      await assert.rejects(invoke('fact_submit', candidate), { code: 'CALLER_UNBOUND' }); checked++;
     } });
   await f.prepareWorker('controlled-complete', personA);
   const job = await queueResearcher(f, 'controlled-complete', personA, { maxRounds: 3, roundDelaySeconds: 0 }); await f.dispatch();
   const status = await waitResearcher(f, 'controlled-complete', job.runId); assert.equal(status.state, 'finished', JSON.stringify(status));
-  assert.equal(checked, 3); assert.equal(f.calls.core.some(call => call.operation === 'local_memory_append'), false);
+  assert.equal(checked, 3); assert.equal(f.calls.core.some(call => call.operation === 'prepare_submission'), false);
 });
 
 test('stop during controlled verification denies worker tools and stops both held handles without resume', async t => {
   const verifying = deferred(), release = deferred(); let workerInvoke;
   const f = await fixture(t, { realContexts: true, privateWorker: true, turn: async ({ input, invoke }) => {
-    if (input.role === 'worker') { workerInvoke = invoke; await invoke('branch_fact_submit', candidate); }
+    if (input.role === 'worker') { workerInvoke = invoke; await invoke('fact_submit', candidate); }
     else { verifying.resolve(); await release.promise; }
     return 'opaque completion';
   } });
   t.after(() => release.resolve()); await f.prepareWorker('controlled-stop', personA);
   const job = await queueResearcher(f, 'controlled-stop'); await f.dispatch(); await verifying.promise;
-  await assert.rejects(workerInvoke('fact_search', { query: 'opaque' }), { code: 'SUBMISSION_ALREADY_PENDING' });
+  await assert.rejects(workerInvoke('fact_search', { query: 'opaque' }), { code: 'CALLER_UNBOUND' });
   const stopped = await f.service.stopProjectWorker('controlled-stop', job.runId, { force: true }); release.resolve();
   await assert.rejects(workerInvoke('fact_search', { query: 'opaque' }), { code: 'CALLER_UNBOUND' });
   assert.equal(stopped.state, 'stopped'); assert.equal(f.calls.resumes.length, 0);
@@ -1787,14 +1815,12 @@ test('logical worker executes fresh jobs on one assigned workspace without priva
       assert.equal(await fs.readFile(path.join(input.cwd, 'TASK.md'), 'utf8'), 'opaque persistent B\n');
       assert.ok(input.prompt.includes('opaque persistent B'));
       if (workerIndex === 1 && modelTurn === 1) {
-        for (const name of ['math_timed_memory', 'math_local_memory', 'gm_add', 'fact_submit', 'objective_fact_submit', 'fact_closure', 'fact_diff']) {
+        for (const name of ['math_timed_memory', 'math_local_memory', 'gm_add', 'branch_fact_submit', 'objective_fact_submit', 'fact_closure', 'fact_diff']) {
           await assert.rejects(invoke(name, candidate), { code: 'ROLE_DENIED' });
         }
-        if (completed.length) assert.equal((await invoke('math_branch_memory', { action: 'read' })).text, 'opaque persistent progress');
-        else await invoke('math_branch_memory', { action: 'append', text: 'opaque persistent progress' });
         const predecessors = completed.length ? [completed[0].meta.submissions[0].factId] : [];
         await invoke('fact_search', { query: 'opaque existing context' });
-        const pending = await invoke('branch_fact_submit', { ...candidate, predecessors });
+        const pending = await invoke('fact_submit', { ...candidate, predecessors });
         assert.equal(pending.pending, true);
         assert.equal(f.calls.starts.filter(call => call.role === 'verifier' && call.kind.split(':')[1] === runId).length, 0);
       }
@@ -1862,17 +1888,27 @@ test('logical worker executes fresh jobs on one assigned workspace without priva
 test('logical worker admission is per key, including pending task creation; internal controls reject legacy and wrong project', async (t) => {
   const gate = deferred(); t.after(() => gate.resolve());
   const projectId = 'project-native', workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 };
-  const behavior = { realContexts: true, privateWorker: true, taskGate: gate };
+  const behavior = { realContexts: true, privateWorker: true, taskGate: gate, ...workerSubmission };
   const f = await fixture(t, behavior);
   await f.prepareWorker(projectId, personA); await f.prepareWorker(projectId, personB, 'independent branch');
   const first = queueResearcher(f, projectId, personA, workerPolicy);
   const task = await f.taskCreated.promise;
   const pending = await f.store.readJson(`research/runs/${task.metadata.researchRunId}/run.json`);
+  // Project cannot publish started or authorize a sibling until the Host returns the task receipt.
+  const file = `research/projects/${projectId}/project.json`, project = await f.store.readJson(file);
+  project.researchers.push({ workerId: personA, runs: [], lastRun: null,
+    start: { state: 'pending', runId: null, decision: pending.privateAssignment.id } });
+  await f.store.write(file, JSON.stringify(project), true);
+  await assert.rejects(confirmResearcherAdmission(f, projectId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(f.calls.taskCreate.length, 1);
+  gate.resolve();
+  const started = await first;
+  await confirmResearcherAdmission(f, projectId);
   await assert.rejects(f.service.startWorkerRun({ projectId, workerId: personA, workerPolicy }, origin, {
     refinementScope: pending.refinementScope, privateAssignment: { ...pending.privateAssignment, selection: pending.selections.worker },
   }), { code: 'WORKER_BUSY' });
 
-  // Extend the same grant without replacing the pending researcher's membership or lease.
+  // Extend the same grant without replacing the first researcher's membership or lease.
   const base = `context/projects/${projectId}/workers/${personB}`, romanName = 'Luna';
   const assignment = (await f.store.read(`${base}/TASK.md`)).toString();
   const sha256 = createHash('sha256').update(assignment).digest('hex');
@@ -1889,12 +1925,13 @@ test('logical worker admission is per key, including pending task creation; inte
   });
   await f.store.write(`research/private-pool/requests/${projectId}/${id}.json`, JSON.stringify({ key: id, projectId, person: personB, attempt, assignment }));
   const profile = { profileId: personB, revision: 1, displayName: romanName, romanName, model: pending.selections.worker.model, identity: '', instructions: '' };
+  await confirmResearcherAdmission(f, projectId);
   const selection = await f.service.prepareResearcher({ projectId, profile, refinement: true, assertAdmission() {} });
-  behavior.taskGate = undefined;
   const second = await f.service.startWorkerRun({ projectId, workerId: personB, workerPolicy }, origin, {
     refinementScope: { branchId: lease.branchId, taskId: lease.taskId, allowedFactIds: [] }, privateAssignment: { ...lease, selection },
   });
-  gate.resolve(); const jobs = [await first, second];
+  await recordResearcherRun(f, second);
+  const jobs = [started, second];
   await assert.rejects(f.service.run({ problem: 'opaque legacy' }, origin), { code: 'RUN_BUSY' });
   await assert.rejects(f.service.projectWorkerStatus('project-other', jobs[0].runId), { code: 'PROJECT_WORKER_MISMATCH' });
   await assert.rejects(f.service.stopProjectWorker('project-other', jobs[0].runId), { code: 'PROJECT_WORKER_MISMATCH' });
@@ -1910,7 +1947,9 @@ test('logical worker admission is per key, including pending task creation; inte
   const contexts = createContextService(f.sdk);
   await contexts.prepareProjectWorkspace({ projectId: legacyStatus.projectId, role: 'worker', workerId: personA });
   await contexts.assignWorkerTask({ projectId: legacyStatus.projectId, workerId: personA, task: 'legacy project assignment' });
-  await assert.rejects(queueResearcher(f, legacyStatus.projectId), { code: 'LEGACY_PROJECT_FORBIDDEN' });
+  const tasks = f.calls.taskCreate.length;
+  await assert.rejects(queueResearcher(f, legacyStatus.projectId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(f.calls.taskCreate.length, tasks);
 });
 
 test('unknown cleanup blocks only the same logical worker; trusted stop uses no fabricated owner context', async (t) => {
@@ -1932,23 +1971,31 @@ test('historical legacy cleanup uncertainty does not freeze an independent proje
   const legacy = await f.service.run({ problem: 'opaque old legacy fixture' }, origin); await f.dispatch();
   assert.equal((await f.waitIdle(legacy.runId)).runtimeCleanupPending, true);
   const before = await f.store.read(`research/runs/${legacy.runId}/run.json`);
-  behavior.coreDisposeError = false; behavior.privateWorker = true; await f.prepareWorker('project-after-legacy', personA);
+  Object.assign(behavior, workerSubmission, { coreDisposeError: false, privateWorker: true });
+  await f.prepareWorker('project-after-legacy', personA);
   const job = await queueResearcher(f, 'project-after-legacy'); await f.dispatch();
   assert.equal((await waitResearcher(f, 'project-after-legacy', job.runId)).state, 'finished');
   assert.deepEqual(await f.store.read(`research/runs/${legacy.runId}/run.json`), before);
   assert.ok(f.calls.starts.filter(call => call.kind.split(':')[1] === job.runId).every(call => call.role !== 'main'));
 });
 
-for (const damaged of [false, true]) test(`project worker recovery uncertainty remains scoped to its worker (damaged=${damaged})`, async (t) => {
+for (const damaged of [false, true]) test(`project worker recovery uncertainty remains scoped to its project (damaged=${damaged})`, async (t) => {
   const f = await fixture(t, { realContexts: true, privateWorker: true }); await f.prepareWorker('project-recover', personA);
   const run = await queueResearcher(f, 'project-recover');
   await f.service.stopProjectWorker('project-recover', run.runId, { force: true }); await f.service.dispose();
-  const location = `research/runs/${run.runId}/run.json`, meta = await f.store.readJson(location);
-  if (damaged) { meta.submissions = null; await f.store.write(location, JSON.stringify(meta), true); }
+  const location = `research/runs/${run.runId}/run.json`;
+  const ids = { projectId: 'project-recover', workerId: personA, runId: run.runId };
+  await fenceWorkerHistory(f.store, location, damaged ? { submissions: null } : {});
   const before = await f.store.read(location);
   const g = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: !damaged }, f.dataDir);
-  if (!damaged) assert.equal((await g.service.projectWorkerStatus('project-recover', run.runId)).recoveryUnsettled, true);
-  await assert.rejects(queueResearcher(g, 'project-recover'), { code: 'WORKER_BUSY' });
+  if (damaged) await assert.rejects(g.service.prepareProjectWorkerHistory(ids, () => true), { code: 'RECOVERY_RECORD_INVALID' });
+  else {
+    await g.service.prepareProjectWorkerHistory(ids, () => true);
+    assert.equal((await g.service.projectWorkerRecheck(ids, recheckOptions)).code, 'RECHECK_UNCONFIRMED');
+    assert.equal((await g.service.projectWorkerStatus(ids.projectId, ids.runId)).recoveryUnsettled, true);
+  }
+  await assert.rejects(queueResearcher(g, ids.projectId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(g.calls.taskCreate.length, 0);
   await g.prepareWorker('project-clean', personA);
   const fresh = await queueResearcher(g, 'project-clean');
   assert.equal((await g.service.stopProjectWorker('project-clean', fresh.runId, { force: true })).state, 'stopped');
@@ -1957,7 +2004,7 @@ for (const damaged of [false, true]) test(`project worker recovery uncertainty r
 
 for (const externalStatus of [null, 'completed', 'canceled']) test(`worker snapshot evidence requires real same-run work and a confirmed local terminal receipt (pre-settled=${externalStatus})`, async t => {
   const projectId = 'project-monitor', workerId = personA;
-  const f = await fixture(t, { realContexts: true, privateWorker: true });
+  const f = await fixture(t, { realContexts: true, privateWorker: true, ...workerSubmission, onSessionStop: completedSessionReceipt });
   await f.prepareWorker(projectId,workerId);
   const stopped = await queueResearcher(f, projectId, workerId);
   assert.deepEqual(f.service.projectWorkerMonitor(projectId,workerId,stopped.runId),{ state:'idle', snapshotUnconfirmed:true });
@@ -1984,6 +2031,7 @@ for (const externalStatus of [null, 'completed', 'canceled']) test(`worker snaps
     assert.deepEqual(observed,{ state:'idle', terminal:{ runId:run.runId, startedAt:observed.terminal.startedAt, endedAt:meta.endedAt } });
     await f.service.dispose();
     const reopened = await fixture(t, { realContexts: true, privateWorker: true, tasks:f.tasks, schedules:f.schedules, hostSessions:f.hostSessions }, f.dataDir);
+    await reopened.service.prepareProjectWorkerHistory({ projectId, workerId, runId: run.runId }, () => true);
     assert.deepEqual(reopened.service.projectWorkerMonitor(projectId,workerId,run.runId),{ state:'idle' });
   }
   for (const key of ['monitorStartedAt','monitorEndedAt']) assert.equal(Object.hasOwn(meta,key),false);
@@ -1993,9 +2041,8 @@ test('project worker admission rejects forged selectors and requires a real invo
   const f = await fixture(t, { realContexts: true, privateWorker: true });
   const projectId = 'project-native'; await f.prepareWorker(projectId, personA);
   // Capture a valid, unused dispatch so each rejection changes only one input.
-  const { input, options } = await queueResearcher({ ...f, service: { ...f.service,
-    startWorkerRun: (input, context, options) => ({ input, options }),
-  } }, projectId);
+  await confirmResearcherAdmission(f, projectId);
+  const { input, options } = await prepareResearcherDispatch(f, projectId);
   const { refinementScope, privateAssignment } = options;
   for (const patch of [{ workerId: '../other' }, { projectId: '/outside' }])
     await assert.rejects(f.service.startWorkerRun({ ...input, ...patch }, origin, options), { code: 'INVALID_ID' });
@@ -2016,6 +2063,7 @@ test('project worker admission rejects forged selectors and requires a real invo
   await assert.rejects(f.service.startWorkerRun(input, {}, options), { code: 'CALLER_UNBOUND' });
   assert.equal(f.calls.taskCreate.length, 0); assert.equal(f.calls.starts.length, 0);
   const job = await f.service.startWorkerRun(input, origin, options);
+  await recordResearcherRun(f, job);
   assert.equal(job.runId, privateAssignment.attempt);
   assert.equal((await f.service.stopProjectWorker(projectId, job.runId, { force: true })).state, 'stopped');
 });
@@ -2048,8 +2096,21 @@ async function waitResearcher(f, projectId, runId) {
   throw new Error('researcher did not settle');
 }
 
+async function queueResearcher(f, projectId, ...args) {
+  await confirmResearcherAdmission(f, projectId);
+  const job = await startAdmittedResearcher(f, projectId, ...args);
+  await recordResearcherRun(f, job);
+  return job;
+}
+
+// Admission tests supply (or deliberately withhold) their own one-shot permit.
+async function startAdmittedResearcher(f, projectId, ...args) {
+  const { input, options } = await prepareResearcherDispatch(f, projectId, ...args);
+  return f.service.startWorkerRun(input, origin, options);
+}
+
 const researcherHosts = new WeakMap();
-async function queueResearcher(f, projectId, person = personA, workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 }, options = {}) {
+async function prepareResearcherDispatch(f, projectId, person = personA, workerPolicy = { maxRounds: 1, roundDelaySeconds: 0 }, options = {}) {
   const { sdk, store } = f;
   const attempt = 'run-' + randomUUID(), id = 'd' + randomUUID().replaceAll('-', '').slice(0, 20);
   const base = 'context/projects/' + projectId + '/workers/' + person;
@@ -2081,36 +2142,62 @@ async function queueResearcher(f, projectId, person = personA, workerPolicy = { 
   const selection = await f.service.prepareResearcher({ projectId, profile, refinement: true, assertAdmission() {} });
   const { timeoutSeconds, allowedFactIds = [], ...guards } = options;
   refinementScope.allowedFactIds = allowedFactIds;
-  return f.service.startWorkerRun({ projectId, workerId: person, workerPolicy, ...(timeoutSeconds && { timeoutSeconds }) }, origin,
-    { ...guards, refinementScope, privateAssignment: { ...lease, selection } });
+  return { input: { projectId, workerId: person, workerPolicy, ...(timeoutSeconds && { timeoutSeconds }) },
+    options: { ...guards, refinementScope, privateAssignment: { ...lease, selection } } };
 }
 
 function stoppedResearcher(workerId, runId) {
   return { workerId, runs: [runId], lastRun: runId, assignment: { state: 'assigned' }, start: { state: 'settled', runId } };
 }
 
-async function recheckFixture(t, { completed = false, fenced = true, extra = {}, projectId = 'project-active-recheck', person = personA } = {}) {
-  const f = await fixture(t, { realContexts: true, privateWorker: true });
+// A terminal journal without a confirmed stop is readable but still needs an explicit Host recheck.
+async function fenceWorkerHistory(store, loc, patch = {}) {
+  const meta = await store.readJson(loc);
+  delete meta.workerSettledAt;
+  await store.write(loc, JSON.stringify({ ...meta, abortOutcome: 'unconfirmed', ...patch }), true);
+}
+
+function completedSessionReceipt(state) {
+  if (state.state === 'completed') Object.assign(state, { phase: 'completed', error: null, failurePhase: null, sdkError: null });
+}
+
+const workerSubmission = {
+  prepareReply: { candidateDigest: 'b'.repeat(64), predecessorDigests: {}, precheck: { passed: true, status: null, detail: null } },
+  async turn({ input, invoke, modelTurn }) {
+    if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
+    if (modelTurn === 1) await invoke('fact_submit', candidate);
+    return 'fixture completion';
+  },
+};
+
+async function recheckFixture(t, { completed = false, fenced = true, projectId = 'project-active-recheck', person = personA } = {}) {
+  const f = await fixture(t, { realContexts: true, privateWorker: true, ...workerSubmission });
   const workerId = person;
   await f.prepareWorker(projectId, workerId);
   const run = await queueResearcher(f, projectId, workerId);
   if (completed) {
     await f.dispatch();
-    assert.equal((await waitResearcher(f, projectId, run.runId)).state, 'finished');
+    const status = await waitResearcher(f, projectId, run.runId);
+    assert.equal(status.state, 'finished', JSON.stringify(status.error));
+    assert.deepEqual(status.verifiedFactIds, [fid]);
   } else await f.service.stopProjectWorker(projectId, run.runId);
   await f.service.dispose();
   const loc = `research/runs/${run.runId}/run.json`;
+  if (fenced) await fenceWorkerHistory(f.store, loc);
   const bytes = await f.store.read(loc);
-  const behavior = { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: fenced, ...extra };
+  const behavior = { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions };
+  const ids = { projectId, workerId, runId: run.runId };
+  const g = await fixture(t, behavior, f.dataDir);
   // Observe the actual loaded runtime without a production test hook, not a DTO.
   const set = Map.prototype.set; let runtime;
   const capture = t.mock.method(Map.prototype, 'set', function(key, value) {
     if (key === run.runId && value?.meta?.runId === run.runId) runtime = value;
     return set.call(this, key, value);
   });
-  let g; try { g = await fixture(t, behavior, f.dataDir); } finally { capture.mock.restore(); }
-  assert.ok(runtime); assert.equal(runtime.recoveryUnsettled === true, fenced); behavior.taskListError = false;
-  return { g, behavior, r: runtime, ids: { projectId, workerId, runId: run.runId }, loc, bytes };
+  try { await g.service.prepareProjectWorkerHistory(ids, () => true); } finally { capture.mock.restore(); }
+  assert.ok(runtime); assert.equal(runtime.recoveryUnsettled, fenced);
+  assert.deepEqual(recheckCounts(g), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  return { g, behavior, r: runtime, ids, loc, bytes };
 }
 const recheckOptions = { guard: () => {} };
 const recheckCounts = g => ({ scheduleRemove: g.calls.unschedule.length, sessionAbort: g.calls.abort.length, taskFail: g.calls.lifecycle.filter(x => x.startsWith('fail:')).length });
@@ -2169,7 +2256,7 @@ test('recheck shares one job and cumulative mutation attempts; joiner cannot rep
   assert.deepEqual(await g.store.read(loc), bytes);
 });
 
-test('recheck joiner-only return guard failure cannot revoke a completed valid shared proof or resurrect warnings', async t => {
+test('recheck joiner-only return guard failure cannot revoke a completed valid shared proof', async t => {
   const { g, r, ids, loc, bytes } = await recheckFixture(t), entered = deferred(), release = deferred(); t.after(() => release.resolve());
   const list = g.sdk.tasks.listSchedules; let valid = true;
   g.sdk.tasks.listSchedules = async () => { entered.resolve(); await release.promise; return list(); };
@@ -2180,7 +2267,6 @@ test('recheck joiner-only return guard failure cannot revoke a completed valid s
   assert.equal(joined.state, 'unknown'); assert.equal(joined.code, 'RECHECK_GUARD_INVALID');
   assert.equal(joined.initiated, false); assert.equal(joined.joined, true); assert.equal(joined.recoveryUnsettledAfter, false);
   assert.equal(job.done, true); assert.equal(job.state, 'settled'); assert.equal(job.invalid, false); assert.equal(r.recoveryUnsettled, false);
-  assert.equal(g.service.projectWorkerDiagnostic(ids.projectId, ids.runId).recoveryWarnings.some(w => w.error.code === 'RECOVERY_CLEANUP_PENDING'), false);
   assert.deepEqual(await g.store.read(loc), bytes);
 });
 
@@ -2193,7 +2279,6 @@ test('recheck completion barrier seals shared results even if its first guard fa
   assert.equal(dto.state, 'unknown'); assert.equal(dto.code, 'RECHECK_GUARD_INVALID'); assert.equal(dto.recoveryUnsettledAfter, false);
   assert.equal(job.state, 'settled'); assert.equal(job.code, 'RECHECK_SETTLED'); assert.equal(job.invalid, false);
   assert.equal(r.recoveryUnsettled, false);
-  assert.equal(g.service.projectWorkerDiagnostic(ids.projectId, ids.runId).recoveryWarnings.some(w => w.error.code === 'RECOVERY_CLEANUP_PENDING'), false);
   assert.deepEqual(await g.store.read(loc), bytes);
 });
 
@@ -2319,7 +2404,7 @@ test('recheck through real Project/Research improves doctor and scoped workerSto
   pf.jobs.set(ids.runId, await g.service.projectWorkerStatus(ids.projectId, ids.runId));
   pf.research.projectWorkerDiagnostic = g.service.projectWorkerDiagnostic;
   pf.research.projectWorkerRecheck = g.service.projectWorkerRecheck;
-  await pf.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 1 }, projectOrigin);
+  await pf.service.goal('start', { projectId: p.projectId, authorized: true }, projectOrigin);
   for (let n = 0; n < 8; n++) await tick();
   const stopped = await pf.service.goal('stop', { projectId: p.projectId }, projectOrigin);
   assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, true);
@@ -2343,24 +2428,28 @@ test('recheck through real Project/Research improves doctor and scoped workerSto
   assert.equal(g.calls.starts.length, 0); assert.equal(g.calls.taskCreate.length, 0);
 });
 
-test('recheck extraction preserves legacy trusted stop cleanup after Research disposal, while new entry refuses', async t => {
+test('recheck and direct stop cannot clear historical recovery after Research disposal', async t => {
   const { g, ids, loc, bytes } = await recheckFixture(t); await g.service.dispose();
   await assert.rejects(g.service.projectWorkerRecheck(ids, recheckOptions), { code: 'RESEARCH_DISPOSED' });
-  const stopped = await g.service.stopProjectWorker(ids.projectId, ids.runId);
-  assert.equal(stopped.recoveryUnsettled, false); assert.deepEqual(await g.store.read(loc), bytes);
+  await assert.rejects(g.service.stopProjectWorker(ids.projectId, ids.runId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(g.service.projectWorkerDiagnostic(ids.projectId, ids.runId).recoveryUnsettled, true);
+  assert.deepEqual(recheckCounts(g), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  assert.deepEqual(await g.store.read(loc), bytes);
 });
 
-test('recheck joiner refuses Research disposal during a legacy-owned shared job without replacing its first guard', async t => {
+test('recheck initiator and joiner both refuse Research disposal during shared discovery', async t => {
   const { g, ids, loc, bytes } = await recheckFixture(t), entered = deferred(), release = deferred(); t.after(() => release.resolve());
   const list = g.sdk.tasks.listSchedules;
   g.sdk.tasks.listSchedules = async () => { entered.resolve(); await release.promise; return list(); };
-  const old = g.service.stopProjectWorker(ids.projectId, ids.runId); await entered.promise;
+  const first = g.service.projectWorkerRecheck(ids, recheckOptions); await entered.promise;
   const joining = g.service.projectWorkerRecheck(ids, recheckOptions); await g.service.dispose(); release.resolve();
-  const [legacy, dto] = await Promise.all([old, joining]);
-  assert.equal(legacy.recoveryUnsettled, false);
-  assert.equal(dto.initiated, false); assert.equal(dto.joined, true); assert.equal(dto.state, 'unknown'); assert.equal(dto.code, 'RECHECK_GUARD_INVALID');
-  assert.equal(dto.recoveryUnsettledAfter, false);
-  assert.equal(g.service.projectWorkerDiagnostic(ids.projectId, ids.runId).recoveryWarnings.some(w => w.error.code === 'RECOVERY_CLEANUP_PENDING'), false);
+  const [started, joined] = await Promise.all([first, joining]);
+  assert.equal(started.initiated, true); assert.equal(joined.initiated, false); assert.equal(joined.joined, true);
+  for (const dto of [started, joined]) {
+    assert.equal(dto.state, 'unknown'); assert.equal(dto.code, 'RECHECK_GUARD_INVALID');
+    assert.equal(dto.recoveryUnsettledAfter, true);
+    assert.deepEqual(dto.mutationAttempts, { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
+  }
   assert.deepEqual(await g.store.read(loc), bytes);
 });
 
@@ -2386,7 +2475,7 @@ test('recheck cumulative budget timeout leaves the same job running to later str
   } finally { t.mock.timers.reset(); }
 });
 
-test('recheck trusted stop detects a reader releasing during discovery; a subsequent recheck succeeds', async t => {
+test('recheck detects a reader releasing during discovery; a subsequent recheck succeeds', async t => {
   const discoveryEntered = deferred(), discoveryRelease = deferred();
   t.after(() => discoveryRelease.resolve());
   const { g, r, ids, loc } = await recheckFixture(t);
@@ -2394,9 +2483,10 @@ test('recheck trusted stop detects a reader releasing during discovery; a subseq
   r.readCores.add(reader);
   const list = g.sdk.tasks.listSchedules;
   g.sdk.tasks.listSchedules = async () => { discoveryEntered.resolve(); await discoveryRelease.promise; return list(); };
-  const stopping = g.service.stopProjectWorker(ids.projectId, ids.runId); await discoveryEntered.promise;
+  const first = g.service.projectWorkerRecheck(ids, recheckOptions); await discoveryEntered.promise;
   r.readCores.delete(reader); const bytes = await g.store.read(loc);
-  discoveryRelease.resolve(); const stopped = await stopping; assert.equal(stopped.recoveryUnsettled, true);
+  discoveryRelease.resolve(); const invalid = await first;
+  assert.equal(invalid.code, 'RECHECK_GUARD_INVALID'); assert.equal(invalid.recoveryUnsettledAfter, true);
   const dto = await g.service.projectWorkerRecheck(ids, recheckOptions); assert.equal(dto.state, 'settled'); assert.equal(dto.recoveryUnsettledAfter, false);
   assert.deepEqual(await g.store.read(loc), bytes);
 });
@@ -2418,26 +2508,34 @@ test('recheck timeout retains the original in-flight promise; later request join
   } finally { release.resolve(); t.mock.timers.reset(); }
 });
 
-for (const uncertain of [false, true]) test(`explicit project stop rechecks transient recovery only (real uncertainty=${uncertain})`, async (t) => {
+for (const uncertain of [false, true]) test(`explicit project recheck clears transient recovery only (real uncertainty=${uncertain})`, async (t) => {
   const projectId = 'project-recheck', workerId = personA, f = await fixture(t, { realContexts: true });
   await f.prepareWorker(projectId, workerId);
   const run = await queueResearcher(f, projectId, workerId);
   await f.service.stopProjectWorker(projectId, run.runId); await f.service.dispose();
   const loc = `research/runs/${run.runId}/run.json`;
-  if (uncertain) { const meta = await f.store.readJson(loc); meta.indeterminate = true; meta.pendingMutations = [{ callTag: 'opaque-unsettled-mutation' }]; await f.store.write(loc, JSON.stringify(meta), true); }
+  const ids = { projectId, workerId, runId: run.runId };
+  await fenceWorkerHistory(f.store, loc, uncertain ? { indeterminate: true, pendingMutations: [{ callTag: 'opaque-unsettled-mutation' }] } : {});
   const before = await f.store.read(loc);
   const behavior = { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, taskListError: true };
   const g = await fixture(t, behavior, f.dataDir);
+  await g.service.prepareProjectWorkerHistory(ids, () => true);
   assert.equal((await g.service.projectWorkerStatus(projectId, run.runId)).recoveryUnsettled, true);
-  await g.service.stopProjectWorker(projectId, run.runId);
+  await assert.rejects(g.service.stopProjectWorker(projectId, run.runId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  const recheck = () => g.service.projectWorkerRecheck(ids, recheckOptions);
+  if (uncertain) await assert.rejects(recheck(), { code: 'RECHECK_RUN_DIRTY' });
+  else assert.equal((await recheck()).code, 'RECHECK_UNCONFIRMED');
   assert.equal((await g.service.projectWorkerStatus(projectId, run.runId)).recoveryUnsettled, true);
   behavior.taskListError = false;
-  await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'WORKER_BUSY' });
-  const status = await g.service.stopProjectWorker(projectId, run.runId);
+  await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  if (uncertain) await assert.rejects(recheck(), { code: 'RECHECK_RUN_DIRTY' });
+  else assert.equal((await recheck()).code, 'RECHECK_SETTLED');
+  const status = g.service.projectWorkerDiagnostic(projectId, run.runId);
   assert.equal(status.recoveryUnsettled, uncertain); assert.equal(status.indeterminate, uncertain);
-  assert.equal(status.recoveryWarnings.some(w => w.runId === run.runId && w.error.code === 'RECOVERY_CLEANUP_PENDING'), uncertain);
+  assert.equal(status.unsettledMutation, uncertain); assert.equal(status.pendingMutationCount, uncertain ? 1 : 0);
   assert.deepEqual(await g.store.read(loc), before);
-  if (uncertain) await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'WORKER_BUSY' });
+  assert.equal(g.calls.taskCreate.length, 0);
+  if (uncertain) await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   else {
     const next = await queueResearcher(g, projectId, workerId);
     assert.notEqual(next.runId, run.runId); await g.service.stopProjectWorker(projectId, next.runId, { force: true });
@@ -2449,20 +2547,29 @@ test('private research never exposes a result reader while recovery is pending',
   const { g, ids, loc, bytes } = await recheckFixture(t);
   await assert.rejects(g.service.result(ids.runId, undefined, origin), { code: 'OWNER_DENIED' });
   assert.equal(g.calls.core.length, 0);
-  assert.equal((await g.service.stopProjectWorker(ids.projectId, ids.runId)).recoveryUnsettled, false);
+  assert.equal((await g.service.projectWorkerRecheck(ids, recheckOptions)).code, 'RECHECK_SETTLED');
+  await assert.rejects(g.service.result(ids.runId, undefined, origin), { code: 'OWNER_DENIED' });
+  assert.equal(g.calls.core.length, 0);
   assert.deepEqual(await g.store.read(loc), bytes);
 });
 
-test('durable worker reference blocks bad JSON when host session discovery also fails, without a global block', async (t) => {
-  const projectId = 'project-ref', workerId = personA, f = await fixture(t, { realContexts: true, privateWorker: true });
+test('a damaged Worker journal blocks its project before Host session discovery, not other projects', async (t) => {
+  const projectId = 'project-ref', workerId = personA;
+  const f = await fixture(t, { realContexts: true, privateWorker: true, ...workerSubmission, onSessionStop: completedSessionReceipt });
   await f.prepareWorker(projectId, workerId);
   const run = await queueResearcher(f, projectId, workerId); await f.dispatch();
   assert.equal((await waitResearcher(f, projectId, run.runId)).state, 'finished'); await f.service.dispose();
   const refFile = `context/projects/${projectId}/workers/${workerId}/run-ref.json`;
   assert.deepEqual(await f.store.readJson(refFile), { schemaVersion: 1, projectId, workerId, runId: run.runId });
-  const loc = `research/runs/${run.runId}/run.json`; await f.store.write(loc, '{opaque bad JSON', true);
-  const g = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions, recoveryListError: 'saved-worker' }, f.dataDir);
-  await assert.rejects(queueResearcher(g, projectId, workerId), SyntaxError);
+  const loc = `research/runs/${run.runId}/run.json`, original = await f.store.read(loc);
+  await f.store.write(loc, '{opaque bad JSON', true);
+  const g = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  const discovery = t.mock.method(g.sdk.sessions, 'list');
+  await assert.rejects(g.service.prepareProjectWorkerHistory({ projectId, workerId, runId: run.runId }, () => true), { code: 'RECOVERY_RECORD_INVALID' });
+  await assert.rejects(queueResearcher(g, projectId, workerId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await g.prepareWorker(projectId, personB);
+  await assert.rejects(queueResearcher(g, projectId, personB), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.equal(discovery.mock.callCount(), 0);
   assert.equal(g.calls.taskCreate.length, 0); assert.equal(g.calls.starts.length, 0);
   assert.equal((await g.store.read(loc)).toString(), '{opaque bad JSON');
   assert.equal((await g.store.readJson(refFile)).runId, run.runId);
@@ -2471,15 +2578,17 @@ test('durable worker reference blocks bad JSON when host session discovery also 
   await g.service.stopProjectWorker(independent.projectId, independent.runId);
   assert.equal((await waitResearcher(g, independent.projectId, independent.runId)).state, 'stopped');
 
-  // The single-seat fixture reuses the name Iris. Release only the refused admission before seating the second person.
+  // The single-seat fixture can reassign Iris only after the original journal proves settlement.
+  await g.store.write(loc, original, true);
+  const inspected = await g.service.projectWorkerReconcile({ projectId, mode: 'inspect', targets: [{ workerId, runId: run.runId }] }, recheckOptions);
+  assert.equal(inspected.runs[0].settled, true);
   await createPrivatePool(g.sdk).transaction(async ({ index, commit }) => {
-    const refused = Object.values(index.reservations).find(lease => lease.projectId === projectId && lease.person === personA);
-    assert.notEqual(refused.attempt, run.runId);
-    delete index.reservations[refused.id];
+    const prior = Object.values(index.reservations).find(lease => lease.projectId === projectId && lease.person === personA);
+    assert.equal(prior.attempt, run.runId);
+    delete index.reservations[prior.id];
     index.people[personA].romanName = 'Ada';
     await commit();
   });
-  await g.prepareWorker(projectId, personB);
   const other = await queueResearcher(g, projectId, personB);
   await g.service.stopProjectWorker(projectId, other.runId);
   assert.equal((await waitResearcher(g, projectId, other.runId)).state, 'stopped');
@@ -2501,7 +2610,9 @@ for (const mismatch of ['missing-target', 'wrong-project', 'wrong-worker', 'wron
   }
   await f.store.write(refFile, JSON.stringify(ref), true);
   const tasks = f.calls.taskCreate.length;
-  await assert.rejects(queueResearcher(f, projectId, workerId), { code: mismatch === 'missing-target' ? 'ENOENT' : 'WORKER_RUN_REF_INVALID' });
+  // Project scope validates the locator; the run guard independently rereads the target journal.
+  const code = ['wrong-worker', 'wrong-mode'].includes(mismatch) ? 'WORKER_RUN_REF_INVALID' : 'PROJECT_HISTORY_UNCONFIRMED';
+  await assert.rejects(queueResearcher(f, projectId, workerId), { code });
   assert.equal(f.calls.taskCreate.length, tasks); assert.equal(f.calls.starts.length, 0);
   assert.deepEqual(await f.store.readJson(refFile), ref);
 });
@@ -2557,10 +2668,10 @@ test('generated bounded-run prompts and defaults are English; supplied input sta
     assert.doesNotMatch(input.prompt, /\p{Script=Han}/u);
     if (input.role === 'worker') {
       assert.match(input.prompt, /^Bounded run · turn [1-3] of 3 .*text-only mathematics/);
-      assert.match(input.prompt, /fetch your assignment through math_worker_context/);
+      assert.match(input.prompt, /Bounded fixture task/);
       assert.doesNotMatch(input.prompt, /fact_graph_map|gm_recent|Hana Math bounded-run adapter/);
     } else if (input.role === 'main') {
-      assert.match(input.prompt, input.toolNames.includes('math_timed_assign') ? /^Planning turn for a bounded run/ : /^Final summary only/);
+      assert.match(input.prompt, input === f.calls.starts[0] ? /^Planning turn for a bounded run/ : /^Final summary only/);
     }
     assert.ok(Buffer.byteLength(input.prompt) <= 512 * 1024);
     assert.doesNotMatch(input.prompt, /you are the user-saved Math role instance|Only actual accepted entries in the shared fact graph|You are the independent verifier for this candidate/);
@@ -2573,7 +2684,7 @@ test('generated bounded-run prompts and defaults are English; supplied input sta
   assert.deepEqual(g.calls.contexts[0], supplied);
 });
 
-test('terminal unknown and pending mutation stay byte-exact while a fresh UUID project completes independently', async (t) => {
+test('an uncertain mutation blocks shared admission and preserves the original journal', async (t) => {
   const behavior = { realContexts: true, coreDisposeError: true, coreError: { operation: 'fact_submit', error: Object.assign(new Error('opaque failure'), {
     code: 'RESEARCH_RUNTIME_FAILED', phase: 'start', requestId: '12345678-1234-1234-1234-123456789abc', startOutcome: 'unknown', indeterminate: true, cleanup: { confirmed: false, errors: [] },
   }) } };
@@ -2583,24 +2694,9 @@ test('terminal unknown and pending mutation stay byte-exact while a fresh UUID p
   assert.equal(oldMeta.runtimeCleanupPending, true); assert.equal(oldMeta.indeterminate, true); assert.equal(oldMeta.pendingMutations.length, 1);
   const oldActor = (await f.sessionStarted.promise).caller;
   behavior.coreError = null; behavior.coreDisposeError = false;
-  const fresh = await f.service.run({ problem: 'opaque new project' }, origin);
-  await assert.rejects(f.service.run({ problem: 'concurrent admission' }, origin), { code: 'RUN_BUSY' });
-  await f.dispatch(); const completed = await f.waitIdle(fresh.runId);
-  assert.equal(completed.state, 'finished'); assert.deepEqual(completed.verifiedFactIds, [fid]);
-  assert.match(completed.projectId, /^project-[a-f0-9-]{36}$/); assert.notEqual(completed.projectId, oldMeta.projectId);
-  assert.notEqual(fresh.runId, old.runId); assert.equal(f.calls.contexts.every(c => !Object.hasOwn(c, 'projectId')), true);
-  const newMeta = await f.store.readJson(`research/runs/${fresh.runId}/run.json`);
-  assert.deepEqual(newMeta.pendingMutations, []); assert.equal(newMeta.indeterminate, false); assert.equal(newMeta.runtimeCleanupPending, false);
-  for (const session of newMeta.sessions) {
-    assert.ok(session.cwd.includes(`/context/projects/${completed.projectId}/research/${fresh.runId}/`));
-    assert.ok(!oldMeta.sessions.some(s => s.cwd === session.cwd));
-  }
-  const paths = JSON.parse(await fs.readFile(path.join(newMeta.sessions[0].cwd, 'PATHS.json')));
-  assert.ok(paths.shared.root.endsWith(`/context/projects/${completed.projectId}/shared`));
-  assert.ok(!paths.shared.root.includes(oldMeta.projectId));
-  assert.equal((await f.service.result(fresh.runId, fid, origin)).fact.fact_id, fid);
+  await assertSharedRunBlocked(f, old.runId);
   await assert.rejects(f.service.result(old.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
-  await assert.rejects(f.service.invoke('gm_add', { kind: 'master_guidance', claim: 'opaque' }, oldActor), { code: 'CALLER_UNBOUND' });
+  await assert.rejects(f.service.invoke('fact_search', { query: 'opaque' }, oldActor), { code: 'CALLER_UNBOUND' });
   assert.deepEqual(await f.store.read(`research/runs/${old.runId}/run.json`), before);
 });
 
@@ -2623,10 +2719,10 @@ test('a stopped metadata state does not release an unfinished current pipeline',
   assert.equal(stopped.state, 'stopped'); assert.equal(stopped.finalizing, false); assert.equal(stopped.coordinatorActive, true);
   await assert.rejects(f.service.run({ problem: 'too early' }, origin), { code: 'RUN_BUSY' });
   gate.resolve(); await f.waitIdle(old.runId);
-  await assertFreshRunAllowed(f);
+  await assertSharedRunBlocked(f, old.runId);
 });
 
-test('terminal recovery preserves original bytes and uncertainty while permitting independent admission', async (t) => {
+test('terminal history retains unresolved writes and blocks the shared coordinator without replay', async (t) => {
   const f = await fixture(t); const old = await f.service.run({ problem: 'opaque' }, origin); await f.service.stop(old.runId, origin);
   const loc = `research/runs/${old.runId}/run.json`, meta = await f.store.readJson(loc);
   Object.assign(meta, { state: 'failed', phase: 'failed', cleanupPending: true, indeterminate: true,
@@ -2636,8 +2732,11 @@ test('terminal recovery preserves original bytes and uncertainty while permittin
   const g = await fixture(t, { tasks: f.tasks, schedules: f.schedules }, f.dataDir);
   assert.deepEqual(await g.store.read(loc), bytes); const status = await g.service.status(old.runId, origin);
   assert.equal(status.state, 'failed'); assert.equal(status.runtimeCleanupPending, true); assert.equal(status.coreTaskCreatePending, true);
-  await assertFreshRunAllowed(g); assert.deepEqual(await g.store.read(loc), bytes);
+  assert.equal(status.indeterminate, true);
   await assert.rejects(g.service.result(old.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
+  await assert.rejects(g.service.stop(old.runId, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assertSharedRunBlocked(g, old.runId);
+  await assertHistoryUnchanged(g, old.runId, bytes);
 });
 
 test('unavailable data root rejects admission before tasks or model messages', async (t) => {
@@ -2683,8 +2782,9 @@ for (const patch of [
   assert.equal(status.coreTaskId, null); assert.equal(status.coreTaskCreatePending, true); assert.equal(status.coreTaskSettlementPending, true);
   assert.equal(status.cleanupPending, true); assert.equal(f.calls.cores.length, 0); assert.equal(f.calls.starts.length, 0);
   assert.equal(f.calls.taskCreate.length, 2);
-  await assertFreshRunAllowed(f);
-  await assert.rejects(f.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RESEARCH_UNSETTLED' });
+  await f.waitIdle(run.runId);
+  await assertSharedRunBlocked(f, run.runId);
+  await assert.rejects(f.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RECOVERY_BLOCKED', blockingRunId: run.runId });
 });
 
 test('Core get identity mismatch after creation cannot start Core or role sessions', async (t) => {
@@ -2718,7 +2818,7 @@ test('a Core receipt arriving after control timeouts is compensated without anot
     await tick();
   }
   assert.equal(persisted.phase, 'finalizing'); await tick();
-  t.mock.timers.tick(10001);
+  t.mock.timers.tick(15001);
   const timedOut = await f.wait(run.runId);
   assert.equal(timedOut.coreTaskCreatePending, true); assert.equal(timedOut.cleanupPending, true); assert.equal(f.calls.cores.length, 0);
   const settled = deferred(), fail = f.sdk.tasks.fail;
@@ -2729,16 +2829,17 @@ test('a Core receipt arriving after control timeouts is compensated without anot
   assert.equal(f.calls.taskCreate.length, 2); assert.equal(f.calls.starts.length, 0); assert.equal(f.calls.cores.length, 0);
 });
 
-test('unknown Core creation is never inferred from a unique listed task on recovery', async (t) => {
+test('unknown Core creation is not inferred or settled from a matching Host task on restart', async (t) => {
   const f = await fixture(t, { coreTaskCreateError: new Error('fixture unknown create') });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await f.wait(run.runId); await f.service.stop(run.runId, origin); await f.service.dispose();
+  const bytes = await f.store.read(`research/runs/${run.runId}/run.json`);
   const g = await fixture(t, { tasks: f.tasks, schedules: f.schedules }, f.dataDir);
   const status = await g.service.status(run.runId, origin), meta = await g.store.readJson(`research/runs/${run.runId}/run.json`);
   assert.equal(status.coreTaskId, null); assert.equal(status.coreTaskCreatePending, true); assert.equal(status.coreTaskSettlementPending, true); assert.equal(status.cleanupPending, true);
   assert.equal(status.taskId, run.taskId); assert.equal(meta.owner.sessionPath, origin.sessionPath);
-  assert.equal([...g.tasks.values()].find((task) => task.scope === 'app').status, 'failed');
-  assert.equal(g.calls.taskCreate.length, 0); assert.equal(g.calls.starts.length, 0);
-  await assertFreshRunAllowed(g);
+  await assertSharedRunBlocked(g, run.runId);
+  assert.equal([...g.tasks.values()].find((task) => task.scope === 'app').status, 'pending');
+  await assertHistoryUnchanged(g, run.runId, bytes);
 });
 
 for (const behavior of [{ coreTaskFailError: new Error('fixture settlement unavailable'), noAssignment: true }, { coreTaskCompleteReceipt: { taskId: 'foreign' } }]) test('Core terminal settlement failure retains an independent control fence', async (t) => {
@@ -2784,46 +2885,53 @@ test('control ownership, strict user boundary and single active run', async (t) 
   const run = await f.service.run({ problem: 'fixture' }, origin);
   await assert.rejects(f.service.run({ problem: 'another' }, origin), { code: 'RUN_BUSY' });
   for (const method of [() => f.service.status(run.runId, { ...origin, sessionPath: '/other' }), () => f.service.result(run.runId, fid, { ...origin, sessionPath: '/other' }), () => f.service.stop(run.runId, { ...origin, sessionPath: '/other' })]) await assert.rejects(method(), { code: 'OWNER_DENIED' });
-  await assert.rejects(f.service.invoke('gm_add', {}, origin), { code: 'CALLER_UNBOUND' });
+  await assert.rejects(f.service.invoke('fact_get', { factId: fid }, origin), { code: 'CALLER_UNBOUND' });
   const stopped = await f.service.stop(run.runId, origin); assert.equal(stopped.state, 'stopped'); assert.equal(stopped.cleanupPending, false);
   assert.equal((await f.dispatch()).status, 'ignored'); assert.equal(f.calls.starts.length, 0);
 });
 
-test('binding is durable before first tool; main assignment is one bounded idempotent action', async (t) => {
-  const f = await fixture(t, { turn: async ({ input, invoke, caller }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
+test('binding is durable before the first call and only the planning answer assigns work', async t => {
+  const writes = [];
+  const f = await fixture(t, { onAssign: ({ task }) => writes.push(task), turn: async ({ input, invoke, caller }) => {
+    if (input.role === 'main') {
       const runId = input.kind.split(':')[1], meta = await f.store.readJson(`research/runs/${runId}/run.json`);
-      assert.ok(meta.sessions[0].binding); assert.equal(meta.sessions[0].sessionPath, caller.sessionPath);
-      await invoke('math_timed_assign', { task: 'one' }); await invoke('math_timed_assign', { task: 'one' });
-      await assert.rejects(invoke('math_timed_assign', { task: 'two' }), { code: 'ASSIGNMENT_CONFLICT' });
+      const current = meta.sessions.at(-1);
+      assert.ok(current.binding); assert.equal(current.sessionPath, caller.sessionPath);
+      await assert.rejects(invoke('math_timed_assign', { task: 'forged' }), { code: 'ROLE_DENIED' });
       await assert.rejects(invoke('fact_submit', candidate), { code: 'ROLE_DENIED' });
-    } else if (input.role === 'main') await assert.rejects(invoke('math_timed_assign', { task: 'late' }), { code: 'PHASE_DENIED' });
-    else if (input.role === 'worker') {
-      await assert.rejects(invoke('fact_revoke', { fact_id: fid, reason: 'forbidden' }), { code: 'ROLE_DENIED' });
-      for (const name of ['math_branch_memory', 'math_local_memory', 'branch_fact_submit', 'objective_fact_submit']) {
+      if (input.planning) {
+        assert.doesNotMatch(input.prompt, /math_timed_assign|subproject_merge|subproject_status/);
+        for (const name of ['team', 'goal', 'main_objective', 'main_fact_graph', 'fact_prune', 'fact_revoke']) {
+          assert.ok(!input.toolNames.includes(name), name);
+          await assert.rejects(invoke(name, {}), { code: 'ROLE_DENIED' }, name);
+        }
+        return 'one';
+      }
+    } else if (input.role === 'worker') {
+      await assert.rejects(invoke('fact_revoke', { action: 'revoke_fact', factId: fid, reason: 'forbidden' }), { code: 'ROLE_DENIED' });
+      for (const name of ['math_branch_memory', 'math_timed_memory', 'math_local_memory', 'branch_fact_submit', 'objective_fact_submit']) {
         await assert.rejects(invoke(name, candidate), { code: 'ROLE_DENIED' });
       }
-      await invoke('math_timed_memory', { action: 'append', text: 'private fixture note' });
-      assert.equal((await invoke('math_timed_memory', { action: 'read' })).text, 'private fixture note');
-      await assert.rejects(invoke('math_timed_memory', { action: 'read', path: '/other' }));
       await invoke('search_arxiv_theorems', { query: 'fixture query' });
     }
     return 'fixture done';
   } });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); assert.equal((await f.wait(run.runId)).state, 'finished');
+  assert.deepEqual(writes, ['one']); assert.equal(f.calls.core.length, 0);
   assert.equal(f.calls.literature.length, 3); assert.deepEqual(f.calls.literature.map(call => call.slice(0, 2)), Array.from({ length: 3 }, () => ['fixture query', 10]));
 });
 
 test('real TASK is authoritative across progress-only and candidate turns; no duplicate task payload', async (t) => {
-  const task = 'opaque assigned B-9f843', progress = 'opaque dead-end progress-29c70';
+  const task = 'opaque assigned B-9f843';
   const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke, workerIndex }) => {
     if (input.role !== 'worker') assert.doesNotMatch(input.prompt, /<location>/);
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task });
+    if (input.planning) return task;
     if (input.role === 'worker') {
       assert.equal(await fs.readFile(path.join(input.cwd, 'TASK.md'), 'utf8'), task + '\n');
-      assert.ok(!input.prompt.includes(task)); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
+      assert.equal(input.prompt.split(task).length, 2); assert.ok(!input.prompt.includes('opaque initial A-82dda'));
       assert.match(input.prompt, /^Bounded run .*text-only mathematics/);
-      assert.ok(input.prompt.includes('fetch your assignment through math_worker_context'));
+      assert.deepEqual(await invoke('math_material_read', { path: 'TASK.md' }), { path: 'TASK.md', content: task + '\n' });
+      await assert.rejects(invoke('math_material_read', { path: '../main/TASK.md' }), { code: 'ROLE_DENIED' });
       assert.ok(!input.prompt.includes('Continue your current assignment using prior progress in this run cwd'));
       assert.doesNotMatch(input.prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|\bHana Math bounded-run adapter\b|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
       assert.ok(input.prompt.includes(`turn ${workerIndex} of 3`));
@@ -2834,8 +2942,7 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
       if (workerIndex === 3) { assert.match(input.prompt, /Last confirmed state for submission-/); assert.ok(input.prompt.includes('Fact ' + fid + ' is registered.')); }
       const receipt = JSON.parse(await fs.readFile(path.join(input.cwd, 'research-workspace.json')));
       assert.equal(receipt.state, 'ready'); assert.equal(receipt.files.find(file => file.path === 'TASK.md').sha256, createHash('sha256').update(task + '\n').digest('hex'));
-      if (workerIndex === 1) await invoke('math_timed_memory', { action: 'append', text: progress });
-      else { assert.equal((await invoke('math_timed_memory', { action: 'read' })).text, progress); if (workerIndex === 2) await invoke('fact_submit', candidate); }
+      if (workerIndex === 2) await invoke('fact_submit', candidate);
     }
     if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
     return 'opaque turn complete';
@@ -2849,34 +2956,22 @@ test('real TASK is authoritative across progress-only and candidate turns; no du
   assert.equal(f.calls.starts.filter(call => call.role === 'verifier').length, 1);
 });
 
-test('same concurrent assignment waits for the one write promise', async (t) => {
-  const gate = deferred(), entered = deferred(); let writes = 0, replies = 0;
-  const f = await fixture(t, { realContexts: true, assignGate: gate, onAssign() { writes++; entered.resolve(); }, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
-      const first = invoke('math_timed_assign', { task: 'opaque B' }).then(result => { replies++; assert.equal(result.assigned, true); });
-      const second = invoke('math_timed_assign', { task: 'opaque B' }).then(result => { replies++; assert.equal(result.assigned, true); });
-      await Promise.all([first, second]);
-    }
-    return 'opaque no candidate';
-  } });
+test('a single planning answer waits for the assignment write before starting work', async t => {
+  const gate = deferred(), entered = deferred(); let writes = 0;
+  const f = await fixture(t, { realContexts: true, assignGate: gate, onAssign() { writes++; entered.resolve(); },
+    turn: async ({ input }) => input.planning ? 'opaque B' : 'opaque no candidate' });
   const run = await f.service.run({ problem: 'opaque fixture' }, origin); await f.dispatch(); await entered.promise; await tick();
-  try { assert.equal(writes, 1); assert.equal(replies, 0); assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 0); }
+  try { assert.equal(writes, 1); assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 0); }
   finally { gate.resolve(); }
-  assert.equal((await f.wait(run.runId)).state, 'finished'); assert.equal(replies, 2);
+  assert.equal((await f.wait(run.runId)).state, 'finished'); assert.equal(writes, 1);
   assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 3);
   assert.equal(f.calls.starts.filter(call => call.role === 'verifier').length, 0);
 });
 
 for (const failurePoint of ['preparing', 'task', 'ready']) test(`assignment ${failurePoint} write failure never starts a worker or reports assigned`, async (t) => {
-  let rejected = 0, injected = false, assigning = false;
-  const f = await fixture(t, { realContexts: true, onAssign() { assigning = true; }, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
-      const first = invoke('math_timed_assign', { task: 'opaque replacement B' });
-      const second = invoke('math_timed_assign', { task: 'opaque replacement B' });
-      await Promise.all([first, second].map(promise => assert.rejects(promise, { code: 'EIO' }))); rejected += 2;
-    }
-    return 'opaque turn complete';
-  } });
+  let injected = false, assigning = false;
+  const f = await fixture(t, { realContexts: true, onAssign() { assigning = true; },
+    turn: async () => 'opaque replacement B' });
   const original = fs.rename;
   const mocked = t.mock.method(fs, 'rename', async (from, to) => {
     if (assigning && !injected && to.startsWith(f.dataDir) && to.includes('/worker/')) {
@@ -2887,7 +2982,7 @@ for (const failurePoint of ['preparing', 'task', 'ready']) test(`assignment ${fa
   });
   syncBuiltinESMExports(); const restore = () => { mocked.mock.restore(); syncBuiltinESMExports(); }; t.after(restore);
   const run = await f.service.run({ problem: 'opaque fixture', workerTask: 'opaque initial A' }, origin); await f.dispatch();
-  const status = await f.wait(run.runId); restore(); assert.equal(status.state, 'failed'); assert.equal(injected, true); assert.equal(rejected, 2);
+  const status = await f.wait(run.runId); restore(); assert.equal(status.state, 'failed'); assert.equal(injected, true); assert.equal(status.error.code, 'EIO');
   assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 0);
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`); assert.ok(!meta.assignmentFile);
   const base = `context/projects/${meta.projectId}/research/${run.runId}/worker`;
@@ -2899,8 +2994,8 @@ for (const failurePoint of ['preparing', 'task', 'ready']) test(`assignment ${fa
 for (const boundary of ['stop', 'deadline']) test(`progress-only turn cannot dispatch another worker after ${boundary}`, async (t) => {
   const entered = deferred(), gate = deferred(); t.after(() => gate.resolve());
   const f = await fixture(t, { turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque bounded task' });
-    if (input.role === 'worker') { await invoke('math_timed_memory', { action: 'append', text: 'opaque progress' }); entered.resolve(); await gate.promise; }
+    if (input.planning) return 'opaque bounded task';
+    if (input.role === 'worker') { await invoke('fact_search', { query: 'opaque progress' }); entered.resolve(); await gate.promise; }
     return 'opaque no candidate';
   } });
   const run = await f.service.run({ problem: 'opaque fixture', timeoutSeconds: 60 }, origin); await f.dispatch(); await entered.promise;
@@ -2912,18 +3007,18 @@ for (const boundary of ['stop', 'deadline']) test(`progress-only turn cannot dis
   assert.equal(f.calls.starts.filter(call => call.role === 'verifier').length, 0);
 });
 
-for (const damage of ['missing', 'empty']) test(`next worker turn rereads TASK and refuses a ${damage} file`, async (t) => {
+for (const damage of ['missing', 'empty', 'replaced']) test(`next worker turn rereads TASK and refuses a ${damage} file`, async (t) => {
   const f = await fixture(t, { realContexts: true, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque B' });
+    if (input.planning) return 'opaque B';
     if (input.role === 'worker') {
       if (damage === 'missing') await fs.unlink(path.join(input.cwd, 'TASK.md'));
-      else await fs.writeFile(path.join(input.cwd, 'TASK.md'), ' \n\t');
+      else await fs.writeFile(path.join(input.cwd, 'TASK.md'), damage === 'empty' ? ' \n\t' : 'different assignment\n');
     }
     return 'opaque no candidate';
   } });
   const run = await f.service.run({ problem: 'opaque fixture' }, origin); await f.dispatch();
   const status = await f.wait(run.runId); assert.equal(status.state, 'failed');
-  assert.equal(status.error.code, damage === 'missing' ? 'ENOENT' : 'MAIN_ASSIGNMENT_MISSING');
+  assert.equal(status.error.code, 'WORKER_ASSIGNMENT_INVALID');
   assert.equal(f.calls.starts.filter(call => call.role === 'worker').length, 1);
   assert.equal(f.calls.starts.filter(call => call.role === 'verifier').length, 0);
 });
@@ -2957,9 +3052,9 @@ async function observeSettlement(t, observe, { omitJobIdentity = false } = {}) {
     execSource = execSource.replace(guarded, '(modelFailureProof(r, scope, job, outcome.reason)?.cleaned\n            || operationalFailure(r, scope, job, outcome.reason))');
     t.diagnostic(`negative-control pre-observer source SHA256: ${createHash('sha256').update(execSource).digest('hex')}`);
   }
-  const runNeedle = 'r.assertAdmission = assertAdmission;';
+  const runNeedle = 'async function pipeline(r) {';
   assert.equal(execSource.split(runNeedle).length, 2);
-  execSource = execSource.replace(runNeedle, `globalThis[Symbol.for(${JSON.stringify(key)})]('run', r); ${runNeedle}`);
+  execSource = execSource.replace(runNeedle, `${runNeedle} globalThis[Symbol.for(${JSON.stringify(key)})]('run', r);`);
   const execDataUrl = toDataUrl(rewriteImports(execSource, execUrl), 'opaque-settlement-exec-observer.mjs');
 
   let verifySource = await fs.readFile(verifyUrl, 'utf8');
@@ -3119,7 +3214,7 @@ test('production candidate metadata crash cuts stay fenced on restart without ve
     return result;
   }); syncBuiltinESMExports();
   let run;
-  try { f = await fixture(t, { realContexts: true }); await f.prepareWorker('settlement-cuts', personA);
+  try { f = await fixture(t, { realContexts: true, privateWorker: true, ...workerSubmission }); await f.prepareWorker('settlement-cuts', personA);
     run = await queueResearcher(f, 'settlement-cuts'); await f.dispatch(); await waitResearcher(f, 'settlement-cuts', run.runId); await f.service.dispose();
   } finally { mocked.mock.restore(); opening.mock.restore(); syncBuiltinESMExports(); }
   assert.deepEqual([...cuts.keys()].sort(), ['closed', 'fence', 'readback-stage', 'receipt-cleared', 'result-file'].sort());
@@ -3128,11 +3223,13 @@ test('production candidate metadata crash cuts stay fenced on restart without ve
     if (['fence', 'receipt-cleared'].includes(label)) await fs.rm(f.store.absolute(resultFile), { force: true }); else await f.store.write(resultFile, resultBytes, true);
     await f.store.write(`research/runs/${run.runId}/run.json`, JSON.stringify(meta), true);
     const reopened = await fixture(t, { realContexts: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+    await reopened.service.prepareProjectWorkerHistory({ projectId: 'settlement-cuts', workerId: personA, runId: run.runId }, () => true);
     const status = await reopened.service.projectWorkerStatus('settlement-cuts', run.runId);
     assert.equal(status.candidateSettlement === null, label === 'closed');
     assert.deepEqual(status.verifiedFactIds, label === 'closed' ? [fid] : []);
     if (label !== 'closed') {
-      await assert.rejects(queueResearcher(reopened, 'settlement-cuts'), { code: 'WORKER_BUSY' });
+      await assert.rejects(queueResearcher(reopened, 'settlement-cuts'), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+      assert.equal(reopened.calls.taskCreate.length, 0);
       await assert.rejects(reopened.service.result(run.runId, fid, origin), { code: 'OWNER_DENIED' });
     }
     assert.equal(reopened.calls.core.length, 0); assert.equal(reopened.calls.starts.length, 0); await reopened.service.dispose();
@@ -3140,7 +3237,7 @@ test('production candidate metadata crash cuts stay fenced on restart without ve
 });
 
 for (const kind of ['pending', 'canonical', 'malformed', 'inconsistent', 'absent', 'null']) test(`candidate settlement recovery preserves terminal bytes and isolates worker admission: ${kind}`, async t => {
-  const f = await fixture(t, { realContexts: true, privateWorker: true });
+  const f = await fixture(t, { realContexts: true, privateWorker: true, ...workerSubmission });
   await f.prepareWorker('settlement-recovery', personA);
   const run = await queueResearcher(f, 'settlement-recovery'); await f.dispatch(); await waitResearcher(f, 'settlement-recovery', run.runId); await f.service.dispose();
   const file = `research/runs/${run.runId}/run.json`, meta = await f.store.readJson(file), sub = meta.submissions[0];
@@ -3154,14 +3251,18 @@ for (const kind of ['pending', 'canonical', 'malformed', 'inconsistent', 'absent
   }
   await f.store.write(file, JSON.stringify(meta), true); const bytes = await f.store.read(file);
   const restored = await fixture(t, { realContexts: true, privateWorker: true, tasks: f.tasks, schedules: f.schedules, hostSessions: f.hostSessions }, f.dataDir);
+  const ids = { projectId: 'settlement-recovery', workerId: personA, runId: run.runId };
+  await restored.service.prepareProjectWorkerHistory(ids, () => true);
   const status = await restored.service.projectWorkerStatus('settlement-recovery', run.runId);
   if (!['absent', 'null'].includes(kind)) {
     assert.equal(status.candidateSettlement.pending, true); assert.equal(status.candidateSettlement.valid, !['malformed', 'inconsistent'].includes(kind));
     assert.doesNotMatch(JSON.stringify(status.candidateSettlement), /PRIVATE|resultFile/);
     await assert.rejects(restored.service.result(run.runId, fid, origin), { code: 'OWNER_DENIED' });
     await assert.rejects(restored.service.setToolMode(run.runId, 'worker', 'full', origin), { code: 'OWNER_DENIED' });
-    await assert.rejects(queueResearcher(restored, 'settlement-recovery'), { code: 'WORKER_BUSY' });
-    await restored.service.stopProjectWorker('settlement-recovery', run.runId);
+    await assert.rejects(queueResearcher(restored, ids.projectId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+    await assert.rejects(restored.service.stopProjectWorker(ids.projectId, ids.runId), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+    await assert.rejects(restored.service.projectWorkerRecheck(ids, recheckOptions), { code: 'RECHECK_RUN_DIRTY' });
+    assert.equal(restored.calls.taskCreate.length, 0);
   } else {
     assert.equal(kind === 'absent' ? Object.hasOwn(status, 'candidateSettlement') : status.candidateSettlement, kind === 'absent' ? false : null);
   }
@@ -3361,8 +3462,15 @@ for (const configured of [false, true]) for (const verdict of [GOOD, BAD]) test(
 
 test('configured research rounds send concise native kickoff with registered worker tools', async t => {
   const task = 'Check the boundary of the requested implication.\n';
-  const behavior = { realContexts: true, privateWorker: true, allRounds: true, report: BAD, onComplete() { behavior.report = GOOD; } };
-  const f = await fixture(t, behavior);
+  const f = await fixture(t, {
+    realContexts: true, privateWorker: true,
+    prepareReply: { candidateDigest: 'b'.repeat(64), predecessorDigests: {}, precheck: { passed: true, status: null, detail: null } },
+    async turn({ input, modelTurn, verifierIndex, invoke }) {
+      if (input.role === 'verifier') await invoke('math_verification_report', verifierIndex === 1 ? BAD : GOOD);
+      else if (modelTurn === 1) assert.equal((await invoke('fact_submit', candidate)).pending, true);
+      return 'End turn.';
+    },
+  });
   await f.prepareWorker('kickoff-fidelity', personA, task);
   const run = await queueResearcher(f, 'kickoff-fidelity', personA, { maxRounds: 2, roundTimeoutSeconds: 60, roundDelaySeconds: 0, maxConsecutiveFailures: 0 });
   await f.dispatch();
@@ -3375,13 +3483,13 @@ test('configured research rounds send concise native kickoff with registered wor
   assert.equal(workers.length, 2);
   for (const [index, { prompt, toolNames }] of workers.entries()) {
     assert.doesNotMatch(prompt, /\b(?:TASK|AGENTS|worker)\.md\b|PATHS\.json|read the fact graph|\bmath_project\b|\bresult returns one bounded|(?:fact_graph|global_memory|local_memory)\/|\.jsonl|glossary\.json/i);
-    for (const name of ['math_material_read', 'math_branch_context', 'math_branch_memory', 'fact_get', 'fact_search', 'branch_fact_submit', 'math_worker_handoff']) assert.ok(toolNames.includes(name), name);
-    for (const name of ['math_worker_context', 'math_timed_memory', 'gm_add', 'fact_submit']) assert.ok(!toolNames.includes(name), name);
+    for (const name of ['math_material_read', 'fact_get', 'fact_search', 'fact_submit']) assert.ok(toolNames.includes(name), name);
+    for (const name of ['math_worker_handoff', 'math_worker_context', 'math_timed_memory', 'gm_add', 'branch_fact_submit']) assert.ok(!toolNames.includes(name), name);
     assert.doesNotMatch(prompt, mappingPreamble);
     const [header, instruction] = prompt.split('\n\n');
     assert.equal(header, `Proof refinement · branch rb-0123456789ab · task rt-0123456789ab · round ${index + 1} of 2 · 60 s per round · text-only mathematics`);
     assert.doesNotMatch(prompt, /fact_graph_map|fact_search|gm_recent|kickoff-fidelity/);
-    assert.match(instruction, /You may revise a rejected submission\. Once your first Fact passes review and is registered, this run ends automatically/);
+    assert.match(instruction, /You may revise a rejected submission\. This run ends automatically once your first Fact passes review and is registered\./);
     const kickoff = [header, instruction, task].join('\n\n');
     if (index === 0) assert.equal(prompt, kickoff);
     else {
@@ -3433,11 +3541,10 @@ for (const verdict of [GOOD, BAD]) test(`normal configured ${verdict.verdict} fe
   }
 });
 
-for (const contextTool of ['math_worker_context', 'math_branch_context']) test(`unresolved reports retain each reason and point to ${contextTool} for the complete audit`, async t => {
+for (const branch of [false, true]) test(`unresolved reports point to the full audit through math_material_read (branch=${branch})`, async t => {
   const report = structuredClone(BAD);
   report.verification_report.critical_errors = [];
   report.verification_report.gaps = ['A', 'B'].map(location => ({ location, issue: location.repeat(256 * 1024), reason: 'unresolved' }));
-  const branch = contextTool === 'math_branch_context';
   const f = await fixture(t, { realContexts: true, privateWorker: branch, report, finalReport: 'Report submitted.' });
   if (branch) await f.prepareWorker('large-feedback', personA);
   const run = branch
@@ -3452,8 +3559,8 @@ for (const contextTool of ['math_worker_context', 'math_branch_context']) test(`
   assert.match(prompt, /The submitted proof did not pass independent review/);
   assert.ok(prompt.includes(report.verification_report.gaps[0].issue));
   assert.match(prompt, /Classification: unresolved\./);
-  assert.ok(f.calls.starts.find(s => s.role === 'worker').toolNames.includes(contextTool));
-  assert.ok(new RegExp(`incomplete here.*${contextTool}.*"section":"review"`).test(prompt));
+  assert.ok(f.calls.starts.find(s => s.role === 'worker').toolNames.includes('math_material_read'));
+  assert.ok(prompt.includes(`math_material_read({"path":"reviews/${status.submissions[0].submissionId}.md"})`));
   assert.ok(prompt.includes(status.submissions[0].submissionId));
   assert.match(prompt, /not a refutation/i);
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
@@ -3463,7 +3570,7 @@ for (const contextTool of ['math_worker_context', 'math_branch_context']) test(`
 test('confirmed prepare busy permits only explicit same-SID same-round retry', async t => {
   let f, checked = false;
   const behavior = { coreError: { operation: 'prepare_submission', error: prepareBusy() }, turn: async ({ input, invoke, workerIndex, service, host }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque busy retry' });
+    if (input.planning) return 'opaque busy retry';
     if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', candidate), error => { t.diagnostic(`prepare busy code: ${error.code}`); assert.equal(error.code, 'SUBMISSION_CORE_BUSY'); return true; });
       await tick(); assert.equal(f.calls.core.filter(c => c.operation === 'prepare_submission').length, 1);
@@ -3506,7 +3613,7 @@ for (const [label, change] of [
 ]) test(`untrusted prepare busy evidence keeps admission closed: ${label}`, async t => {
   let f, checked = false;
   const behavior = { coreError: { operation: 'prepare_submission', error: change(prepareBusy()) }, turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque fail closed' });
+    if (input.planning) return 'opaque fail closed';
     if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', candidate), e => e.code !== 'SUBMISSION_CORE_BUSY');
       delete behavior.coreError;
@@ -3522,7 +3629,7 @@ for (const [label, change] of [
 for (const mode of ['EIO', 'stop', 'deadline', 'identity']) test(`prepare busy cannot reopen across diagnostic ${mode}`, async t => {
   let f, injected = false, checked = false, stopping;
   const behavior = { coreError: { operation: 'prepare_submission', error: prepareBusy() }, turn: async ({ input, invoke, workerIndex, service, host }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque busy diagnostic' });
+    if (input.planning) return 'opaque busy diagnostic';
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename, agentId = host.agentId;
       let clock;
@@ -3555,7 +3662,7 @@ for (const kind of ['busy', 'precheck']) for (const secondWriteFails of [false, 
   let f, checked = false;
   const firstEntered = deferred(), firstRelease = deferred(), secondEntered = deferred(), secondRelease = deferred();
   const behavior = { ...(kind === 'busy' ? { coreError: { operation: 'prepare_submission', error: prepareBusy() } } : { precheckReject: true }), turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque concurrent diagnostics' });
+    if (input.planning) return 'opaque concurrent diagnostics';
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       let firstHeld = false, secondHeld = false, settled = false;
@@ -3603,7 +3710,7 @@ test('confirmed precheck rejection permits revision in the same worker session a
   let f, revised = false;
   const behavior = { precheckReject: true, precheckStatus: 400, precheckDetail: '[P5 on proof] opaque fixture rejection',
     turn: async ({ input, invoke, workerIndex, service, host }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque revision fixture' });
+      if (input.planning) return 'opaque revision fixture';
       if (input.role === 'worker' && workerIndex === 1) {
         const rejected = await invoke('fact_submit', { ...candidate, proof: 'opaque rejected draft' });
         assert.equal(rejected.pending, false); assert.equal(rejected.precheck.passed, false);
@@ -3628,7 +3735,7 @@ test('confirmed precheck rejection permits revision in the same worker session a
 for (const mode of ['prepare-error', 'unknown-result', 'invalid-rejection', 'registered']) test(`${mode} does not reopen the same-round submission slot`, async t => {
   let f, checked = false;
   const behavior = { turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque locked slot' });
+    if (input.planning) return 'opaque locked slot';
     if (input.role === 'worker' && workerIndex === 1) {
       if (mode === 'registered') assert.equal((await invoke('fact_submit', candidate)).pending, true);
       else await assert.rejects(invoke('fact_submit', candidate), { code: mode === 'prepare-error' ? 'PREPARE_FIXTURE_FAILED' : 'PREPARATION_INVALID' });
@@ -3649,7 +3756,7 @@ for (const mode of ['prepare-error', 'unknown-result', 'invalid-rejection', 'reg
 for (const mode of ['EIO', 'stop']) test(`precheck rejection cannot reopen the slot across diagnostic ${mode}`, async t => {
   let f, injected = false, checked = false, stopping;
   f = await fixture(t, { precheckReject: true, turn: async ({ input, invoke, workerIndex, service }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'opaque rejection persistence' });
+    if (input.planning) return 'opaque rejection persistence';
     if (input.role === 'worker' && workerIndex === 1) {
       const runId = input.kind.split(':')[1], destination = f.store.absolute(`research/runs/${runId}/run.json`), rename = fs.rename;
       const mocked = t.mock.method(fs, 'rename', async (from, to) => {
@@ -3689,24 +3796,25 @@ test('missing assignment, contradictory or missing report fail closed', async (t
   }
 });
 
-test('uncertain writes prevent same-run retries but not a fresh run after the coordinator ends', async (t) => {
+test('uncertain writes block retries and shared admission after the coordinator ends', async (t) => {
   for (const behavior of [ { writeError: true }, { coreError: { operation: 'fact_submit', error: Object.assign(new Error('trace failed'), { code: 'RESEARCH_RUNTIME_REJECTED', requestId: 'fixture-request', indeterminate: true, cleanup: { confirmed: true, errors: [] } }) } } ]) {
     const f = await fixture(t, behavior); const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); const result = await f.wait(run.runId);
     assert.equal(result.state, 'failed'); assert.equal(result.indeterminate, true); assert.deepEqual(result.verifiedFactIds, []);
     assert.equal(f.calls.starts.filter((s) => s.role === 'worker').length, 1);
-    await assertFreshRunAllowed(f);
+    await f.waitIdle(run.runId);
+    await assertSharedRunBlocked(f, run.runId);
     if (behavior.coreError) assert.equal(result.error.requestId, 'fixture-request');
   }
 });
 
-test('main revocation removes recorded IDs, and model arguments cannot cross project binding', async (t) => {
+test('timed Main cannot revoke a registered Fact, and model arguments cannot cross project binding', async (t) => {
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex, host }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
-    else if (input.role === 'main') await invoke('fact_revoke', { fact_id: fid, reason: 'fixture revoke' });
+    if (input.planning) return 'fixture';
+    else if (input.role === 'main') await assert.rejects(invoke('fact_revoke', { action: 'revoke_fact', factId: fid, reason: 'fixture revoke' }), { code: 'ROLE_DENIED' });
     else if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', { ...candidate, projectId: 'other-project' }), { code: 'INVALID_INPUT' });
       const cwd = host.cwd; host.cwd = '/different-project';
-      await assert.rejects(invoke('gm_search', { query: 'x' }), { code: 'CALLER_UNBOUND' }); host.cwd = cwd;
+      await assert.rejects(invoke('fact_search', { query: 'x' }), { code: 'CALLER_UNBOUND' }); host.cwd = cwd;
       await invoke('fact_submit', candidate);
       await assert.rejects(invoke('fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' });
     } else if (input.role === 'verifier') {
@@ -3714,7 +3822,8 @@ test('main revocation removes recorded IDs, and model arguments cannot cross pro
     }
     return 'done';
   } });
-  const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); const result = await f.wait(run.runId); assert.equal(result.state, 'finished'); assert.deepEqual(result.verifiedFactIds, []);
+  const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); const result = await f.wait(run.runId); assert.equal(result.state, 'finished'); assert.deepEqual(result.verifiedFactIds, [fid]);
+  assert.ok(!f.calls.core.some(c => c.operation === 'fact_revoke'));
   assert.ok(f.calls.core.every((c) => c.binding.projectId === 'fixture-project'));
 });
 
@@ -3723,6 +3832,15 @@ test('stop during pending setup does not start a model after late receipt', asyn
   // Await the explicit preparation call rather than polling.
   await f.preparing.promise; const stopped = f.service.stop(run.runId, origin); gate.resolve();
   const result = await stopped; assert.equal(result.state, 'stopped'); assert.equal(f.calls.starts.length, 0); assert.ok(f.calls.cores.every((c) => c.disposed));
+});
+
+test('shutdown reports pending session cleanup even when there is no run to attach it to', async t => {
+  const f = await fixture(t, { createService(sdk, options) {
+    options.sessions.dispose = async () => ({ cleanupPending: true });
+    return createResearchService(sdk, options);
+  } });
+  assert.equal((await f.service.dispose()).cleanupPending, true);
+  assert.equal(f.handlers.size, 0);
 });
 
 test('late task creation is failed with a readable string and no model work', async (t) => {
@@ -3746,15 +3864,30 @@ test('root handler cancellation and late binding cannot send new inference', asy
   const result = await f.wait(run.runId); assert.equal(result.state, 'stopped'); assert.equal(f.calls.starts.filter((s) => s.role === 'worker').length, 0);
 });
 
-test('restart reconciles owned sessions without replay; stale nonce cannot run', async (t) => {
-  const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin);
-  const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
-  const session = { sessionId: 'recover-session', path: '/private/recovery', ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app', lifecycle: 'active', agentId: 'saved-worker', cwd: '/owned-fixture', kind: `math-research:${run.runId}:0` };
-  meta.state = 'running'; meta.sessions.push({ role: 'worker', agentId: session.agentId, cwd: session.cwd, kind: session.kind, state: 'creating', sessionId: null });
-  await f.store.write(`research/runs/${run.runId}/run.json`, JSON.stringify(meta), true);
-  const g = await fixture(t, { tasks: f.tasks, schedules: f.schedules, hostSessions: new Map([[session.sessionId, session]]) }, f.dataDir);
-  const recovered = await g.service.status(run.runId, origin); assert.equal(recovered.state, 'interrupted'); assert.equal(recovered.cleanupPending, false); assert.deepEqual(g.calls.abort, ['recover-session']);
-  const stale = await g.handlers.get('math-research-once').run({ kind: 'schedule', input: f.calls.schedule[0].payload }); assert.equal(stale.status, 'ignored'); assert.equal(g.calls.starts.length, 0);
+test('restart reads a running journal only for its owner; stale schedule and abort cannot revive it', async t => {
+  const f = await fixture(t), run = await f.service.run({ problem: 'fixture' }, origin);
+  const entry = recoverySession(f, run.runId);
+  const sessions = [entry, { ...entry, kind: 'math-research:' + run.runId + ':1', state: 'creating', sessionId: null, sendState: 'unconfirmed' }];
+  const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions }, { officialSdk: true });
+  const handler = g.handlers.get('math-research-once');
+  const stale = { kind: 'schedule', scheduleId: 'schedule-1', input: f.calls.schedule[0].payload };
+  assert.deepEqual(await handler.run(stale), { status: 'ignored' });
+  const foreign = { ...origin, sessionPath: '/foreign.jsonl' };
+  await assert.rejects(g.service.status(run.runId, foreign), { code: 'OWNER_DENIED' });
+  const status = await g.service.status(run.runId, origin);
+  assert.equal(status.state, 'running'); assert.equal(status.coordinatorActive, false);
+  assert.equal(status.sessions[0].sessionId, entry.sessionId);
+  assert.equal(status.sessions[1].sessionId, null); assert.equal(status.sessions[1].sendState, 'unconfirmed');
+  await assert.rejects(g.service.stop(run.runId, foreign), { code: 'OWNER_DENIED' });
+  await assert.rejects(g.service.stop(run.runId, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assert.rejects(g.service.result(run.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
+  assert.deepEqual(await handler.run(stale), { status: 'ignored' });
+  assert.deepEqual(await handler.abort(run.taskId), { status: 'ignored' });
+  await assertSharedRunBlocked(g, run.runId);
+  await g.service.dispose();
+  assert.deepEqual(g.calls.bus, []);
+  assert.equal(g.tasks.get(run.taskId).status, 'pending'); assert.ok(g.schedules.has(stale.scheduleId));
+  await assertHistoryUnchanged(g, run.runId);
 });
 
 test('legacy failed run status exposes persisted child code without inference or rewriting task history', async (t) => {
@@ -3814,7 +3947,7 @@ test('normal child failure keeps structured run error and readable task root/rol
 
 for (const [patch, code] of [
   [{ resolvedMode: 'standard' }, 'ROLE_TOOLS_REQUIRE_FULL'], [{ resolvedMode: null }, 'ROLE_TOOLS_REQUIRE_FULL'],
-  [{ appEnabled: false }, 'ROLE_TOOLS_DISABLED'], [{ disabledTools: ['gm_add'] }, 'ROLE_TOOLS_DISABLED'],
+  [{ appEnabled: false }, 'ROLE_TOOLS_DISABLED'], [{ disabledTools: ['fact_get'] }, 'ROLE_TOOLS_DISABLED'],
 ]) test(`run refuses tool setup ${JSON.stringify(patch)} without config writes or model work`, async (t) => {
   let writes = 0; const f = await fixture(t, { toolStatus: { main: patch }, onToolMode: () => writes++ });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
@@ -3867,7 +4000,8 @@ test('explicit tool-mode mutation fences new run, result reads and concurrent se
     assert.equal(role, 'main'); assert.equal(id, 'saved-main'); assert.equal(mode, 'full'); entered = true;
   } });
   const run = await f.service.run({ problem: 'fixture' }, origin);
-  await assert.rejects(f.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RESEARCH_UNSETTLED' });
+  await assert.rejects(f.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RUN_BUSY' });
+  assert.equal(entered, false);
   await f.dispatch(); await f.wait(run.runId); await f.service.stop(run.runId, origin);
   await f.waitIdle(run.runId);
   const writing = f.service.setToolMode(run.runId, 'main', 'full', origin);
@@ -3884,20 +4018,22 @@ test('explicit tool-mode mutation fences new run, result reads and concurrent se
 });
 
 test('setup remains read-only while indeterminate cleanup blocks mutation', async (t) => {
-  const f = await fixture(t, { coreDisposeError: true });
+  let writes = 0;
+  const f = await fixture(t, { coreDisposeError: true, onToolMode: () => writes++ });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await f.wait(run.runId);
-  const before = structuredClone(f.calls.starts.length), aborts = f.calls.abort.length;
+  assert.equal((await f.waitIdle(run.runId)).runtimeCleanupPending, true);
+  const before = f.calls.starts.length, aborts = f.calls.abort.length;
   assert.equal((await f.service.setupStatus(run.runId, origin)).roles.length, 3);
-  assert.equal(f.calls.starts.length, before); assert.equal(f.calls.abort.length, aborts);
-  await assert.rejects(f.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RESEARCH_UNSETTLED' });
+  await assert.rejects(f.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RECOVERY_BLOCKED', blockingRunId: run.runId });
+  assert.equal(writes, 0); assert.equal(f.calls.starts.length, before); assert.equal(f.calls.abort.length, aborts);
 });
 
-for (const uncertain of [false, true]) test(`legacy actual Runtime result provenance survives frozen primary projection; cleanup unknown=${uncertain}`, async t => {
+for (const uncertain of [false, true]) test(`terminal result returns real Runtime diagnostics without rewriting the journal (cleanup unknown=${uncertain})`, async t => {
   const behavior = { turn: async () => { throw Object.assign(new Error('opaque stopped setup'), { code: 'MODEL_TURN_FAILED' }); } };
   const f = await fixture(t, behavior), run = await f.service.run({ problem: 'opaque software refusal fixture' }, origin);
   await f.dispatch(); await f.wait(run.runId); await f.waitIdle(run.runId); await f.service.stop(run.runId, origin);
-  const originalError = (await f.store.readJson(`research/runs/${run.runId}/run.json`)).error;
-  assert.equal(originalError.code, 'SESSION_NOT_COMPLETED');
+  const journal = `research/runs/${run.runId}/run.json`, before = await f.store.read(journal);
+  assert.equal(JSON.parse(before).error.code, 'SESSION_NOT_COMPLETED');
   const real = await refusalFixture(t, { dataDir: f.dataDir }), reads = [];
   behavior.resultCore = () => { const bridge = real.create(); reads.push(bridge); return bridge; };
   const tools = new Map(); f.sdk.tools = { register: async tool => { tools.set(tool.name, tool); return () => {}; } };
@@ -3910,12 +4046,20 @@ for (const uncertain of [false, true]) test(`legacy actual Runtime result proven
     assert.equal(reply.details.error.rejection.reason, 'response-bytes'); assert.equal(reply.details.error.rejection.observation, 'at-refusal');
     assert.equal(reply.details.error.resultCleanup.confirmed, !uncertain); assert.equal(reply.details.error.runtime.cleanup.confirmed, !uncertain);
     assert.ok(!JSON.stringify(reply).includes('PRIVATE')); assert.equal(real.requests.length, 1); assert.equal(real.requests[0].operation, 'fact_list_page');
-    const persisted = await f.store.readJson(`research/runs/${run.runId}/run.json`);
-    assert.equal(runtimeRejectionInfo(persisted.lastResultError.primary.runtime), null);
-    assert.ok(!JSON.stringify(persisted).includes('checked-facade-result'));
-    assert.deepEqual(persisted.error, originalError);
+    assert.equal(runtimeRejectionInfo(JSON.parse(JSON.stringify(reply.details.error.runtime))), null);
+    assert.deepEqual(await f.store.read(journal), before);
   } finally { fs.open = open; syncBuiltinESMExports(); await Promise.all(reads.map(b => b.dispose())); await f.service.dispose(); }
 });
+
+async function activeResultFixture(t, behavior) {
+  const gate = deferred();
+  t.after(() => gate.resolve());
+  const f = await fixture(t, Object.assign(behavior, { turn: () => gate.promise }));
+  const run = await f.service.run({ problem: 'fixture' }, origin);
+  await f.dispatch();
+  await f.sessionStarted.promise;
+  return { f, run };
+}
 
 for (const failRead of [true, false]) for (const failDispose of [true, false]) test(`result primary=${failRead} cleanup=${failDispose} preserves independent diagnostics and root error`, async (t) => {
   const primary = Object.assign(new Error('PRIVATE_PRIMARY'), { code: 'RESEARCH_RUNTIME_FAILED', phase: 'watch', operation: 'fact_list_page',
@@ -3924,10 +4068,9 @@ for (const failRead of [true, false]) for (const failDispose of [true, false]) t
     cause: { code: 'APP_HOST_ERROR', operation: 'runtime.watch', kind: 'host', capability: 'app/runtime.execute', message: 'PRIVATE_SDK' } });
   const secondary = Object.assign(new Error('PRIVATE_DISPOSE'), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED', phase: 'dispose', indeterminate: true,
     cleanup: { confirmed: false, errors: [{ code: 'RPC_TIMEOUT', phase: 'cleanup-stop' }] }, errors: [{ primary }] });
-  const behavior = { turn: async () => { throw Object.assign(new Error('fixture'), { code: 'MODEL_TURN_FAILED' }); },
-    ...(failRead ? { coreError: { operation: 'fact_list_page', error: primary } } : {}), ...(failDispose ? { readDisposeError: secondary } : {}),
+  const behavior = { ...(failRead ? { coreError: { operation: 'fact_list_page', error: primary } } : {}), ...(failDispose ? { readDisposeError: secondary } : {}),
     onReadDispose: () => { if (!failDispose) primary.cleanup.confirmed = true; } };
-  const f = await fixture(t, behavior); const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await f.wait(run.runId); await f.service.stop(run.runId, origin);
+  const { f, run } = await activeResultFixture(t, behavior);
   const before = await f.service.status(run.runId, origin), taskBefore = structuredClone(f.tasks.get(run.taskId));
   if (failRead || failDispose) await assert.rejects(f.service.result(run.runId, undefined, origin), (e) => e === (failRead ? primary : secondary));
   else assert.deepEqual((await f.service.result(run.runId, undefined, origin)).facts, []);
@@ -3968,8 +4111,7 @@ test('SDK runtime stable codes survive service persistence, status and tool erro
   const secondary = Object.assign(new Error('PRIVATE_DISPOSE'), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED', phase: 'dispose',
     cleanup: { confirmed: false, errors: [cleanupFailure] }, errors: [{ primary }] });
   const expectedPrimary = runtimeFailureInfo(primary), expectedCleanup = runtimeFailureInfo(secondary);
-  const f = await fixture(t, { coreError: { operation: 'fact_list_page', error: primary }, readDisposeError: secondary });
-  const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await f.wait(run.runId); await f.service.stop(run.runId, origin);
+  const { f, run } = await activeResultFixture(t, { coreError: { operation: 'fact_list_page', error: primary }, readDisposeError: secondary });
   await assert.rejects(f.service.result(run.runId, undefined, origin), (error) => error === primary);
   const persisted = await f.store.readJson(`research/runs/${run.runId}/run.json`);
   const status = await f.service.status(run.runId, origin);
@@ -3998,7 +4140,7 @@ test('a later successful result clears only lastResultError, never another read 
   const secondary = Object.assign(new Error('fixture cleanup'), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
   const behavior = { coreError: { operation: 'fact_list_page', error: primary }, readDisposeError: secondary,
     beforeCore: async ({ operation }) => { if (operation === 'fact_list_page' && ++reads === 2) await gate.promise; } };
-  const f = await fixture(t, behavior); const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await f.wait(run.runId); await f.service.stop(run.runId, origin);
+  const { f, run } = await activeResultFixture(t, behavior);
   const first = f.service.result(run.runId, undefined, origin);
   const rejected = assert.rejects(first, (error) => error === primary);
   const second = f.service.result(run.runId, undefined, origin);
@@ -4027,13 +4169,32 @@ test('in-flight result Core read blocks config mutation even for a finished run'
   await reading;
 });
 
-test('uncertain restart discovery leaves a missing session receipt pending', async (t) => {
-  const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin);
-  const entry = { ...recoverySession(f, run.runId), sessionId: null, state: 'creating' };
-  const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [entry] }, { recoveryListError: entry.agentId });
-  assert.deepEqual(g.calls.abort, []);
-  assert.equal((await g.service.status(run.runId, origin)).cleanupPending, true);
-  await assertFreshRunAllowed(g); assert.equal(g.calls.starts.length, 0);
+test('a settled historical result is readable by the original session without restoring control', async t => {
+  const f = await fixture(t, { turn: async () => 'fixture completion' });
+  const run = await f.service.run({ problem: 'fixture' }, origin);
+  await f.dispatch(); await f.wait(run.runId);
+  const done = await f.waitIdle(run.runId);
+  assert.equal(done.state, 'finished');
+  const { sessions } = await f.store.readJson(`research/runs/${run.runId}/run.json`);
+  assert.ok(sessions.length && sessions.every(s => s.abortOutcome === 'not-requested'));
+  const g = await recoveredFixture(t, f, run.runId, {}, { listFacts: [{ fact_id: fid, predecessors: [] }] });
+  await assert.rejects(g.service.result(run.runId, undefined, { ...origin, sessionPath: '/foreign' }), { code: 'OWNER_DENIED' });
+  assert.deepEqual(g.calls.cores, []);
+  const result = await g.service.result(run.runId, undefined, origin);
+  assert.equal(result.projectId, done.projectId); assert.deepEqual(result.facts.map(row => row.fact_id), [fid]);
+  assert.deepEqual(g.calls.core.map(call => call.operation), ['fact_list_page']);
+  assert.ok(g.calls.cores[0].disposed);
+  await assert.rejects(g.service.stop(run.runId, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  assert.deepEqual(g.calls.starts, []); assert.deepEqual(g.calls.taskCreate, []);
+  await assertFreshRunAllowed(g);
+  assert.deepEqual(await g.store.read(`research/runs/${run.runId}/run.json`), g.journal);
+
+  // A completed label alone does not establish a normal model stop.
+  sessions.find(s => s.role === 'worker').modelStopReason = 'length';
+  const uncertain = await recoveredFixture(t, f, run.runId, { sessions });
+  await assert.rejects(uncertain.service.result(run.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
+  await assertSharedRunBlocked(uncertain, run.runId);
+  await assertHistoryUnchanged(uncertain, run.runId);
 });
 
 test('completed verifier with valid matching JSON requires the normal stop reason', async (t) => {
@@ -4073,13 +4234,14 @@ test('result listing contains current graph metadata only, never proof bodies or
 test('missing report and abnormal verifier completion never submit', async (t) => {
   for (const abnormal of [false, true]) {
     const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main') await invoke('math_timed_assign', { task: 'fixture' });
+      if (input.planning) return 'fixture';
       if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
       if (input.role === 'verifier' && abnormal) { await invoke('math_verification_report', GOOD); throw new Error('fixture abnormal terminal'); }
       return JSON.stringify(GOOD);
     } });
     const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch();
     const status = await f.wait(run.runId); assert.equal(status.state, 'failed'); assert.deepEqual(status.verifiedFactIds, []);
+    assert.equal(f.calls.starts.filter(s => s.role === 'verifier').length, 1);
     assert.equal(f.calls.core.filter((c) => c.operation === 'fact_submit').length, 0);
   }
 });
@@ -4101,23 +4263,31 @@ test('unconfirmed session and core cleanup remain visible and block another run'
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await f.sessionStarted.promise;
   const status = await f.service.stop(run.runId, origin); turn.resolve('late ignored');
   assert.equal(status.cleanupPending, true); assert.equal(status.abortOutcome, 'unconfirmed');
-  await assertFreshRunAllowed(f);
+  await f.waitIdle(run.runId);
+  await assertSharedRunBlocked(f, run.runId);
   const g = await fixture(t, { coreDisposeError: true }); const other = await g.service.run({ problem: 'fixture' }, origin); await g.dispatch();
   const final = await g.wait(other.runId); assert.equal(final.cleanupPending, true); assert.equal(final.indeterminate, true);
+  await g.waitIdle(other.runId);
+  await assertSharedRunBlocked(g, other.runId);
   assert.equal((await g.service.dispose()).cleanupPending, true);
 });
 
-test('new worker sessions retain the same run-private notes', async (t) => {
-  let reread = false;
+test('new Worker sessions can read their own prior audit, never another submission', async t => {
+  let reviewPath, reads = 0;
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
-    else if (input.role === 'worker' && workerIndex === 1) {
-      await invoke('math_timed_memory', { action: 'append', text: 'retained fixture note' }); await invoke('fact_submit', candidate);
-    } else if (input.role === 'worker') { assert.equal((await invoke('math_timed_memory', { action: 'read' })).text, 'retained fixture note'); reread = true; }
+    if (input.planning) return 'fixture';
+    if (input.role === 'worker' && workerIndex === 1) {
+      const pending = await invoke('fact_submit', candidate);
+      reviewPath = `reviews/${pending.submissionId}.md`;
+    } else if (input.role === 'worker') {
+      const { content } = await invoke('math_material_read', { path: reviewPath });
+      assert.ok(content.includes(BAD.repair_hints)); reads++;
+      await assert.rejects(invoke('math_material_read', { path: `reviews/submission-${randomUUID()}.md` }), { code: 'WORKER_REVIEW_UNAVAILABLE' });
+    }
     else if (input.role === 'verifier') { await invoke('math_verification_report', BAD); return JSON.stringify(BAD); }
     return 'unverified worker wording is not truth';
   } });
-  const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); assert.equal((await f.wait(run.runId)).state, 'finished'); assert.equal(reread, true);
+  const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); assert.equal((await f.wait(run.runId)).state, 'finished'); assert.equal(reads, 2);
   assert.equal(f.calls.workspaces.filter((w) => w.role === 'worker').length, 1);
   assert.ok(!f.calls.starts.at(-1).prompt.includes('unverified worker wording is not truth'));
 });
@@ -4137,42 +4307,43 @@ async function recoveredFixture(t, f, runId, patch = {}, behavior = {}) {
   await fs.cp(f.dataDir, destination, { recursive: true });
   const store = createContextStore(destination);
   const meta = { ...await store.readJson(`research/runs/${runId}/run.json`), ...patch };
-  await store.write(`research/runs/${runId}/run.json`, JSON.stringify(meta), true);
+  const journal = Buffer.from(JSON.stringify(meta));
+  await store.write(`research/runs/${runId}/run.json`, journal, true);
   const cloneMap = (values) => new Map([...values].map(([id, value]) => [id, structuredClone(value)]));
   const g = await fixture(t, { tasks: cloneMap(f.tasks), schedules: cloneMap(f.schedules), hostSessions: cloneMap(f.hostSessions), ...behavior }, destination);
   t.after(() => fs.rm(destination, { recursive: true, force: true }));
-  return g;
+  return { ...g, journal };
 }
 
-for (const operation of ['gm_add', 'fact_submit', 'fact_revoke', 'local_memory_append']) test(`durable in-flight ${operation} survives a crash and forbids replay`, async (t) => {
+async function assertHistoryUnchanged(f, runId, bytes = f.journal) {
+  for (const key of ['taskCreate', 'schedule', 'unschedule', 'abort', 'lifecycle', 'starts', 'resumes', 'cores', 'core']) {
+    assert.deepEqual(f.calls[key], [], key);
+  }
+  assert.deepEqual(await f.store.read(`research/runs/${runId}/run.json`), bytes);
+}
+
+test('a durable in-flight fact_submit survives a crash and forbids replay', async t => {
+  const operation = 'fact_submit';
   const entered = deferred(), gate = deferred(); t.after(() => gate.resolve());
   const f = await fixture(t, {
-    beforeCore: async (call) => { if (call.operation === operation) { entered.resolve(call); await gate.promise; } },
-    turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) {
-        if (operation === 'gm_add') await invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' });
-        if (operation === 'fact_revoke') await invoke('fact_revoke', { fact_id: fid, reason: 'fixture' });
-        await invoke('math_timed_assign', { task: 'fixture' });
-      } else if (input.role === 'worker' && workerIndex === 1) {
-        if (operation === 'local_memory_append') await invoke('math_timed_memory', { action: 'append', text: 'new fixture note' });
-        else if (operation === 'fact_submit') await invoke('fact_submit', candidate);
-      } else if (input.role === 'verifier') { await invoke('math_verification_report', GOOD); return JSON.stringify(GOOD); }
-      return 'done';
-    },
+    beforeCore: async call => { if (call.operation === operation) { entered.resolve(call); await gate.promise; } },
   });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await entered.promise;
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
   assert.equal(meta.pendingMutations.length, 1); const marker = meta.pendingMutations[0]; assert.equal(marker.operation, operation);
   assert.match(marker.callTag, /^mutation-/); assert.equal((await f.store.readJson(marker.requestFile)).operation, operation);
   const g = await recoveredFixture(t, f, run.runId, { phase: 'overwritten-phase' });
-  const recovered = await g.service.status(run.runId, origin); assert.equal(recovered.indeterminate, true);
-  assert.equal(g.calls.starts.length, 0); assert.equal(g.calls.core.length, 0);
-  await assertFreshRunAllowed(g);
-  assert.equal((await g.store.readJson(`research/runs/${run.runId}/run.json`)).pendingMutations[0].callTag, marker.callTag);
+  const recovered = await g.service.status(run.runId, origin);
+  assert.equal(recovered.state, meta.state); assert.equal(recovered.indeterminate, meta.indeterminate);
+  await assert.rejects(g.service.result(run.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
+  await assertSharedRunBlocked(g, run.runId);
+  await assertHistoryUnchanged(g, run.runId);
+  assert.deepEqual(await g.store.read(marker.requestFile), await f.store.read(marker.requestFile));
+  await assert.rejects(g.store.read(marker.receiptFile), { code: 'ENOENT' });
   const stopping = f.service.stop(run.runId, origin); gate.resolve(); await stopping;
 });
 
-test('full facade error receipt is independent of metadata; definite rejection alone may settle a mutation', async (t) => {
+test('a definite rejection clears only the Core mutation, leaving the unregistered candidate fenced', async (t) => {
   const coreResult = { accepted: true, fact_id: null, write_error: 'original write error' }, coreError = { code: 'write_error', mutationState: 'indeterminate' };
   const failure = Object.assign(new Error('facade rejected'), { code: 'RESEARCH_RUNTIME_REJECTED', requestId: 'original-core-request', indeterminate: true, coreError, coreResult, cleanup: { confirmed: true, errors: [] } });
   const f = await fixture(t, { coreError: { operation: 'fact_submit', error: failure } });
@@ -4182,12 +4353,14 @@ test('full facade error receipt is independent of metadata; definite rejection a
   assert.deepEqual(receipt.coreResult, coreResult); assert.deepEqual(receipt.coreError, coreError); assert.equal(receipt.error.requestId, failure.requestId);
   assert.ok(!JSON.stringify(meta).includes('original write error')); assert.equal(meta.indeterminate, true);
   const rejected = Object.assign(new Error('definite rejection'), { code: 'RESEARCH_RUNTIME_REJECTED', indeterminate: false, cleanup: { confirmed: true, errors: [] }, coreError: { code: 'forbidden' } });
-  const g = await fixture(t, { coreError: { operation: 'gm_add', error: rejected }, turn: async ({ input, invoke }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) { await assert.rejects(invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' })); await invoke('math_timed_assign', { task: 'fixture' }); }
-    return 'done';
-  } });
-  const other = await g.service.run({ problem: 'fixture' }, origin); await g.dispatch(); assert.equal((await g.wait(other.runId)).state, 'finished');
-  const settled = await g.store.readJson(`research/runs/${other.runId}/run.json`); assert.deepEqual(settled.pendingMutations, []); assert.equal(settled.indeterminate, false);
+  const g = await fixture(t, { coreError: { operation: 'fact_submit', error: rejected } });
+  const other = await g.service.run({ problem: 'fixture' }, origin); await g.dispatch();
+  assert.equal((await g.wait(other.runId)).state, 'failed');
+  const settled = await g.store.readJson(`research/runs/${other.runId}/run.json`);
+  assert.deepEqual(settled.pendingMutations, []);
+  assert.equal(settled.indeterminate, true); assert.equal(settled.candidateSettlement.stage, 'submitting');
+  assert.deepEqual(settled.verifiedFactIds, []);
+  await assert.rejects(g.service.result(other.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
   const tags = await g.store.list(settled.mutationReceipts); assert.equal(tags.length, 1);
   assert.deepEqual((await g.store.readJson(`${settled.mutationReceipts}/${tags[0]}/receipt.json`)).coreError, { code: 'forbidden' });
 });
@@ -4216,41 +4389,49 @@ function recoveredCoreTask(runId) {
     handlerKey: null, status: 'pending', metadata: { researchRunId: runId, researchTaskKind: 'core-execution' } };
 }
 
-test('recovery distinguishes a listed-first Core task from the legacy session root and never replays', async (t) => {
-  const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin), core = recoveredCoreTask(run.runId);
-  f.tasks.set(core.taskId, core);
-  const g = await recoveredFixture(t, f, run.runId, { state: 'running', coreTaskId: core.taskId, coreTaskSettlementPending: true }, { taskRows: (rows) => rows.reverse() });
-  const status = await g.service.status(run.runId, origin), meta = await g.store.readJson(`research/runs/${run.runId}/run.json`);
-  assert.equal(status.taskId, run.taskId); assert.equal(status.coreTaskId, core.taskId); assert.equal(meta.owner.sessionId, 'owner-stable-id');
-  assert.equal(meta.owner.sessionPath, origin.sessionPath); assert.equal(status.coreTaskSettlementPending, false); assert.equal(status.cleanupPending, false);
-  assert.equal(g.tasks.get(core.taskId).status, 'failed'); assert.equal(g.tasks.get(run.taskId).status, 'failed');
-  assert.equal(g.calls.taskCreate.length, 0); assert.equal(g.calls.starts.length, 0); assert.equal(g.calls.cores.length, 0);
+test('historical root and Core task identities stay separate and pending without Host cleanup', async t => {
+  const f = await fixture(t), run = await f.service.run({ problem: 'fixture' }, origin);
+  const core = recoveredCoreTask(run.runId); f.tasks.set(core.taskId, core);
+  const g = await recoveredFixture(t, f, run.runId, { state: 'running', coreTaskId: core.taskId, coreTaskSettlementPending: true });
+  const status = await g.service.status(run.runId, origin);
+  assert.equal(status.taskId, run.taskId); assert.equal(status.coreTaskId, core.taskId);
+  assert.equal(status.coreTaskSettlementPending, true);
+  await assert.rejects(g.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RECOVERY_BLOCKED', blockingRunId: run.runId });
+  assert.equal(g.tasks.get(core.taskId).status, 'pending'); assert.equal(g.tasks.get(run.taskId).status, 'pending');
+  await assertHistoryUnchanged(g, run.runId);
 });
 
-for (const behavior of [
-  { taskRows: (rows) => rows.filter((task) => task.scope !== 'app') },
-  { taskRows: (rows) => [...rows, rows.find((task) => task.scope === 'app')] },
-  { taskListError: true }, { coreTaskGetReceipt: { scope: 'session' } },
-]) test('missing, duplicate, failed or conflicting Core discovery retains recovery gates', async (t) => {
-  const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin), core = recoveredCoreTask(run.runId); f.tasks.set(core.taskId, core);
-  const g = await recoveredFixture(t, f, run.runId, { state: 'running', coreTaskId: core.taskId, coreTaskSettlementPending: true }, behavior);
-  const status = await g.service.status(run.runId, origin);
-  assert.equal(status.taskId, run.taskId); assert.equal(status.coreTaskId, core.taskId); assert.equal(status.coreTaskSettlementPending, true); assert.equal(status.cleanupPending, true);
-  await assertFreshRunAllowed(g);
-  await assert.rejects(g.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RESEARCH_UNSETTLED' });
-  assert.equal(g.calls.taskCreate.length, 1); assert.equal(g.calls.taskCreate[0].scope, 'session'); assert.equal(g.calls.cores.length, 0);
+test('shared admission checks the recorded Core task identity and terminal receipt on demand', async t => {
+  const f = await fixture(t), run = await f.service.run({ problem: 'fixture' }, origin);
+  await f.service.stop(run.runId, origin);
+  const core = recoveredCoreTask(run.runId); f.tasks.set(core.taskId, core);
+  const g = await recoveredFixture(t, f, run.runId, { coreTaskId: core.taskId });
+  await assertSharedRunBlocked(g, run.runId);
+  const hostTask = g.tasks.get(core.taskId);
+  Object.assign(hostTask, { status: 'failed', scope: 'session' });
+  await assert.rejects(g.service.run({ problem: 'conflicting receipt' }, origin), {
+    code: 'RECOVERY_BLOCKED', blockingRunId: run.runId, causeCode: 'CORE_TASK_RECEIPT_MISMATCH',
+  });
+  await assertHistoryUnchanged(g, run.runId);
+  hostTask.scope = 'app';
+  const fresh = await g.service.run({ problem: 'verified terminal receipt' }, origin);
+  assert.equal(fresh.state, 'queued');
+  await g.service.stop(fresh.runId, origin);
+  assert.deepEqual(await g.store.read(`research/runs/${run.runId}/run.json`), g.journal);
+  assert.equal(g.calls.taskCreate.length, 1); assert.equal(g.calls.taskCreate[0].scope, 'session');
+  assert.deepEqual(g.calls.starts, []); assert.deepEqual(g.calls.cores, []);
 });
 
 test('an orphan App Core task never supplies missing root task or originating owner identity', async (t) => {
   const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin), core = recoveredCoreTask(run.runId); f.tasks.set(core.taskId, core);
   const g = await recoveredFixture(t, f, run.runId, { state: 'running', taskId: null, owner: null, taskCreatePending: true,
-    coreTaskId: null, coreTaskCreatePending: true, coreTaskSettlementPending: true }, { taskRows: (rows) => rows.filter((task) => task.scope === 'app') });
-  const meta = await g.store.readJson(`research/runs/${run.runId}/run.json`);
-  assert.equal(meta.taskId, null); assert.equal(meta.owner, null); assert.equal(meta.coreTaskId, null);
-  assert.equal(meta.taskCreatePending, true); assert.equal(meta.coreTaskCreatePending, true); assert.equal(meta.cleanupPending, true);
-  assert.equal(g.tasks.get(core.taskId).status, 'failed'); assert.equal(g.tasks.get(run.taskId).status, 'pending');
+    coreTaskId: null, coreTaskCreatePending: true, coreTaskSettlementPending: true });
   await assert.rejects(g.service.status(run.runId, origin), { code: 'OWNER_DENIED' });
-  await assertFreshRunAllowed(g);
+  await assert.rejects(g.service.stop(run.runId, origin), { code: 'OWNER_DENIED' });
+  await assert.rejects(g.service.result(run.runId, undefined, origin), { code: 'OWNER_DENIED' });
+  await assertSharedRunBlocked(g, run.runId);
+  assert.equal(g.tasks.get(core.taskId).status, 'pending'); assert.equal(g.tasks.get(run.taskId).status, 'pending');
+  await assertHistoryUnchanged(g, run.runId);
 });
 
 test('terminal Core authorization cannot clear persisted unknown runtime or mathematical mutation fences', async (t) => {
@@ -4264,50 +4445,42 @@ test('terminal Core authorization cannot clear persisted unknown runtime or math
   const status = await g.service.status(run.runId, origin);
   assert.equal(status.coreTaskSettlementPending, true); assert.equal(status.cleanupPending, true); assert.equal(status.indeterminate, true);
   assert.equal(status.error.runtime.startOutcome, 'unknown'); assert.equal(status.runtimeCleanupPending, true);
-  const stopped = await g.service.stop(run.runId, origin);
-  assert.equal(stopped.cleanupPending, true); assert.equal(stopped.runtimeCleanupPending, true); assert.equal(stopped.abortOutcome, 'unconfirmed');
-  assert.deepEqual(stopped.error, status.error); assert.equal(stopped.runtimeCleanupError.runtime.startOutcome, 'unknown');
-  const meta = await g.store.readJson(`research/runs/${run.runId}/run.json`); assert.deepEqual(meta.pendingMutations, pendingMutations);
-  const h = await recoveredFixture(t, g, run.runId);
-  const again = await h.service.stop(run.runId, origin);
-  assert.equal(again.runtimeCleanupPending, true); assert.equal(again.cleanupPending, true); assert.equal(again.abortOutcome, 'unconfirmed');
-  assert.deepEqual(again.error, status.error); assert.equal(again.runtimeCleanupError.runtime.startOutcome, 'unknown');
-  assert.equal(h.calls.cores.length, 0); assert.equal(h.calls.starts.length, 0);
-  await assert.rejects(h.service.result(run.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
-  await assert.rejects(h.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RESEARCH_UNSETTLED' });
-  await assertFreshRunAllowed(g);
-  await assertFreshRunAllowed(h);
+  assert.equal(status.abortOutcome, 'unconfirmed'); assert.equal(status.runtimeCleanupError.runtime.startOutcome, 'unknown');
+  await assert.rejects(g.service.stop(run.runId, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assert.rejects(g.service.result(run.runId, undefined, origin), { code: 'RUN_UNSETTLED' });
+  await assert.rejects(g.service.setToolMode(run.runId, 'main', 'full', origin), { code: 'RECOVERY_BLOCKED', blockingRunId: run.runId });
+  await assertSharedRunBlocked(g, run.runId);
+  await assertHistoryUnchanged(g, run.runId);
 });
 
-test('legacy cleanupErrors uncertainty survives truncation, repeated stop and another restart', async (t) => {
-  const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin);
+test('legacy cleanup uncertainty survives diagnostic truncation and repeated read-only restarts', async t => {
+  const f = await fixture(t), run = await f.service.run({ problem: 'fixture' }, origin);
   const unknown = { code: 'RESEARCH_RUNTIME_FAILED', runtime: { code: 'RESEARCH_RUNTIME_FAILED', phase: 'start', operation: 'gm_search',
     requestId: '12345678-1234-1234-1234-123456789abc', startOutcome: 'unknown', runtimeId: null, cleanup: { confirmed: false, errors: [] }, requests: [] } };
+  const cleanupErrors = [unknown, ...Array.from({ length: 32 }, () => ({ code: 'CONTROL_TIMEOUT' }))];
   const g = await recoveredFixture(t, f, run.runId, { state: 'failed', cleanupPending: true, indeterminate: true,
-    error: { code: 'SESSION_NOT_COMPLETED' }, cleanupErrors: [unknown], runtimeCleanupPending: undefined, runtimeCleanupError: undefined }, { unscheduleError: true });
-  for (let n = 0; n < 40; n++) {
-    const status = await g.service.stop(run.runId, origin);
+    error: { code: 'SESSION_NOT_COMPLETED' }, cleanupErrors, runtimeCleanupPending: undefined, runtimeCleanupError: undefined });
+  for (let n = 0; n < 2; n++) {
+    const current = n === 0 ? g : await fixture(t, { tasks: g.tasks, schedules: g.schedules }, g.dataDir);
+    await assert.rejects(current.service.stop(run.runId, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+    const status = await current.service.status(run.runId, origin);
     assert.equal(status.runtimeCleanupPending, true); assert.equal(status.abortOutcome, 'unconfirmed');
     assert.equal(status.error.code, 'SESSION_NOT_COMPLETED');
+    assert.equal(status.cleanupErrors.length, 32); assert.equal(status.cleanupErrors.some(error => error.runtime), false);
+    assert.equal(status.runtimeCleanupError.runtime.requestId, unknown.runtime.requestId);
+    assert.equal(status.runtimeCleanupError.runtime.startOutcome, 'unknown');
+    await current.service.dispose();
+    await assertHistoryUnchanged(current, run.runId, g.journal);
   }
-  const status = await g.service.status(run.runId, origin);
-  assert.equal(status.cleanupErrors.length, 32); assert.equal(status.cleanupErrors.some((error) => error.runtime), false);
-  assert.equal(status.runtimeCleanupError.runtime.requestId, unknown.runtime.requestId);
-  assert.equal(status.runtimeCleanupError.runtime.startOutcome, 'unknown');
-  const h = await recoveredFixture(t, g, run.runId, {}, { unscheduleError: false });
-  const stopped = await h.service.stop(run.runId, origin);
-  assert.equal(stopped.runtimeCleanupPending, true); assert.equal(stopped.cleanupPending, true); assert.equal(stopped.abortOutcome, 'unconfirmed');
-  assert.equal(stopped.error.code, 'SESSION_NOT_COMPLETED'); assert.equal(stopped.runtimeCleanupError.runtime.startOutcome, 'unknown');
-  assert.equal(h.calls.cores.length, 0);
 });
 
 test('a late runtime failure ORs indeterminate without replacing the first stop cause', async (t) => {
   const entered = deferred(), gate = deferred(); t.after(() => gate.resolve());
   const unknown = Object.assign(new Error('PRIVATE_LATE'), { code: 'RESEARCH_RUNTIME_FAILED', phase: 'start', startOutcome: 'unknown',
     indeterminate: true, cleanup: { confirmed: false, errors: [] } });
-  const f = await fixture(t, { turn: async ({ invoke }) => { await invoke('gm_search', { query: 'fixture' }); },
-    beforeCore: async ({ operation }) => { if (operation === 'gm_search') { entered.resolve(); await gate.promise; } },
-    coreError: { operation: 'gm_search', error: unknown }, coreDisposeError: true });
+  const f = await fixture(t, { turn: async ({ invoke }) => { await invoke('fact_search', { query: 'fixture' }); },
+    beforeCore: async ({ operation }) => { if (operation === 'fact_search') { entered.resolve(); await gate.promise; } },
+    coreError: { operation: 'fact_search', error: unknown }, coreDisposeError: true });
   const run = await f.service.run({ problem: 'fixture' }, origin); await f.dispatch(); await entered.promise;
   const stopping = f.service.stop(run.runId, origin);
   assert.equal((await f.service.status(run.runId, origin)).error.code, 'EXPLICIT_STOP');
@@ -4322,9 +4495,11 @@ test('legacy final read-dispose failure without runtime metadata seeds a conserv
   const g = await recoveredFixture(t, f, run.runId, { state: 'failed', cleanupPending: true,
     runtimeCleanupPending: undefined, runtimeCleanupError: undefined,
     lastResultError: { primary: null, cleanup: { confirmed: false, error: { code: 'CONTROL_TIMEOUT' } } } });
-  const status = await g.service.stop(run.runId, origin);
+  const status = await g.service.status(run.runId, origin);
   assert.equal(status.runtimeCleanupPending, true); assert.equal(status.runtimeCleanupError.code, 'CONTROL_TIMEOUT');
-  assert.equal(status.cleanupPending, true); assert.equal(status.abortOutcome, 'unconfirmed'); assert.equal(g.calls.cores.length, 0);
+  assert.equal(status.cleanupPending, true); assert.equal(status.abortOutcome, 'unconfirmed');
+  await assert.rejects(g.service.stop(run.runId, origin), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assertHistoryUnchanged(g, run.runId);
 });
 
 test('same-generation actual Core dispose can clear only runtime uncertainty, never mathematical pending markers', async (t) => {
@@ -4344,7 +4519,7 @@ test('same-generation actual Core dispose can clear only runtime uncertainty, ne
   const g = await recoveredFixture(t, f, run.runId);
   assert.equal((await g.service.status(run.runId, origin)).runtimeCleanupPending, false);
   assert.equal((await g.service.status(run.runId, origin)).indeterminate, true);
-  await assertFreshRunAllowed(g);
+  await assertSharedRunBlocked(g, run.runId);
 });
 
 for (const fields of [
@@ -4356,55 +4531,13 @@ for (const fields of [
 ]) test(`invalid persisted runtime latch is rejected: ${JSON.stringify(fields)}`, async (t) => {
   const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin);
   const g = await recoveredFixture(t, f, run.runId, fields);
-  await assert.rejects(g.service.status(run.runId, origin), { code: 'RUN_NOT_FOUND' });
-  const fresh = await assertFreshRunAllowed(g);
-  assert.equal(fresh.recoveryWarnings[0].error.code, 'RECOVERY_RECORD_INVALID');
-  assert.doesNotMatch(JSON.stringify(fresh.recoveryWarnings), /PRIVATE/);
-  const stored = await g.store.readJson(`research/runs/${run.runId}/run.json`);
-  for (const [key, value] of Object.entries(fields)) assert.deepEqual(stored[key], value);
+  await assert.rejects(g.service.status(run.runId, { ...origin, sessionPath: '/foreign' }), { code: 'OWNER_DENIED' });
+  await assert.rejects(g.service.status(run.runId, origin), { code: 'RECOVERY_RECORD_INVALID', message: 'RECOVERY_RECORD_INVALID' });
+  await assertSharedRunBlocked(g, run.runId);
+  await assertHistoryUnchanged(g, run.runId);
 });
 
-test('recovery uses idle evidence and repeats unconfirmed stops, without clearing indeterminate', async (t) => {
-  const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin); const entry = recoverySession(f, run.runId);
-  const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [entry] }, { abortUnconfirmed: true });
-  assert.equal((await g.service.status(run.runId, origin)).cleanupPending, false);
-  assert.equal((await g.store.readJson(`research/runs/${run.runId}/run.json`)).sessions[0].abortOutcome, 'idle-confirmed');
-  const h = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [entry], indeterminate: true }, { abortUnconfirmed: true, sessionContext: { isStreaming: true } });
-  assert.equal((await h.service.status(run.runId, origin)).cleanupPending, true);
-  h.sdk.sessions.context = async ({ sessionId }) => ({ sessionId, isStreaming: false, isCompacting: false, pendingMessageCount: null, systemPrompt: null, model: null });
-  const stopped = await h.service.stop(run.runId, origin); assert.equal(stopped.cleanupPending, false); assert.equal(stopped.indeterminate, true);
-  await assertFreshRunAllowed(h);
-  const unknown = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [{ ...entry, sendState: 'unconfirmed' }] }, { abortUnconfirmed: true });
-  assert.equal((await unknown.service.status(run.runId, origin)).cleanupPending, true);
-});
-
-test('recovery candidate discovery never substitutes for get/list namespace and identity proof', async (t) => {
-  for (const behavior of [
-    { getProjectionPatch: { namespace: undefined } }, { getProjectionPatch: { namespace: 'home' } },
-    { getProjectionPatch: { kind: 'conflicting-public-kind' } }, { listProjectionPatch: { namespace: 'home' } },
-    { listProjectionPatch: { lifecycle: 'archived' } }, { duplicateSessionRows: true }, { sessionInfoListError: true },
-  ]) {
-    const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin); const entry = recoverySession(f, run.runId);
-    const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions: [{ ...entry, sessionId: null }] }, { officialSdk: true, ...behavior });
-    assert.equal((await g.service.status(run.runId, origin)).cleanupPending, true);
-    assert.deepEqual(g.calls.abort, []); assert.equal(g.calls.starts.length, 0);
-    if (behavior.listProjectionPatch?.namespace === 'home') assert.equal(g.calls.bus.some((c) => c.verb === 'session:get'), false);
-    await assertFreshRunAllowed(g);
-  }
-});
-
-test('damaged-run discovery with namespace omitted still requires get to prove App ownership', async (t) => {
-  const f = await fixture(t); const runId = 'run-damaged-projection';
-  await f.store.mkdir(`research/runs/${runId}`); await f.store.write(`research/runs/${runId}/run.json`, '{broken');
-  recoverySession(f, runId);
-  const g = await fixture(t, { officialSdk: true, hostSessions: f.hostSessions, getProjectionPatch: { namespace: 'home' } }, f.dataDir);
-  assert.equal(g.calls.bus.some((c) => c.verb === 'session:get'), true);
-  assert.deepEqual(g.calls.abort, []); assert.equal(g.calls.starts.length, 0);
-  await assertFreshRunAllowed(g);
-  assert.equal((await f.store.read(`research/runs/${runId}/run.json`)).toString(), '{broken');
-});
-
-test('retired slots are never cleaned or replayed, malformed live researcher records still require recovery', async t => {
+test('retired slots are ignored but a malformed current researcher fails on access without cleanup', async t => {
   const f = await fixture(t), projectId = 'retired-research';
   const slots = [
     { schemaVersion: 1, runId: 'run-slot', workerId: 'worker-1' },
@@ -4419,97 +4552,65 @@ test('retired slots are never cleaned or replayed, malformed live researcher rec
     await f.store.write(loc + '/run.json', JSON.stringify({ ...record, mode: 'project-worker', projectId, state: 'running' }));
     schedules.set(runId, { scheduleId: runId, scope: 'app', pluginId: 'hana-math', handlerKey: 'math-research-once', payload: { runId } });
   }
-  const eager = await fixture(t, { schedules }, f.dataDir);
-  assert.deepEqual(eager.calls.unschedule, []);
-  assert.deepEqual((await eager.service.dispose()).recoveryErrors, []);
-  const deferred = await fixture(t, { schedules, createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
-  const timed = await deferred.service.run({ problem: 'Independent timed investigation' }, origin);
-  await deferred.service.stop(timed.runId, origin);
+  const g = await fixture(t, { schedules }, f.dataDir);
+  for (const { runId } of slots) await assert.rejects(g.service.status(runId, origin), { code: 'RUN_NOT_FOUND' });
+  const timed = await g.service.run({ problem: 'Independent timed investigation' }, origin);
+  await g.service.stop(timed.runId, origin);
   for (const { runId } of slots) assert.ok(schedules.has(runId));
   const id = 'run-broken-researcher';
   await f.store.mkdir('research/runs/' + id);
   await f.store.write('research/runs/' + id + '/run.json', JSON.stringify({ ...researcherRecord(projectId, personB, id),
     projectId, runId: id, mode: 'project-worker', state: 'running', cleanupPending: 'invalid' }));
   schedules.set(id, { scheduleId: id, scope: 'app', pluginId: 'hana-math', handlerKey: 'math-research-once', payload: { runId: id } });
-  const recovered = await fixture(t, { schedules, tasks: deferred.tasks }, f.dataDir);
-  assert.deepEqual(recovered.calls.unschedule, [id]);
-  assert.ok((await recovered.service.dispose()).recoveryErrors.some(row => row.runId === id));
+  const recovered = await fixture(t, { schedules, tasks: g.tasks }, f.dataDir);
+  await assert.rejects(recovered.service.status(id, origin), { code: 'OWNER_DENIED' });
+  await assert.rejects(recovered.service.prepareProjectWorkerHistory({ projectId, workerId: personB, runId: id }, () => true),
+    { code: 'RECOVERY_RECORD_INVALID' });
+  await assertSharedRunBlocked(recovered, id);
+  await recovered.service.dispose();
+  assert.ok(schedules.has(id)); assert.deepEqual(recovered.calls.unschedule, []);
 });
 
-test('cold recovery progress counts terminal and damaged-record queries only, without affecting cleanup', async t => {
-  const samples = [], order = [];
-  const createService = (sdk, options) => {
-    const register = sdk.tasks.registerHandler;
-    sdk.tasks.registerHandler = (...args) => { order.push('register'); return register(...args); };
-    return createResearchService(sdk, { ...options, onRecoveryProgress(sample) {
-      order.push('progress'); samples.push(sample);
-      if (sample.reconciledRuns === 0) throw new Error('fixture observer threw');
-      return Promise.reject(new Error('fixture observer rejected'));
-    } });
-  };
-  const f = await fixture(t, { createService });
-  const counts = ({ reconciledRuns, listQueries, getQueries, deliveryQueries, historicalSessionAbortAttempts }) =>
-    [reconciledRuns, listQueries, getQueries, deliveryQueries, historicalSessionAbortAttempts];
-  assert.deepEqual(samples.map(counts), [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
-  assert.deepEqual(order, ['progress', 'progress', 'register']);
-  const run = await f.service.run({ problem: 'opaque progress fixture' }, origin);
+test('cold construction and an authorized status read leave unrelated damaged history untouched', async t => {
+  const f = await fixture(t), run = await f.service.run({ problem: 'fixture' }, origin);
   await f.service.stop(run.runId, origin); await f.service.dispose();
-  const terminal = `research/runs/${run.runId}/run.json`, before = await f.store.read(terminal);
-  const damagedId = 'run-progress-damaged', damaged = `research/runs/${damagedId}/run.json`;
+  const file = 'research/runs/' + run.runId + '/run.json', before = await f.store.read(file);
+  const damagedId = 'run-damaged', damaged = 'research/runs/' + damagedId + '/run.json';
   await f.store.write(damaged, '{broken');
-  const child = recoverySession(f, damagedId);
-  const task = { taskId: 'damaged-progress-task', pluginId: 'hana-math', status: 'running', scope: 'session', delivery: 'next-step',
+  recoverySession(f, damagedId);
+  const task = { taskId: 'damaged-task', pluginId: 'hana-math', status: 'running', scope: 'session', delivery: 'next-step',
     parentSessionId: 'owner-stable-id', parentSessionPath: origin.sessionPath, metadata: { researchRunId: damagedId } };
   f.tasks.set(task.taskId, task);
-  samples.length = 0; order.length = 0;
-  const g = await fixture(t, { createService, tasks: f.tasks, hostSessions: f.hostSessions }, f.dataDir);
-  assert.deepEqual(samples.map(sample => sample.reconciledRuns), [0, 1, 2]);
-  // Both runs list schedules and tasks. Only the damaged run needs agents,
-  // three role lists and one identity list. The task fail isn't counted.
-  assert.deepEqual(counts(samples.at(-1)), [2, 9, 3, 1, 1]);
-  assert.deepEqual(order, ['progress', 'progress', 'progress', 'register']);
-  for (const [i, sample] of samples.entries()) {
-    assert.ok(Object.isFrozen(sample));
-    assert.deepEqual(Object.keys(sample).sort(), ['deliveryQueries', 'elapsedMs', 'getQueries', 'historicalSessionAbortAttempts', 'listQueries', 'reconciledRuns']);
-    assert.ok(Number.isFinite(sample.elapsedMs) && sample.elapsedMs >= (samples[i - 1]?.elapsedMs ?? 0));
-  }
-  assert.deepEqual(g.calls.abort, [child.sessionId]);
-  assert.deepEqual(g.calls.lifecycle, [`fail:${task.taskId}`]);
-  assert.equal(task.status, 'failed');
-  const status = await g.service.stop(run.runId, origin);
-  assert.ok(status.recoveryWarnings.some(w => w.runId === damagedId));
-  assert.equal(samples.length, 3); // Explicit stop is outside cold recovery.
-  assert.deepEqual(await f.store.read(terminal), before);
+  const hostReads = [], tasksBefore = structuredClone(f.tasks);
+  const g = await fixture(t, { tasks: f.tasks, hostSessions: f.hostSessions, officialSdk: true, createService(sdk, options) {
+    const tasks = { ...sdk.tasks };
+    for (const name of ['get', 'list', 'listSchedules', 'getDelivery']) {
+      tasks[name] = (...args) => { hostReads.push(name); return sdk.tasks[name](...args); };
+    }
+    return createResearchService({ ...sdk, tasks }, options);
+  } }, f.dataDir);
+  const status = await g.service.status(run.runId, origin);
+  assert.equal(status.state, 'stopped'); assert.deepEqual(status.recoveryWarnings, []);
+  await assert.rejects(g.service.status(damagedId, origin), { code: 'RECOVERY_RECORD_INVALID' });
+  assert.deepEqual(hostReads, []); assert.deepEqual(g.calls.bus, []);
+  assert.deepEqual(g.tasks, tasksBefore);
+  await assertHistoryUnchanged(g, run.runId, before);
   assert.equal((await f.store.read(damaged)).toString(), '{broken');
+  await assert.rejects(f.store.read('research/recovery-errors.json'), { code: 'ENOENT' });
 });
 
-test('recovery task failures still abort known owned sessions and never claim delivery', async (t) => {
-  for (const behavior of [{ taskListError: true, scheduleListError: true, recoveryListError: 'saved-verifier' }, { failReceipt: { taskId: 'foreign' } }, { failReceipt: { status: 'running' } }]) {
-    const f = await fixture(t); const run = await f.service.run({ problem: 'fixture' }, origin); const entry = recoverySession(f, run.runId);
-    const sessions = [entry];
-    if (behavior.recoveryListError) sessions.push({ ...entry, role: 'verifier', agentId: 'saved-verifier', sessionId: null, kind: `math-research:${run.runId}:1` });
-    const g = await recoveredFixture(t, f, run.runId, { state: 'running', sessions }, behavior);
-    const recovered = await g.service.status(run.runId, origin); assert.equal(recovered.cleanupPending, true); assert.equal(recovered.delivery.delivered, false);
-    assert.deepEqual(g.calls.abort, [entry.sessionId]); assert.equal(g.calls.starts.length, 0);
-  }
-});
-
-test('incomplete and corrupt historical run metadata warn without blocking a fresh run or overwriting evidence', async (t) => {
-  for (const corrupt of [null, '{bad json', '{}']) {
-    const f = await fixture(t); const runId = 'run-corrupt';
-    await f.store.mkdir(`research/runs/${runId}`);
-    if (corrupt !== null) await f.store.write(`research/runs/${runId}/run.json`, corrupt);
-    const session = recoverySession(f, runId);
-    const task = { taskId: 'damaged-task', pluginId: 'hana-math', status: 'running', scope: 'session', delivery: 'next-step', parentSessionId: 'owner-stable-id', parentSessionPath: origin.sessionPath, metadata: { researchRunId: runId } };
+test('missing, corrupt and ownerless journals fail on access without overwriting evidence', async t => {
+  for (const [content, code] of [[null, 'RUN_NOT_FOUND'], ['{bad json', 'RECOVERY_RECORD_INVALID'], ['{}', 'OWNER_DENIED']]) {
+    const f = await fixture(t), runId = 'run-corrupt', file = 'research/runs/' + runId + '/run.json';
+    await f.store.mkdir('research/runs/' + runId);
+    if (content !== null) await f.store.write(file, content);
     const core = recoveredCoreTask(runId);
-    const g = await fixture(t, { hostSessions: f.hostSessions, tasks: new Map([[core.taskId, core], [task.taskId, task]]) }, f.dataDir);
-    assert.equal(core.status, 'failed'); assert.equal(task.status, 'failed');
-    assert.equal(task.error, `Hana Math: RECOVERY_RECORD_INVALID; role=unknown; child=unknown; runId=${runId}`);
-    const fresh = await assertFreshRunAllowed(g); assert.equal(fresh.recoveryWarnings.length, 1);
-    assert.deepEqual(g.calls.abort, [session.sessionId]); assert.equal(g.calls.starts.length, 0);
-    const errors = await f.store.readJson('research/recovery-errors.json'); assert.equal(errors.blocked, false); assert.equal(errors.errors[0].runId, runId);
-    if (corrupt !== null) assert.equal((await f.store.read(`research/runs/${runId}/run.json`)).toString(), corrupt);
-    else await assert.rejects(f.store.read(`research/runs/${runId}/run.json`), { code: 'ENOENT' });
+    const g = await fixture(t, { tasks: new Map([[core.taskId, core]]) }, f.dataDir);
+    await assert.rejects(g.service.status(runId, origin), { code });
+    await assertSharedRunBlocked(g, runId);
+    assert.equal(core.status, 'pending'); assert.deepEqual(g.calls.lifecycle, []);
+    if (content !== null) assert.equal((await g.store.read(file)).toString(), content);
+    else await assert.rejects(g.store.read(file), { code: 'ENOENT' });
   }
 });
 
@@ -4522,9 +4623,9 @@ test('verifier receives complete bodies and predecessor locators, while metadata
     assert.equal(input.toolNames.includes('read'), false);
     const read = (path, cursor) => invoke('math_material_read', { path, ...(cursor && { cursor }) });
     if (input.role === 'worker') assert.match(input.prompt, /text-only mathematics/);
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture task' });
+    if (input.planning) return 'fixture task';
     else if (input.role === 'worker' && workerIndex === 1) {
-      await invoke('math_timed_memory', { action: 'append', text: 'PRIVATE-NOTE-NOT-FOR-VERIFIER' });
+      await fs.writeFile(path.join(input.cwd, 'local_memory/note.txt'), 'PRIVATE-NOTE-NOT-FOR-VERIFIER');
       assert.equal((await read('TASK.md')).content.trim(), 'fixture task');
       await assert.rejects(read('local_memory/note.txt'), { code: 'ROLE_DENIED' });
       await assert.rejects(read('skills/elaboration/SKILL.md'), { code: 'ROLE_DENIED' });
@@ -4586,7 +4687,7 @@ test('verifier UTF-8 budget rejects before pending and permits a smaller candida
   const tooLarge = { ...candidate, statement: '界'.repeat(87380), proof: '字'.repeat(87380) };
   assert.ok(tooLarge.statement.length + tooLarge.proof.length < 512 * 1024);
   const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-    if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
+    if (input.planning) return 'fixture';
     else if (input.role === 'worker' && workerIndex === 1) {
       await assert.rejects(invoke('fact_submit', tooLarge), { code: 'VERIFIER_INPUT_TOO_LARGE' });
       const metadataHeavy = { ...candidate, external_refs: Array.from({ length: 3 }, () => ({ opaque: 'x'.repeat(180 * 1024) })) };
@@ -4609,11 +4710,7 @@ test('successful mutation receipt cannot clear its durable fence when the cleari
   let marker, injected = 0, seenReceipt;
   const f = await fixture(t, {
     beforeCore: async ({ binding, operation }) => {
-      if (operation === 'gm_add') marker = (await f.store.readJson(`research/runs/${binding.runId}/run.json`)).pendingMutations[0];
-    },
-    turn: async ({ input, invoke }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('gm_add', { kind: 'observation', claim: 'fixture', evidence: 'fixture' });
-      return 'done';
+      if (operation === 'fact_submit') marker = (await f.store.readJson(`research/runs/${binding.runId}/run.json`)).pendingMutations[0];
     },
   });
   const run = await f.service.run({ problem: 'fixture' }, origin);
@@ -4623,7 +4720,7 @@ test('successful mutation receipt cannot clear its durable fence when the cleari
       const saving = JSON.parse(await fs.readFile(source, 'utf8'));
       if (saving.pendingMutations.length === 0) {
         seenReceipt = await f.store.readJson(marker.receiptFile);
-        assert.equal(seenReceipt.ok, true); assert.equal(seenReceipt.operation, 'gm_add');
+        assert.equal(seenReceipt.ok, true); assert.equal(seenReceipt.operation, 'fact_submit');
         injected++;
         throw Object.assign(new Error('fixture clearing metadata rename failed'), { code: 'EIO' });
       }
@@ -4633,14 +4730,14 @@ test('successful mutation receipt cannot clear its durable fence when the cleari
   syncBuiltinESMExports();
   const restore = () => { mocked.mock.restore(); syncBuiltinESMExports(); }; t.after(restore);
   await f.dispatch(); const status = await f.wait(run.runId); restore();
-  assert.equal(injected, 1); assert.deepEqual(seenReceipt.result, { results: [] });
+  assert.equal(injected, 1); assert.deepEqual(seenReceipt.result, { accepted: true, fact_id: fid });
   assert.equal(status.state, 'failed'); assert.equal(status.indeterminate, true);
   const meta = await f.store.readJson(`research/runs/${run.runId}/run.json`);
   assert.equal(meta.pendingMutations.length, 1); assert.equal(meta.pendingMutations[0].callTag, marker.callTag);
   assert.equal(meta.indeterminate, true); assert.deepEqual(await f.store.readJson(marker.receiptFile), seenReceipt);
   const g = await recoveredFixture(t, f, run.runId);
   assert.equal((await g.service.status(run.runId, origin)).indeterminate, true);
-  await assertFreshRunAllowed(g);
+  await assertSharedRunBlocked(g, run.runId);
   assert.equal(g.calls.starts.length, 0); assert.equal(g.calls.core.length, 0);
 });
 
@@ -4712,8 +4809,10 @@ for (const history of [60, 600]) test(`deferred Research does zero historical I/
   await store.mkdir(`research/projects/${projectId}`, true);
   await store.write(`research/projects/${projectId}/project.json`, JSON.stringify({ schemaVersion: 2,
     collaboration: 'objective', projectId, researchers: [] }));
-  const originalRead = fs.open, originalList = fs.readdir, progress = [], historical = [], host = [];
+  const originalRead = fs.open, originalList = fs.readdir, historical = [], host = [];
+  let indexRead = false;
   fs.open = (file, ...args) => {
+    if (file === store.absolute(`research/projects/${projectId}/project.json`)) indexRead = true;
     if (typeof file === 'string' && file.startsWith(`${runBase}/run-prior-`)) historical.push('open');
     return originalRead(file, ...args);
   };
@@ -4721,6 +4820,7 @@ for (const history of [60, 600]) test(`deferred Research does zero historical I/
     if (file === runBase) historical.push('list');
     return originalList(file, ...args);
   };
+  syncBuiltinESMExports();
   try {
     const f = await fixture(t, { realContexts: true, async createService(sdk, options) {
       for (const [domain, names] of [['tasks', ['get', 'list', 'listSchedules', 'getDelivery', 'unschedule']], ['sessions', ['get','list','context','abort']]]) {
@@ -4728,28 +4828,30 @@ for (const history of [60, 600]) test(`deferred Research does zero historical I/
           const fn = sdk[domain][name]; sdk[domain][name] = (...args) => { host.push(`${domain}.${name}`); return fn(...args); };
         }
       }
-      return createResearchService(sdk, { ...options, deferHistoricalWork: true, onRecoveryProgress: row => progress.push(row) });
+      return createResearchService(sdk, options);
     } }, dir);
+    assert.equal(indexRead, false);
     assert.equal(f.service.projectDashboardHistorySeal(projectId, []), null);
     await f.prepareWorker(projectId, workerId);
     await f.service.confirmProjectAdmission(projectId, [], () => true, { fresh: true });
+    assert.equal(indexRead, true, 'admission reads the target project index');
     const emptySeal = f.service.projectDashboardHistorySeal(projectId, []);
     assert.match(emptySeal, /^[a-f0-9]{64}$/);
     assert.equal(f.service.projectDashboardHistorySeal('another-project', []), null);
     // The read path may run after admission confirmation without taking it away.
     await f.service.prepareProjectHistory(projectId, [], () => true, { fresh: true });
-    const run = await queueResearcher(f, projectId, workerId);
+    const run = await startAdmittedResearcher(f, projectId, workerId);
     assert.equal(run.state, 'queued'); assert.equal(f.calls.taskCreate.length, 1); assert.equal(f.calls.schedule.length, 1);
     assert.equal(f.service.projectDashboardHistorySeal(projectId, []), null);
     await tick();
-    assert.deepEqual({ historical, host, progress }, { historical: [], host: [], progress: [] });
+    assert.deepEqual({ historical, host }, { historical: [], host: [] });
     t.diagnostic(JSON.stringify({history, historicalJournalReads: historical.length, historicalHostCalls: host.length}));
     await f.service.dispose();
-  } finally { fs.open = originalRead; fs.readdir = originalList; }
+  } finally { fs.open = originalRead; fs.readdir = originalList; syncBuiltinESMExports(); }
 });
 
 test('deferred standalone admission works on an empty install and keeps its coordinator exclusive', async t => {
-  const f = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) });
+  const f = await fixture(t);
   const run = await f.service.run({problem: 'standalone fixture'}, origin);
   assert.equal(run.state, 'queued');
   await assert.rejects(f.service.run({problem: 'another standalone fixture'}, origin), {code: 'RUN_BUSY'});
@@ -4780,7 +4882,7 @@ test('deferred history honors exact Project references and origin for a research
   const ref = `context/projects/${projectId}/workers/${workerId}/run-ref.json`;
   await store.mkdir(path.dirname(ref));
   await store.write(ref, JSON.stringify({ schemaVersion: 1, projectId, workerId, runId }));
-  const f = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, dir);
+  const f = await fixture(t, {}, dir);
   await assert.rejects(f.service.status(runId, {...origin, sessionPath: '/foreign.jsonl'}), {code: 'OWNER_DENIED'});
   await assert.rejects(f.service.projectWorkerStatus(projectId, runId), {code: 'RUN_NOT_FOUND'});
   const refs = [{workerId, runId}];
@@ -4814,7 +4916,7 @@ test('deferred history honors exact Project references and origin for a research
       active: false, cwd: store.absolute(`context/projects/${projectId}/workers/${workerId}`), cleanupPending: false,
       sendPending: false, sendState: 'accepted', abortOutcome: 'idle-confirmed' }] };
   await store.write(journal, JSON.stringify(done), true);
-  const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, dir);
+  const g = await fixture(t, {}, dir);
   assert.equal(g.service.projectDashboardHistorySeal(projectId, [runId]), null);
   await g.service.prepareProjectHistory(projectId, refs, () => true);
   assert.match(g.service.projectDashboardHistorySeal(projectId, [runId]), /^[a-f0-9]{64}$/);
@@ -4875,7 +4977,7 @@ test('deferred natural completion witnesses authorize historical reads only', as
           sdk[domain][name] = (...args) => { hostCalls.push(`${domain}.${name}`); return original(...args); };
         }
       }
-      return createResearchService(sdk, { ...options, deferHistoricalWork: true });
+      return createResearchService(sdk, options);
     } });
     const {store, service} = f;
     const projectPath = `research/projects/${projectId}`;
@@ -4950,7 +5052,7 @@ for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement per
   if (state !== 'failed') assert.equal(m.sessions[0].abortOutcome, 'not-requested');
   await assert.rejects(f.service.result(runId, fid, origin), { code: 'OWNER_DENIED' });
   await f.service.dispose();
-  const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+  const g = await fixture(t, {}, f.dataDir);
   const inspected = await g.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
   assert.equal(inspected.runs[0].settled, true); assert.deepEqual(inspected.runs[0].blockers, []);
   assert.equal(inspected.runs[0].view.recoveryUnsettled, false);
@@ -4959,11 +5061,12 @@ for (const state of ['finished', 'failed', 'stopped']) test(`auto-settlement per
 for (const stage of ['pending', 'verifying', 'cleanup-unconfirmed']) test(`explicit stop settles only clean pre-submit Worker: ${stage}`, async t => {
   const projectId = 'stop-before-submit', workerId = personA, entered = deferred(), release = deferred();
   const dirty = stage === 'cleanup-unconfirmed';
-  const f = await fixture(t, { realContexts: true, sessionCleanupPending: dirty,
+  const f = await fixture(t, { realContexts: true, privateWorker: true, sessionCleanupPending: dirty,
+    prepareReply: workerSubmission.prepareReply,
     onSessionStop(s) { s.phase = 'stopped'; },
     turn: async ({ input, invoke }) => {
       if (input.role === 'worker') {
-        await invoke('branch_fact_submit', candidate);
+        await invoke('fact_submit', candidate);
         if (stage !== 'pending') return 'await feedback';
       }
       entered.resolve(); await release.promise; return 'late completion';
@@ -4986,17 +5089,13 @@ for (const stage of ['pending', 'verifying', 'cleanup-unconfirmed']) test(`expli
   assert.equal(f.calls.core.some(c => c.operation === 'fact_submit'), false); assert.equal(f.calls.resumes.length, 0);
   if (dirty) return;
   await f.service.dispose();
-  const g = await fixture(t, { createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }) }, f.dataDir);
+  const g = await fixture(t, {}, f.dataDir);
   const inspected = await g.service.projectWorkerReconcile({ projectId, targets: [{ workerId, runId }], mode: 'inspect' }, recheckOptions);
   assert.equal(inspected.runs[0].settled, true); assert.deepEqual(inspected.runs[0].blockers, []);
 });
 
-export async function deferredStoppedWorkers(t, { count, patch, create = createResearchService } = {}) {
-  const behavior = {
-    privateWorker: true,
-    createService: (sdk, options) => create(sdk, { ...options, deferHistoricalWork: true }),
-    realContexts: true,
-  };
+async function deferredStoppedWorkers(t, { count, patch } = {}) {
+  const behavior = { privateWorker: true, realContexts: true };
   const f = await fixture(t, behavior);
   const { store, service, sdk } = f;
   const projectId = 'project-mayer';
@@ -5129,7 +5228,7 @@ test('explicit stop deferred verification without a marker requires a stopped ve
   await service.confirmProjectAdmission(projectId, refs, () => true);
   const status = await service.projectWorkerStatus(projectId, runId);
   assert.deepEqual(status.verifiedFactIds, [fid]); assert.deepEqual(status.submissions.map(s => s.state), ['accepted', 'interrupted']);
-  const next = await queueResearcher(f, projectId, workerId);
+  const next = await startAdmittedResearcher(f, projectId, workerId);
   assert.equal(next.state, 'queued'); await service.stopProjectWorker(projectId, next.runId);
   for (const [file, bytes] of journalBytes) assert.equal((await store.read(file)).toString(), bytes);
 });
@@ -5227,8 +5326,10 @@ test('deferred auto-settlement rejects live, mismatched and missing Host evidenc
   }
   behavior.sessionContext = {}; behavior.duplicateSessionRows = true; assert.equal(await verify(), false);
   behavior.duplicateSessionRows = false; behavior.getProjectionPatch = { path: '/other' }; assert.equal(await verify(), false);
-  behavior.getProjectionPatch = {}; const child = f.hostSessions.get('child-0');
-  f.hostSessions.delete('child-0'); assert.equal(await verify(), false); f.hostSessions.set('child-0', child);
+  behavior.getProjectionPatch = {};
+  const missing = t.mock.method(f.sdk.sessions, 'get', async () => ({ session: null }));
+  assert.equal(await verify(), false, 'a listed session cannot be missing on direct lookup');
+  missing.mock.restore();
   for (const task of f.tasks.values()) {
     task.status = 'running'; assert.equal(await verify(), false);
     task.status = 'completed'; assert.equal(await verify(), false); task.status = 'failed';
@@ -5236,13 +5337,17 @@ test('deferred auto-settlement rejects live, mismatched and missing Host evidenc
   const root = f.tasks.get('root-0'); f.tasks.delete('root-0'); assert.equal(await verify(), false); f.tasks.set('root-0', root);
   f.schedules.set('old', { scheduleId: 'old', pluginId: 'hana-math', scope: 'app', handlerKey: 'math-research-once', payload: refs[0] });
   await assert.rejects(service.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
-  f.schedules.clear(); await service.confirmProjectAdmission(projectId, refs, () => true);
+  f.schedules.clear();
+  f.hostSessions.delete('child-0'); // Both list and direct lookup now confirm absence.
+  await service.confirmProjectAdmission(projectId, refs, () => true);
   assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
 });
 
-test('explicit reconciliation cannot discard a creating session when its agent lookup fails', async t => {
+test('explicit reconciliation refuses creating session under failed agent lookup when Core write is indeterminate, and settles with warnings when no Core write is pending', async t => {
   const { f, service, behavior, projectId, refs, journalBytes } = await deferredStoppedWorkers(t, { count: 1, patch(m) {
     m.state = 'running';
+    m.indeterminate = true;
+    m.pendingMutations = [{ id: 'mut-create', operation: 'fact_submit' }];
     Object.assign(m.sessions[0], { state: 'creating', agentId: 'old-worker', sessionId: null, sessionPath: null });
   } });
   f.hostSessions.clear();
@@ -5256,6 +5361,19 @@ test('explicit reconciliation cannot discard a creating session when its agent l
   behavior.recoveryListError = null;
   assert.equal((await apply()).status, 'settled');
   assert.deepEqual((await f.store.readJson(file)).sessions, []);
+
+  // On an already-terminal run without critical fences, explicit reconciliation settles with warnings instead of bricking on agent lookup failure
+  const clean = await deferredStoppedWorkers(t, { count: 1, patch(m) {
+    m.state = m.phase = 'failed';
+    Object.assign(m.sessions[0], { state: 'creating', agentId: 'old-worker', sessionId: null, sessionPath: null });
+  } });
+  clean.f.hostSessions.clear();
+  clean.behavior.recoveryListError = 'old-worker';
+  const settled = (await clean.service.projectWorkerReconcile({ projectId: clean.projectId, targets: clean.refs, mode: 'apply' }, recheckOptions)).runs[0];
+  assert.equal(settled.status, 'settled');
+  assert.deepEqual(settled.warnings, ['HOST_SESSIONS_UNCONFIRMED']);
+  const [[cleanFile]] = clean.journalBytes;
+  assert.deepEqual((await clean.f.store.readJson(cleanFile)).sessions, []);
 });
 
 test('deferred auto-settlement rejects extra sessions and duplicate IDs across retired research agents', async t => {
@@ -5337,21 +5455,29 @@ async function timedHistory(t, count = 4) {
 
 test('deferred timeout reuses only complete terminal task evidence; late replies cannot settle or dispatch', async t => {
   const { f, service, projectId, refs, store, journalBytes, verify, entered, release, queries, contexts, diagnostic } = await timedHistory(t);
+  const checkWarnings = async timedOutRunId => {
+    for (const [i, { runId }] of refs.entries()) {
+      const expected = runId === timedOutRunId ? [{ runId, error: { code: 'CONTROL_TIMEOUT' } }] : [];
+      assert.deepEqual(diagnostic(i).recoveryWarnings, expected, runId);
+      assert.deepEqual((await service.projectWorkerStatus(projectId, runId)).recoveryWarnings, expected, runId);
+    }
+  };
   const pending = service.confirmProjectAdmission(projectId, refs, () => true);
-  await entered.promise; t.mock.timers.tick(10001);
+  await entered.promise; await checkWarnings();
+  t.mock.timers.tick(10001);
   await assert.rejects(pending, { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   assert.deepEqual(queries.splice(0), ['root-0', 'core-0', 'root-1', 'core-1', 'root-2', 'core-2', 'root-3', 'core-3']);
   const before = refs.map((_, i) => diagnostic(i));
   assert.equal(before[3].recoveryUnsettled, true);
-  assert.deepEqual(before[3].recoveryWarnings, [{ runId: refs[3].runId, error: { code: 'CONTROL_TIMEOUT' } }]);
+  await checkWarnings(refs[3].runId);
   release.resolve(); await tick();
   assert.deepEqual(refs.map((_, i) => diagnostic(i)), before);
   assert.equal(contexts.mock.callCount(), 3); assert.deepEqual(queries, []);
-  await assert.rejects(queueResearcher(f, projectId, personA), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assert.rejects(startAdmittedResearcher(f, projectId, personA), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   assert.equal(await verify(), true);
   assert.deepEqual(queries, ['root-3', 'core-3']);
   assert.equal(contexts.mock.callCount(), 7, 'live contexts are not durable receipts');
-  assert.deepEqual(diagnostic(3).recoveryWarnings, []);
+  await checkWarnings();
   await service.confirmProjectAdmission(projectId, refs, () => true);
   assert.equal(contexts.mock.callCount(), 7); assert.equal(f.calls.taskCreate.length + f.calls.schedule.length, 0);
   assert.deepEqual(recheckCounts(f), { scheduleRemove: 0, sessionAbort: 0, taskFail: 0 });
@@ -5382,7 +5508,7 @@ for (const [label, change] of [
 
 for (const label of ['revoked guard', 'superseded permit', 'changed creator', 'changed scope', 'altered journal', 'active recovery check']) {
   test(`deferred timeout publishes no progress after ${label}`, async t => {
-    const { service, store, projectId, refs, journalBytes, verify, entered, release, queries, f } = await timedHistory(t, 2);
+    const { service, store, projectId, refs, journalBytes, verify, entered, release, queries, f, behavior } = await timedHistory(t, 2);
     let valid = true;
     const pending = verify(() => valid); await entered.promise;
     const project = `research/projects/${projectId}/project.json`, original = await store.readJson(project);
@@ -5390,7 +5516,11 @@ for (const label of ['revoked guard', 'superseded permit', 'changed creator', 'c
     let reading, removed;
     t.after(() => finish.resolve());
     if (label === 'revoked guard') valid = false;
-    if (label === 'superseded permit') await service.prepareProjectHistory(projectId, refs, () => true);
+    if (label === 'superseded permit') {
+      behavior.taskListError = true;
+      assert.equal(await verify(), false);
+      behavior.taskListError = false;
+    }
     if (label === 'changed creator') await store.write(project, JSON.stringify({ ...original, creator: { ...original.creator, sessionId: 'replacement' } }), true);
     if (label === 'changed scope') {
       // Even if the supplied refs are changed to agree with disk, this is no longer the observed batch.
@@ -5451,19 +5581,22 @@ test('deferred auto-settlement never grants on a timed-out lookup or its late re
 });
 
 test('deferred auto-settlement cannot grant a superseded or revoked admission', async t => {
-  const { f, service, projectId, refs, verify } = await deferredStoppedWorkers(t, { count: 1 });
+  const { f, service, projectId, refs, verify, behavior } = await deferredStoppedWorkers(t, { count: 1 });
   const entered = deferred(), release = deferred(), context = f.sdk.sessions.context;
   t.after(() => release.resolve());
   f.sdk.sessions.context = async args => { entered.resolve(); await release.promise; return context(args); };
   const pending = service.confirmProjectAdmission(projectId, refs, () => true);
   await entered.promise;
-  await service.prepareProjectHistory(projectId, refs, () => true);
+  // A competing verification replaces the permit. A plain history read would not.
+  behavior.taskListError = true;
+  assert.equal(await verify(), false);
+  behavior.taskListError = false;
   release.resolve(); await assert.rejects(pending, { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   let valid = true;
   f.sdk.sessions.context = async args => { valid = false; return context(args); };
   await assert.rejects(verify(() => valid), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   assert.equal((await service.projectWorkerStatus(projectId, refs[0].runId)).recoveryUnsettled, true);
-  await assert.rejects(queueResearcher(f, projectId, personA), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
+  await assert.rejects(startAdmittedResearcher(f, projectId, personA), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   assert.equal(f.calls.taskCreate.length + f.calls.schedule.length, 0);
   f.sdk.sessions.context = context; assert.equal(await verify(), true);
 });
@@ -5514,7 +5647,7 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
 
   // All 4 stopped runs reconciled -> confirmProjectAdmission succeeds and new worker run starts cleanly!
   await service.confirmProjectAdmission(projectId, refs, () => true);
-  const started = await queueResearcher(f, projectId, personA);
+  const started = await startAdmittedResearcher(f, projectId, personA);
   assert.equal(started.state, 'queued'); assert.equal(f.calls.taskCreate.length, 1);
 
   // Historical journals remain byte-identical and old abort/schedule callbacks remain ignored.
@@ -5529,9 +5662,7 @@ test('deferred historical stopped runs settle via creator recheck and unblock Pr
 });
 
 test('deferred recheck enforces exact identity, terminal/clean state, guard validity and creator auth through ProjectService', async t => {
-  const f = await fixture(t, {
-    createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
-  });
+  const f = await fixture(t);
   const { store, service } = f;
   const projectId = 'project-mayer-guard', workerId = personA;
   const owner = { sessionId: 'owner-stable-id', sessionPath: origin.sessionPath };
@@ -5568,10 +5699,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
 
   const { pf, p, person } = await researcherProject(t);
   const rrun = 'run-e2e-stopped';
-  const g = await fixture(t, {
-    createService: (sdk, options) => createResearchService(sdk, { ...options, deferHistoricalWork: true }),
-    realContexts: true,
-  }, pf.dataDir);
+  const g = await fixture(t, { realContexts: true }, pf.dataDir);
   const loc = `research/runs/${rrun}/run.json`;
   const runMeta = {
     ...baseMeta(rrun, { projectId: p.projectId, ...researcherRecord(p.projectId, person, rrun), owner: { sessionId: 'creator-stable', sessionPath: projectOrigin.sessionPath } }),
@@ -5586,7 +5714,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
     parentSessionId: 'creator-stable', parentSessionPath: projectOrigin.sessionPath, metadata: { researchRunId: rrun } });
   g.hostSessions.set('sess-e2e', { sessionId: 'sess-e2e', path: '/host/e2e.jsonl', agentId: 'saved-worker', kind: `math-research:${rrun}:1`, ownerPluginId: 'hana-math',
     namespace: 'app', visibility: 'plugin_private', lifecycle: 'active', active: false, cwd: runMeta.sessions[0].cwd });
-  // Simulate restart: bind the historical run in project.json and open a fresh ProjectService with deferHistoricalWork: true.
+  // Simulate restart: bind the historical run in project.json and open a fresh ProjectService.
   const projectFile = `research/projects/${p.projectId}/project.json`;
   const record = await g.store.readJson(projectFile);
   record.researchers = [stoppedResearcher(person, rrun)];
@@ -5594,7 +5722,7 @@ test('deferred recheck enforces exact identity, terminal/clean state, guard vali
   const literature = { async search() { return { results: [] }; } };
   const createCore = () => ({ async call() { return { ok: true }; }, async dispose() { return { confirmed: true }; } });
   const restarted = await createProjectService(pf.sdk, {
-    contexts: pf.contexts, profiles: pf.profiles, research: g.service, createCore, literature, deferHistoricalWork: true,
+    contexts: pf.contexts, profiles: pf.profiles, research: g.service, createCore, literature,
   });
   t.after(() => restarted.dispose());
 
@@ -5654,7 +5782,7 @@ test('math_verification_report is sole verdict authority across rewritten/contra
     const rewrittenSummary = { ...GOOD, verification_report: { ...GOOD.verification_report, summary: 'rewritten summary in chat' } };
     const f = await fixture(t, {
       turn: async ({ input, invoke, workerIndex }) => {
-        if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
+        if (input.planning) return 'fixture';
         else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
         else if (input.role === 'verifier') {
           seenVerifierPrompt = input.prompt;
@@ -5697,7 +5825,7 @@ test('math_verification_report is sole verdict authority across rewritten/contra
   {
     const f = await fixture(t, {
       turn: async ({ input, invoke, workerIndex }) => {
-        if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
+        if (input.planning) return 'fixture';
         else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
         else if (input.role === 'verifier') return JSON.stringify(GOOD);
         return 'done';
@@ -5714,7 +5842,7 @@ test('math_verification_report is sole verdict authority across rewritten/contra
     let invalidRejected = false, conflictRejected = false, identicalRetryOk = false;
     const f = await fixture(t, {
       turn: async ({ input, invoke, workerIndex }) => {
-        if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'fixture' });
+        if (input.planning) return 'fixture';
         else if (input.role === 'worker' && workerIndex === 1) await invoke('fact_submit', candidate);
         else if (input.role === 'verifier') {
           await assert.rejects(invoke('math_verification_report', { ...GOOD, repair_hints: 'must be empty when correct' }), { code: 'REPORT_CONTRADICTION' });
@@ -5771,84 +5899,74 @@ test('intentional worker stops settle Host root and Core tasks as canceled (not 
   }
 });
 
-for (const [kind, turn] of [['blocked', 1], ['needs_split', 1], ['completed', 1], ['blocked', 2], [null, 3]]) {
-  test(`B2 bounded handoff ${kind ?? 'absent'} on turn ${turn} preserves full delivery and settles exactly once`, async t => {
-    const summary = '  The obstruction\n\n## Hypotheses\n' + '条件 $x$ '.repeat(190) + '\nOnly if $y=0$.';
-    const assignment = 'Actual task {{summary}}.\nUse the retained assumptions.';
-    const ids = kind === 'completed' ? [fid] : [];
-    const summaries = [], receipts = [];
-    const f = await fixture(t, { turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main') {
-        if (input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: assignment });
-        else summaries.push(input.prompt);
-      } else if (kind && workerIndex === turn) {
-        const idDir = `context/projects/fixture-project/shared/fact_graph/facts`;
-        await f.store.mkdir(idDir, true);
-        await f.store.write(`${idDir}/${fid}.md`, `---\nfact_id: ${fid}\n---\n\n## statement\nS\n\n## proof\nP\n`, true);
-        const input = { status: kind, summary, fact_ids: ids };
-        receipts.push(await invoke('math_worker_handoff', input));
-        receipts.push(await invoke('math_worker_handoff', input));
-      }
-      return 'fixture';
-    } });
-    const { runId } = await f.service.run({ problem: 'bounded handoff fixture', workerTask: 'unused hint' }, origin);
-    await f.dispatch();
-    const status = await f.waitIdle(runId);
-    assert.equal(status.state, 'finished', JSON.stringify(status.error));
-    assert.equal(summaries.length, 1);
-    if (kind) {
-      assert.equal(receipts[0].handoffRecorded, true);
-      assert.deepEqual(receipts[1], receipts[0]);
-      assert.equal(status.handoff.status, kind);
-    }
-    assert.deepEqual([f.calls.starts.filter(x => x.role === 'worker').length, summaries[0].includes(summary)], [turn, Boolean(kind)]);
-    assert.ok(summaries[0].includes(assignment));
-    assert.ok(!summaries[0].includes('unused hint'));
-    if (kind) {
-      assert.match(receipts[0].nextAction, /final summary/i);
-      assert.equal(status.handoff.summary, summary);
-      assert.ok(summaries[0].includes(kind));
-      for (const id of ids) assert.ok(summaries[0].includes(id));
-    } else assert.match(summaries[0], /No worker handoff/);
-    assert.equal(f.calls.lifecycle.filter(x => x.startsWith('complete:')).length, 2);
-  });
+async function boundedSettlement(f, runId, action) {
+  await f.finished;
+  const status = await f.waitIdle(runId);
+  const settlements = f.calls.lifecycle.filter(event => /^(complete|fail|cancel):/.test(event));
+  assert.deepEqual(settlements, [`${action}:${status.coreTaskId}`, `${action}:${status.taskId}`]);
+  return status;
 }
 
-for (const fault of ['stop', 'deadline', 'cleanup', 'pending']) {
-  test(`B24 a bounded handoff never supersedes ${fault}`, async t => {
-    const gate = deferred(), submitted = deferred();
-    let now;
-    const time = Date.now.bind(Date);
-    if (fault === 'deadline') t.mock.method(Date, 'now', () => now ?? time());
-    const f = await fixture(t, { coreDisposeError: fault === 'cleanup', turn: async ({ input, invoke, workerIndex }) => {
-      if (input.role === 'main' && input.toolNames.includes('math_timed_assign')) await invoke('math_timed_assign', { task: 'actual task' });
-      if (input.role === 'worker' && workerIndex === 1) {
-        const handoff = () => invoke('math_worker_handoff', { status: 'blocked', summary: 'The boundary term is uncontrolled.' });
-        if (fault === 'pending') {
-          await invoke('fact_submit', candidate);
-          await assert.rejects(handoff(), { code: 'HANDOFF_SUBMISSION_PENDING' });
-        } else {
-          assert.equal((await handoff()).handoffRecorded, true);
-          submitted.resolve();
-          if (fault === 'stop') await gate.promise;
-          if (fault === 'deadline') now = time() + 120000;
-        }
+test('B3 bounded summary receives the actual assignment and only the Fact verified in this run', async t => {
+  const assignment = 'Actual task {{runFactIdsOrNone}}.\nUse the retained assumptions.';
+  const unverified = 'c'.repeat(16);
+  const summary = 'Only the independently checked statement is established.';
+  const mainReplies = [assignment, summary];
+  const f = await fixture(t, {
+    prepareReply: { candidateDigest: 'b'.repeat(64), predecessorDigests: {}, precheck: { passed: true, status: null, detail: null } },
+    turn: async ({ input, invoke, workerIndex }) => {
+      if (input.role === 'main') return mainReplies.shift();
+      if (input.role === 'verifier') {
+        await invoke('math_verification_report', GOOD);
+        return 'Report submitted.';
       }
-      if (input.role === 'verifier') { await invoke('math_verification_report', BAD); return JSON.stringify(BAD); }
-      return 'fixture';
-    } });
-    const { runId } = await f.service.run({ problem: 'time and stop control', timeoutSeconds: 60 }, origin);
-    await f.dispatch();
-    if (fault === 'stop') {
-      await submitted.promise;
-      try { await f.service.stop(runId, origin); } finally { gate.resolve(); }
-    }
-    const status = await f.wait(runId);
-    now = undefined;
-    assert.equal(f.calls.starts.filter(x => x.role === 'worker').length, fault === 'pending' ? 3 : 1);
-    assert.equal(f.calls.starts.filter(x => x.role === 'main').length, ['stop', 'deadline'].includes(fault) ? 1 : 2);
-    assert.equal(f.calls.lifecycle.filter(x => /^(?:complete|fail|cancel):task-1$/.test(x)).length, 1);
-    if (fault === 'pending') assert.ok(!status.handoff);
-    else assert.ok(status.state !== 'finished' || status.cleanupPending, JSON.stringify(status.error));
+      if (workerIndex === 1) {
+        await assert.rejects(invoke('math_verification_report', GOOD), { code: 'ROLE_DENIED' });
+        assert.equal((await invoke('fact_submit', candidate)).pending, true);
+        await assert.rejects(invoke('fact_submit', candidate), { code: 'SUBMISSION_ALREADY_PENDING' });
+      }
+      return 'Claimed Fact: ' + unverified;
+    },
   });
-}
+  const { runId } = await f.service.run({ problem: 'bounded summary fixture', workerTask: 'unused hint' }, origin);
+  await f.dispatch();
+  const status = await boundedSettlement(f, runId, 'complete');
+  assert.equal(status.state, 'finished', JSON.stringify(status.error));
+  assert.deepEqual(status.verifiedFactIds, [fid]);
+  assert.deepEqual(f.calls.starts.map(s => s.role), ['main', 'worker', 'verifier', 'worker', 'worker', 'main']);
+  const { prompt } = f.calls.starts.at(-1);
+  assert.ok(prompt.includes(assignment));
+  assert.ok(prompt.includes('Registered, non-revoked Fact IDs from this run — ' + fid + '.'));
+  assert.ok(!prompt.includes('unused hint') && !prompt.includes(unverified));
+  assert.equal((await f.store.read(status.summaryFile)).toString(), summary);
+});
+
+for (const fault of ['stop', 'deadline']) test(`bounded Worker ${fault} prevents further turns and summary, settling each task once`, async t => {
+  const f = await fixture(t, { turn: async ({ input }) => {
+    if (input.role === 'worker') {
+      if (fault === 'stop') await f.service.stop(runId, origin);
+      else {
+        const expired = Date.now() + 120000;
+        t.mock.method(Date, 'now', () => expired);
+      }
+    }
+    return 'actual task';
+  } });
+  const { runId } = await f.service.run({ problem: 'time and stop control', timeoutSeconds: 60 }, origin);
+  await f.dispatch();
+  const status = await boundedSettlement(f, runId, fault === 'stop' ? 'cancel' : 'fail');
+  assert.deepEqual(f.calls.starts.map(s => s.role), ['main', 'worker']);
+  assert.equal(status.summaryFile, null);
+  assert.equal(status.state, fault === 'stop' ? 'stopped' : 'failed');
+  if (fault === 'deadline') assert.equal(status.error.code, 'DEADLINE_EXCEEDED');
+});
+
+test('bounded summary with no registered Facts cannot turn a Core cleanup failure into success', async t => {
+  const f = await fixture(t, { coreDisposeError: true, turn: () => 'fixture' });
+  const { runId } = await f.service.run({ problem: 'cleanup after summary' }, origin);
+  await f.dispatch();
+  const status = await boundedSettlement(f, runId, 'fail');
+  assert.deepEqual(f.calls.starts.map(s => s.role), ['main', 'worker', 'worker', 'worker', 'main']);
+  assert.match(f.calls.starts.at(-1).prompt, /Registered, non-revoked Fact IDs from this run — none\./);
+  assert.equal(status.cleanupPending, true);
+});

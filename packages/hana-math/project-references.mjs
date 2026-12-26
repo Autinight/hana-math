@@ -5,7 +5,7 @@ import { isObjectiveProject } from './data-compat.mjs';
 // references visible to Main and Workers (strictly isolated from Verifier).
 // Reference project facts are NEVER part of the current project's canonical Fact Graph.
 import { createContextStore } from './context-service.mjs';
-import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+import { createProjectCorePool } from './project-core-access.mjs';
 import { objectiveInput, objectiveTools } from './objective-tools.mjs';
 
 export const MAX_PROJECT_REFERENCES = 8;
@@ -63,9 +63,8 @@ export function normalizeReferenceProjects(raw, { selfProjectId = null, now = Da
   return out;
 }
 
-/** Idempotently merge new reference mounts into an existing mounted list (updating label/note on re-attach). */
-export function mergeReferenceProjects(existing = [], additions = [], { selfProjectId = null, now = Date.now(), errorCode = 'PROJECT_INVALID_INPUT' } = {}) {
-  const normalizedAdditions = normalizeReferenceProjects(additions, { selfProjectId, now, errorCode });
+/** Merge already validated mounts, preserving the original attachment time. */
+export function mergeReferenceProjects(existing = [], normalizedAdditions) {
   const map = new Map();
   for (const prev of Array.isArray(existing) ? existing : []) {
     if (isPlainObject(prev) && typeof prev.projectId === 'string' && PROJECT_ID_RE.test(prev.projectId)) {
@@ -178,25 +177,10 @@ export function createProjectReferenceReader({
     return (await objectiveMounts(currentProjectId)).map(item => item.entry);
   }
 
-  // Use Project Core's task lifecycle without extending Paper Studio's allowlist
-  // or writing a control record to the source. One access serializes each source.
-  const sources = new Map();
   let disposed = false;
-  function objectiveReadCore(projectId, operation, input, authorize) {
-    if (readCore) return readCore(projectId, operation, input);
-    if (!sources.has(projectId)) {
-      const access = createProjectCoreAccess(sdk, { projectId, author: 'objective-reference-reader', createCore,
-        onState: () => PROJECT_CORE_STATE_PERSISTED });
-      sources.set(projectId, { access, tail: Promise.resolve() });
-    }
-    const source = sources.get(projectId);
-    const job = source.tail.then(async () => {
-      await authorize();
-      return source.access.call(operation, input);
-    });
-    source.tail = job.catch(() => {});
-    return job;
-  }
+  const corePool = createProjectCorePool(sdk, {
+    author: 'objective-reference-reader', createCore, assertOpen: () => check(!disposed, 'ROLE_DENIED'),
+  });
 
   async function readObjective(currentProjectId, rawArgs, { subject, recheck } = {}) {
     check(Array.isArray(subject) && (subject[0] === 'main' && subject.length === 2 || subject[0] === 'worker' && subject.length === 4)
@@ -220,15 +204,16 @@ export function createProjectReferenceReader({
         return { ...scope, problem: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
       }
       check(action === 'fact_get' || action === 'fact_search', 'ROLE_DENIED');
-      const result = await objectiveReadCore(reference, 'objective_' + action, source ? { ...selection, cursor: source } : selection, confirm);
+      const input = source ? { ...selection, cursor: source } : selection;
+      const operation = 'objective_' + action;
+      const result = readCore ? await readCore(reference, operation, input) : await corePool.call(reference, operation, input, confirm);
       return { ...result, ...scope };
     }, confirm);
   }
 
   async function dispose() {
     disposed = true;
-    await Promise.allSettled([...sources.values()].map(({ access }) => access.dispose()));
-    sources.clear();
+    await corePool.dispose();
   }
 
   return Object.freeze({ assertObjectiveReferences, getObjectiveMounted, readObjective, dispose });

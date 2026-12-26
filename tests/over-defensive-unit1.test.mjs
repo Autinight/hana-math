@@ -157,35 +157,31 @@ test('C4: disposeCore late resolution discharges runtimeCleanupPending cleanly',
   assert.equal(r.meta.runtimeCleanupPending, true);
 });
 
-test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FOUND, stamps endedAt, and keeps taskCreatePending fail-closed', async t => {
+test('C6+C13: explicit Worker reconciliation clears fired schedules and stamps endedAt, but missing task evidence blocks settlement', async t => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-u1-c6-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const runId = 'run-c6-test';
-  await fs.mkdir(path.join(dataDir, 'research/runs', runId), { recursive: true });
-  await fs.writeFile(path.join(dataDir, 'research/runs', runId, 'run.json'), JSON.stringify({
-    schemaVersion: 1, runId, projectId: null, taskId: null, owner: null,
-    state: 'running', phase: 'queued', round: 0, createdAt: 1000, deadlineAt: 9999999999999,
-    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null,
-    indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null,
-    taskCreatePending: false, taskSettlementPending: false,
-    coreTaskId: null, coreTaskCreatePending: false, coreTaskSettlementPending: false,
-    schedulePending: true, scheduleIds: ['sched-already-fired'],
-    sessions: [], submissions: [], candidateSettlement: null, pendingMutations: [],
-    verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
-  }));
-  const runIdPending = 'run-c6-create-pending';
-  await fs.mkdir(path.join(dataDir, 'research/runs', runIdPending), { recursive: true });
-  await fs.writeFile(path.join(dataDir, 'research/runs', runIdPending, 'run.json'), JSON.stringify({
-    schemaVersion: 1, runId: runIdPending, projectId: null, taskId: null, owner: null,
-    state: 'running', phase: 'queued', round: 0, createdAt: 1000, deadlineAt: 9999999999999,
-    finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null,
-    indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null,
-    taskCreatePending: true, taskSettlementPending: true,
-    coreTaskId: null, coreTaskCreatePending: true, coreTaskSettlementPending: true,
-    schedulePending: false, scheduleIds: [],
-    sessions: [], submissions: [], candidateSettlement: null, pendingMutations: [],
-    verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
-  }));
+  const projectId = 'project-c6', runId = 'run-c6-test', runIdPending = 'run-c6-create-pending';
+  const targets = [{ workerId: `person-${'1'.repeat(32)}`, runId }, { workerId: `person-${'2'.repeat(32)}`, runId: runIdPending }];
+  const journal = id => path.join(dataDir, 'research/runs', id, 'run.json');
+  for (const { workerId, runId: id } of targets) {
+    const pending = id === runIdPending;
+    await fs.mkdir(path.dirname(journal(id)), { recursive: true });
+    await fs.writeFile(journal(id), JSON.stringify({
+      schemaVersion: 2, mode: 'project-worker', runId: id, projectId, workerId, assignmentVersion: 1,
+      privateAssignment: { kind: 'goal', objectiveId: 'obj-1', version: 1, person: workerId, projectId, attempt: id },
+      state: 'running', phase: 'queued', round: 0, createdAt: 1000, deadlineAt: 9999999999999,
+      finalizing: false, cleanupPending: false, runtimeCleanupPending: false, runtimeCleanupError: null,
+      indeterminate: false, abortOutcome: 'not-requested', cleanupErrors: [], error: null,
+      taskId: null, taskCreatePending: pending, taskSettlementPending: pending,
+      coreTaskId: null, coreTaskCreatePending: pending, coreTaskSettlementPending: pending,
+      schedulePending: !pending, scheduleIds: pending ? [] : ['sched-already-fired', 'sched-racing'],
+      sessions: [], submissions: [], candidateSettlement: null, pendingMutations: [],
+      verifiedFactIds: [], delivery: { state: 'pending', delivered: false },
+    }));
+  }
+  const pendingBytes = await fs.readFile(journal(runIdPending));
+  const removals = [];
+  let taskListUnavailable = false;
   const sdk = {
     dataDir,
     tasks: {
@@ -194,9 +190,12 @@ test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FO
       schedule: async () => ({}),
       complete: async () => ({}),
       fail: async () => ({}),
-      listSchedules: async () => [],
-      unschedule: async () => { throw Object.assign(new Error('gone'), { code: 'SCHEDULE_NOT_FOUND' }); },
-      list: async () => [],
+      listSchedules: async () => [{ scheduleId: 'sched-racing', pluginId: 'hana-math', handlerKey: 'math-research-once', scope: 'app', payload: { runId } }],
+      async unschedule(id) { removals.push(id); throw Object.assign(new Error('gone'), { code: 'SCHEDULE_NOT_FOUND' }); },
+      async list() {
+        if (taskListUnavailable) throw Object.assign(new Error('unavailable'), { code: 'HOST_UNAVAILABLE' });
+        return [];
+      },
       get: async () => null,
       getDelivery: async () => ({ state: 'unknown', delivered: false }),
     },
@@ -215,21 +214,37 @@ test('C6+C13: recover() drops already-fired schedules, tolerates SCHEDULE_NOT_FO
     createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
     sessions: { start() { throw new Error('unexpected'); }, dispose: async () => {} },
     literature: { search: async () => ({ results: [] }) },
-    deferHistoricalWork: false,
   });
   t.after(() => service.dispose());
-  const saved = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', runId, 'run.json'), 'utf8'));
+  await assert.rejects(service.projectWorkerStatus(projectId, runId), { code: 'RUN_NOT_FOUND' });
+  const reconcile = (mode, refs) => service.projectWorkerReconcile({ projectId, targets: refs, mode }, { guard: () => true });
+  await assert.rejects(service.projectWorkerReconcile({ projectId, targets, mode: 'apply' }, { guard: () => false }),
+    { code: 'RECONCILE_GUARD_INVALID' });
+  const { runs: inspected } = await reconcile('inspect', targets);
+  assert.equal(inspected[0].state, 'running');
+  assert.equal(inspected[1].settled, false);
+  for (const code of ['TASK_CREATE_PENDING', 'CORE_TASK_CREATE_PENDING']) {
+    assert.ok(inspected[1].blockers.some(b => b.code === code));
+  }
+  assert.deepEqual(removals, []);
+  const { runs: [resolved] } = await reconcile('apply', [targets[0]]);
+  assert.equal(resolved.settled, true);
+  assert.deepEqual(removals, ['sched-racing']);
+  const saved = JSON.parse(await fs.readFile(journal(runId)));
   assert.equal(saved.state, 'interrupted');
   assert.equal(saved.phase, 'interrupted');
   assert.equal(typeof saved.endedAt, 'number');
   assert.equal(typeof saved.reconciledAt, 'number');
   assert.equal(saved.cleanupPending, false);
   assert.equal(saved.abortOutcome, 'confirmed');
-  assert.deepEqual(saved.scheduleIds, []);
+  assert.equal(saved.schedulePending, false); assert.deepEqual(saved.scheduleIds, []);
 
-  // Unconfirmed task creation stays fail-closed during automatic startup recovery.
-  const savedPending = JSON.parse(await fs.readFile(path.join(dataDir, 'research/runs', runIdPending, 'run.json'), 'utf8'));
-  assert.equal(savedPending.taskCreatePending, true);
-  assert.equal(savedPending.coreTaskCreatePending, true);
-  assert.equal(savedPending.cleanupPending, true);
+  // A failed Host lookup is not an empty task list. Keep both creation fences on disk.
+  taskListUnavailable = true;
+  const { runs: [unconfirmed] } = await reconcile('apply', [targets[1]]);
+  assert.equal(unconfirmed.status, 'insufficient-evidence');
+  assert.equal(unconfirmed.settled, false); assert.equal(unconfirmed.persisted, false);
+  assert.deepEqual(unconfirmed.missingEvidence, ['HOST_ROOT_TASK_UNCONFIRMED', 'HOST_CORE_TASK_UNCONFIRMED']);
+  assert.equal(unconfirmed.view.recoveryUnsettled, true);
+  assert.deepEqual(await fs.readFile(journal(runIdPending)), pendingBytes);
 });

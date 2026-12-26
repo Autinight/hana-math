@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadPanel, projectRoles, registerPanel } from '../packages/hana-math/panel-service.mjs';
-import { objectiveSessionInstructions } from '../packages/hana-math/profile-service.mjs';
+import { objectiveMainInstructions } from '../packages/hana-math/profile-service.mjs';
 import { objectiveRole } from '../packages/hana-math/objective-tools.mjs';
 import { message } from '../packages/hana-math/messages.mjs';
 
@@ -116,16 +116,19 @@ test('Main shares the role card without mixing Objective and timed instructions'
   const { prompts } = cards.find(({ id }) => id === 'main').card;
   const role = objectiveRole('main');
   assert.equal(prompts.identity, role.identity);
-  const ordinary = prompts.agents + objectiveSessionInstructions('main');
+  const ordinary = prompts.agents + objectiveMainInstructions();
   assert.ok(ordinary.includes(role.common));
   assert.ok(ordinary.includes(role.duty));
   assert.doesNotMatch(ordinary, /handoff|due reviews|exploratory advice|gm_/i);
   const planning = message('B1', { deadline: 'noon' });
-  assert.match(planning, /math_timed_assign/);
-  for (const turn of [planning, message('B3', { assignment: 'A', runFactIdsOrNone: 'none', handoffBlock: 'B' })]) {
+  assert.match(planning, /PROBLEM\.md.*TASK\.md.*one attainable objective/);
+  const summary = message('B3', { assignment: 'Check the bridge', runFactIdsOrNone: 'none' });
+  assert.match(summary, /Final summary only.*what remains open/);
+  assert.match(summary, /Worker assignment\nCheck the bridge\n/);
+  assert.match(summary, /non-revoked Fact IDs from this run — none/);
+  for (const turn of [planning, summary]) {
     const timed = prompts.agents + turn;
-    assert.match(timed, /as leads, not proof/);
-    assert.match(timed, /choose a task that advances the argument/);
+    assert.doesNotMatch(timed, /math_timed_assign|gm_|worker_handoff/);
     assert.doesNotMatch(timed, /A freed slot is unused mathematical capacity/);
     assert.doesNotMatch(timed, /Leave the lane idle only when the project is\s+complete/);
     assert.doesNotMatch(timed, /Project Notes|shared objectives/);

@@ -45,9 +45,10 @@ for (const mixed of [false, true]) test(`simultaneous Objective settlements keep
     async dispose() { return { cleanupPending: false, errors: [] }; },
   };
   const createCore = () => ({ call: async () => assert.fail('No mathematical writes'), dispose: async () => ({ confirmed: true }) });
-  const research = await open(sessions, createCore);
-  const projects = await createProjectService(f.sdk, { contexts: f.contexts, profiles: f.profiles, research, createCore,
+  const openProjects = research => createProjectService(f.sdk, { contexts: f.contexts, profiles: f.profiles, research, createCore,
     literature: { search: async () => assert.fail('No network') } });
+  const research = await open(sessions, createCore);
+  const projects = await openProjects(research);
   t.after(async () => { release.resolve(); await projects.dispose(); await research.dispose(); });
   await projects.goal('start', { projectId, authorized: true }, origin);
   const { objectiveId } = await projects.invokeObjective('objective', { action: 'create', title: 'Bounds', statement: 'Check both cases.' }, context);
@@ -105,5 +106,10 @@ for (const mixed of [false, true]) test(`simultaneous Objective settlements keep
   assert.deepEqual(deliveries.sort(), arrivals.map(row => row.taskId).sort());
   await projects.dispose(); await research.dispose();
   const restarted = await open();
-  try { await verify(restarted); } finally { await restarted.dispose(); }
+  let reopened;
+  try {
+    reopened = await openProjects(restarted);
+    assert.equal((await reopened.status(projectId, origin)).remaining, 2);
+    await verify(restarted);
+  } finally { await reopened?.dispose(); await restarted.dispose(); }
 });

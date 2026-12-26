@@ -8,7 +8,6 @@ import { createSessionCleanup } from './session-cleanup.mjs';
 import {
   HANDLER,
   ACTIVE,
-  copy,
   failure,
   check,
   errorInfo,
@@ -18,11 +17,17 @@ import {
   workerBusy,
 } from './research/primitives.mjs';
 import { createResearchRunStore } from './research/run-store.mjs';
+import { createRunControl } from './research/run-control.mjs';
+import { createRunTasks } from './research/run-tasks.mjs';
+import { createRunHistory } from './research/run-history.mjs';
+import { createRunMonitor } from './research/run-monitor.mjs';
+import { view } from './research/run-view.mjs';
+import { createResearchInvocation } from './research/run-invocation.mjs';
 import { createResearchRuntime } from './research/run-runtime.mjs';
 import { createResearchVerification } from './research/verification.mjs';
 import { createResearchRunExecution } from './research/run-execution.mjs';
 
-export async function createResearchService(sdk, { contexts, profiles, createCore, sessions, literature, bindings: suppliedBindings, onRecoveryProgress, deferHistoricalWork = false, retainVerifierSessions } = {}) {
+export async function createResearchService(sdk, { contexts, profiles, createCore, sessions, literature, bindings: suppliedBindings, retainVerifierSessions } = {}) {
   check(contexts?.prepare && contexts?.prepareResearchWorkspace && profiles?.getRoleModel && typeof createCore === 'function' && sessions?.start && literature?.search, 'DEPENDENCY_MISSING');
   for (const key of ['registerHandler', 'create', 'schedule', 'unschedule', 'get', 'list', 'listSchedules', 'complete', 'fail', 'getDelivery']) check(typeof sdk.tasks?.[key] === 'function', 'TASK_CAPABILITY_MISSING');
   const store = createContextStore(sdk.dataDir);
@@ -30,90 +35,91 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   const sessionCleanup = createSessionCleanup(sdk, { retainVerifierSessions });
   const coverageShutdown = new AbortController();
   let disposed = false;
-  let registration;
-  let bindings;
-
-  const runStore = createResearchRunStore({
-    sdk,
-    store,
-    deferHistoricalWork,
-    onRecoveryProgress,
-    isDisposed: () => disposed,
-    closeRunBindings: (id) => bindings.closeRun(id),
+  let bindings, objectives;
+  const isDisposed = () => disposed;
+  const journal = createResearchRunStore({ store, isDisposed });
+  const { runs, remember, readPriorRun, owned, projectWorker, persist, ensure, assertRound } = journal;
+  const { unschedule, delivery, settleCoreTask, verifyTerminalWorkers, reconcile } = createRunTasks({ sdk, persist });
+  const history = createRunHistory({
+    sdk, store, isDisposed, closeRunBindings: id => bindings.closeRun(id),
+    runs, remember, persist, readPriorRun, verifyTerminalWorkers, reconcile,
   });
+  const { prepareObjectiveRecovery, consumeProjectAdmission, confirmGlobalResearchIdle, isPrepared } = history;
+  const monitor = createRunMonitor({ runs, projectWorker, isDisposed, isPrepared });
+  const { notifyIfSettled, notifyWorkerEvent, inGracefulRound, beginSharedWrite, cleanGracefulStop } = monitor;
 
   bindings = suppliedBindings || createResearchBindings(sdk, {
-    isRunActive: (id) => !disposed && ACTIVE.has(runStore.runs.get(id)?.meta.state) && !runStore.runs.get(id)?.meta.finalizing,
+    isRunActive: (id) => !disposed && ACTIVE.has(runs.get(id)?.meta.state) && !runs.get(id)?.meta.finalizing,
     onLocatorChanged: async (binding) => {
-      const r = runStore.runs.get(binding.runId); check(r && ACTIVE.has(r.meta.state), 'RUN_INACTIVE');
+      const r = runs.get(binding.runId); check(r && ACTIVE.has(r.meta.state), 'RUN_INACTIVE');
       const entry = r.meta.sessions.find((s) => s.sessionId === binding.sessionId); check(entry, 'CALLER_UNBOUND');
       entry.sessionPath = binding.sessionPath;
-      await runStore.persist(r);
+      await persist(r);
     },
   });
 
-  const runRuntime = createResearchRuntime({
-    sdk,
-    store,
-    contexts,
-    profiles,
-    sessions,
-    bindings,
-    sessionCleanup,
-    runStore,
+  const {
+    step, createCoreTask, terminate, phase, coreCall, modelFailureProof, confirmedModelFailure,
+    closeRoundAdmission, openRound, closeRound, awaitModel, round, workspace, toolScope, roleToolStatus,
+    workerToolStillEnabled, assertInvocation, authorizedInvocation, assertProjectNotSupersededOnDisk,
+  } = createResearchRuntime({
+    sdk, store, contexts, profiles, sessions, bindings, sessionCleanup, runs, persist, ensure, assertRound,
+    unschedule, delivery, settleCoreTask, notifyWorkerEvent, beginSharedWrite, notifyIfSettled, cleanGracefulStop,
   });
-
   const verification = createResearchVerification({
-    sdk,
-    store,
-    contexts,
-    profiles,
-    sessions,
-    bindings,
-    sessionCleanup,
-    deferHistoricalWork,
-    isDisposed: () => disposed,
+    sdk, store, contexts, profiles, sessions, bindings, sessionCleanup, isDisposed,
     coverageShutdownSignal: coverageShutdown.signal,
-    runStore,
-    runRuntime,
+    runs, persist, ensure, assertRound, readPriorRun, notifyWorkerEvent,
+    terminate, phase, coreCall, round, workspace, workerToolStillEnabled, assertInvocation, authorizedInvocation,
+  });
+  const { operationalFailure, verifySubmission, tryHandleCoverageReport, handleFactSubmit,
+    handleVerificationReport, readReview } = verification;
+  const objectiveContext = assignment => objectives.context(assignment);
+  const { pipeline, deliverObjective } = createResearchRunExecution({
+    sdk, store, contexts, profiles, createCore, sessionCleanup, getObjectiveMounted: referenceReader.getObjectiveMounted,
+    objectiveContext, verified: (assignment, review) => objectives.verified(assignment, review),
+    runs, persist, ensure, assertRound, notifyWorkerEvent, step, createCoreTask, terminate, phase,
+    modelFailureProof, confirmedModelFailure, closeRoundAdmission, openRound, closeRound,
+    awaitModel, round, workspace, roleToolStatus, operationalFailure, verifySubmission,
+  });
+  const control = createRunControl({
+    sdk, store, contexts, profiles, createCore, isDisposed, objectiveContext, pipeline,
+    runs, remember, readPriorRun, persist, ensure, owned, projectWorker,
+    prepareObjectiveRecovery, consumeProjectAdmission, confirmGlobalResearchIdle,
+    notifyIfSettled, inGracefulRound, unschedule, step, terminate, roleToolStatus, assertProjectNotSupersededOnDisk,
+  });
+  const invoke = createResearchInvocation({
+    sdk, store, bindings, literature, readReference: referenceReader.readObjective,
+    workerObjective: (...args) => objectives.worker(...args),
+    runs, persist, notifyWorkerEvent, step, coreCall, terminate, toolScope,
+    workerToolStillEnabled, assertInvocation, assertProjectNotSupersededOnDisk,
+    tryHandleCoverageReport, handleFactSubmit, handleVerificationReport, readReview,
   });
 
-  const execution = createResearchRunExecution({
-    sdk,
-    store,
-    contexts,
-    profiles,
-    createCore,
-    literature,
-    bindings,
-    referenceReader,
-    sessionCleanup,
-    deferHistoricalWork,
-    isDisposed: () => disposed,
-    runStore,
-    runRuntime,
-    verification,
-  });
-
-  if (!deferHistoricalWork) await runStore.recover();
-  registration = await bounded(sdk.tasks.registerHandler(HANDLER, {
-    run: execution.launch,
+  const registration = await bounded(sdk.tasks.registerHandler(HANDLER, {
+    run: control.launch,
     abort: async (taskId) => {
-      const r = [...runStore.runs.values()].find((item) => item.meta.taskId === taskId && !item.deferredHistory);
+      const r = [...runs.values()].find((item) => item.meta.taskId === taskId && !item.deferredHistory);
       const isActive = !!(r && ACTIVE.has(r.meta.state) && !r.finishing);
-      if (isActive) void runRuntime.terminate(r, 'stopped', failure('ROOT_TASK_CANCELLED'));
+      if (isActive) void terminate(r, 'stopped', failure('ROOT_TASK_CANCELLED'));
       return { status: isActive ? 'stopping' : 'ignored' };
     },
   }));
   if (registration?.ready) await bounded(registration.ready);
 
+  async function closeHandler() {
+    if (typeof registration?.disposeAsync === 'function') await bounded(registration.disposeAsync());
+    else if (typeof registration === 'function') await bounded(Promise.resolve().then(registration));
+    else if (typeof registration?.dispose === 'function') await bounded(registration.dispose());
+  }
+
   async function dispose() {
     coverageShutdown.abort();
     disposed = true;
-    runStore.clearOnDispose();
-    await Promise.all([...runStore.runs.values()].map(async (r) => {
+    monitor.clearOnDispose();
+    const stopped = await Promise.allSettled([...runs.values()].map(async (r) => {
       const activeAtDispose = !r.deferredHistory && ACTIVE.has(r.meta.state); let runtimeChanged = false;
-      if (activeAtDispose) await runRuntime.terminate(r, 'stopped', failure('DISPOSED'));
+      if (activeAtDispose) await terminate(r, 'stopped', failure('DISPOSED'));
       else if (r.finishing) await r.finishing;
       if (!activeAtDispose && r.core && !r.coreDisposed) {
         runtimeChanged = true;
@@ -126,68 +132,74 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
         catch (e) { r.meta.cleanupPending = true; r.meta.abortOutcome = 'unconfirmed'; r.meta.cleanupErrors.push(errorInfo(e)); }
       }
       try { await bounded(Promise.allSettled([r.promise, r.writes, ...r.pending, ...r.operations].filter(Boolean))); }
-      catch (e) { r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); await runStore.persist(r); }
+      catch (e) { r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); await persist(r); }
       runtimeChanged = clearRuntimeCleanup(r) || runtimeChanged;
-      if (runtimeChanged) await runStore.persist(r, { preserveRunError: true });
-      await bounded(r.writes);
+      if (runtimeChanged) await persist(r, { preserveRunError: true });
     }));
+    let sessionsPending = false;
     if (typeof sessions.dispose === 'function') {
-      try { await bounded(sessions.dispose()); }
-      catch (e) { for (const r of runStore.runs.values()) if (!r.deferredHistory) { r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); await runStore.persist(r); } }
+      try { sessionsPending = (await bounded(sessions.dispose()))?.cleanupPending === true; }
+      catch (e) {
+        sessionsPending = true;
+        for (const r of runs.values()) if (!r.deferredHistory) {
+          r.meta.cleanupPending = true;
+          r.meta.cleanupErrors.push(errorInfo(e));
+          void persist(r); // Joined below through r.writes.
+        }
+      }
     }
-    await Promise.all([...runStore.runs.values()].map((r) => bounded(r.writes)));
-    if (typeof registration?.disposeAsync === 'function') await bounded(registration.disposeAsync());
-    else if (typeof registration === 'function') await bounded(Promise.resolve().then(registration));
-    else if (typeof registration?.dispose === 'function') await bounded(registration.dispose());
-    await sessionCleanup.drain(1000);
-    await referenceReader.dispose().catch(() => {});
+    // A failed run write must not prevent unrelated Host resources from closing.
+    const closed = await Promise.allSettled([
+      ...[...runs.values()].map(r => bounded(r.writes)),
+      closeHandler(), sessionCleanup.drain(1000), referenceReader.dispose(),
+    ]);
+    const failureResult = [...stopped, ...closed].find(result => result.status === 'rejected');
+    if (failureResult) throw failureResult.reason;
     return {
-      cleanupPending: runStore.recoveryErrors.length > 0 || [...runStore.runs.values()].some((r) => r.meta.cleanupPending),
-      recoveryErrors: copy(runStore.recoveryErrors),
-      runs: [...runStore.runs.values()].map(runStore.view),
+      cleanupPending: sessionsPending || [...runs.values()].some(r => r.meta.cleanupPending),
+      runs: [...runs.values()].map(view),
     };
   }
 
   return Object.freeze({
-    run: execution.run,
-    status: runStore.status,
-    setupStatus: execution.setupStatus,
-    setToolMode: execution.setToolMode,
-    result: execution.result,
-    stop: execution.stop,
-    invoke: execution.invoke,
+    run: control.run,
+    status: journal.status,
+    setupStatus: control.setupStatus,
+    setToolMode: control.setToolMode,
+    result: control.result,
+    stop: control.stop,
+    invoke,
     dispose,
     verifyGoalCoverage: verification.verifyGoalCoverage,
     handlesSession: (sessionPath, options) => (!options?.objective && verification.hasCoverageSession(sessionPath))
       || bindings.hasActivePath(sessionPath, options),
-    confirmProjectAdmission: runStore.confirmProjectAdmission,
-    prepareProjectHistory: runStore.prepareProjectHistory,
-    prepareProjectWorkerHistory: runStore.prepareProjectWorkerHistory,
-    isWorkerAdmissionRejection: execution.isWorkerAdmissionRejection,
-    startWorkerRun: execution.startWorkerRun,
-    connectObjectives: execution.connectObjectives,
-    recoverObjective: execution.recoverObjective,
-    deliverObjective: execution.deliverObjective,
+    confirmProjectAdmission: history.confirmProjectAdmission,
+    prepareProjectHistory: history.prepareProjectHistory,
+    prepareProjectWorkerHistory: journal.prepareProjectWorkerHistory,
+    isWorkerAdmissionRejection: control.isWorkerAdmissionRejection,
+    startWorkerRun: control.startWorkerRun,
+    connectObjectives: service => { objectives = service; },
+    recoverObjective: control.recoverObjective,
+    deliverObjective,
     prepareResearcher: options => prepareResearcher(sdk, options),
-    syncRefinementScope: runStore.syncRefinementScope,
-    projectWorkerStatus: runStore.projectWorkerStatus,
-    projectWorkerDiagnostic: runStore.projectWorkerDiagnostic,
-    readProjectWorkerDiagnostic: runStore.readProjectWorkerDiagnostic,
-    projectWorkerMonitor: runStore.projectWorkerMonitor,
-    projectDashboardWriteState: runStore.projectDashboardWriteState,
-    projectDashboardHistorySeal: runStore.projectDashboardHistorySeal,
-    projectDashboardHistoricalCleanup: runStore.projectDashboardHistoricalCleanup,
+    syncRefinementScope: journal.syncRefinementScope,
+    projectWorkerStatus: journal.projectWorkerStatus,
+    projectWorkerDiagnostic: journal.projectWorkerDiagnostic,
+    readProjectWorkerDiagnostic: journal.readProjectWorkerDiagnostic,
+    projectWorkerMonitor: monitor.projectWorkerMonitor,
+    projectDashboardWriteState: monitor.projectDashboardWriteState,
+    projectDashboardHistorySeal: monitor.projectDashboardHistorySeal,
     projectVerificationReads: verification.projectVerificationReads,
-    projectWorkerRecheck: runStore.projectWorkerRecheck,
-    projectWorkerReconcile: runStore.projectWorkerReconcile,
-    stopProjectWorker: execution.stopProjectWorker,
+    projectWorkerRecheck: history.projectWorkerRecheck,
+    projectWorkerReconcile: history.projectWorkerReconcile,
+    stopProjectWorker: control.stopProjectWorker,
     recordSubmissionInputRejection: verification.recordSubmissionInputRejection,
     // Synchronous refusal-only shutdown witness; includes non-Project research.
-    dashboardShutdownIdle: () => !disposed && !runStore.isDataRootFailed() && !execution.isConfiguring() && runStore.unconfirmedWorkers.size === 0
-      && [...runStore.runs.values()].every((r) => !workerBusy(r) && !r.recoveryCheck && !r.persistenceFailed && !r.unsettledMutation
+    dashboardShutdownIdle: () => !disposed && !control.isConfiguring()
+      && [...runs.values()].every((r) => !workerBusy(r) && !r.recoveryCheck && !r.persistenceFailed && !r.unsettledMutation
         && !r.pending.size && !r.operations.size),
-    subscribeProjectDashboardTerminal: runStore.subscribeProjectDashboardTerminal,
-    subscribeProjectWorkerSettlement: runStore.subscribeProjectWorkerSettlement,
-    subscribeProjectWorkerEvents: runStore.subscribeProjectWorkerEvents,
+    subscribeProjectDashboardTerminal: monitor.subscribeProjectDashboardTerminal,
+    subscribeProjectWorkerSettlement: monitor.subscribeProjectWorkerSettlement,
+    subscribeProjectWorkerEvents: monitor.subscribeProjectWorkerEvents,
   });
 }

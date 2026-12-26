@@ -340,15 +340,15 @@ test('U4 #6: project-report-service retries prepareHistory after transient list 
     getProject: () => p,
     assertLive: () => {},
     projectLocation: () => 'research/projects/project-u4-rep',
-    deferHistoricalWork: true,
-    isFreshProject: () => false,
   });
+  assert.equal(listAttempts, 0);
+  assert.equal(svc.dashboardShutdownIdle(), false, 'unopened history is not proof of idleness');
 
-  // First call hits transient EIO -> damaged; second call MUST retry instead of staying poisoned forever!
+  // A failed inventory cannot establish absence. The next call retries the directory read.
   const missingReportId = 'report-00000000-0000-4000-8000-000000000001';
   await assert.rejects(
     svc.status(p, { reportId: missingReportId }, { callToken: 't', sessionPath: '/c1' }),
-    { code: 'PROJECT_REPORT_NOT_FOUND' },
+    { code: 'EIO' },
   );
   assert.equal(listAttempts, 1);
   assert.equal(svc.dashboardShutdownIdle(), false, 'project should be damaged after transient EIO');

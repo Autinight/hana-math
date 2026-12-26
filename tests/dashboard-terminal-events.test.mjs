@@ -128,6 +128,12 @@ async function researchFixture(t, behavior = {}) {
         },
       };
     } } };
+  const store = createContextStore(dataDir);
+  const saveProject = runId => store.write(`research/projects/${projectId}/project.json`, JSON.stringify({
+    schemaVersion: 2, collaboration: 'objective', projectId,
+    researchers: runId ? [{ workerId, start: { state: 'started', runId }, lastRun: runId, runs: [runId] }] : [],
+  }), true);
+  await saveProject();
   const service = await createResearchService(sdk, dependencies);
   t.after(async () => {
     behavior.schedule?.resolve(); behavior.root?.resolve(); behavior.turn?.resolve();
@@ -135,8 +141,14 @@ async function researchFixture(t, behavior = {}) {
     finally { await fs.rm(dataDir, { recursive: true, force: true }); }
   });
   const assignment = await refinementAssignment(sdk, service);
+  assert.equal(service.projectDashboardHistorySeal(projectId, []), null);
+  await service.confirmProjectAdmission(projectId, [], () => true, { fresh: true });
   return { service, sdk, tasks, dependencies, scheduleEntered, rootEntered, workerEntered,
-    start: () => service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, creator, assignment),
+    async start() {
+      const run = await service.startWorkerRun({ projectId, workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, creator, assignment);
+      await saveProject(run.runId);
+      return run;
+    },
     dispatch: row => handler.run({ kind: 'schedule', scheduleId: row.scheduleId, input: row.payload }) };
 }
 
@@ -184,8 +196,11 @@ for (const earlySchedule of [false, true]) test(`worker terminal requires root s
   const recovered = await createResearchService(f.sdk, f.dependencies);
   try {
     recovered.subscribeProjectDashboardTerminal(id => late.push(id));
+    assert.equal(recovered.projectDashboardHistorySeal(projectId, [runId]), null);
+    await recovered.prepareProjectHistory(projectId, [{ workerId, runId }], () => true);
     await turn();
-    assert.equal(recovered.projectWorkerMonitor(projectId, workerId, runId).terminal, undefined);
+    assert.deepEqual(recovered.projectWorkerMonitor(projectId, workerId, runId), { state: 'idle' });
+    assert.match(recovered.projectDashboardHistorySeal(projectId, [runId]), /^[a-f0-9]{64}$/);
     assert.deepEqual(late, []);
   } finally { await recovered.dispose(); }
 });
@@ -209,43 +224,42 @@ for (const ending of ['unconfirmed', 'stop', 'dispose']) test(`worker dashboard 
   await turn();
   assert.deepEqual(events, []);
   assert.deepEqual(settlements, ending === 'stop' ? [projectId] : []);
-  assert.equal(f.service.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, workerId]])), false);
+  assert.equal(f.service.projectWorkerMonitor(projectId, workerId, run.runId).terminal, undefined);
 });
 
-test('Research history seal records each shared intent, not private memory, and survives reload', { timeout: 5000 }, async t => {
+test('Research history seal records each shared intent and survives reload without settling pending writes', { timeout: 5000 }, async t => {
   const round = deferred(), wake = deferred(), inspected = [];
   let pendingWrite;
   const report = { verdict: 'wrong', repair_hints: 'Repair the gap.',
     verification_report: { summary: 'Fixture rejection', critical_errors: [{ location: 'fixture', issue: 'gap' }], gaps: [] } };
   const f = await researchFixture(t, { turn: round, report,
     async workerTurn(ctx, n) {
-      if (n <= 2) return f.service.invoke('branch_fact_submit', { statement: 'Fixture statement', proof: `Attempt ${n}` }, ctx);
-      return f.service.invoke('math_branch_memory', { action: 'append', text: 'opaque private note' }, ctx);
+      if (n <= 2) return f.service.invoke('fact_submit', { statement: 'Fixture statement', proof: `Attempt ${n}` }, ctx);
+      assert.equal(n, 3);
     },
     async coreCall(binding, operation) {
-      if (operation === 'prepare_submission') return { candidateDigest: 'b'.repeat(64), predecessorDigests: {}, precheck: { passed: true } };
+      if (operation === 'prepare_submission') return { candidateDigest: 'b'.repeat(64), predecessorDigests: {}, precheck: { passed: true, status: null, detail: null } };
       const journal = path.join(f.sdk.dataDir, 'research/runs', binding.runId, 'run.json');
       const meta = JSON.parse(await fs.readFile(journal, 'utf8'));
       assert.deepEqual(meta.pendingMutations.map(marker => marker.operation), [operation]);
       const nonce = meta.dashboardSharedWriteNonce;
       inspected.push({ operation, nonce, tag: meta.pendingMutations[0].callTag });
-      if (operation === 'fact_submit') {
-        pendingWrite = meta;
-        return { accepted: false, verdict: 'wrong' };
-      }
-      return { ok: true };
+      assert.equal(operation, 'fact_submit');
+      pendingWrite = meta;
+      return { accepted: false, verdict: 'wrong' };
     },
   });
+  assert.equal(f.service.projectDashboardHistorySeal(projectId), null, 'omitted scope is not an empty history');
   const noRuns = f.service.projectDashboardHistorySeal(projectId, []);
   assert.match(noRuns, /^[a-f0-9]{64}$/);
   const run = await f.start(); await f.dispatch(await f.scheduleEntered.promise);
   await f.workerEntered.promise;
   assert.equal(f.service.projectDashboardHistorySeal(projectId, [run.runId]), null);
   f.service.subscribeProjectDashboardTerminal(() => wake.resolve()); round.resolve(); await wake.promise;
-  assert.deepEqual(inspected.map(item => item.operation), ['fact_submit', 'fact_submit', 'local_memory_append']);
-  const [first, second, note] = inspected;
+  assert.deepEqual(inspected.map(item => item.operation), ['fact_submit', 'fact_submit']);
+  const [first, second] = inspected;
   assert.equal(first.nonce, first.tag); assert.equal(second.nonce, second.tag);
-  assert.notEqual(first.nonce, second.nonce); assert.equal(second.nonce, note.nonce);
+  assert.notEqual(first.nonce, second.nonce);
   assert.equal(f.service.projectDashboardHistorySeal(projectId, []), null, 'expected run membership must match exactly');
   const seal = f.service.projectDashboardHistorySeal(projectId, [run.runId]);
   assert.match(seal, /^[a-f0-9]{64}$/); assert.notEqual(seal, noRuns);
@@ -254,52 +268,77 @@ test('Research history seal records each shared intent, not private memory, and 
   const meta = JSON.parse(await fs.readFile(record, 'utf8'));
   assert.deepEqual(meta.submissions.map(s => s.state), ['rejected', 'rejected']);
   assert.equal(meta.dashboardSharedWriteNonce, second.nonce);
-  // Without the final settlement witness, both reloads must consult Host.
   assert.ok(meta.workerSettledAt);
-  delete meta.workerSettledAt;
-  await fs.writeFile(record, JSON.stringify(meta));
+  const refs = [{ workerId, runId: run.runId }];
   const restored = await createResearchService(f.sdk, f.dependencies);
   try {
+    await restored.prepareProjectWorkerHistory({ projectId, workerId, runId: run.runId }, () => true);
+    assert.equal(restored.projectDashboardHistorySeal(projectId, [run.runId]), null, 'a single Worker read cannot establish project membership');
+    await restored.prepareProjectHistory(projectId, refs, () => true);
     assert.equal(restored.projectWorkerDiagnostic(projectId, run.runId).recoveryUnsettled, false);
     assert.equal(restored.projectDashboardHistorySeal(projectId, [run.runId]), seal);
-    assert.equal(restored.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, workerId]])), false);
   } finally { await restored.dispose(); }
-
-  // An incomplete Host projection is not proof that recovery finished, even
-  // with the very same journal bytes and a persisted shared-write nonce.
-  const list = f.sdk.sessions.list;
-  f.sdk.sessions.list = async () => ({ sessions: [] });
-  try {
-    const incomplete = await createResearchService(f.sdk, f.dependencies);
-    try {
-      assert.equal(incomplete.projectWorkerDiagnostic(projectId, run.runId).recoveryUnsettled, true);
-      assert.equal(incomplete.projectDashboardHistorySeal(projectId, [run.runId]), null);
-      assert.equal(incomplete.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, workerId]])), true);
-      assert.equal(incomplete.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, 'other-worker']])), false);
-      assert.equal(incomplete.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, workerId], ['missing-run', workerId]])), false);
-    } finally { await incomplete.dispose(); }
-
-    await fs.writeFile(record, JSON.stringify({ ...meta, state: 'running', phase: 'working' }));
-    const interrupted = await createResearchService(f.sdk, f.dependencies);
-    try {
-      assert.equal((await interrupted.projectWorkerStatus(projectId, run.runId)).state, 'interrupted');
-      assert.deepEqual(interrupted.projectWorkerMonitor(projectId, workerId, run.runId), { state: 'unknown' });
-      assert.equal(interrupted.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, workerId]])), false,
-        'interrupting an active record during this boot is not proof it was already historical');
-    } finally { await interrupted.dispose(); }
-  } finally { f.sdk.sessions.list = list; }
 
   // A crash before the Core receipt leaves the shared write unresolved even with a complete Host projection.
   await fs.writeFile(record, JSON.stringify(pendingWrite));
   const uncertain = await createResearchService(f.sdk, f.dependencies);
   try {
+    await uncertain.prepareProjectHistory(projectId, refs, () => true);
     const diagnostic = uncertain.projectWorkerDiagnostic(projectId, run.runId);
     assert.equal(diagnostic.pendingMutationCount, 1);
-    assert.equal(diagnostic.indeterminate, true);
+    assert.equal(diagnostic.unsettledMutation, true);
     assert.equal(uncertain.projectDashboardWriteState(projectId), null);
     assert.equal(uncertain.projectDashboardHistorySeal(projectId, [run.runId]), null);
-    assert.equal(uncertain.projectDashboardHistoricalCleanup(projectId, new Map([[run.runId, workerId]])), false);
+    await assert.rejects(uncertain.confirmProjectAdmission(projectId, refs, () => true), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
   } finally { await uncertain.dispose(); }
+});
+
+test('scoped dashboard history is read-only and cannot grant Worker admission', { timeout: 5000 }, async t => {
+  const f = await researchFixture(t), terminal = deferred();
+  f.service.subscribeProjectDashboardTerminal(terminal.resolve);
+  const { runId } = await f.start();
+  await f.dispatch(await f.scheduleEntered.promise);
+  await terminal.promise;
+  const seal = f.service.projectDashboardHistorySeal(projectId, [runId]);
+  assert.match(seal, /^[a-f0-9]{64}$/);
+  await f.service.dispose();
+
+  const record = path.join(f.sdk.dataDir, 'research/runs', runId, 'run.json');
+  const meta = JSON.parse(await fs.readFile(record, 'utf8'));
+  assert.ok(meta.workerSettledAt);
+  delete meta.workerSettledAt;
+  await fs.writeFile(record, JSON.stringify(meta));
+  const refs = [{ workerId, runId }], guard = () => true;
+  const denied = { code: 'PROJECT_HISTORY_UNCONFIRMED' };
+  const restored = await createResearchService(f.sdk, f.dependencies);
+  try {
+    await assert.rejects(restored.prepareProjectHistory(projectId, [], guard), denied);
+    await assert.rejects(restored.prepareProjectHistory(projectId, [{ workerId: 'person-' + 'b'.repeat(32), runId }], guard), denied);
+    assert.equal(restored.projectDashboardHistorySeal(projectId, []), null);
+    await restored.prepareProjectHistory(projectId, refs, guard);
+    assert.equal(restored.projectDashboardHistorySeal(projectId, [runId]), seal);
+    assert.equal(restored.projectWorkerDiagnostic(projectId, runId).recoveryUnsettled, true);
+    // A natural completion is readable, but without a settlement receipt admission needs an idle Host session.
+    let busy = true;
+    f.sdk.sessions.context = async ({ sessionId }) => ({ sessionId, isStreaming: busy, isCompacting: false, pendingMessageCount: 0 });
+    await assert.rejects(restored.confirmProjectAdmission(projectId, refs, guard), denied);
+    busy = false;
+    await restored.confirmProjectAdmission(projectId, refs, guard);
+    assert.equal(restored.projectWorkerDiagnostic(projectId, runId).recoveryUnsettled, false);
+    assert.equal(restored.projectDashboardHistorySeal(projectId, [runId]), seal);
+  } finally { await restored.dispose(); }
+
+  const running = JSON.stringify({ ...meta, state: 'running', phase: 'working' });
+  await fs.writeFile(record, running);
+  const prior = await createResearchService(f.sdk, f.dependencies);
+  try {
+    await prior.prepareProjectHistory(projectId, refs, guard);
+    assert.equal((await prior.projectWorkerStatus(projectId, runId)).state, 'running');
+    assert.deepEqual(prior.projectWorkerMonitor(projectId, workerId, runId), { state: 'unknown' });
+    assert.equal(prior.projectDashboardHistorySeal(projectId, [runId]), null);
+    await assert.rejects(prior.confirmProjectAdmission(projectId, refs, guard), denied);
+    assert.equal(await fs.readFile(record, 'utf8'), running);
+  } finally { await prior.dispose(); }
 });
 
 async function goalFixture(t, behavior = {}, files = new Map()) {
@@ -461,7 +500,9 @@ test('Goal pause and stop publish terminal snapshots, while historical completio
   const goal = await b.start(); await turn(); await b.complete(goal); await b.service.dispose();
   await turn(); assert.equal(suppressed, 0);
   const c = await goalFixture(t, { onDashboardTerminal: deny }, new Map(b.files));
-  await c.service.activateRestarts(); c.service.refreshDashboardTerminal(projectId);
+  assert.deepEqual(c.service.monitorLifecycle(projectId), { state: 'unknown' });
+  assert.equal((await c.service.status({ projectId }, creator)).state, 'completed');
+  c.service.refreshDashboardTerminal(projectId);
   await turn(); assert.deepEqual(c.service.monitorLifecycle(projectId), { state: 'completed' }); assert.equal(suppressed, 0);
 });
 
@@ -478,11 +519,15 @@ test('Goal completion seal is stable across status and reload, but not pending c
   await f.service.status({ projectId }, creator);
   assert.equal(f.service.dashboardCompletionSeal(projectId), seal);
   const loaded = await goalFixture(t, {}, new Map(f.files));
+  assert.equal(loaded.service.dashboardCompletionSeal(projectId), null);
+  assert.equal((await loaded.service.status({ projectId }, creator)).state, 'completed');
   assert.equal(loaded.service.dashboardCompletionSeal(projectId), seal);
   assert.deepEqual(loaded.service.monitorLifecycle(projectId), { state: 'completed' });
   const changed = new Map([...f.files].map(([name, value]) => {
     const meta = JSON.parse(value); meta.completion.factIds = ['bbbbbbbbbbbbbbbb']; return [name, JSON.stringify(meta)];
   }));
   const revised = await goalFixture(t, {}, changed);
+  assert.equal((await revised.service.status({ projectId }, creator)).state, 'completed');
+  assert.match(revised.service.dashboardCompletionSeal(projectId), /^[a-f0-9]{64}$/);
   assert.notEqual(revised.service.dashboardCompletionSeal(projectId), seal);
 });

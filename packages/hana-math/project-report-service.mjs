@@ -29,7 +29,7 @@ async function bounded(promise, ms = 30000) {
 
 export async function createProjectReportService({ sdk, store, summaryWriter, authorizeCreator, projects, getProject,
   assertLive, gatherFacts, withReportPublication, readInput, track, projectLocation, objectiveSnapshot,
-  deferHistoricalWork = false, isFreshProject = () => false }) {
+  isFreshProject = () => false }) {
   const records = new Map(), active = new Map(), damaged = new Set(), damagedReports = new Set(), admitting = new Set();
   const deferredByProject = new Map(), historyPreparation = new WeakMap();
   let disposed = false, registration;
@@ -41,7 +41,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     return { meta, writes: Promise.resolve(), control: Promise.resolve(), failedSave: false, handle: null, job: null, jobSettled: false, schedulePromise: null, settlementPromise: null };
   }
 
-  async function prepareHistory(p, authorize) {
+  async function prepareHistory(p, ctx) {
     const projectId = p.meta.projectId;
     const assertProject = () => check(!disposed && p.meta.projectId === projectId && getProject(projectId) === p, 'PROJECT_DISPOSED');
     assertProject();
@@ -51,9 +51,9 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       preparation = { ready: false };
       historyPreparation.set(p, preparation);
       preparation.job = (async () => {
-        let names = [], invalid = false;
+        let names = [];
         try { names = await store.list(`${projectLocation(p)}/reports`); }
-        catch (error) { invalid = error.code !== 'ENOENT'; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
         const loaded = [], blockers = new Set();
         for (const id of names.filter(name => REPORT_ID.test(name))) {
           assertProject();
@@ -63,28 +63,27 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
             r.historical = true;
             loaded.push(r);
             if (reportNeedsRecovery(meta)) blockers.add(r);
-          } catch { damagedReports.add(key(p, id)); }
+          } catch (error) {
+            // A bad record is isolated. An I/O failure could hide an unsettled writer, so retry the inventory on the next call.
+            if (!(error instanceof SyntaxError) && !['PROJECT_REPORT_RECORD_INVALID', 'ENOENT', 'ENOTDIR', 'INVALID_FILE', 'UNSAFE_PATH', 'SYMLINK_REFUSED'].includes(error.code)) throw error;
+            damagedReports.add(key(p, id));
+          }
         }
         assertProject();
         // Publish admission and lineage together. Individual corrupt or retired legacy reports are isolated per reportId.
         for (const r of loaded) records.set(key(p, r.meta.reportId), r);
         if (blockers.size) deferredByProject.set(projectId, blockers);
-        if (invalid) {
-          damaged.add(projectId);
-          // Allow a subsequent call to retry history loading after a transient list error.
-          if (historyPreparation.get(p) === preparation) historyPreparation.delete(p);
-          return;
-        }
         damaged.delete(projectId);
         preparation.ready = true;
       })().catch(error => {
-        if (historyPreparation.get(p) === preparation) historyPreparation.delete(p);
+        damaged.add(projectId);
+        historyPreparation.delete(p);
         throw error;
       });
     }
     await preparation.job;
     // Each caller supplies its own authority after the shared disk wait.
-    await authorize();
+    await authorizeCreator(p, ctx);
     assertProject();
   }
 
@@ -326,7 +325,9 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
 
   function get(p, id) {
     check(typeof id === 'string' && REPORT_ID.test(id), 'PROJECT_INVALID_INPUT');
-    const r = records.get(key(p, id)); check(r, 'PROJECT_REPORT_NOT_FOUND'); return r;
+    const k = key(p, id), r = records.get(k);
+    if (!r) throw failure(damagedReports.has(k) ? 'PROJECT_REPORT_RECORD_INVALID' : 'PROJECT_REPORT_NOT_FOUND');
+    return r;
   }
 
   async function preserveAlternate(p, r, alternate) {
@@ -446,10 +447,8 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     assertLive(p); check(!disposed, 'PROJECT_DISPOSED');
     check(typeof summaryWriter?.start === 'function', 'PROJECT_SUMMARY_UNAVAILABLE');
     check(validReportStart(args, p.meta.projectId), 'PROJECT_INVALID_INPUT');
-    if (deferHistoricalWork === true) {
-      await prepareHistory(p, () => authorizeCreator(p, ctx));
-      assertLive(p); check(!disposed, 'PROJECT_DISPOSED');
-    }
+    await prepareHistory(p, ctx);
+    assertLive(p); check(!disposed, 'PROJECT_DISPOSED');
     const spec = reportKindSpec(args.kind);
     const blocker = active.get(p.meta.projectId) ?? deferredByProject.get(p.meta.projectId)?.values().next().value;
     check(!damaged.has(p.meta.projectId) && !admitting.has(p.meta.projectId), 'PROJECT_SUMMARY_BUSY');
@@ -552,19 +551,16 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     return result;
   }
 
-  function getKind(p, id, options) {
-    const expected = options?.kind ?? 'summary';
-    check(expected === 'summary', 'PROJECT_INVALID_INPUT');
-    const r = get(p, id);
-    check((r.meta.kind ?? 'summary') === expected, 'PROJECT_REPORT_KIND_MISMATCH');
-    return r;
-  }
-
-  async function status(p, args, ctx, options) {
-    await authorizeCreator(p, ctx);
-    if (deferHistoricalWork === true) await prepareHistory(p, () => authorizeCreator(p, ctx));
-    const r = getKind(p, args.reportId, options);
-    return view(r);
+  function reportOperation(action) {
+    return async (p, args, ctx, options) => {
+      await authorizeCreator(p, ctx);
+      await prepareHistory(p, ctx);
+      const id = args.reportId, expected = options?.kind ?? 'summary';
+      check(expected === 'summary', 'PROJECT_INVALID_INPUT');
+      const r = get(p, id);
+      check((r.meta.kind ?? 'summary') === expected, 'PROJECT_REPORT_KIND_MISMATCH');
+      return action(p, r, ctx);
+    };
   }
 
   async function stageSummaryHtml(p, r, ctx, creator, artifact, input, inputSha256) {
@@ -642,10 +638,8 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     };
   }
 
-  async function result(p, args, ctx, options) {
-    await authorizeCreator(p, ctx);
-    if (deferHistoricalWork === true) await prepareHistory(p, () => authorizeCreator(p, ctx));
-    const r = getKind(p, args.reportId, options), m = r.meta;
+  async function result(p, r, ctx) {
+    const m = r.meta;
     check(['completed', 'leak'].includes(m.state) && !m.cleanupPending && !r.failedSave, 'PROJECT_REPORT_NOT_READY');
     if (m.state === 'leak') return { ...view(r), saved: true, status: 'leak' };
     const expectedSessionId = typeof ctx?.sessionId === 'string' && ctx.sessionId
@@ -705,7 +699,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       } else if (r.meta.writer?.sessionId) {
         delete r.meta.recoveryStop; delete r.meta.recoveryError;
         try {
-          const stopped = await confirmResearchSessionStop(sdk, r.meta.writer, { allowMissingSession: true, allowUnconfirmedSend: true });
+          const stopped = await confirmResearchSessionStop(sdk, r.meta.writer, { allowMissingSession: true, allowUnconfirmedSend: true, trustAbortFalse: TERMINAL.has(terminalState) });
           r.meta.recoveryStop = stopped.abortOutcome;
           r.meta.cleanupPending = !CONFIRMED_RECOVERY_STOPS.has(stopped.abortOutcome);
         } catch (error) { r.meta.recoveryError = code(error); r.meta.cleanupPending = true; }
@@ -763,7 +757,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         try {
           check(m.writer.kind === `math-summary:${m.projectId}:${m.reportId}`
             && m.writer.cwd === store.absolute(directory(p, m.reportId)), 'PROJECT_REPORT_WRITER_UNCONFIRMED');
-          const stopped = await confirmResearchSessionStop(sdk, m.writer, { allowMissingSession: true, allowUnconfirmedSend: true });
+          const stopped = await confirmResearchSessionStop(sdk, m.writer, { allowMissingSession: true, allowUnconfirmedSend: true, trustAbortFalse: !unfinished });
           m.recoveryStop = stopped.abortOutcome;
           if (CONFIRMED_RECOVERY_STOPS.has(stopped.abortOutcome)) m.writerStarting = false;
         } catch (error) { pending = true; m.recoveryError = code(error); }
@@ -784,60 +778,6 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       }
       return view(r);
     });
-  }
-
-  async function stop(p, args, ctx, options) {
-    await authorizeCreator(p, ctx);
-    if (deferHistoricalWork === true) await prepareHistory(p, () => authorizeCreator(p, ctx));
-    const r = getKind(p, args.reportId, options);
-    return r.historical ? stopHistorical(p, r) : stopInternal(p, r);
-  }
-
-  // Default recovery never starts an Agent, a session or a model send.
-  if (deferHistoricalWork !== true) for (const p of projects()) {
-    let names;
-    try { names = await store.list(`${projectLocation(p)}/reports`); }
-    catch (error) { if (error.code === 'ENOENT') continue; damaged.add(p.meta.projectId); continue; }
-    for (const id of names.filter(name => REPORT_ID.test(name))) {
-      try {
-        const meta = await store.readJson(statePath(p, id)); checkRecord(p, meta, id);
-        const r = wrap(meta);
-        records.set(key(p, id), r);
-        if (['completed', 'leak'].includes(meta.state) && !meta.cleanupPending
-          && !meta.taskCreating && !meta.scheduleCreating && !meta.writerStarting) {
-          if (meta.taskSettlement !== 'confirmed') await settle(p, r);
-          if (meta.taskSettlement !== 'confirmed') {
-            if (active.has(p.meta.projectId)) damaged.add(p.meta.projectId);
-            else active.set(p.meta.projectId, r);
-          }
-          continue;
-        }
-        if (!TERMINAL.has(meta.state) || meta.cleanupPending || meta.taskCreating || meta.scheduleCreating || meta.writerStarting) {
-          meta.state = 'interrupted'; meta.error = 'PROJECT_REPORT_INTERRUPTED';
-          const taskCreatingReconciled = meta.taskCreating ? await reconcileTaskCreation(p, r) : false;
-          const scheduleCreatingReconciled = meta.scheduleCreating ? await reconcileScheduleCreation(p, r) : false;
-          meta.cleanupPending = ((taskCreatingReconciled || scheduleCreatingReconciled)
-            && !meta.taskCreating && !meta.scheduleCreating && !meta.writerStarting && !meta.writer?.sessionId && !r.failedSave
-            ? false : meta.cleanupPending) || meta.taskCreating || meta.scheduleCreating || meta.writerStarting;
-          if (meta.writer?.sessionId) {
-            delete meta.recoveryStop; delete meta.recoveryError;
-            try {
-              const stopped = await confirmResearchSessionStop(sdk, meta.writer);
-              meta.cleanupPending = meta.cleanupPending || !CONFIRMED_RECOVERY_STOPS.has(stopped.abortOutcome);
-              meta.recoveryStop = stopped.abortOutcome;
-            } catch (error) { meta.cleanupPending = true; meta.recoveryError = code(error); }
-          }
-          try { await unschedule(p, r); } catch { meta.cleanupPending = true; }
-          if (!meta.cleanupPending && !meta.taskId && !meta.taskCreating) meta.taskSettlement = 'confirmed';
-          await save(p, r);
-        }
-        if (meta.taskSettlement !== 'confirmed') await settle(p, r);
-        if (meta.cleanupPending || meta.taskSettlement !== 'confirmed') {
-          if (active.has(p.meta.projectId)) damaged.add(p.meta.projectId);
-          else active.set(p.meta.projectId, r);
-        }
-      } catch { damagedReports.add(key(p, id)); }
-    }
   }
 
   if (sdk.tasks?.registerHandler) {
@@ -871,7 +811,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
   function hasUnopenedHistory() {
     // Only this process's exclusive Project creation rules out prior reports.
     // Do not list or load old metadata to make a shutdown claim.
-    if (deferHistoricalWork === true) for (const p of projects()) {
+    for (const p of projects()) {
       if (!historyPreparation.get(p)?.ready && isFreshProject(p) !== true) return true;
     }
     return false;
@@ -881,5 +821,11 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     return !disposed && active.size === 0 && deferredByProject.size === 0 && damaged.size === 0 && !hasUnopenedHistory();
   }
 
-  return Object.freeze({ start, status, result, stop, dispose, dashboardShutdownIdle });
+  return Object.freeze({
+    start,
+    status: reportOperation((_p, r) => view(r)),
+    result: reportOperation(result),
+    stop: reportOperation((p, r) => r.historical ? stopHistorical(p, r) : stopInternal(p, r)),
+    dispose, dashboardShutdownIdle,
+  });
 }

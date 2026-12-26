@@ -9,8 +9,9 @@ from __future__ import annotations
 from decimal import Decimal
 from hashlib import sha256
 from hmac import compare_digest
-import json
 import re
+
+from .research_contract import encoded as encode
 
 MODEL_TOOL_TEXT_BYTES = 32 * 1024
 GRAPH = frozenset(('fact_graph_map', 'graph_neighbors', 'fact_closure',
@@ -40,11 +41,6 @@ _POSITION = re.compile(r'([pn])([0-9]{1,10})_([0-9]{1,10})_([0-9a-f]{64})')
 class InvalidPosition(ValueError):
     def __init__(self):
         super().__init__('Reading position changed or invalid. Discard earlier parts and restart this read.')
-
-
-def encode(value):
-    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True,
-                      allow_nan=False).encode('utf-8')
 
 
 def _number_expansion(value):

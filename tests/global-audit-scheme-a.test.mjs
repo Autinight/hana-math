@@ -84,7 +84,10 @@ test('S1 #3: refinement confirmed_error calls objective_fact_revoke (in PROJECT_
     resolveProjectState: async () => ({ exists: true, state: 'paused', isSuperseded: false }),
     callCore: async (projectId, operation, args) => {
       coreCalls.push({ projectId, operation, args });
-      if (operation === 'objective_fact_revoke') return { revokedFactIds: [args.factId], unprovedFactIds: [] };
+      if (operation === 'objective_fact_revoke') return {
+        revokedFactIds: [args.factId], unprovedFactIds: [],
+        invalidProofs: [{ factId: args.factId, proofId: 'a'.repeat(16), cause: 'fact_revoked' }],
+      };
       throw new Error(`Unexpected Core op: ${operation}`);
     },
   });
@@ -110,7 +113,6 @@ import { existsSync } from 'node:fs';
 import { createManagedReadOwner, managedDashboardReadOwnerFor, managedReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
 import { createDashboardView } from '../packages/hana-math/dashboard-view.mjs';
 import { createProjectRoster, restoredContext } from '../packages/hana-math/project/roster.mjs';
-import { createMainDelivery } from '../packages/hana-math/main-delivery.mjs';
 import { LIVE_APP, LIVE_PROVIDER, LIVE_ROUTE, LIVE_ACTIVATE, EPOCH_HEADER, SEQUENCE_HEADER } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { openRevision } from '../packages/hana-math/paper-studio/paper-dispatch.mjs';
@@ -286,7 +288,7 @@ test('S2 A2b: dashboard-view keeps live lease bound on Core lock busy (RESEARCH_
   view.dispose();
 });
 
-test('Main handoff and resumeText send concise tool-only recovery guidance without full-text injection', async () => {
+test('Main handoff contains concise tool-only recovery guidance without full-text injection', async () => {
   const project = {
     meta: {
       projectId: 'project-handoff-slim',
@@ -328,20 +330,6 @@ test('Main handoff and resumeText send concise tool-only recovery guidance witho
   const astral = await roster.handoff({ meta: { ...project.meta, title: 'A'.repeat(127) + '𝕏' + 'tail' } });
   assert.equal(astral.isWellFormed(), true);
   assert.ok(astral.includes('A'.repeat(127) + '𝕏'));
-
-  // Delivery resumeText() also never calls objectiveContext or duplicates restoredContext on handoff/resume.
-  const delivery = createMainDelivery({
-    sdk: {}, store: {}, now: () => 1000, active: () => true, save: async () => {}, bounded: p => p,
-    track: (_, p) => p, block: async () => {}, check: () => {},
-    checkBinding: async () => {}, collectDue: () => false, arm: async () => {},
-    currentMode: () => 'default',
-    objectiveContext: async () => { throw new Error('resumeText must NOT call objectiveContext'); },
-  });
-  const handoffResume = await delivery.resumeText({ meta: { projectId: 'project-handoff-slim' }, startupPrefix: handoffText });
-  assert.equal(handoffResume, handoffText);
-  const plainResume = await delivery.resumeText({ meta: { projectId: 'project-handoff-slim' }, startupPrefix: null });
-  assert.ok(Buffer.byteLength(plainResume) < 1200, `plain resume too large: ${Buffer.byteLength(plainResume)} bytes`);
-  assert.ok(plainResume.includes(restoredContext()));
 });
 
 test('S2 A6: paper-studio openRevision unblocks failing exhausted IN_PROGRESS version while rejecting passing IN_PROGRESS version', async (t) => {
@@ -405,7 +393,7 @@ test('S3 B11: resolveProofProjectState propagates corrupt main-controls JSON ins
   // Corrupt main-controls JSON + legacy goal.json present: must THROW, never fall back to goal.json or 'unmanaged'!
   await store.write(`research/main-controls/${pid}.json`, '{corrupt json', true);
   await store.write(`research/projects/${pid}/goal.json`, JSON.stringify({ state: 'paused' }), true);
-  const ps = createProjectStore({ store, dataDir, deferHistoricalWork: true, lineages: { async reconcile() {} } });
+  const ps = createProjectStore({ store, dataDir, lineages: { async reconcile() {} } });
   await assert.rejects(ps.resolveProofProjectState(pid));
 });
 

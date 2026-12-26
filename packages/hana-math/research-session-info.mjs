@@ -19,17 +19,7 @@ function modelFields(value) {
   }));
 }
 
-export function readResearchSessionInfo(sdk, reference, options = { namespace: 'app' }) {
-  return readSessionInfo(sdk, reference, options);
-}
-
-// Only the first send has a verified create receipt. The caller must still
-// confirm the live tool selection by stable ID and the current assignment.
-export function readOpeningWorkerSession(sdk, entry) {
-  return readSessionInfo(sdk, { sessionId: entry.sessionId }, { namespace: 'app' }, entry);
-}
-
-async function readSessionInfo(sdk, reference, options, opening) {
+export async function readResearchSessionInfo(sdk, reference, options = { namespace: 'app' }) {
   check(object(options) && Object.keys(options).length === 1 && Object.hasOwn(options, 'namespace')
     && ['app', 'home'].includes(options.namespace), 'An explicit supported namespace is required');
   const namespace = options.namespace, visibility = namespace === 'home' ? 'public' : 'plugin_private';
@@ -40,21 +30,16 @@ async function readSessionInfo(sdk, reference, options, opening) {
   const work = (async () => {
     const result = await sdk.sessions.get(reference);
     const session = result?.session;
-    check(object(result) && result.ok !== false && !result.error && (object(session) || opening && session === null),
-      'Session get is unavailable',
+    check(object(result) && result.ok !== false && !result.error && object(session), 'Session get is unavailable',
       object(result) && result.ok !== false && !result.error && session === null ? 'get.missing' : 'get.invalid');
-    // A newly created session may not be indexed yet. Check any visible row
-    // against the bound receipt; don't manufacture a get or lifecycle result.
-    const { sessionId, agentId, cwd } = session ?? opening;
-    const path = session ? session.path : opening.sessionPath;
+    const { sessionId, agentId, cwd, path } = session;
     const ownership = { ownerPluginId: APP, visibility, namespace };
     check(text(sessionId) && (!reference.sessionId || sessionId === reference.sessionId), 'Session ID mismatch', 'get.sessionId');
-    if (session) for (const [key, expected] of Object.entries(ownership)) {
+    for (const [key, expected] of Object.entries(ownership)) {
       check(session[key] === expected, `Session get does not confirm ${key}`, `get.${key}`);
     }
     for (const [key, value] of Object.entries({ agentId, cwd, path })) {
       check(text(value), `Session get lacks ${key}`, `get.${key}`);
-      if (opening) check(value === opening[key === 'path' ? 'sessionPath' : key], `Created session changed ${key}`, `binding.${key}`);
     }
     const listed = await sdk.sessions.list({ scope: 'own', lifecycle: 'all', ownerPluginId: APP, agentId });
     check(object(listed) && listed.ok !== false && !listed.error && Array.isArray(listed.sessions), 'Session list is unavailable', 'list.invalid');
@@ -62,32 +47,17 @@ async function readSessionInfo(sdk, reference, options, opening) {
     // cannot be used to pick whichever row happens to agree with get.
     const matches = listed.sessions.filter((row) => row?.sessionId === sessionId);
     check(matches.length <= 1, 'Session stable ID is ambiguous', 'list.duplicate');
-    if (opening) {
-      check(!listed.sessions.some(row => row?.path === path && row.sessionId !== sessionId),
-        'Session locator has a different stable ID', 'list.sessionId');
-    }
-    if (!session && !matches.length) return { sessionListEvidence: 'missing' };
-    // A present get projection must still prove kind and activity without a list row.
-    check(matches.length || opening && session.lifecycle === 'active' && session.kind === opening.kind,
-      'Session stable ID is missing', 'list.missing');
-    const row = matches[0] ?? session;
-    let sessionListEvidence = matches.length ? 'matched' : 'missing';
+    check(matches.length === 1, 'Session stable ID is missing', 'list.missing');
+    const row = matches[0];
     for (const [key, expected] of Object.entries({ ...ownership, agentId, cwd, path })) {
-      // The get or create receipt already proves these optional list fields.
-      if (['agentId', 'cwd', 'namespace'].includes(key) && row[key] == null) {
-        sessionListEvidence = 'partial';
-        continue;
-      }
+      // The get projection already proves these optional list fields.
+      if (['agentId', 'cwd', 'namespace'].includes(key) && row[key] == null) continue;
       check(row[key] === expected, `Session projections disagree on ${key}`, `list.${key}`);
     }
     check(Object.hasOwn(row, 'kind') && (row.kind === null || text(row.kind)), 'Session list lacks public kind', 'list.kind');
     check(['active', 'archived', 'deleted'].includes(row.lifecycle), 'Session list lacks public lifecycle', 'list.lifecycle');
-    if (session) for (const key of ['kind', 'lifecycle']) check(!Object.hasOwn(session, key) || session[key] === row[key], `Session projections disagree on ${key}`, `list.${key}`);
-    if (opening) {
-      check(row.kind === opening.kind, 'Created session kind mismatch', 'binding.kind');
-      check(row.lifecycle === 'active' && row.archivedAt == null && session?.archivedAt == null,
-        'Created session is not active', 'binding.lifecycle');
-      if (!session) return { sessionListEvidence };
+    for (const key of ['kind', 'lifecycle']) {
+      check(!Object.hasOwn(session, key) || session[key] === row[key], `Session projections disagree on ${key}`, `list.${key}`);
     }
     const modelProjection = namespace === 'home' ? { get: modelFields(session), list: modelFields(row) } : null;
     if (modelProjection) for (const key of ['modelId', 'modelProvider']) {
@@ -98,7 +68,7 @@ async function readSessionInfo(sdk, reference, options, opening) {
       }
     }
     return { sessionId, ...ownership, agentId, cwd, path, kind: row.kind, lifecycle: row.lifecycle,
-      ...(opening && { sessionListEvidence }),
+      ...((session.active === true || row.active === true) ? { active: true } : {}),
       ...(modelProjection ? { modelId: modelProjection.get.modelId.value ?? null,
         modelProvider: modelProjection.get.modelProvider.value ?? null, modelProjection } : {}) };
   })();
@@ -109,7 +79,7 @@ async function readSessionInfo(sdk, reference, options, opening) {
   } finally { clearTimeout(timer); }
 }
 
-/** O(1) hot-path check for an already bound active session (sessions.get only, no full sessions.list scan). */
+/** Check one bound session without fetching the Host's full list into the App. */
 export async function readFastSessionInfo(sdk, reference, options = { namespace: 'app' }) {
   check(object(options) && Object.keys(options).length === 1 && Object.hasOwn(options, 'namespace')
     && ['app', 'home'].includes(options.namespace), 'An explicit supported namespace is required');
@@ -121,16 +91,22 @@ export async function readFastSessionInfo(sdk, reference, options = { namespace:
   const work = (async () => {
     const result = await sdk.sessions.get(reference);
     const session = result?.session;
-    check(object(result) && result.ok !== false && !result.error && object(session), 'Session get is unavailable');
+    check(object(result) && result.ok !== false && !result.error && object(session), 'Session get is unavailable',
+      object(result) && result.ok !== false && !result.error && session === null ? 'get.missing' : 'get.invalid');
     check(text(session.sessionId) && (!reference.sessionId || session.sessionId === reference.sessionId)
       && session.ownerPluginId === APP && session.visibility === visibility && session.namespace === namespace
       && text(session.agentId) && text(session.cwd) && text(session.path), 'Session get does not prove an owned App session');
-    if (Object.hasOwn(session, 'lifecycle')) check(session.lifecycle === 'active', 'Session is not active');
-    if (Object.hasOwn(session, 'kind')) check(session.kind === null || text(session.kind), 'Session kind is invalid');
+    // The Host looks up active sessions and may omit lifecycle in this projection.
+    check(session.archivedAt == null && (!Object.hasOwn(session, 'lifecycle') || session.lifecycle === 'active'), 'Session is not active');
+    const hasKind = Object.hasOwn(session, 'kind');
+    const hasSessionKind = !hasKind && Object.hasOwn(session, 'sessionKind');
+    const resolvedKind = hasKind ? session.kind : hasSessionKind ? session.sessionKind : undefined;
+    if (hasKind || hasSessionKind) check(resolvedKind === null || text(resolvedKind), 'Session kind is invalid');
     return { sessionId: session.sessionId, ownerPluginId: session.ownerPluginId, visibility: session.visibility,
       namespace: session.namespace, agentId: session.agentId, cwd: session.cwd, path: session.path,
-      lifecycle: Object.hasOwn(session, 'lifecycle') ? session.lifecycle : 'active',
-      ...(Object.hasOwn(session, 'kind') ? { kind: session.kind } : {}) };
+      lifecycle: 'active',
+      ...(session.active === true ? { active: true } : {}),
+      ...(hasKind || hasSessionKind ? { kind: resolvedKind } : {}) };
   })();
   try {
     return await Promise.race([work, new Promise((_, reject) => {

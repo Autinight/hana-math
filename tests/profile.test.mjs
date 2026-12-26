@@ -128,9 +128,9 @@ test('tool status uses top-level mode and projects only fixed own App tool switc
     ...['minimal', 'light', 'standard', 'full'].map((mode) => [{ tool_call_mode: mode }, mode, 'explicit']), [{ tool_call_mode: 'PRIVATE_BAD' }, null, 'invalid']]) {
     delete config.tool_call_mode; delete config.lightweight_tools; Object.assign(config, patch);
     config.tools = { mode: 'full' };
-    config.extensions = { app: { 'hana-math': { enabled: true, tools: { gm_add: false, math_timed_assign: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false, fact_search: 'false', privateSecret: false } } } };
+    config.extensions = { app: { 'hana-math': { enabled: true, tools: { fact_get: false, math_material_read: false, gm_add: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false, fact_search: 'false', privateSecret: false } } } };
     const status = await f.service.getRoleToolStatus('main');
-    assert.equal(status.resolvedMode, expected); assert.equal(status.modeSource, source); assert.deepEqual(status.disabledTools, ['gm_add', 'math_timed_assign']);
+    assert.equal(status.resolvedMode, expected); assert.equal(status.modeSource, source); assert.deepEqual(status.disabledTools, ['fact_get', 'math_material_read']);
     assert.equal(status.appEnabled, true); assert.doesNotMatch(JSON.stringify(status), /PRIVATE|SECRET|privateSecret|models|identity|config/);
   }
   config.extensions.app['hana-math'].enabled = false; assert.equal((await f.service.getRoleToolStatus('main')).appEnabled, false);
@@ -175,7 +175,7 @@ test('a renamed paper file tool inherits an explicit denial until the role has i
 test('trusted extra App tools extend only the read projection; omitted options preserve the timed role defaults', async () => {
   for (const role of ['main', 'worker', 'verifier']) {
     const f = fixture(), id = `hana-math-${role}`; f.add(ownAgent(id, role));
-    const config = f.configs.get(id), existing = role === 'verifier' ? 'search_arxiv_theorems' : 'gm_add';
+    const config = f.configs.get(id), existing = role === 'verifier' ? 'search_arxiv_theorems' : 'fact_get';
     config.tool_call_mode = 'full';
     config.extensions = { app: { 'hana-math': { tools: { [existing]: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false } } } };
     const before = clone({ configs: f.configs, store: f.store, files: f.files });
@@ -198,12 +198,12 @@ for (const goalTool of ['math_goal', 'goal']) test(`${goalTool} status reads act
   const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
   const config = f.configs.get(id); config.tool_call_mode = 'full';
   for (const enabled of [true, false]) for (const goalEnabled of [true, false]) {
-    config.extensions = { app: { 'hana-math': { enabled, tools: { gm_add: false, math_project: false, [goalTool]: goalEnabled, unknown_app_tool: false } } } };
+    config.extensions = { app: { 'hana-math': { enabled, tools: { fact_get: false, math_project: false, [goalTool]: goalEnabled, unknown_app_tool: false } } } };
     const before = clone({ configs: f.configs, store: f.store, files: f.files });
-    const defaults = await f.service.getRoleToolStatus('main'); assert.deepEqual(defaults.disabledTools, ['gm_add']);
+    const defaults = await f.service.getRoleToolStatus('main'); assert.deepEqual(defaults.disabledTools, ['fact_get']);
     const extended = await f.service.getRoleToolStatus('main', { additionalAppTools: ['math_project', goalTool] });
     assert.equal(extended.agentId, id); assert.equal(extended.appEnabled, enabled); assert.equal(extended.resolvedMode, 'full');
-    assert.deepEqual(extended.disabledTools, ['gm_add', 'math_project', ...(goalEnabled ? [] : [goalTool])]);
+    assert.deepEqual(extended.disabledTools, ['fact_get', 'math_project', ...(goalEnabled ? [] : [goalTool])]);
     assert.doesNotMatch(JSON.stringify(extended), /unknown_app_tool|SECRET|models|identity|config/);
     assert.deepEqual({ configs: f.configs, store: f.store, files: f.files }, before);
   }
@@ -258,7 +258,7 @@ test('additional names are snapshotted before asynchronous binding/config reads'
   assert.deepEqual(writes(f), []);
 });
 
-for (const name of ['objective', 'team', 'goal']) test(`Objective Main rejects disabled ${name} from the formal profile before creation`, async () => {
+for (const name of ['main_objective', 'team', 'goal']) test(`Objective Main rejects disabled ${name} from the formal profile before creation`, async () => {
   const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
   const config = f.configs.get(id); config.tool_call_mode = 'full';
   config.extensions = { app: { 'hana-math': { tools: { [name]: false } } } };

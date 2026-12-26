@@ -15,7 +15,7 @@ const ownedAgent = (role) => ({ id: `saved-${role}`, name: `Fixture ${role}`, st
   plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: role } });
 function deferred() { let resolve; const promise = new Promise((yes) => { resolve = yes; }); return { promise, resolve }; }
 const hasCode = (code) => (error) => error?.code === code;
-function fixture(role = 'worker', workerId, cwd = `/fixture/research/fixture-run/${role}`) {
+function fixture(role = 'worker', workerId, cwd = `/fixture/research/fixture-run/${role}`, options = {}) {
   const binding = { ...(workerId === undefined ? {} : { workerId }), projectId: 'fixture-project', runId: 'fixture-run', role,
     agentId: `saved-${role}`, author: `saved-${role}`, sessionId: 'stable-session',
     sessionPath: '/fixture/sessions/original.jsonl', cwd };
@@ -31,7 +31,7 @@ function fixture(role = 'worker', workerId, cwd = `/fixture/research/fixture-run
     bus: { async request(verb, input) {
     calls.push({ verb, input: clone(input) });
     if (hooks[verb]) return hooks[verb](input);
-    if (verb === 'session:get') return { session: getProjection(state.session) };
+    if (verb === 'session:get') return { session: state.session.lifecycle === 'active' ? getProjection(state.session) : null };
     if (verb === 'session:list') {
       assert.deepEqual(input, { scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math', agentId: state.session.agentId });
       return { sessions: [listProjection(state.session)] };
@@ -45,14 +45,14 @@ function fixture(role = 'worker', workerId, cwd = `/fixture/research/fixture-run
     onLocatorChanged: async (changed) => { changes.push(clone(changed)); if (hooks.locator) await hooks.locator(changed); },
   });
   const invocation = { callToken: 'opaque-host-stamped-token', sessionPath: binding.sessionPath };
-  service.register(binding);
+  service.register({ ...binding, ...options });
   return { service, sdk, state, binding, invocation, calls, hooks, changes,
     authorize: (tool = 'search_arxiv_theorems', caller = invocation) => service.authorize(tool, caller) };
 }
 
 test('trusted logical worker identity survives authorization; other roles and malformed identities reject it', async () => {
   const f = fixture('worker', 'worker-one');
-  assert.equal((await f.authorize('math_local_memory')).workerId, 'worker-one');
+  assert.equal((await f.authorize('fact_submit')).workerId, 'worker-one');
   assert.equal(f.service.snapshot()[0].workerId, 'worker-one');
   assert.equal(Object.hasOwn(await fixture().authorize(), 'workerId'), false);
   for (const role of ['main', 'verifier']) assert.throws(() => fixture(role, 'worker-one'), { code: 'BINDING_INVALID' });
@@ -72,11 +72,10 @@ test('backend worker on a Windows drive retains exact Host cwd and cannot use an
 });
 
 const expectedRoles = {
-  main: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors', 'fact_revoke', 'math_timed_subgoal', 'math_reference_read', 'search_arxiv_theorems', 'math_material_read', 'math_timed_assign'],
-  worker: ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'fact_submit', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'math_subgoal_read', 'math_reference_read', 'search_arxiv_theorems', 'math_material_read', 'math_timed_memory', 'fact_get', 'math_worker_context', 'math_worker_handoff'],
+  main: ['fact_search', 'fact_get', 'search_arxiv_theorems', 'math_material_read'],
+  worker: ['fact_search', 'fact_get', 'search_arxiv_theorems', 'math_material_read', 'fact_submit'],
   verifier: ['search_arxiv_theorems', 'math_material_read', 'math_verification_report'],
 };
-const operation = name => ({ math_timed_assign: 'math_assign', math_timed_subgoal: 'math_subgoal', math_timed_memory: 'math_local_memory' })[name] ?? name;
 
 test('host resolves invocation path to stable ID; only host locator changes persist', async () => {
   const f = fixture();
@@ -86,7 +85,6 @@ test('host resolves invocation path to stable ID; only host locator changes pers
   assert.equal(result.sessionId, 'stable-session');
   assert.equal(result.sessionPath, f.state.session.path);
   assert.deepEqual(f.calls, [{ verb: 'session:get', input: { sessionPath: '/fixture/host-alias.jsonl' } },
-    { verb: 'session:list', input: { scope: 'own', lifecycle: 'all', ownerPluginId: 'hana-math', agentId: f.binding.agentId } },
     { verb: 'agent:list', input: { lifecycle: 'all' } }]);
   assert.deepEqual(f.changes, [result]);
   await f.authorize(); assert.equal(f.changes.length, 1);
@@ -95,18 +93,18 @@ test('host resolves invocation path to stable ID; only host locator changes pers
 for (const [role, expected] of Object.entries(expectedRoles)) test('Timed '+role+' exact public tool table and dispatch authority', async () => {
   assert.deepEqual(researchAppToolNames(role), expected);
   assert.deepEqual(researchToolNames(role), ['web_search', 'web_fetch', ...expected]);
-  assert.deepEqual(researchToolNames(role, { assign: false }), ['web_search', 'web_fetch', ...expected.filter(name => name !== 'math_timed_assign')]);
   const f = fixture(role);
-  const allowed = expected.map(operation);
-  for (const name of allowed) assert.equal((await f.authorize(name)).role, role);
-  const all = new Set([...Object.values(expectedRoles).flat().map(operation),
+  for (const name of expected) assert.equal((await f.authorize(name)).role, role);
+  const all = new Set([...Object.values(expectedRoles).flat(), 'math_timed_assign', 'math_timed_memory',
+    'math_branch_memory', 'branch_fact_submit', 'gm_add', 'math_coverage_report', 'verifier_fact_get',
     'exec', 'write', 'read', 'web_search', 'web_fetch', 'constructor', 'math_project', 'app:hana-math/fact_submit']);
-  for (const name of all) if (!allowed.includes(name)) await assert.rejects(f.authorize(name), hasCode('ROLE_DENIED'));
+  for (const name of all) if (!expected.includes(name)) await assert.rejects(f.authorize(name), hasCode('ROLE_DENIED'));
 });
 
 for (const [key, value] of [
   ['ownerPluginId', 'foreign-app'], ['ownerPluginId', null], ['namespace', 'home'], ['namespace', 'code'],
   ['visibility', 'public'], ['visibility', 'private'], ['lifecycle', 'archived'], ['lifecycle', undefined],
+  ['archivedAt', '2026-12-26T00:00:00.000Z'],
   ['sessionId', 'unknown-session'], ['sessionId', 123], ['sessionId', null],
   ['agentId', 'foreign-active-agent'], ['agentId', undefined], ['cwd', '/fixture/different-run'], ['cwd', null],
 ]) test(`host session mismatch ${key}=${String(value)} rejects`, async () => {
@@ -142,7 +140,10 @@ test('missing/duplicate agent identity and explicit SDK failure fail closed', as
     const f = fixture(); f.state.agents = agents;
     await assert.rejects(f.authorize(), hasCode('ROLE_DENIED'));
   }
-  for (const reply of [{ ok: false, agents: [ownedAgent('worker')] }, {}, { agents: null }]) {
+  for (const reply of [
+    { ok: false, agents: [ownedAgent('worker')] }, { error: 'unavailable', agents: [ownedAgent('worker')] },
+    {}, { agents: null },
+  ]) {
     const f = fixture(); f.hooks['agent:list'] = async () => reply;
     await assert.rejects(f.authorize(), hasCode('AUTHORITY_UNAVAILABLE'));
   }
@@ -187,14 +188,14 @@ test('run filtering and closeRun never close another run with the same agent', a
   await assert.rejects(f.authorize(), hasCode('CALLER_UNBOUND'));
 });
 
-for (const stage of ['session:get', 'session:list', 'agent:list', 'locator']) {
+for (const stage of ['session:get', 'agent:list', 'locator']) {
   for (const action of ['close', 'closeRun', 'stop']) test(`${action} while awaiting ${stage} rejects authorization`, async () => {
     const f = fixture(); const entered = deferred(); const release = deferred();
-    if (stage === 'locator' || stage === 'session:list') f.state.session.path = '/fixture/moved.jsonl';
+    if (stage === 'locator') f.state.session.path = '/fixture/moved.jsonl';
     f.hooks[stage] = async () => {
       entered.resolve(); await release.promise;
       return stage === 'session:get' ? { session: getProjection(f.state.session) }
-        : stage === 'session:list' ? { sessions: [listProjection(f.state.session)] } : { agents: clone(f.state.agents) };
+        : { agents: clone(f.state.agents) };
     };
     const authorization = f.authorize();
     await entered.promise;
@@ -202,7 +203,7 @@ for (const stage of ['session:get', 'session:list', 'agent:list', 'locator']) {
     else if (action === 'closeRun') f.service.closeRun(f.binding.runId);
     else f.state.active.set(f.binding.runId, false);
     release.resolve();
-    await assert.rejects(authorization, hasCode(['session:get', 'session:list'].includes(stage) ? 'CALLER_UNBOUND' : 'RUN_INACTIVE'));
+    await assert.rejects(authorization, hasCode(stage === 'session:get' ? 'CALLER_UNBOUND' : 'RUN_INACTIVE'));
     assert.equal(f.service.snapshot()[0].sessionPath, f.binding.sessionPath);
   });
 }
@@ -318,28 +319,31 @@ test('project worker binding may use workerId as author while rejecting arbitrar
   assert.throws(() => f.service.register({ ...f.binding, sessionId: 'spoof-session', author: 'worker-3' }), hasCode('BINDING_INVALID'));
 });
 
-test('bound hot-path authorization skips session:list and coalesces concurrent agent:list lookups', async () => {
+test('bound hot-path authorization skips session:list and coalesces concurrent agent:list only before dispatch', { timeout: 3000 }, async t => {
   const f = fixture('worker', 'worker-1');
-  const gate = deferred();
+  const sent = deferred(), release = deferred();
+  t.after(release.resolve);
   let agentCalls = 0;
   f.hooks['agent:list'] = async () => {
-    agentCalls++;
-    await gate.promise;
-    return { agents: clone(f.state.agents) };
+    const agents = clone(f.state.agents);
+    if (++agentCalls === 1) {
+      sent.resolve();
+      await release.promise;
+    }
+    return { agents };
   };
-  const pending = Promise.all([
-    f.authorize('gm_search'),
-    f.authorize('fact_search'),
-    f.authorize('fact_get'),
-    f.authorize('fact_graph_map'),
-    f.authorize('graph_neighbors'),
-  ]);
-  await new Promise(resolve => setTimeout(resolve, 10));
-  gate.resolve();
-  const results = await pending;
-  assert.equal(results.length, 5);
-  assert.equal(f.calls.filter(c => c.verb === 'session:list').length, 0);
+  const pending = Promise.all([f.authorize('fact_get'), f.authorize('fact_search')]);
+  await Promise.race([sent.promise, pending]);
   assert.equal(agentCalls, 1);
+  f.state.agents[0].ownerPluginId = 'foreign';
+  await assert.rejects(f.authorize('fact_get'), hasCode('ROLE_DENIED'));
+  assert.equal(agentCalls, 2);
+  release.resolve();
+  assert.equal((await pending).length, 2);
+  f.state.agents[0] = ownedAgent('worker');
+  assert.equal((await f.authorize('fact_get')).agentId, f.binding.agentId);
+  assert.equal(agentCalls, 3);
+  assert.equal(f.calls.filter(c => c.verb === 'session:list').length, 0);
   assert.equal(f.service.hasActivePath(f.binding.sessionPath), true);
   assert.equal(f.service.hasActivePath('/fixture/other.jsonl'), false);
 });
@@ -351,16 +355,11 @@ test('a Worker identifier alone does not grant legacy graph operations', async (
   }
 });
 
-test('bounded planning, summary and refinement publish only actions used by that session', () => {
-  const planning = researchAppToolNames('main', { timed: true });
-  const summary = researchAppToolNames('main', { timed: true, assign: false });
-  const branch = researchAppToolNames('worker', { refinement: true });
-  assert.ok(planning.includes('math_timed_assign'));
-  assert.deepEqual(summary, planning.filter(name => name !== 'math_timed_assign'));
-  assert.ok(summary.includes('math_timed_subgoal') && summary.includes('fact_revoke'));
-  assert.ok(researchAppToolNames('worker', { timed: true }).includes('math_timed_memory'));
-  for (const name of ['math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors'])
-    assert.ok(branch.includes(name), name);
-  for (const name of ['math_assign', 'math_subgoal', 'math_explore', 'fact_closure', 'fact_diff'])
-    assert.ok(![...planning, ...summary, ...branch].includes(name), name);
+test('a refinement Worker uses the shared submission tool without acquiring Objective privileges', async () => {
+  assert.deepEqual(researchAppToolNames('worker', { refinement: true }), expectedRoles.worker);
+  const f = fixture('worker', 'worker-one', undefined, { refinement: true });
+  assert.equal((await f.authorize('fact_submit')).workerId, 'worker-one');
+  for (const tool of ['branch_fact_submit', 'math_branch_memory', 'worker_fact_graph', 'objective_report']) {
+    await assert.rejects(f.authorize(tool), hasCode('ROLE_DENIED'));
+  }
 });

@@ -5,7 +5,7 @@
 import templates from '../messages.generated.mjs';
 import { message, substitute } from '../messages.mjs';
 import { createContextStore, contextId } from '../context-service.mjs';
-import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from '../project-core-access.mjs';
+import { createProjectCorePool } from '../project-core-access.mjs';
 import { isObjectiveProject, normalizeProjectLineage } from '../data-compat.mjs';
 import { validateFactPage } from '../fact-page.mjs';
 
@@ -146,13 +146,14 @@ export function createProjectReadQuery({
     ? contextId(defaultProjectId)
     : (allowed && allowed.size === 1 ? [...allowed][0] : null);
 
-  // Per-project serialized read-only CoreAccess pool (lazy, never writes source project core/ records).
-  const corePool = new Map();
-  const coreQueues = new Map();
   let disposed = false;
+  function assertOpen() {
+    check(!disposed, 'PAPER_QUERY_DISPOSED', 'ProjectReadQuery has been disposed');
+  }
+  const corePool = createProjectCorePool(sdk, { author, createCore, assertOpen });
 
   function resolveProjectId(projectId) {
-    check(!disposed, 'PAPER_QUERY_DISPOSED', 'ProjectReadQuery has been disposed');
+    assertOpen();
     const chosen = projectId === undefined || projectId === null || projectId === ''
       ? fallbackProjectId
       : contextId(projectId);
@@ -174,28 +175,7 @@ export function createProjectReadQuery({
     }
     check(sdk && typeof createCore === 'function', 'PAPER_QUERY_CORE_UNAVAILABLE',
       'Core read adapter is not configured');
-    // Serialize read calls per project because createProjectCoreAccess allows one active call at a time.
-    const prev = coreQueues.get(pid) || Promise.resolve();
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    coreQueues.set(pid, prev.catch(() => {}).then(() => gate));
-    await prev.catch(() => {});
-    try {
-      let access = corePool.get(pid);
-      if (!access) {
-        access = createProjectCoreAccess(sdk, {
-          projectId: pid,
-          author,
-          createCore,
-          // Strictly read-only: acknowledge in-memory without writing into source project records.
-          onState: () => PROJECT_CORE_STATE_PERSISTED,
-        });
-        corePool.set(pid, access);
-      }
-      return await access.call(operation, args);
-    } finally {
-      release();
-    }
+    return corePool.call(pid, operation, args);
   }
 
   async function factGraphMap({ projectId, cursor } = {}) {
@@ -354,7 +334,7 @@ export function createProjectReadQuery({
    * can safely discover mountable research projects for Paper Studio.
    */
   async function listProjects({ canMountSource } = {}) {
-    check(!disposed, 'PAPER_QUERY_DISPOSED', 'ProjectReadQuery has been disposed');
+    assertOpen();
     if (!effectiveStore) return { count: 0, projects: [] };
     let entries;
     try {
@@ -481,9 +461,7 @@ export function createProjectReadQuery({
 
   async function dispose() {
     disposed = true;
-    const accesses = [...corePool.values()];
-    corePool.clear();
-    await Promise.allSettled(accesses.map(access => access.dispose()));
+    await corePool.dispose();
   }
 
   return Object.freeze({

@@ -1,6 +1,6 @@
 # 论文工作室的当次消息和文件
 
-[文案目录](README.md) · [流程依据](../design/paper-studio-2.0-methodology.md) · [来源与文件](tools/manuscript.md) · [派工与交付](tools/review.md)
+[文案目录](README.md) · [流程依据](../architecture/paper-studio.md) · [来源与文件](tools/manuscript.md) · [派工与交付](tools/review.md)
 
 只给 Editor 当前版本适用的管线。首稿、续办和修订看实际版本与工作区状态，新建会话不代表从 v1 开始。子角色用本人的卡和工具，只收一个派工头和一个分工块。工具字段归 T34–T42，异步收件归 T41 与 P8。收到运行号不能推断交稿、独立审查或编译已经完成。
 

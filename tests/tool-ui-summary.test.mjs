@@ -15,38 +15,22 @@ test('formatToolUiSummary covers worker, main, verifier, and generic tools conci
     formatToolUiSummary('fact_submit', { statement: 'Lemma A' }, { error: { code: 'RESEARCH_TOOL_INVALID_INPUT' } }, true),
     'fact_submit · 提交失败 (RESEARCH_TOOL_INVALID_INPUT)',
   );
-  assert.equal(
-    formatToolUiSummary('fact_graph_map', {}, { counts: { facts: 12, activeSubgoals: 3 } }, false),
-    'fact_graph_map · 图谱总览 (12 定理 · 3 活跃子目标)',
-  );
-  assert.equal(
-    formatToolUiSummary('graph_neighbors', { anchorId: 'sg-core-estimate', depth: 1 }, { counts: { facts: 4, subgoals: 2, memories: 5, edges: 6 } }, false),
-    'graph_neighbors · 查邻域 sg-core-estimate (d=1) · 4 定理 · 2 子目标 · 5 记忆',
-  );
-  assert.equal(
-    formatToolUiSummary('gm_add', { kind: 'conclusion', claim: 'Boundary curvature pinches the first eigenvalue' }, { id: '1122334455667788' }, false),
-    'gm_add · 记全局记忆 [conclusion] · Boundary curvature pinches the first eigenvalue',
-  );
-  assert.equal(
-    formatToolUiSummary('gm_recent', { subgoal: 'sg-bridge' }, { returned: 7, entries: [] }, false),
-    'gm_recent · 最近全局记忆 (sg-bridge) · 7 条',
-  );
-  assert.equal(
-    formatToolUiSummary('fact_get', { fact_id: 'abcdef0123456789' }, { fact: { statement: 'Morse index characterization' } }, false),
-    'fact_get · 读定理 abcdef01 · Morse index characterization',
-  );
-  assert.equal(
-    formatToolUiSummary('math_worker_context', { section: 'assignment' }, { section: 'assignment' }, false),
-    'math_worker_context · 读上下文 assignment',
-  );
-  assert.equal(
-    formatToolUiSummary('math_subgoal_read', { action: 'get', subgoalId: 'sg-bridge' }, { subgoal: { title: 'Characterization bridge' } }, false),
-    'math_subgoal_read · 子目标 get · sg-bridge · Characterization bridge',
-  );
-  assert.equal(
-    formatToolUiSummary('math_timed_assign', { task: 'Prove bridge lemma' }, {}, false),
-    'math_timed_assign · 派活 · Prove bridge lemma',
-  );
+  const factId = 'abcdef0123456789';
+  for (const name of ['main_fact_graph', 'worker_fact_graph', 'refiner_fact_graph']) {
+    assert.equal(formatToolUiSummary(name, { action: 'map' }, {}), `${name} · map`);
+    assert.equal(formatToolUiSummary(name, { action: 'dependencies', factId, depth: 1 }, {}),
+      `${name} · dependencies · abcdef01`);
+  }
+  assert.equal(formatToolUiSummary('fact_revoke', { action: 'preview', factId }, {}), 'fact_revoke · 预览撤销 abcdef01');
+  assert.equal(formatToolUiSummary('fact_revoke', { action: 'revoke_proof', factId, reason: 'wrong sign' }, {}),
+    'fact_revoke · 撤销证明 abcdef01 · wrong sign');
+  assert.equal(formatToolUiSummary('fact_search', { query: 'bridge' }, { results: [{ fact_id: factId }] }),
+    'fact_search · 搜定理 "bridge" · 1 条');
+  assert.equal(formatToolUiSummary('fact_get', { factId }, { statement: 'Morse index characterization' }),
+    'fact_get · 读定理 abcdef01 · Morse index characterization');
+  assert.equal(formatToolUiSummary('main_objective', { action: 'create', title: 'Characterization bridge' }, {}),
+    'main_objective · create · Characterization bridge');
+  assert.equal(formatToolUiSummary('team', { action: 'assign', researchers: ['Iris'] }, {}), 'team · assign');
   assert.equal(
     formatToolUiSummary('math_verification_report', { verdict: 'correct', verification_report: { summary: 'All steps verified.' } }, {}, false),
     'math_verification_report · 审查结论 correct · All steps verified.',
@@ -63,7 +47,7 @@ test('rejected fact submissions do not echo the rejected statement in either hos
 });
 
 test('attachToolUiSummary never modifies content, never mutates input details, and sets non-openable locations', () => {
-  const originalDetails = Object.freeze({ counts: { facts: 5, activeSubgoals: 2 } });
+  const originalDetails = Object.freeze({ counts: { facts: 5 } });
   const contentText = JSON.stringify(originalDetails);
   const original = Object.freeze({
     content: [{ type: 'text', text: contentText }],
@@ -71,11 +55,11 @@ test('attachToolUiSummary never modifies content, never mutates input details, a
     isError: false,
   });
 
-  const decorated = attachToolUiSummary('fact_graph_map', {}, original);
+  const decorated = attachToolUiSummary('main_fact_graph', { action: 'map' }, original);
   assert.equal(decorated.content[0].text, contentText, 'LLM content must stay byte-for-byte identical');
   assert.equal(decorated.isError, false);
-  assert.equal(decorated.details.summary, 'fact_graph_map · 图谱总览 (5 定理 · 2 活跃子目标)');
-  assert.deepEqual(decorated.details.locations, [{ path: 'fact_graph_map · 图谱总览 (5 定理 · 2 活跃子目标)' }]);
+  assert.equal(decorated.details.summary, 'main_fact_graph · map');
+  assert.deepEqual(decorated.details.locations, [{ path: 'main_fact_graph · map' }]);
   assert.equal(Object.hasOwn(decorated.details.locations[0], 'openable'), false);
   assert.equal(Object.hasOwn(originalDetails, 'locations'), false, 'must not mutate original details');
 });

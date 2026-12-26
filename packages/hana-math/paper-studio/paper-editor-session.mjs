@@ -1,13 +1,12 @@
 // Creates and manages the home-visible (home / public) paper-editor session.
 // Natively compatible with both Hana 1.6.31 (wait_for_tasks) and Hana 1.6.40+ (task).
 import { readResearchSessionInfo } from '../research-session-info.mjs';
-import { recoverFreshToolSelection, isPreparedToolSelectionError } from '../prepared-tool-selection.mjs';
+import { UNSAFE_TOOLS, recoverFreshToolSelection, isPreparedToolSelectionError } from '../prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate, formatPaperEditorTitle } from '../session-naming.mjs';
 import { paperRoleAppToolNames, paperRoleToolNames } from './paper-roles.mjs';
 
 const APP = 'hana-math';
 const EDITOR_ROLE = 'paper-editor';
-const UNSAFE_TOOLS = new Set(['read', 'write', 'edit', 'exec', 'exec_command', 'bash', 'shell', 'python', 'codemode', 'terminal', 'run_command', 'tool_call']);
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f]/.test(value);

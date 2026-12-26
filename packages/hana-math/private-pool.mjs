@@ -170,6 +170,20 @@ export function createPrivatePool(sdk, { modelCatalogTimeoutMs = 15000 } = {}) {
     return { profileId, revision, ...validateConfig(options, catalog) };
   }
 
+  async function requireEmptyDirectory() {
+    const entries = await store.list(POOL_ROOT);
+    requirePool(entries.every(name => name === '.DS_Store' || name.startsWith('._')), 'POOL_LEDGER_INVALID');
+  }
+  // Presentation reads a committed index without queuing behind launches or creating a pool.
+  async function snapshot() {
+    try { return validateIndex(await store.readJson(INDEX)); }
+    catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      try { await requireEmptyDirectory(); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      return empty();
+    }
+  }
   function transaction(run) {
     return serialized(store.absolute(INDEX), async () => {
       let witness;
@@ -181,9 +195,7 @@ export function createPrivatePool(sdk, { modelCatalogTimeoutMs = 15000 } = {}) {
         try { await store.mkdir(POOL_ROOT, true); }
         catch (error) {
           if (error.code !== 'EEXIST') throw error;
-          const entries = (await store.list(POOL_ROOT).catch(() => ['non-empty']))
-            .filter(name => name !== '.DS_Store' && !name.startsWith('._'));
-          requirePool(entries.length === 0, 'POOL_LEDGER_INVALID');
+          await requireEmptyDirectory();
         }
         await store.write(INDEX, JSON.stringify(empty()), false);
         witness = await store.readWitness(INDEX);
@@ -371,7 +383,7 @@ export function createPrivatePool(sdk, { modelCatalogTimeoutMs = 15000 } = {}) {
     });
   }
 
-  return Object.freeze({ settings, saveProfile, checkProfile, authorize, roster, authorizedNames, transaction, team, subscribe,
+  return Object.freeze({ settings, saveProfile, checkProfile, authorize, roster, authorizedNames, transaction, snapshot, team, subscribe,
     onRevoked(stop) { stopRevoked = stop; } });
 }
 

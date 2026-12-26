@@ -53,9 +53,8 @@ test('alternative addition, switch and notes refresh the live dashboard but not 
     taskCreation: 'confirmed', taskSettlement: 'confirmed', startup: { state: 'accepted' },
     main: { state: 'ready', identityConfirmed: true }, creator: { sessionId: 'creator-stable', sessionPath: origin.sessionPath } };
   const project = { meta, core, mathematicalFences: new Set() };
-  const index = { people: { iris: { romanName: 'Iris' } }, grants: { [projectId]: { root: projectId, capacity: 2,
-    members: [{ id: 'iris', accepting: true }] } }, reservations: { lease: { id: 'lease', root: projectId, projectId, person: 'iris', cost: 2, attempt: 'run-iris' } } };
-  const diagnostic = { projectId, workerId: 'iris', runId: 'run-iris', state: 'running', standby: true };
+  const iris = { romanName: 'Iris', displayName: 'Iris', objectiveId: 'obj-1', leader: true, cost: 2, status: 'standby' };
+  const team = { capacity: 2, remaining: 0, researchers: [iris] };
   const collaboration = { projectNotes: 'Route', objectives: [{ objectiveId: 'obj-1', title: 'Topic', statement: 'Question',
     notes: 'Notes', leader: 'Iris', members: ['Iris'], memory: [{ id: 'm-1', author: 'Iris', time: 123, content: 'Idea' }] }] };
   let reads = 0, owner = false, duringSnapshot;
@@ -63,9 +62,11 @@ test('alternative addition, switch and notes refresh the live dashboard but not 
     projects: new Map([[projectId, project]]), damaged: new Set(), workspaceCoreWrites: new WeakMap(), dashboardViewAdmissions: new WeakMap(),
     dashboardAdmissions: new WeakSet(), dashboardMemoryAdmissions: new WeakSet(), getGoalDashboard: () => null,
     live() {}, ready() {}, isDisposed: () => false,
-    pool: { transaction: fn => fn({ index, load: async () => ({ displayName: 'Iris' }) }) },
-    research: { projectWorkerDiagnostic: () => diagnostic, projectDashboardWriteState: () => ({ pending: false, endedAt: 0 }) },
-    objectiveSnapshot: id => { assert.equal(id, projectId); return structuredClone(collaboration); },
+    research: { projectDashboardWriteState: () => ({ pending: false, endedAt: 0 }) },
+    objectiveSnapshot: (id, options) => {
+      assert.equal(id, projectId);
+      return structuredClone({ ...collaboration, ...(options?.dashboard && { team }) });
+    },
     paperCreatorGuard: () => guard, authorize: () => owner ? 'creator' : 'main',
     queueCore: (_, operation, args, ctx) => {
       reads++;
@@ -83,7 +84,7 @@ test('alternative addition, switch and notes refresh the live dashboard but not 
   const first = await grant.read(overview, guard);
   assert.equal(first.team.remaining, 0);
   assert.partialDeepStrictEqual(first.team.members[0], { objectiveId: 'obj-1', leader: true, status: 'standby' });
-  diagnostic.verifying = true;
+  iris.status = 'verifying';
   collaboration.projectNotes = 'New route';
   const refreshed = await grant.read(overview, guard);
   assert.equal(reads, 1);
@@ -94,7 +95,7 @@ test('alternative addition, switch and notes refresh the live dashboard but not 
   assert.equal(reads, 2);
   const publicOverview = await dashboard.dashboardOverview({ projectId }, origin);
   assert.deepEqual(publicOverview.collaboration, collaboration);
-  assert.equal(publicOverview.team, undefined);
+  assert.deepEqual(publicOverview.team, refreshed.team);
   const original = await read('dashboard_factgraph', { terminal: true });
   const { proof_id: p2 } = await add({ fact_id: d, proof: 'Independent.', intuition: 'Direct', external_refs: [{ key: 'ref' }] });
   const live = await grant.read(graph, guard);

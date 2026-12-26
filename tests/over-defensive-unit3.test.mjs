@@ -13,6 +13,7 @@ import { createTerminalReadFence, terminalWriteState } from '../packages/hana-ma
 import { createManagedReadOwner, managedDashboardReadOwnerFor } from '../packages/hana-math/runtime/managed-read-owner.mjs';
 import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
+import { createRunMonitor } from '../packages/hana-math/research/run-monitor.mjs';
 import { createResearchRunStore } from '../packages/hana-math/research/run-store.mjs';
 
 test('U3 #1: isCoreMutation distinguishes read-only graph/preview ops from true mutations and clears transient coreBlocked', async () => {
@@ -128,25 +129,29 @@ test('U3 #2: project store loadProjectDetails ignores stray non-JSON files in co
   }), true);
   // Stray non-JSON file in core/ should NOT brick the project.
   await fs.writeFile(path.join(dataDir, `research/projects/${pid}/core/notes.txt`), 'stray');
+  const record = { operationId: 'op-1', projectId: pid, author: 'a1', role: 'main', revision: 1 };
+  await store.write(`research/projects/${pid}/core/op-1.json`, JSON.stringify(record), true);
   const ps = createProjectStore({
     store,
     dataDir,
-    deferHistoricalWork: false,
     lineages: { async reconcile() {} },
   });
   await ps.loadAll();
   const loaded = ps.get(pid);
+  assert.equal(loaded.records.size, 0);
+  await ps.ensureProjectDetails(loaded);
+  assert.deepEqual(loaded.records.get(record.operationId), record);
   assert.equal(loaded.coreBlocked, false);
 });
 
-test('U3 #3: project-core-access releases active slot on rejected tasks.create so subsequent calls succeed', async () => {
+test('U3 #3: project-core-access releases the slot on explicit denial and holds it after lost task creation receipts', async () => {
   let createCalls = 0;
   const tasks = new Map();
   const sdk = {
     tasks: {
       async create(input) {
         createCalls++;
-        if (createCalls === 1) throw Object.assign(new Error('transient task create failure'), { code: 'APP_HOST_ERROR' });
+        if (createCalls === 1) throw Object.assign(new Error('task creation denied before execution'), { code: 'APP_CAPABILITY_DENIED' });
         const taskId = `task-${createCalls}`;
         const row = {
           taskId, ok: true, pluginId: 'hana-math', scope: 'app', delivery: 'none',
@@ -172,7 +177,7 @@ test('U3 #3: project-core-access releases active slot on rejected tasks.create s
     onState: async () => true,
   });
 
-  await assert.rejects(access.call('fact_search', { query: 'x' }));
+  await assert.rejects(access.call('fact_search', { query: 'x' }), { code: 'APP_CAPABILITY_DENIED' });
   const afterFail = access.snapshot();
   assert.equal(afterFail.busy, false, 'active slot must be released after rejected tasks.create');
   assert.equal(afterFail.ownershipBlocked, false, 'ownershipBlocked must be false when tasks.create rejected cleanly');
@@ -198,7 +203,6 @@ test('U3 #4: worker-control status() flushes save(p) to self-heal transient pers
     sdk: {},
     research: {},
     bounded: pr => pr,
-    deferHistoricalWork: false,
     projects: new Map([[p.meta.projectId, p]]),
     freshProjects: new WeakSet(),
     get: () => p,
@@ -476,23 +480,18 @@ test('U3 #9a: createTerminalReadFence accepts same-millisecond write.endedAt ===
 });
 
 test('U3 #9b: projectWorkerMonitor reports standby and retrying phases as active instead of unknown', () => {
-  const rs = createResearchRunStore({
-    sdk: { dataDir: '/fixture/data' },
-    store: {},
-    deferHistoricalWork: false,
-    isDisposed: () => false,
-    closeRunBindings: () => {},
-  });
+  const isDisposed = () => false;
+  const { runs, projectWorker } = createResearchRunStore({ isDisposed });
+  const { projectWorkerMonitor } = createRunMonitor({ runs, projectWorker, isDisposed });
   for (const phase of ['standby', 'retrying']) {
     const runId = `run-${phase}`;
-    rs.runs.set(runId, {
+    runs.set(runId, {
       meta: {
         runId, mode: 'project-worker', projectId: 'project-u3-mon', workerId: 'w1',
         state: 'running', phase, error: null, resourceBlocked: false,
         cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, finalizing: false,
         stopRequested: false,
       },
-      recovered: false,
       persistenceFailed: false,
       recoveryUnsettled: false,
       recoveryCheck: false,
@@ -500,7 +499,7 @@ test('U3 #9b: projectWorkerMonitor reports standby and retrying phases as active
       pipelinePending: true,
       controller: new AbortController(),
     });
-    const obs = rs.projectWorkerMonitor('project-u3-mon', 'w1', runId);
+    const obs = projectWorkerMonitor('project-u3-mon', 'w1', runId);
     assert.equal(obs.state, 'active', `phase ${phase} should be observed as active`);
   }
 });

@@ -1,9 +1,8 @@
+import { DASHBOARD_CATALOG_LIMIT, isDashboardProjectState } from '../ui/dashboard/catalog.mjs';
 import { shortProjectTag } from '../session-naming.mjs';
 
 export const PAUSED_DASHBOARD_STATES = new Set(['paused', 'stopped', 'blocked']);
-export const DASHBOARD_CATALOG_LIMIT = 32;
-
-const KNOWN_GOAL_STATES = new Set(['active', 'paused', 'stopped', 'completed', 'blocked']);
+export { DASHBOARD_CATALOG_LIMIT };
 
 export function isIdleForkedDashboardItem(item) {
   if (!item || item.hiddenFromPrimary) return false;
@@ -61,15 +60,16 @@ function rankCompletedDashboardItems(items) {
   return list.map(entry => entry.item);
 }
 
-function truncateUtf8(text, maxBytes = 300) {
-  if (typeof text !== 'string') return '';
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  let out = '';
+function dashboardLabel(text) {
+  const limit = 64;
+  if (Buffer.byteLength(text) <= limit) return text;
+  let label = '', bytes = Buffer.byteLength('…');
   for (const ch of text) {
-    if (Buffer.byteLength(out + ch, 'utf8') > maxBytes - 1) break;
-    out += ch;
+    bytes += Buffer.byteLength(ch);
+    if (bytes > limit) break;
+    label += ch;
   }
-  return `${out}…`;
+  return label + '…';
 }
 
 export function buildDashboardProjectEntry(item, multipleRoots = false) {
@@ -79,11 +79,11 @@ export function buildDashboardProjectEntry(item, multipleRoots = false) {
     : (multipleRoots ? item.projectId : '主项目');
   const state = item.live
     ? 'active'
-    : (KNOWN_GOAL_STATES.has(goalState) ? goalState : 'idle');
+    : (isDashboardProjectState(goalState) ? goalState : 'idle');
   return Object.freeze({
     projectId: item.projectId,
     role: 'parent',
-    label: truncateUtf8(rawLabel, 64),
+    label: dashboardLabel(rawLabel),
     state,
   });
 }
@@ -130,14 +130,6 @@ export function selectDefaultFallbackRootId(items, savedFollowProjectId = null) 
     if (preferred) return preferred.projectId;
   }
   return fallbackRoots[0]?.projectId ?? null;
-}
-
-export function selectDefaultSelectRootId(items) {
-  const all = items instanceof Map ? [...items.values()] : items;
-  return rankPausedDashboardItems(all)[0]?.projectId
-    ?? rankIdleForkedDashboardItems(all)[0]?.projectId
-    ?? rankCompletedDashboardItems(all)[0]?.projectId
-    ?? null;
 }
 
 export function isHistoricalOrDerivedCandidateViewable(candidate, catalogItems, selectedItem = null) {

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
-import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
+import { REFINER_APP_TOOLS, sendToRefiner } from '../packages/hana-math/refiner-session.mjs';
 import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildWorkflowToolDefinitions, registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
@@ -87,12 +87,68 @@ async function seedVerifiedFact(f, projectId, { statement, proof, predecessors =
   return sub.fact_id;
 }
 
-test('Refinement Workers receive only branch tools, not Objective assignments or project writes', () => {
+test('reused refiner sessions migrate the legacy fact graph selection before sending', async () => {
+  const refinerSession = {
+    sessionId: 'refiner-existing',
+    toolSelection: { requested: ['current_status', 'task', 'fact_graph'] },
+  };
+  const calls = [];
+  const requested = ['current_status', 'task', ...REFINER_APP_TOOLS.filter(name => name !== 'refiner_fact_graph'), 'refiner_fact_graph'];
+  const resolved = [...requested.slice(0, -1), 'opaque-graph'];
+  const sdk = { sessions: {
+    setActiveTools: async input => {
+      calls.push(['set', input]);
+      return { sessionId: input.sessionId, toolNames: ['current_status'], pendingToolNames: resolved,
+        effective: 'next-turn' };
+    },
+    getToolSelection: async input => {
+      calls.push(['get', input]);
+      return { sessionId: input.sessionId, toolNames: ['current_status'], pendingToolNames: resolved,
+        effective: 'next-turn' };
+    },
+    send: async input => { calls.push(['send', input]); return { accepted: true }; },
+  } };
+
+  await sendToRefiner(sdk, refinerSession, 'continue');
+  assert.deepEqual(calls.map(([kind]) => kind), ['set', 'get', 'send']);
+  assert.deepEqual(calls[0][1].toolNames, requested);
+  assert.deepEqual(refinerSession.toolSelection.resolved, resolved);
+  await sendToRefiner(sdk, refinerSession, 'continue again');
+  assert.deepEqual(calls.map(([kind]) => kind), ['set', 'get', 'send', 'send']);
+});
+
+test('failed refiner tool migration never sends, and a current selection is left untouched', async () => {
+  const send = async () => { throw new Error('send should not run'); };
+  const failedSession = {
+    sessionId: 'refiner-old',
+    toolSelection: { requested: ['current_status', 'fact_graph'] },
+  };
+  const failure = Object.assign(new Error('selection failed'), { code: 'SELECTION_FAILED' });
+  const failedSdk = { sessions: {
+    setActiveTools: async () => { throw failure; },
+    send,
+  } };
+  await assert.rejects(sendToRefiner(failedSdk, failedSession, 'continue'), error => error === failure);
+
+  const currentSession = {
+    sessionId: 'refiner-current',
+    toolSelection: { requested: ['current_status', 'refiner_fact_graph'] },
+  };
+  let sends = 0;
+  const currentSdk = { sessions: {
+    setActiveTools: async () => { throw new Error('selection should not change'); },
+    send: async () => { sends += 1; return { accepted: true }; },
+  } };
+  await sendToRefiner(currentSdk, currentSession, 'continue');
+  assert.equal(sends, 1);
+});
+
+test('Refinement Workers receive fact submission, not a handoff tool, Objective assignments or project writes', () => {
   const refTools = researchToolNames('worker', { refinement: true });
-  for (const name of ['gm_add', 'gm_search', 'gm_get', 'gm_recent', 'math_subgoal_read', 'fact_diff', 'fact_closure', 'objective_fact_submit', 'objective_report']) {
+  for (const name of ['math_worker_handoff', 'team', 'worker_objective', 'fact_prune', 'fact_revoke', 'objective_report']) {
     assert.equal(refTools.includes(name), false, `refinement worker must drop ${name}`);
   }
-  for (const required of ['branch_fact_submit', 'fact_get', 'fact_search', 'branch_fact_graph_map', 'branch_graph_neighbors', 'math_branch_memory', 'math_branch_context', 'math_worker_handoff', 'search_arxiv_theorems']) {
+  for (const required of ['fact_submit', 'fact_get', 'fact_search', 'math_material_read', 'search_arxiv_theorems']) {
     assert.ok(refTools.includes(required), `refinement worker must keep ${required}`);
   }
   assert.ok(REFINER_APP_TOOLS.includes('math_team_refinement'));
@@ -188,7 +244,7 @@ async function realCoreFixture(t, options = {}) {
 
 async function completedWorkflow(t, { multiple = false, pin = false,
   proof = 'The product of two real numbers of the same sign is nonnegative.' } = {}) {
-  const f = await realCoreFixture(t, { deferHistoricalWork: true });
+  const f = await realCoreFixture(t);
   const statement = '定理 T. For every x,\n  $x^2 \\ge 0$.';
   const { projectId, context } = await f.create({ ...team, problem: statement, startGoal: pin });
   const root = await seedVerifiedFact(f, projectId, { statement, proof });
@@ -255,7 +311,7 @@ async function coverageWorkflow(t, turn) {
   }
   const research = await createResearchService({ ...f.sdk, tasks: { ...f.sdk.tasks, list: async () => [], listSchedules: async () => [], getDelivery: async () => ({}) } }, {
     contexts: f.contexts, profiles: { getRoleModel: async role => { assert.equal(role, 'verifier'); return selection; } },
-    createCore: () => assert.fail('coverage must not submit facts'), literature: { search: () => assert.fail() }, deferHistoricalWork: true,
+    createCore: () => assert.fail('coverage must not submit facts'), literature: { search: () => assert.fail() },
     sessions: { start(input) {
       starts.push(input);
       const sessionId = 'coverage-verifier-' + starts.length, sessionPath = '/fixture/' + sessionId + '.jsonl';
@@ -713,10 +769,25 @@ test('continue: failed wake cannot undo a newer running transition or a worker a
   const concurrent = await resume('full');
   assert.equal(concurrent.details.ok, false);
   assert.equal(concurrent.details.orchestratorWoken, false);
-  assert.equal(concurrent.details.task.activeWorkerRun.runId, 'run-in-flight');
+  // The concurrent attachment prevents rollback but cannot confer a live lease.
+  assert.equal((await proof.getTask({ projectId, taskId })).task.activeWorkerRun.runId, 'run-in-flight');
+  assert.equal(concurrent.details.task.metrics.workerRuns, 1);
+  assert.deepEqual(concurrent.details.task.activeWorkerRuns, []);
+  assert.equal(concurrent.details.task.activeWorkerRun, null);
   assert.equal(concurrent.details.task.status, 'running');
   assert.equal((await list()).activeTaskId, taskId);
   assert.equal(f.calls.stops.length, 0);
+
+  // Retiring that old attachment during the next wake is not new work.
+  await transition('paused');
+  f.sdk.sessions.send = async () => {
+    await proof.recordWorkerExit({ projectId, taskId, workerId: f.people.Iris, runId: 'run-in-flight', state: 'stopped', settledAt: Date.now() });
+    throw new Error('unconfirmed');
+  };
+  const retry = await resume('full');
+  assert.equal(retry.details.task.lastWorkerExit.runId, 'run-in-flight');
+  assert.equal(retry.details.task.status, 'paused');
+  assert.equal((await list()).activeTaskId, null);
 });
 
 test('run_worker rejects unauthorized names, busy researchers and key reuse for a different person', async t => {
@@ -949,13 +1020,10 @@ test('worker budget: default two, targeted stops, idempotent attachment and late
   assert.equal(f.calls.starts.length, 3);
 });
 
-test('worker budget: stop requests, handoff and incomplete cleanup still occupy capacity until settled', async t => {
-  const { f, projectId, taskId, launch, stop, read } = await workerPlan(t, 1, { roundBoundaryStop: true });
+test('worker budget: stop requests and incomplete cleanup still occupy capacity until settled', async t => {
+  const { f, launch, stop, read } = await workerPlan(t, 1, { roundBoundaryStop: true });
   const { run: { runId } } = await launch('Iris');
-  const workerId = f.people.Iris;
   assert.equal((await stop()).workerStop.state, 'running');
-  assert.equal((await read()).activeWorkerRun.runId, runId);
-  await f.service.proofRefinement.recordTaskHandoff({ projectId, taskId, handoff: { runId, workerId, status: 'done' } });
   assert.equal((await read()).activeWorkerRun.runId, runId);
   Object.assign(f.jobs.get(runId), { state: 'finished', coordinatorActive: false, cleanupPending: true });
   assert.equal((await launch('Rowan')).code, budgetBusy);
@@ -1042,16 +1110,29 @@ for (const force of [false, true]) {
   });
 }
 
+async function journalUnconfirmedStart(f) {
+  f.research.projectWorkerDiagnostic = () => null;
+  const started = Promise.withResolvers();
+  f.behavior.onStart = started.resolve;
+  const runId = await started.promise;
+  // Real admission journals the attempt before the Host can lose its receipt.
+  const dir = path.join(f.dataDir, 'research', 'runs', runId);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'run.json'), JSON.stringify(f.jobs.get(runId)));
+}
+
 for (const knownRun of [false, true]) {
   test(`refinement project stop: launch error ${knownRun ? 'with' : 'without'} a run ID`, { timeout: 15000 }, async t => {
     const entered = Promise.withResolvers(), gate = Promise.withResolvers();
     const { f, projectId, launch, read } = await workerPlan(t, 1, {
       startGate: gate, onAdmission: entered.resolve, startError: true, knownRun,
     });
-    if (!knownRun) f.research.projectWorkerDiagnostic = () => null;
+    const ready = knownRun ? entered.promise : journalUnconfirmedStart(f);
     const pending = launch('Iris', 'error');
-    await entered.promise;
-    try { await f.service.stop({ projectId, force: true }, origin); } finally { gate.resolve(); }
+    try {
+      await ready;
+      await f.service.stop({ projectId, force: true }, origin);
+    } finally { gate.resolve(); }
     const receipt = await pending;
     assert.equal(receipt.state, 'stop-requested');
     const [runId] = f.jobs.keys();
@@ -1162,7 +1243,7 @@ for (const knownRun of [false, true]) {
   test(`worker budget: definite refusal releases, unknown start (${knownRun ? 'with' : 'without'} run ID) reserves`, async t => {
     const { f, launch, stop, read } = await workerPlan(t, 1, { admissionError: 'WORKER_BUSY' });
     assert.equal((await launch('Iris')).state, 'not-started');
-    if (!knownRun) f.research.projectWorkerDiagnostic = () => null;
+    if (!knownRun) f.behavior.startGate = { promise: journalUnconfirmedStart(f) };
     Object.assign(f.behavior, { admissionError: null, startError: true, knownRun });
     assert.equal((await launch('Rowan', 'uncertain')).state, knownRun ? 'started' : 'unconfirmed');
     f.behavior.startError = false;
@@ -1334,7 +1415,7 @@ test('refinement plans: goal proofs are not independent results', async t => {
 
 for (const idempotencyKey of ['retry-start', null]) {
   test(`start_refinement: branch retry after Goal resume ${idempotencyKey ? 'keeps the keyed branch and request' : 'cleans up an unkeyed branch'}`, async t => {
-    const { f, projectId, save } = await planFixture(t, { deferHistoricalWork: true });
+    const { f, projectId, save } = await planFixture(t);
     const { baseArtifactId, objective, type, workerTask } = save;
     const goal = action => f.service.goal(action, { projectId }, origin);
     const start = async (overrides = {}) => {
@@ -1731,7 +1812,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
     assert.equal(result.isError, false, JSON.stringify(result.details));
     return result.details;
   };
-  const graph = (action, args) => main('fact_graph', { action, ...args });
+  const graph = (action, args) => main('main_fact_graph', { action, ...args });
   const ids = nodes => nodes.map(n => n.factId).sort();
   assert.deepEqual(ids((await graph('frontier')).nodes), [fidC, fidCNew, fidDead].sort());
   assert.deepEqual(ids((await graph('closure', { factIds: [fidC] })).nodes), [fidA, fidB, fidC].sort());
@@ -1740,7 +1821,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   assert.deepEqual(ids(diff.leftOnly), [fidB, fidC].sort());
   assert.deepEqual(ids(diff.rightOnly), [fidCNew]);
 
-  const prune = (action, args) => main('objective_fact_prune', { action, ...args });
+  const prune = (action, args) => main('fact_prune', { action, ...args });
   const factIds = [fidB, fidC];
   assert.deepEqual((await prune('preview', { factIds: [fidB] })).blockingFactIds, [fidC]);
   assert.deepEqual((await prune('preview', { factIds })).archivableFactIds, [...factIds].sort());
@@ -1793,26 +1874,23 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   const brief = path => tools.get('math_material_read').execute({ path, context: refinerCtx });
   assert.match((await brief('./REFINEMENT_BRIEF.md')).details.content, /bypass heavy Lemma B/);
   assert.equal((await brief('TASK.md')).details.error.code, 'ROLE_DENIED');
-  const factGetRes = await tools.get('fact_get').execute({ fact_id: fidA, context: refinerCtx });
+  const factGetRes = await tools.get('fact_get').execute({ factId: fidA, context: refinerCtx });
   assert.equal(factGetRes.isError ?? false, false);
   const canonical = await dispatchRealCore(f.dataDir, { projectId, operation: 'fact_get', args: { fact_id: fidB } });
   assert.ok(canonical.markdown.includes(longProof));
   for (const context of [mainCtx, refinerCtx]) {
     const isMain = context === mainCtx;
-    const read = cursor => isMain
-      ? tools.get('objective_fact_get').execute({ factId: fidB, section: 'proof', context, cursor })
-      : tools.get('fact_get').execute({ fact_id: fidB, context, cursor });
-    if (!isMain) assert.deepEqual((await read(null)).details, (await read('start')).details);
-    let joined = '', cursor = isMain ? null : 'start';
+    const read = cursor => tools.get('fact_get').execute({ factId: fidB, section: 'proof', context, cursor });
+    let joined = '', cursor = null;
     do {
       const reply = await read(cursor);
       assert.equal(reply.isError, false, JSON.stringify(reply.details.error));
       assert.ok(Buffer.byteLength(reply.content[0].text) <= 32 * 1024);
       assert.equal(reply.details.complete, false);
-      const { fragment, offsetBytes, markdownFragment } = reply.details;
-      assert.equal(isMain ? fragment.start : offsetBytes, isMain ? [...joined].length : Buffer.byteLength(joined));
-      joined += isMain ? fragment.text : markdownFragment;
-      if (cursor === 'start' || cursor === null) {
+      const { fragment } = reply.details;
+      assert.equal(fragment.start, [...joined].length);
+      joined += fragment.text;
+      if (cursor === null) {
         await t.test(`${isMain ? 'Main' : 'Refiner'} rejects a continuation when only list shows archival`, async () => {
           const session = f.host.get(context.sessionPath), get = f.sdk.sessions.get;
           session.lifecycle = 'archived';
@@ -1832,7 +1910,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
       cursor = reply.details.nextCursor;
     } while (cursor !== null);
     assert.doesNotMatch(joined, /person-[a-f0-9]{32}/);
-    assert.equal(joined, isMain ? longProof : canonical.markdown.replace(`worker_id: ${f.people.Iris}\n`, ''));
+    assert.equal(joined, longProof);
   }
   for (const forbidden of ['gm_add', 'math_subgoal', 'fact_revoke', 'fact_prune', 'fact_unprune', 'math_assign']) {
     await assert.rejects(() => f.service.invokeRefiner(forbidden, {}, refinerCtx), { code: 'REFINER_TOOL_DENIED' });

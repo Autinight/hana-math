@@ -244,6 +244,7 @@ test('M3: main-delivery sendToMain accepts omitted receipt.sessionId while still
 
 test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives failed rebind candidate, and tolerates archived retired Main', async () => {
   const archived = [];
+  let orphanKind = 'math-project:p1:main';
   let orphanStreaming = false;
   let orphanPendingCount = 0;
   let orphanContextError = null;
@@ -285,6 +286,7 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
       async context({ sessionId }) {
         if (sessionId === 'orphan-s') {
           if (orphanContextError) throw orphanContextError;
+          if (orphanStreaming === null) return null;
           return { sessionId, isStreaming: orphanStreaming, isCompacting: false, pendingMessageCount: orphanPendingCount };
         }
         if (sessionId === 'old-main') {
@@ -294,11 +296,17 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
         return { sessionId, isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
       },
       async get({ sessionId }) {
+        if (sessionId === 'orphan-s') return { session: { ...oldMain, sessionId, path: '/fixture/orphan.jsonl', kind: orphanKind } };
+        if (sessionId === newMain.sessionId) return { session: { ...newMain, path: newMain.sessionPath } };
         if (sessionId === 'old-main' && retiredSessionMissing) return { session: null };
         return { session: { sessionId, path: '/fixture/old.jsonl', agentId: 'a1', cwd: '/fixture/p1/main', namespace: 'home', ownerPluginId: 'hana-math', visibility: 'public' } };
       },
       async list() {
-        return { sessions: retiredSessionMissing ? [] : [{ sessionId: 'old-main', path: '/fixture/old.jsonl', agentId: 'a1', cwd: '/fixture/p1/main', kind: 'math-project:p1:main', lifecycle: 'archived', ownerPluginId: 'hana-math', visibility: 'public' }] };
+        return { sessions: [
+          { ...oldMain, sessionId: 'orphan-s', path: '/fixture/orphan.jsonl', kind: orphanKind, lifecycle: 'active' },
+          ...(archived.includes(newMain.sessionId) ? [{ ...newMain, path: newMain.sessionPath, lifecycle: 'archived' }] : []),
+          ...(retiredSessionMissing ? [] : [{ ...oldMain, path: oldMain.sessionPath, lifecycle: 'archived' }]),
+        ] };
       },
       async archive({ sessionId }) { archived.push(sessionId); return { ok: true }; },
     },
@@ -306,25 +314,40 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
       async list() { return { tasks: [] }; },
     },
   };
+  const refs = [];
+  let historyVerified = false;
   const handoff = createProjectMainHandoff({
     sdk,
     store: {},
     profiles: {},
     pool: { async roster() { return { researchers: [] }; } },
-    research: { list: () => [] },
-    createMainSession: async (_sdk, opts) => { await opts.onState(newMain); return newMain; },
+    research: {
+      async prepareProjectHistory(projectId, expected, guard, options) {
+        assert.equal(projectId, p.meta.projectId);
+        assert.equal(expected, refs);
+        assert.equal(guard(), true);
+        assert.deepEqual(options, { fresh: false, verifyTerminal: true });
+        historyVerified = true;
+        return true;
+      },
+    },
+    createMainSession: async (_sdk, { onState }) => {
+      const candidate = archived.includes(newMain.sessionId)
+        ? { ...newMain, sessionId: 'next-main', sessionPath: '/fixture/next.jsonl' } : newMain;
+      await onState(candidate);
+      return candidate;
+    },
     bounded: pr => pr,
-    deferHistoricalWork: false,
     projects,
     freshProjects: new WeakSet(),
-    setupAbortOwners: new WeakMap(),
+    hasSetupAbortOwner: () => false,
     followConsent: {
       async rebind(_p, _next, commit) {
         if (followRebindShouldFail) throw Object.assign(new Error('REBIND_FAIL'), { code: 'REBIND_FAIL' });
         return commit({});
       },
     },
-    workspaceDashboardGrants: new WeakMap(),
+    revokeWorkspaceGrant() {},
     get: () => p,
     live: () => {},
     ready: () => {},
@@ -332,7 +355,8 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
     location: () => 'p1/project.json',
     save: async (proj, patch, _guard, recheck) => {
       if (recheck) await recheck();
-      if (patch) Object.assign(proj.meta, patch);
+      if (typeof patch === 'function') patch(proj.meta);
+      else if (patch) Object.assign(proj.meta, patch);
     },
     commitRecoveredSetup: async () => {},
     track: (_p, job) => job,
@@ -342,7 +366,7 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
     ensureProjectDetails: async () => {},
     taskReceipt: async () => {},
     jobStatus: () => null,
-    historicalRunRefs: () => [],
+    historicalRunRefs: project => { assert.equal(project, p); return refs; },
     invalidateDashboardProjectAvailability: () => {},
     getGoals: () => ({
       async status() {
@@ -363,25 +387,22 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
   const inspected = handoff.inspectMainHandoff({ projectId: 'p1', goalId: 'g1', main: oldMain });
   assert.equal(inspected.state, 'failed');
 
-  // 2) Streaming orphan, pendingMessageCount > 0, or RPC error on orphan context all fail closed with PROJECT_MAIN_REBIND_UNCONFIRMED.
-  p.meta.mainRebind = { state: 'creating', candidate: { sessionId: 'orphan-s', createState: 'created' } };
-  orphanStreaming = true;
-  await assert.rejects(
-    handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
-    { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
-  );
-  orphanStreaming = false;
-  orphanPendingCount = 2;
-  await assert.rejects(
-    handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
-    { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
-  );
-  orphanPendingCount = 0;
-  orphanContextError = Object.assign(new Error('rpc timeout'), { code: 'RPC_TIMEOUT' });
-  await assert.rejects(
-    handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
-    { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
-  );
+  p.meta.mainRebind = { state: 'creating', candidate: { sessionId: 'orphan-s', createState: 'returned' } };
+  for (const [kind, streaming, pending, error] of [
+    ['math-project:other:main', false, 0],
+    [oldMain.kind, null, 0],
+    [oldMain.kind, true, 0],
+    [oldMain.kind, false, 2],
+    [oldMain.kind, false, 0, Object.assign(new Error('rpc timeout'), { code: 'RPC_TIMEOUT' })],
+  ]) {
+    orphanKind = kind; orphanStreaming = streaming; orphanPendingCount = pending; orphanContextError = error;
+    await assert.rejects(
+      handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
+      { code: 'PROJECT_MAIN_REBIND_UNCONFIRMED' },
+    );
+    assert.equal(p.meta.mainRebind.candidate.sessionId, 'orphan-s');
+    assert.deepEqual(archived, []);
+  }
   orphanContextError = null;
 
   // 3) Non-streaming orphan is archived and recovery proceeds; if followConsent.rebind fails, newMain is archived and mainRebind becomes 'failed'.
@@ -391,6 +412,7 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
     handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' }),
     { code: 'REBIND_FAIL' },
   );
+  assert.equal(historyVerified, true);
   assert.deepEqual(archived, ['orphan-s', 'new-main']);
   assert.equal(p.meta.mainRebind.state, 'failed');
 
@@ -399,7 +421,8 @@ test('M1 & M4: main-handoff recovers stale unconfirmed mainRebind, archives fail
   retiredSessionMissing = false;
   const resumed = await handoff.resumeWithNewMain({ projectId: 'p1' }, { callToken: 't', sessionPath: '/c' });
   assert.equal(resumed.state, 'active');
-  assert.equal(p.meta.main.sessionId, 'new-main');
+  assert.equal(p.meta.main.sessionId, 'next-main');
+  assert.deepEqual(archived, ['orphan-s', 'new-main']);
 });
 
 test('L3 & L4: verifyWorkerSend uses O(1) sessions.get on turn 2+ and defers cleanly on steer mismatch', async () => {
@@ -687,7 +710,6 @@ test('S1: resolveProofProjectState maps historicalDeferred disk active state to 
   const ps = createProjectStore({
     store,
     dataDir: '/fixture/data',
-    deferHistoricalWork: true,
     peekGoalState: () => ({ state: 'blocked', goalId: 'g1', historicalDeferred: true }),
   });
   ps.projects.set('p1', ps.wrap({ projectId: 'p1', title: 'T', state: 'ready', researchers: [] }));
@@ -695,7 +717,7 @@ test('S1: resolveProofProjectState maps historicalDeferred disk active state to 
   assert.equal(resolved.state, 'blocked');
 });
 
-test('M6 & M7: main-control-service allows force stop on unknown workerStop and clears subscriptionJob on rejection', async () => {
+test('M6 & M7: main-control-service allows force stop on unknown workerStop and clears subscriptionJob on rejection', async t => {
   const files = new Map();
   let subscribeAttempts = 0;
   const pid = 'project-unit2-m6';
@@ -705,13 +727,14 @@ test('M6 & M7: main-control-service allows force stop on unknown workerStop and 
   };
   const seed = {
     schemaVersion: 2, projectId: pid, goalId: 'goal-11111111-2222-4333-8444-555555555555',
-    revision: 1, generation: 1, state: 'active',
+    revision: 2, generation: 2, state: 'stopping',
     authorization: { explicit: true, at: 1000 },
     main,
     nextControlAt: 100000, nextAuditAt: 200000, lastAuditAt: null,
     due: { control: null, audit: null },
     send: null, lateDelivery: null, alarm: null,
-    workerStop: { state: 'unknown', cleanupPending: true },
+    workerStop: { state: 'unknown', generation: 2, cleanupPending: true },
+    workerStopScope: { generation: 2, targets: [{ workerId: `person-${'1'.repeat(32)}`, runId: 'run-m6', complete: true }] },
     completion: null,
     error: null,
   };
@@ -747,24 +770,35 @@ test('M6 & M7: main-control-service allows force stop on unknown workerStop and 
       async listSchedules() { return { schedules: [] }; },
     },
   };
+  const reads = t.mock.method(store, 'readJson'), stopScopes = [];
   const service = await createMainControlService(sdk, {
     store,
     authorize: async () => 'creator',
     getMainBinding: () => main,
     verifyCompletion: async () => ({ verified: true }),
-    stopWorkers: async () => ({ stopped: true, cleanupPending: false }),
+    async stopWorkers(_ctx, { scope }) { stopScopes.push(scope); return { requested: true, cleanupPending: false }; },
+    observeWorkerStopScope({ projectId, scope }) {
+      return { projectId, targets: scope.targets.map(target => ({ ...target, state: 'settled', reasons: [] })) };
+    },
     recoveryReadiness: async () => ({ ready: true, model: MODEL }),
-    deferHistoricalWork: false,
   });
-  // Force stop works even when workerStop.state === 'unknown' (M6).
-  const stopped = await service.stop({ projectId: pid, force: true }, { callToken: 't', sessionPath: '/c' });
-  assert.equal(stopped.state, 'stopped');
+  assert.equal(subscribeAttempts, 0); assert.equal(reads.mock.callCount(), 0);
+  const creator = { callToken: 't', sessionPath: '/c' };
+  const historical = await service.status({ projectId: pid }, creator);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(JSON.parse(files.get(`research/main-controls/${pid}.json`)), seed);
+  assert.equal(historical.state, 'blocked'); assert.equal(historical.workerStop.state, 'unknown');
+  assert.deepEqual(stopScopes, []);
+  // A creator can retry only the original stop intent (M6).
+  const stopped = await service.stop({ projectId: pid, force: true }, creator);
+  assert.deepEqual(stopScopes, [seed.workerStopScope]);
+  assert.equal(stopped.state, 'stopped'); assert.equal(stopped.workerStop.cleanupPending, false);
 
   // First resume fails during subscribe (attempt 1); subscriptionJob MUST be cleared so second resume retries subscribe (M7).
-  await assert.rejects(service.resume({ projectId: pid }, { callToken: 't', sessionPath: '/c' }));
+  await assert.rejects(service.resume({ projectId: pid }, creator), /transient subscribe failure/);
   assert.equal(subscribeAttempts, 1);
 
-  const resumed = await service.resume({ projectId: pid }, { callToken: 't', sessionPath: '/c' });
+  const resumed = await service.resume({ projectId: pid }, creator);
   assert.equal(resumed.state, 'active');
   assert.equal(subscribeAttempts, 2);
   await service.dispose();

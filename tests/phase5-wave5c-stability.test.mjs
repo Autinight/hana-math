@@ -117,7 +117,6 @@ test('Wave 5C A4: aligned handoff allows resume after unknown workerStop only on
       readinessCalls += 1;
       return readinessResult;
     },
-    deferHistoricalWork: false,
   });
   serviceToDispose = service;
 

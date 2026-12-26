@@ -1,5 +1,5 @@
 // On-demand read-only orchestration. No lifecycle, bindings, Core or persistence APIs.
-import { readResearchSessionInfo } from './research-session-info.mjs';
+import { readFastSessionInfo } from './research-session-info.mjs';
 import { hasValidRunIdentity, runResearcherName } from './project-workers.mjs';
 import { performance } from 'node:perf_hooks';
 import { READ_EVIDENCE_LIMITS, data, plainEvidence, evidenceId, sha256, candidatePredecessors, readEvidenceDTO, parseVerificationReads, evidenceFailure, evidenceFailureInfo } from './verification-read-evidence.mjs';
@@ -95,15 +95,16 @@ export async function auditVerificationReads(sdk, { identity, getMeta, store, re
     budget.guard();
   }
   async function identityInfo() {
-    // Guard the helper's internal get -> list continuation too: a late get must
-    // not start another SDK operation after the outer budget has ended.
-    const guarded = { sessions: Object.fromEntries(['get', 'list'].map(name => [name, async ref => {
-      sameLink(); const value = await budget.step(() => sdk.sessions[name](ref)); sameLink(); return value;
-    }])) };
-    const info = await budget.step(() => readResearchSessionInfo(guarded, { sessionId: captured.sid }));
+    // Use O(1) single-session session:get instead of full session:list to avoid the 32 MiB RPC cap.
+    const guarded = { sessions: { get: async ref => {
+      sameLink(); const value = await budget.step(() => sdk.sessions.get(ref)); sameLink(); return value;
+    } } };
+    const info = await budget.step(() => readFastSessionInfo(guarded, { sessionId: captured.sid }));
     sameLink();
     check(info.sessionId === captured.sid && info.ownerPluginId === 'hana-math' && info.namespace === 'app'
-      && info.visibility === 'plugin_private' && info.agentId === captured.verifier.agentId && info.cwd === captured.cwd && info.kind === captured.kind, 'SESSION_IDENTITY_UNAVAILABLE');
+      && info.visibility === 'plugin_private' && info.agentId === captured.verifier.agentId && info.cwd === captured.cwd
+      && info.path === captured.verifierBinding.sessionPath
+      && (info.kind === undefined || info.kind === captured.kind), 'SESSION_IDENTITY_UNAVAILABLE');
     return info;
   }
   async function candidate() {

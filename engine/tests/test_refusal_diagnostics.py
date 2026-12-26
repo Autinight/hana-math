@@ -131,15 +131,15 @@ class RefusalDiagnosticTests(unittest.TestCase):
     def test_prepublication_and_started_classification_unchanged(self):
         request = self.request('gm_add', {'kind': 'direction', 'claim': 'opaque fixture'})
         original = r.execute
-        def overflow(root, private, req):
-            value = original(root, private, req); (root / 'opaque').write_bytes(b'x' * (r.MAX_JSON + 10)); return value
+        def overflow(root, private, req, *, scope):
+            value = original(root, private, req, scope=scope); (root / 'opaque').write_bytes(b'x' * (r.MAX_JSON + 10)); return value
         with patch.object(r, 'execute', overflow): response = r.dispatch(self.data, request)
         self.assertNotIn('mutationState', response['error']); self.check(response['diagnostic'], 'shared-other-file-bytes', r.MAX_JSON + 1, True, r.MAX_JSON, 0)
         journal = self.project / 'research/control' / (request['requestId'] + '.json')
         self.assertEqual(json.loads(journal.read_bytes())['state'], 'ended')
         self.assertEqual(r.dispatch(self.data, request), response)  # at-refusal replay, not a new usage measurement.
         second = self.request('gm_add', {'kind': 'direction', 'claim': 'opaque second'})
-        def partial(root, private, req): overflow(root, private, req); raise OSError('opaque error')
+        def partial(root, private, req, *, scope): overflow(root, private, req, scope=scope); raise OSError('opaque error')
         with patch.object(r, 'execute', partial): failed = r.dispatch(self.data, second)
         self.assertEqual(failed['error']['mutationState'], 'indeterminate')
         self.assertEqual(failed['diagnostic']['reason'], 'shared-other-file-bytes')

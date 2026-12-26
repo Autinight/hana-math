@@ -12,14 +12,6 @@ import { evaluateReadinessGate, scanManuscriptTex, validateReviewSubmission } fr
 
 const F1 = '1111111111111111';
 
-function makeFact(id, statement) {
-  return {
-    fact_id: id,
-    predecessors: [],
-    markdown: `---\nfact_id: ${id}\npredecessors: []\n---\n\n## Statement\n${statement}\n\n## Proof\nProof.\n`,
-  };
-}
-
 test('paper internal tools enforce strict role isolation, non-canonical memory tag, review schema + round-2 resolution, and ledger updates', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-1e-'));
   try {
@@ -32,15 +24,7 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
     await paperStore.writeText('paper-1e', 'versions/v1/manuscript/main.tex',
       '\\documentclass{amsart}\n\\begin{document}\nBy \\cite{RefA}, Theorem 1 holds.\n\\end{document}\n');
 
-    const readQuery = createProjectReadQuery({
-      dataDir,
-      readCore: async (_pid, op, args) => {
-        if (op === 'fact_get') return makeFact(args.fact_id, 'Main theorem.');
-        if (op === 'gm_recent') return { entries: [{ id: F1, kind: 'obstacle', claim_preview: 'Barrier' }] };
-        if (op === 'fact_graph_map') return { nodes: [{ id: F1 }], subgoals: [] };
-        throw new Error(`unexpected op ${op}`);
-      },
-    });
+    const readQuery = createProjectReadQuery({ dataDir });
     const sourceReader = createPaperSourceReader({ readQuery });
     const bindings = createPaperBindings();
 
@@ -71,13 +55,14 @@ test('paper internal tools enforce strict role isolation, non-canonical memory t
 
     // 1. Referee and Reader are strictly forbidden from source tools
     await assert.rejects(() => handlers.paper_source_graph({ action: 'skeleton' }, ctxReferee), { code: 'PAPER_TOOL_FORBIDDEN' });
-    await assert.rejects(() => handlers.paper_source_memory({ action: 'gm_recent' }, ctxReferee), { code: 'PAPER_TOOL_FORBIDDEN' });
+    await assert.rejects(() => handlers.paper_source_memory({ action: 'project_docs' }, ctxReferee), { code: 'PAPER_TOOL_FORBIDDEN' });
     await assert.rejects(() => handlers.paper_source_graph({ action: 'skeleton' }, ctxReader), { code: 'PAPER_TOOL_FORBIDDEN' });
     await assert.rejects(() => handlers.paper_review_submit({ round: 1, verdict: 'accept', summary: 'ok', issues: [] }, ctxReader), { code: 'PAPER_TOOL_FORBIDDEN' });
 
     // 2. paper_source_memory always sets authority="non-canonical-memory"
-    const memRes = await handlers.paper_source_memory({ action: 'gm_recent', kinds: ['obstacle'] }, ctxWriter);
+    const memRes = await handlers.paper_source_memory({ action: 'project_docs' }, ctxWriter);
     assert.equal(memRes.authority, NON_CANONICAL_MEMORY_AUTHORITY);
+    assert.equal(memRes.projectId, 'project-s');
     const glRes = await handlers.paper_source_memory({ action: 'glossary' }, ctxEditor);
     assert.equal(glRes.authority, NON_CANONICAL_MEMORY_AUTHORITY);
 

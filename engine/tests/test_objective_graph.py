@@ -207,16 +207,20 @@ class ObjectiveGraphTests(unittest.TestCase):
         b, bp = self.add('B')
         d, p1 = self.add('D', [b], intuition='withdrawnword')
         _, p2 = self.add('second', [a], fid=d)
-        e, _ = self.add('E', [d])
-        self.add('circular', [e], fid=d)
+        e, ep = self.add('E', [d])
+        _, circular = self.add('circular', [e], fid=d)
         revoked = 'objective_fact_revoke'
         before = self.snapshot()
         preview = self.call(revoked, action='preview', factId=b)
         self.assertEqual(preview['alternatives'], [{'factId': d, 'proofId': p2}])
         self.assertEqual(preview['revokedFactIds'], [b])
-        self.assertCountEqual(preview['invalidProofs'], [{'factId': b, 'proofId': bp}, {'factId': d, 'proofId': p1}])
+        self.assertEqual(preview['unprovedFactIds'], [])
+        self.assertCountEqual(preview['invalidProofs'], [
+            {'factId': b, 'proofId': bp, 'cause': 'fact_revoked'},
+            {'factId': d, 'proofId': p1, 'cause': 'premise_lost'},
+        ])
         refusal = self.call(revoked, action='revoke_fact', factId=b, reason='bad', code='switch_required')
-        self.assertEqual(refusal['details'], preview)
+        self.assertEqual(refusal['details'], {**preview, 'proofIds': [p2]})
         self.assertEqual(before, self.snapshot())
         self.graph('switch_proof', factId=d, proofId=p2)
         changed = self.call(revoked, action='revoke_fact', factId=b, reason='bad')
@@ -232,11 +236,20 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.call('objective_fact_prune', action='archive', factIds=[e], reason='archive')
         preview = self.call(revoked, action='preview', factId=d, proofId=p2)
         self.assertEqual(preview['alternatives'], [])
-        self.assertCountEqual(preview['revokedFactIds'], [d, e])
+        self.assertEqual(preview['revokedFactIds'], [])
+        self.assertCountEqual(preview['unprovedFactIds'], [d, e])
+        self.assertCountEqual(preview['invalidProofs'], [
+            {'factId': d, 'proofId': p2, 'cause': 'proof_revoked'},
+            {'factId': d, 'proofId': circular, 'cause': 'premise_lost'},
+            {'factId': e, 'proofId': ep, 'cause': 'premise_lost'},
+        ])
         self.assertEqual(self.call(revoked, action='revoke_proof', factId=d, proofId=p2, reason='bad'), preview)
-        self.call('objective_fact_prune', action='restore', factIds=[e], code='revoked')
+        self.call('objective_fact_prune', action='restore', factIds=[e], code='not_found')
         self.assertEqual(self.call('objective_fact_prune', action='search', query='Claim')['results'], [])
         self.assertEqual([n['factId'] for n in self.graph('map')['nodes']], [a])
+        self.assertEqual(self.add('new independent proof', [a], fid=d)[0], d)
+        self.call('fact_get', fact_id=e, code='not_found')
+        self.call('prepare_submission', self.worker, 'revoked', fact_id=b, proof='Retry', objective_id='obj-1')
 
     def test_dependent_backup_requires_upstream_switch_in_the_right_order(self):
         a, _ = self.add('A')

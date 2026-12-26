@@ -11,6 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -200,6 +201,13 @@ async function createWave2ServiceEnv(t, {
     [FACT_C, { fact_id: FACT_C, statement: GOAL_STMT, proof: 'Proof of Goal from B.', predecessors: [FACT_B], external_refs: [] }],
     [FACT_NEW, { fact_id: FACT_NEW, statement: GOAL_STMT, proof: 'Direct proof of Goal from A bypassing B.', predecessors: [FACT_A], external_refs: [] }],
   ]);
+  const factsDir = path.join(dataDir, 'context', 'projects', projectId, 'shared', 'fact_graph', 'facts');
+  await fsp.mkdir(factsDir, { recursive: true });
+  for (const f of facts.values()) {
+    f.markdown = `---\nfact_id: ${f.fact_id}\npredecessors: [${f.predecessors.join(', ')}]\n---\n## Statement\n\n${f.statement}\n\n## Proof\n\n${f.proof}\n`;
+    f.sha256 = createHash('sha256').update(f.markdown).digest('hex');
+    await fsp.writeFile(path.join(factsDir, `${f.fact_id}.md`), f.markdown);
+  }
   const revoked = new Set();
 
   function computeClosure(rootIds) {
@@ -229,22 +237,14 @@ async function createWave2ServiceEnv(t, {
     if (op === 'fact_get') {
       const f = facts.get(payload.fact_id);
       if (!f || revoked.has(payload.fact_id)) throw Object.assign(new Error('not found'), { code: 'FACT_NOT_FOUND' });
-      return { ...f, markdown: `---\nfact_id: ${f.fact_id}\npredecessors: [${f.predecessors.join(', ')}]\n---\n## Statement\n\n${f.statement}\n\n## Proof\n\n${f.proof}\n` };
+      return { ...f };
     }
-    if (op === 'fact_graph_map') {
-      return {
-        facts: [...facts.values()].filter((f) => !revoked.has(f.fact_id)).map((f) => ({ fact_id: f.fact_id, predecessors: f.predecessors, depth: f.predecessors.length, statement: f.statement })),
-        subgoals: [],
-        abandoned: [],
-      };
-    }
-    if (op === 'glossary') return { glossary: {} };
     if (op === 'proof_artifact_extract') {
-      const roots = payload.rootFactIds || payload.root_fact_ids || [];
+      const roots = payload.rootFactIds;
       const { ordered, edges } = computeClosure(roots);
       const factList = ordered.map((id) => {
         const f = facts.get(id);
-        return { factId: id, statement: f.statement, proof: f.proof, predecessors: [...f.predecessors], sha256: id.repeat(4) };
+        return { factId: id, statement: f.statement, proof: f.proof, predecessors: [...f.predecessors], sha256: f.sha256 };
       });
       return {
         rootFactIds: roots,
@@ -255,7 +255,7 @@ async function createWave2ServiceEnv(t, {
           edgeCount: edges.length,
           maxDepth: edges.length,
           edges,
-          factDigests: Object.fromEntries(ordered.map((id) => [id, id.repeat(4)])),
+          factDigests: Object.fromEntries(factList.map(({ factId, sha256 }) => [factId, sha256])),
         },
         facts: factList,
         definitions: {},
@@ -273,7 +273,7 @@ async function createWave2ServiceEnv(t, {
       };
     }
     if (op === 'proof_artifact_check_validity') {
-      const cids = payload.closure_fact_ids || payload.closureFactIds || [];
+      const cids = payload.closureFactIds;
       const revHit = cids.filter((id) => revoked.has(id));
       return {
         status: revHit.length ? 'invalid' : 'valid',
@@ -283,29 +283,16 @@ async function createWave2ServiceEnv(t, {
         tamperedFactIds: [],
       };
     }
-    return {};
+    assert.fail(`Unexpected Core operation ${op}`);
   };
 
   let currentProjectState = projectState;
-  const proofArtifacts = createProofArtifactService({
-    dataDir,
-    callCore,
-    resolveProjectState: async () => ({
-      state: currentProjectState,
-      goalStatement: GOAL_STMT,
-      completionFactIds: currentProjectState === 'completed' ? [FACT_C] : [],
-    }),
+  const resolveProjectState = async () => ({
+    exists: true, state: currentProjectState, problemText: GOAL_STMT,
+    completionFactIds: currentProjectState === 'completed' ? [FACT_C] : [],
   });
-  const proofRefinement = createProofRefinementService({
-    dataDir,
-    callCore,
-    proofArtifacts,
-    resolveProjectState: async () => ({
-      state: currentProjectState,
-      goalStatement: GOAL_STMT,
-      completionFactIds: currentProjectState === 'completed' ? [FACT_C] : [],
-    }),
-  });
+  const proofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
+  const proofRefinement = createProofRefinementService({ dataDir, callCore, proofArtifacts, resolveProjectState });
 
   // Extract baseline Proof Artifact v1.0
   const extracted = await proofArtifacts.extract({
@@ -324,12 +311,7 @@ async function createWave2ServiceEnv(t, {
     { projectId, title: 'Alpha Rigidity Project', state: currentProjectState, goalState: currentProjectState, completionFactIds: [FACT_C] },
     { projectId: projectId2, title: 'Beta Index Project', state: 'paused', goalState: 'paused', completionFactIds: [] },
   ];
-  const readQuery = createProjectReadQuery({
-    dataDir,
-    callCore,
-    listProjects: async () => projectList,
-    getProjectStatus: async (pid) => projectList.find((p) => p.projectId === pid) || null,
-  });
+  const readQuery = createProjectReadQuery({ dataDir, readCore: callCore });
   const sourceReader = createPaperSourceReader({ readQuery, proofArtifacts });
   const profiles = {
     getRoleModel: async (role) => (rolesReady || !['paper-editor', 'paper-referee'].includes(role))
@@ -1073,7 +1055,6 @@ test('Wave 2 QA Closure A1: REFINEMENT_PROJECT_GOAL_ACTIVE recovery carries cano
 // ============================================================================
 test('Wave 2 QA Closure A2 (REAL ProjectService): blocked historical admission never transitions task to running or leaks concurrency slot', async (t) => {
   const fx = await createProjectServiceFixture(t, {
-    deferHistoricalWork: true,
     createCore: () => ({
       async call(_binding, operation) {
         if (operation === 'proof_artifact_check_validity') {

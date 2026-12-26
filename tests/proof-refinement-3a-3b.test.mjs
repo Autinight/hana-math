@@ -5,7 +5,7 @@ import {
   validateCandidateClosure,
   computeProofDiff,
 } from '../packages/hana-math/proof-refinement-diff.mjs';
-import { seedFacts } from './helpers/proof-core-fixture.mjs';
+import { seedFacts, seedObjectiveFacts } from './helpers/proof-core-fixture.mjs';
 import { refinementWorkspace } from './helpers/proof-refinement-fixture.mjs';
 
 test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumption, cycle, transitive Forbid, multi-family lineage conflict, original-proof error freeze & revoke)', async () => {
@@ -16,7 +16,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
     { key: 'C_old', preds: ['B_heavy'], statement: 'Main theorem C: geometric rigidity holds.' },
     { key: 'SibRoot', preds: ['A'], statement: 'Independent sibling theorem S.' },
     { key: 'SibRoot2', preds: ['A'], statement: 'Refined sibling theorem S2.' },
-  ]);
+  ], { seed: seedObjectiveFacts });
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot } = env;
@@ -314,7 +314,8 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       reason: 'Confirmed gap; revoking B_heavy.',
     });
     assert.equal(revokeRes.outcome, 'confirmed_error');
-    assert.ok(revokeRes.revokedFactIds.includes(ids.B_heavy));
+    assert.deepEqual(revokeRes.revokedFactIds, [ids.B_heavy]);
+    assert.deepEqual(revokeRes.unprovedFactIds, [ids.C_old]);
 
     // Verify affected Proof Artifact dynamically turns invalid immediately while keeping immutable validationSnapshot
     const refreshedFamAv1 = await proofArtifacts.get({ projectId, artifactId: famAv1.artifactId });

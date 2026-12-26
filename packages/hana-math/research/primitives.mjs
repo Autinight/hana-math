@@ -118,14 +118,16 @@ export function workerObservationMatches(operation, args, raw) {
       && matchesId(FID, row.fact_id) && positiveScore(row.score) && typeof row.statement === 'string');
 }
 
-export function passedPreparationMatches(args, value) {
+export function preparationMatches(args, value) {
   const predecessors = args.predecessors ?? [];
+  const check = value?.precheck;
+  if (!exactKeys(check, ['passed', 'status', 'detail'])) return false;
   return exactKeys(value, ['candidateDigest', 'predecessorDigests', 'precheck', ...(Object.hasOwn(value, 'statement') ? ['statement'] : []), ...(Object.hasOwn(value, 'title') ? ['title'] : [])])
     && matchesId(SHA, value.candidateDigest) && Array.isArray(predecessors)
     && exactKeys(value.predecessorDigests, [...new Set(predecessors)])
     && Object.values(value.predecessorDigests).every((digest) => matchesId(SHA, digest))
-    && exactKeys(value.precheck, ['passed', 'status', 'detail']) && value.precheck.passed === true
-    && value.precheck.status === null && value.precheck.detail === null
+    && (check.passed === true ? check.status === null && check.detail === null
+      : check.passed === false && Number.isInteger(check.status) && typeof check.detail === 'string' && check.detail.trim())
     && (!Object.hasOwn(value, 'statement') || typeof value.statement === 'string' && value.statement.trim())
     && (!Object.hasOwn(value, 'title') || typeof value.title === 'string' && value.title.trim());
 }
@@ -306,7 +308,6 @@ export function confirmedCoreBusy(error, operation) {
   } catch { return false; }
 }
 
-export const workerKey = (projectId, workerId) => `${contextId(projectId)}/${contextId(workerId)}`;
 export const pathOf = (r, name = 'run.json') => `${BASE}/${r.meta.runId}/${name}`;
 
 export function runtime(meta) {
@@ -339,7 +340,7 @@ export function runtime(meta) {
 
 export function coordinatorBusy(r) {
   return !!(r.admissionPending || r.pipelinePending || r.finishing
-    || !r.recovered && (ACTIVE.has(r.meta.state) || r.meta.finalizing));
+    || !r.deferredHistory && (ACTIVE.has(r.meta.state) || r.meta.finalizing));
 }
 
 export function markRuntimeCleanup(r, error, core) {
@@ -391,6 +392,19 @@ export async function disposeCore(r, core, { recordOnRun = true } = {}) {
 
 export const deadline = (r) => Math.min(r.meta.deadlineAt ?? Infinity, r.roundScope?.deadlineAt ?? Infinity);
 export const signal = (r) => r.roundScope?.controller.signal ?? r.controller.signal;
+// A simultaneous verifier and Worker each drain their own turn. Stopping a
+// run must still wait for every operation, including result and journal reads.
+export function trackOperation(r, job, entry) {
+  const turn = entry && r.meta.privateAssignment?.objectiveId
+    ? r.handles.findLast(item => item.entry === entry)?.operations : null;
+  r.operations.add(job);
+  turn?.add(job);
+  return () => {
+    turn?.delete(job);
+    r.operations.delete(job);
+  };
+}
+
 export function tracked(r, promise) {
   r.pending.add(promise);
   promise.finally(() => r.pending.delete(promise)).catch(() => {});
@@ -516,23 +530,30 @@ export function priorJournalSettled(m) {
   return priorJournalTerminal(m, confirmedSessionStop);
 }
 
-export function naturallyCompletedSession(s) {
+export function naturallyCompletedSession(m, s) {
   if (s.abortOutcome !== 'not-requested' || s.state !== 'completed' || s.phase !== 'completed' || s.sendState !== 'accepted'
     || s.setupPending !== false || s.finalizing !== false || s.modelStopReason !== 'stop'
     || s.error !== null || s.failurePhase !== null || s.sdkError !== null) return false;
-  // Project workers use controlled turns for both Objective and refinement.
-  if (s.role === 'worker') return Number.isSafeInteger(s.modelTurn) && s.modelTurn > 0 && s.turnEnded === true;
-  return s.role === 'verifier' && !Object.hasOwn(s, 'modelTurn') && !Object.hasOwn(s, 'turnEnded');
+  // Only project Workers use controlled turns. Timed research opens a new session for each round.
+  if (m.mode === 'project-worker' && s.role === 'worker') {
+    return Number.isSafeInteger(s.modelTurn) && s.modelTurn > 0 && s.turnEnded === true;
+  }
+  return (m.mode === undefined ? ROLES.includes(s.role) : s.role === 'verifier')
+    && !Object.hasOwn(s, 'modelTurn') && !Object.hasOwn(s, 'turnEnded');
 }
 
 export function priorJournalReadSettled(m) {
-  return priorJournalTerminal(m, (s) => confirmedSessionStop(s) || m.mode === 'project-worker' && naturallyCompletedSession(s));
+  return priorJournalTerminal(m, s => confirmedSessionStop(s) || naturallyCompletedSession(m, s));
+}
+
+function workerRuntimePending(r) {
+  return !!(r.persistenceFailed || r.writePending || r.unsettledMutation || r.recoveryCheck || r.reconciling
+    || r.pending.size || r.operations.size || r.readCores.size || r.runtimeDisposals.size || r.runtimeCleanupOwners.size
+    || r.runtimeCleanupInherited || r.runtimeCleanupUnowned || r.core && !r.coreDisposed);
 }
 
 export function workerResourcesPending(r) {
-  return !!(r.persistenceFailed || r.writePending || r.unsettledMutation || r.recoveryCheck || r.reconciling
-    || r.pending.size || r.operations.size || r.readCores.size || r.runtimeDisposals.size || r.runtimeCleanupOwners.size
-    || r.runtimeCleanupInherited || r.runtimeCleanupUnowned || r.scheduleIds.size || r.core && !r.coreDisposed);
+  return workerRuntimePending(r) || r.scheduleIds.size > 0;
 }
 
 function submissionSettled(sub) {
@@ -650,7 +671,8 @@ export function inspectWorkerRunBlockers(r) {
   const push = (kind, code, detail = {}) => blockers.push({ kind, code, ...detail });
   if (ACTIVE.has(m.state)) push('run', 'RUN_ACTIVE', { state: m.state, phase: m.phase, ...(r.deferredHistory ? { deferredHistory: true } : {}) });
   else if (!['finished', 'failed', 'stopped', 'interrupted'].includes(m.state)) push('run', 'RUN_NOT_TERMINAL', { state: m.state });
-  if (coordinatorBusy(r) || workerResourcesPending(r)) push('runtime', 'COORDINATOR_ACTIVE');
+  // A saved schedule still needs cleanup, but is not a live coordinator.
+  if (coordinatorBusy(r) || workerRuntimePending(r)) push('runtime', 'COORDINATOR_ACTIVE');
   if (r.persistenceFailed) push('runtime', 'PERSISTENCE_FAILED');
   if (m.finalizing === true) push('run', 'FINALIZING_PENDING', { phase: m.phase });
   if (!ACTIVE.has(m.state) && m.phase !== m.state) push('run', 'PHASE_MISMATCH', { state: m.state, phase: m.phase });
@@ -672,7 +694,7 @@ export function inspectWorkerRunBlockers(r) {
   if (Array.isArray(m.sessions)) {
     for (const s of m.sessions) {
       const stopConfirmed = confirmedSessionStop(s);
-      const naturalComplete = m.mode === 'project-worker' && naturallyCompletedSession(s);
+      const naturalComplete = naturallyCompletedSession(m, s);
       const sessionIssues = [];
       if (typeof s.sessionId !== 'string' || !s.sessionId || typeof s.sessionPath !== 'string' || !s.sessionPath) sessionIssues.push('identityMissing');
       if (s.active === true) sessionIssues.push('active');

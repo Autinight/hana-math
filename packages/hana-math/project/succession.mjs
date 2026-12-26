@@ -8,7 +8,7 @@ import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { resolveShortId } from '../id-resolver.mjs';
 import { MAX_TARGET_STATEMENT_BYTES } from '../tool-contracts.mjs';
 import { assertProofPin } from '../proof-artifact-pins.mjs';
-import { ARTIFACT_ID_RE } from '../proof-artifact-service.mjs';
+import { ARTIFACT_ID_RE } from '../proof/records.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
 import {
   appendSeedReviewAlert,
@@ -19,7 +19,7 @@ import {
 import { callerLabel } from '../operator-identity.mjs';
 import {
   APP, BASE, FACT_ID, SHA256,
-  object, copy, failure, check, fields, text, json,
+  object, copy, failure, check, fields, text, json, code,
   assertNotSuperseded,
 } from './primitives.mjs';
 
@@ -835,9 +835,11 @@ export function createProjectSuccession({
       }
     });
 
-    // Refresh local Proof Artifacts dynamically (immutable contentHash & validationSnapshot untouched)
+    // Local invalidation has committed. Report incomplete follow-up separately so
+    // callers don't retry the mutation or infer that no artifacts were affected.
+    const impactUnconfirmed = [];
     const affectedSet = new Set(Array.isArray(coreRes?.affectedFactIds) ? coreRes.affectedFactIds : [args.factId]);
-    let affectedArtifacts = [];
+    let affectedArtifacts = null;
     try {
       const listed = await proofArtifacts.list({ projectId, refreshValidity: true });
       affectedArtifacts = (listed.artifacts || [])
@@ -848,9 +850,7 @@ export function createProjectSuccession({
           status: a.currentValidity?.status || 'invalid',
           invalidatedSeedFactIds: a.currentValidity?.invalidatedSeedFactIds || [],
         }));
-    } catch {
-      affectedArtifacts = [];
-    }
+    } catch { impactUnconfirmed.push('artifacts'); }
 
     // Freeze any open local refinement branches impacted by the invalidated seed
     if (typeof proofRefinement?.markRevokedFactsImpact === 'function') {
@@ -859,7 +859,7 @@ export function createProjectSuccession({
         revokedFactIds: [...affectedSet],
         reason: coreRes.reason,
         actor,
-      }).catch(() => {});
+      }).catch(() => { impactUnconfirmed.push('refinement'); });
     }
 
     // Append read-only review alert to the source project (NEVER mutates source fact_graph!)
@@ -876,7 +876,9 @@ export function createProjectSuccession({
         evidenceSummary: coreRes.evidenceSummary ?? null,
         reporterAffectedSeedFactIds: coreRes.affectedSeedFactIds || [],
         reporterAffectedLocalFactIds: coreRes.affectedLocalFactIds || [],
-      })
+      }).catch(error => ({
+        delivered: false, sourceProjectId: prov.sourceProjectId, reason: 'ALERT_DELIVERY_UNCONFIRMED', error: code(error),
+      }))
       : { delivered: false, reason: 'NO_SOURCE_PROVENANCE' };
 
     return {
@@ -892,6 +894,7 @@ export function createProjectSuccession({
       affectedFactIds: [...(coreRes.affectedFactIds || [])],
       affectedArtifacts,
       sourceAlert,
+      ...(impactUnconfirmed.length && { impactUnconfirmed }),
     };
   }
 

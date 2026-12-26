@@ -1,3 +1,5 @@
+import { setRefinementWorkerRuns } from './primitives.mjs';
+
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export function withoutRefinerSession({ leadSession, refinerSessionId, refinerSessionPath, ...record }) {
@@ -34,11 +36,16 @@ function mapWorkerEntry(entry, names) {
   return { ...rest, researcher: names.get(workerId) ?? null };
 }
 
-export function mapTaskResearchers(task, names) {
-  if (!task) return task;
+export function mapTaskResearchers(task, { active, pending, names }) {
+  // Only leases confer activity. Attachments supply launch evidence, never membership.
+  const saved = task.activeWorkerRuns ?? (task.activeWorkerRun ? [task.activeWorkerRun] : []);
   const mapped = { ...task };
-  if (Array.isArray(mapped.activeWorkerRuns)) mapped.activeWorkerRuns = mapped.activeWorkerRuns.map(run => mapWorkerEntry(run, names));
-  if (mapped.activeWorkerRun) mapped.activeWorkerRun = mapWorkerEntry(mapped.activeWorkerRun, names);
+  setRefinementWorkerRuns(mapped, active.map(run => {
+    const attached = saved.find(row => row.runId === run.runId && row.workerId === run.workerId);
+    return mapWorkerEntry(attached ?? run, names);
+  }));
+  if (pending.length) mapped.pendingResearchers = pending.map(id => names.get(id) ?? null);
+  else delete mapped.pendingResearchers;
   for (const key of ['lastWorkerHandoff', 'lastWorkerExit']) {
     if (mapped[key]) mapped[key] = mapWorkerEntry(mapped[key], names);
   }

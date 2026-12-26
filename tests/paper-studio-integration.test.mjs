@@ -25,6 +25,14 @@ function makeFact(id, statement, predecessors = [], externalRefs = []) {
   };
 }
 
+function readFacts(projectId, facts) {
+  return async (pid, op, args) => {
+    assert.equal(pid, projectId);
+    assert.equal(op, 'fact_get');
+    return facts[args.fact_id];
+  };
+}
+
 function makeMockCompiler(dataDir) {
   const texBin = '/Library/TeX/texbin/pdflatex';
   const bibBin = '/Library/TeX/texbin/bibtex';
@@ -432,11 +440,7 @@ test('full dual-pipeline lifecycle: Pipeline A (v1 READY) -> Pipeline B (v2 DRAF
     } },
     sessions: mockSessions,
     texCompiler: makeMockCompiler(dataDir),
-    readCore: async (_pid, op, args) => {
-      if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
-      throw new Error(`unexpected op ${op}`);
-    },
+    readCore: readFacts('project-geo', facts),
     resolveRoleSelection: async roleId => ({
       agentId: `hana-math-${roleId}`,
       model: { provider: 'openai', id: `model-${roleId}` },
@@ -794,11 +798,7 @@ test('Stage 5 prose_only polish plan does not auto-waive referee when revisionSc
 
   paperService = createPaperService(sdk, {
     sessions: mockSessions,
-    readCore: async (_pid, op, args) => {
-      if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
-      throw new Error(`unexpected op ${op}`);
-    },
+    readCore: readFacts('project-scope', facts),
     texCompiler: mockCompiler,
     resolveRoleSelection: async roleId => ({ agentId: `agent-${roleId}`, model: { provider: 'openai', id: `model-${roleId}` } }),
   });
@@ -1029,11 +1029,7 @@ test('Stage 5 citation_only polish returns baseVersionDiff after citation update
 
   paperService = createPaperService(sdk, {
     sessions: mockSessions,
-    readCore: async (_pid, op, args) => {
-      if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
-      throw new Error(`unexpected op ${op}`);
-    },
+    readCore: readFacts('project-cite', facts),
     texCompiler: mockCompiler,
     resolveRoleSelection: async roleId => ({ agentId: `agent-${roleId}`, model: { provider: 'openai', id: `model-${roleId}` } }),
   });
@@ -1177,11 +1173,7 @@ test('pivot factIds guard (>=10 closure), review budget cap, source gap investig
   const makeService = () => createPaperService(sdk, {
     sessions: mockSessions,
     texCompiler: makeMockCompiler(dataDir),
-    readCore: async (_pid, op, args) => {
-      if (op === 'fact_get') return facts[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
-      throw new Error(`unexpected op ${op}`);
-    },
+    readCore: readFacts('project-big', facts),
     resolveRoleSelection: async roleId => ({
       agentId: `hana-math-${roleId}`,
       model: { provider: 'openai', id: 'gpt-5' },
@@ -1311,7 +1303,6 @@ test('any Hana assistant can discover source projects, inspect terminal facts, c
       const bag = factsByProject[pid] || {};
       if (op === 'fact_list_page') return fixtureFactPage(Object.values(bag), args, pid);
       if (op === 'fact_get') return bag[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
       throw new Error(`unexpected op ${op}`);
     },
     resolveRoleSelection: async roleId => {
@@ -1530,16 +1521,7 @@ test('real-host SDK contract: auto-upgrades standard role tool_call_mode to full
 
   const paperService = createPaperService(strictSdk, {
     profiles: strictProfiles,
-    readCore: async (pid, op, args) => {
-      assert.equal(pid, 'project-rh');
-      if (op === 'fact_graph_map') {
-        const nodes = Object.values(factsBag).map(f => ({ fact_id: f.fact_id, predecessors: f.predecessors, statement: f.markdown }));
-        return { total_facts: nodes.length, facts: nodes };
-      }
-      if (op === 'fact_get') return factsBag[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
-      throw new Error(`unexpected op ${op}`);
-    },
+    readCore: readFacts('project-rh', factsBag),
   });
   const disposeTools = await paperService.registerTools(strictSdk);
 
@@ -1739,15 +1721,7 @@ test('paper_dispatch runs non-blocking via Host sdk.tasks, settles on completion
   const paperService = createPaperService(asyncSdk, {
     sessions: deferredSessions,
     resolveRoleSelection: async role => ({ agentId: `hana-math-${role}`, model: { provider: 'openai', id: 'gpt-5' } }),
-    readCore: async (_pid, op, args) => {
-      if (op === 'fact_graph_map') {
-        const nodes = Object.values(factsBag).map(f => ({ fact_id: f.fact_id, predecessors: f.predecessors, statement: f.markdown }));
-        return { total_facts: nodes.length, facts: nodes };
-      }
-      if (op === 'fact_get') return factsBag[args.fact_id];
-      if (op === 'gm_recent') return { entries: [] };
-      throw new Error(`unexpected op ${op}`);
-    },
+    readCore: readFacts('project-ad', factsBag),
   });
 
   try {

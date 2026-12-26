@@ -7,11 +7,12 @@ import { createHash } from 'node:crypto';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
+import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store.mjs';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 import { registerPaperDashboardRoutes, PAPERS_ROUTE_PREFIX } from '../packages/hana-math/paper-studio/paper-dashboard-routes.mjs';
-import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { proofCoreCaller, seedFacts, seedObjectiveFacts } from './helpers/proof-core-fixture.mjs';
 
 function requestStamp() {
   return Object.freeze({
@@ -52,12 +53,12 @@ function createMiniApp() {
   return { app, getJson };
 }
 
-async function setupPhase4Env(projectId, specs, { state = 'completed', completionFactKeys = [] } = {}) {
+async function setupPhase4Env(projectId, specs, { state = 'completed', seed = seedFacts, completionFactKeys = [] } = {}) {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p4-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
   await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
-  const ids = seedFacts(sharedRoot, projectId, specs);
+  const ids = seed(sharedRoot, projectId, specs);
   const callCore = proofCoreCaller(dataDir, 'control-p4', 'phase4-test');
   const completionFactIds = completionFactKeys.map((k) => ids[k]);
   const resolveProjectState = async () => ({
@@ -84,40 +85,23 @@ async function setupPhase4Env(projectId, specs, { state = 'completed', completio
     callCore,
     withFactMutationLock,
     resolveProjectState,
-    onFactsRevoked: async ({ projectId: pid, revokedFactIds, reason }) => {
+    onFactsRevoked: async ({ projectId: pid, revokedFactIds, invalidProofs, reason }) => {
       if (paperService) {
-        return paperService.scanRevocationImpact({ projectId: pid, revokedFactIds, reason });
+        return paperService.scanRevocationImpact({ projectId: pid, revokedFactIds, invalidProofs, reason });
       }
       return null;
     },
   });
 
-  const fakeReadQuery = {
-    projectDocs: async ({ projectId: pid }) => ({
-      projectId: pid,
-      goalState: state,
-      completionFactIds,
-      problem: 'Prove rigidity cleanly.',
-      researchNarrative: 'Synthetic narrative.',
-    }),
-    glossary: async () => ({ glossary: { '\\Sigma': 'Compact surface' } }),
-    subprojectProvenance: async () => null,
-    factGet: async ({ projectId: pid, factId }) => {
-      const res = await callCore(pid, 'fact_get', { fact_id: factId });
-      const factObj = res.fact || res;
-      return {
-        fact: {
-          fact_id: factObj.id || factObj.fact_id || factId,
-          predecessors: factObj.predecessors || [],
-          markdown: factObj.markdown || `---\nfact_id: ${factId}\n---\n## Statement\n${factObj.statement || ''}\n\n## Proof\n${factObj.proof || ''}\n`,
-        },
-      };
-    },
-    scope: () => fakeReadQuery,
-  };
+  const main = path.join(sharedRoot, '..', 'main');
+  await fs.mkdir(main, { recursive: true });
+  await fs.writeFile(path.join(main, 'PROBLEM.md'), (await resolveProjectState()).problem);
+  await fs.mkdir(path.join(dataDir, 'research', 'main-controls'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'research', 'main-controls', `${projectId}.json`),
+    JSON.stringify({ state, completion: { factIds: completionFactIds } }));
 
   paperService = createPaperService({ dataDir }, {
-    readQuery: fakeReadQuery,
+    readQuery: createProjectReadQuery({ dataDir, readCore: callCore }),
     proofArtifacts,
     proofRefinement,
     createEditorSession: null,
@@ -370,7 +354,7 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
     { key: 'A', statement: 'Foundational lemma A.' },
     { key: 'B', preds: ['A'], statement: 'Heavy intermediate lemma B.' },
     { key: 'R_old', preds: ['B'], statement: 'Main theorem R.' },
-  ], { state: 'paused' });
+  ], { state: 'paused', seed: seedObjectiveFacts });
 
   try {
     const { ids, proofArtifacts, proofRefinement, paperService, sharedRoot } = env;
@@ -578,14 +562,14 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
   }
 });
 
-async function createPhase4Env(projectId) {
+async function createPhase4Env(projectId, seed = seedFacts) {
   const env = await setupPhase4Env(projectId, [
     { key: 'A', statement: 'Foundational Geometric Axiom A.' },
     { key: 'B', preds: ['A'], statement: 'Intermediate Lemma B.' },
     { key: 'C', preds: ['B'], statement: 'Technical Lemma C.' },
     { key: 'R_old', preds: ['C'], statement: 'Main theorem (old route).' },
     { key: 'X_alt', preds: ['A'], statement: 'Independent auxiliary Lemma X_alt.' },
-  ], { state: 'completed', completionFactKeys: ['R_old'] });
+  ], { state: 'completed', completionFactKeys: ['R_old'], seed });
   return { ...env, projectId };
 }
 
@@ -653,7 +637,7 @@ test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexis
 });
 
 test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pending_review branch Z', async () => {
-  const env = await createPhase4Env('project-p4-b2');
+  const env = await createPhase4Env('project-p4-b2', seedObjectiveFacts);
   try {
     const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement } = env;
     // Seed completely disjoint Proof Z (Z0 -> Z1) sharing zero facts with Proof A (A -> B -> C -> R_old)
@@ -876,7 +860,6 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
 async function proposalLaunch(t, { localOnly = false } = {}) {
   const directorAccess = { withStaffingDirector(_ctx, run) { return run({ agentId: 'director', revision: 1 }, async () => true); } };
   const f = await fixture(t, {
-    deferHistoricalWork: true,
     privatePool: true, recoveryIdle: true, directorAccess,
     createCore: () => ({
       call: ({ projectId }, operation, args) => callCore(projectId, operation, args),
@@ -1070,8 +1053,8 @@ test('Proposal launch: v2 crash recovery after session_bound redacts person-* wo
   assert.equal(result.ok, true);
   assert.equal(result.proposal.refinementLink.launchStatus, 'started');
   assert.doesNotMatch(JSON.stringify(result), /person-|workerId|refinerSession|leadSession/);
-  assert.equal(result.task.activeWorkerRuns[0].researcher, 'Iris');
-  assert.equal(result.task.activeWorkerRun.researcher, 'Iris');
+  assert.deepEqual(result.task.activeWorkerRuns, []);
+  assert.equal(result.task.activeWorkerRun, null);
   assert.equal(result.task.lastWorkerHandoff.researcher, 'Iris');
   assert.equal(result.task.lastWorkerExit.researcher, 'Iris');
   assert.equal(result.branch.newFactRecords[0].author, 'Iris');
@@ -1341,90 +1324,52 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
     assert.equal(propAfterM5.status, 'pending_authorization');
     assert.equal((await paperService.list({})).papers.length, 1);
 
-    // --- M5 Action-Whitelist Alignment (all 5 combinations x plain & strict-null forms = 10 cases) ---
+    // Exercise the current action boundaries with omitted and strict-null optional fields.
     const paperSourceGraphTool = tools.get('paper_source_graph');
     const paperSourceMemoryTool = tools.get('paper_source_memory');
     const allNullGraph = Object.fromEntries(Object.keys(paperSourceGraphTool.parameters.properties).map((k) => [k, null]));
     const allNullMemory = Object.fromEntries(Object.keys(paperSourceMemoryTool.parameters.properties).map((k) => [k, null]));
 
-    // Ensure fakeReadQuery supports factBatchGet / subgoals / gmRecent for live end-to-end tool calls
-    const baseQuery = env.paperService.readQuery;
-    const origBatchGet = baseQuery.factBatchGet;
-    const origSubgoals = baseQuery.subgoals;
-    const origGmRecent = baseQuery.gmRecent;
-    let gmRecentCalls = 0;
-    baseQuery.factBatchGet = async ({ projectId: pid, factIds }) => ({
-      projectId: pid,
-      facts: factIds.map((fid) => ({ fact_id: fid })),
-    });
-    baseQuery.subgoals = async ({ projectId: pid, status, subgoalId }) => ({
-      projectId: pid,
-      subgoals: [],
-      status: status ?? null,
-      subgoalId: subgoalId ?? null,
-    });
-    baseQuery.gmRecent = async ({ projectId: pid, subgoal }) => {
-      gmRecentCalls += 1;
-      return { projectId: pid, entries: [], subgoal: subgoal ?? null };
-    };
+    for (const pad of [{}, allNullGraph]) {
+      // 1) paper_source_graph.get -> ALLOWED
+      const resGet = await paperSourceGraphTool.execute(
+        { ...pad, action: 'get', projectId, factId: ids.R_old },
+        editorCtx,
+      );
+      assert.equal(resGet.isError, undefined, `paper_source_graph.get must succeed: ${JSON.stringify(resGet.details)}`);
 
-    try {
-      for (const pad of [{}, allNullGraph]) {
-        // 1) paper_source_graph.get -> ALLOWED
-        const resGet = await paperSourceGraphTool.execute(
-          { ...pad, action: 'get', projectId, factId: ids.R_old },
-          editorCtx,
-        );
-        assert.equal(resGet.isError, undefined, `paper_source_graph.get must succeed: ${JSON.stringify(resGet.details)}`);
+      // 2) paper_source_graph.batch_get -> ALLOWED
+      const resBatch = await paperSourceGraphTool.execute(
+        { ...pad, action: 'batch_get', projectId, factIds: [ids.R_old] },
+        editorCtx,
+      );
+      assert.equal(resBatch.isError, undefined, `paper_source_graph.batch_get must succeed: ${JSON.stringify(resBatch.details)}`);
+      assert.deepEqual(resBatch.details.facts.map(row => row.fact_id), [ids.R_old]);
 
-        // 2) paper_source_graph.batch_get -> ALLOWED
-        const resBatch = await paperSourceGraphTool.execute(
-          { ...pad, action: 'batch_get', projectId, factIds: [ids.R_old] },
-          editorCtx,
-        );
-        assert.equal(resBatch.isError, undefined, `paper_source_graph.batch_get must succeed: ${JSON.stringify(resBatch.details)}`);
-        assert.deepEqual(resBatch.details.facts.map(row => row.fact_id), [ids.R_old]);
+      // 3) paper_source_graph.skeleton + expandEncapsulated: true -> REJECTED
+      const resSkel = await paperSourceGraphTool.execute(
+        { ...pad, action: 'skeleton', expandEncapsulated: true },
+        editorCtx,
+      );
+      assert.equal(resSkel.isError, true, 'paper_source_graph.skeleton(expandEncapsulated:true) must be rejected');
+      assert.equal(resSkel.details.error.code, 'PAPER_INVALID_INPUT');
+    }
 
-        // 3) paper_source_graph.skeleton + expandEncapsulated: true -> REJECTED
-        const resSkel = await paperSourceGraphTool.execute(
-          { ...pad, action: 'skeleton', expandEncapsulated: true },
-          editorCtx,
-        );
-        assert.equal(resSkel.isError, true, 'paper_source_graph.skeleton(expandEncapsulated:true) must be rejected');
-        assert.equal(resSkel.details.error.code, 'PAPER_INVALID_INPUT');
+    for (const pad of [{}, allNullMemory]) {
+      for (const action of ['glossary', 'project_docs']) {
+        const res = await paperSourceMemoryTool.execute({ ...pad, action, projectId }, editorCtx);
+        assert.equal(res.isError, undefined, JSON.stringify(res.details));
+        assert.equal(res.details.projectId, projectId);
+        if (action === 'project_docs') assert.equal(res.details.problem, 'Prove rigidity cleanly.');
       }
-
-      for (const pad of [{}, allNullMemory]) {
-        // 4) paper_source_memory.subgoals + subgoalId -> ALLOWED
-        const resSg = await paperSourceMemoryTool.execute(
-          { ...pad, action: 'subgoals', projectId, subgoalId: 'sg-01' },
-          editorCtx,
-        );
-        assert.equal(resSg.isError, undefined, `paper_source_memory.subgoals(subgoalId) must succeed: ${JSON.stringify(resSg.details)}`);
-        assert.equal(resSg.details.subgoalId, 'sg-01');
-
-        // 5) paper_source_memory.gm_recent + subgoalId -> REJECTED (zero backend query!)
-        const beforeGm = gmRecentCalls;
-        const resGmBad = await paperSourceMemoryTool.execute(
-          { ...pad, action: 'gm_recent', projectId, subgoalId: 'sg-01' },
-          editorCtx,
-        );
-        assert.equal(resGmBad.isError, true, 'paper_source_memory.gm_recent(subgoalId) must be rejected');
-        assert.equal(resGmBad.details.error.code, 'PAPER_INVALID_INPUT');
-        assert.equal(gmRecentCalls, beforeGm, 'Rejected gm_recent(subgoalId) must not invoke backend query');
-
-        // Control: paper_source_memory.gm_recent + subgoal -> ALLOWED
-        const resGmOk = await paperSourceMemoryTool.execute(
-          { ...pad, action: 'gm_recent', projectId, subgoal: 'sg-01' },
-          editorCtx,
-        );
-        assert.equal(resGmOk.isError, undefined, `paper_source_memory.gm_recent(subgoal) must succeed: ${JSON.stringify(resGmOk.details)}`);
-        assert.equal(resGmOk.details.subgoal, 'sg-01');
+      for (const input of [
+        { action: 'subgoals' }, { action: 'gm_recent' },
+        { action: 'project_docs', subgoalId: 'sg-01' }, { action: 'glossary', factId: ids.R_old },
+      ]) {
+        const res = await paperSourceMemoryTool.execute({ ...pad, projectId, ...input }, editorCtx);
+        assert.equal(res.isError, true);
+        assert.equal(res.details.error.code, 'PAPER_INVALID_INPUT');
       }
-    } finally {
-      baseQuery.factBatchGet = origBatchGet;
-      baseQuery.subgoals = origSubgoals;
-      baseQuery.gmRecent = origGmRecent;
     }
 
     await disposeTools();

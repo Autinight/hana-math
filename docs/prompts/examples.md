@@ -1,6 +1,6 @@
 # 输入提示和调用示例
 
-[文案目录](README.md) · [共用回执](receipts.md) · [当前声明的全部样本](calls.md) · [新模式](roster.md)
+[文案目录](README.md) · [共用回执](receipts.md) · [当前声明的全部样本](calls.md) · [人员与授权](roster.md)
 
 ## 哪一段能发给模型
 
@@ -24,7 +24,7 @@ Example input shape only. Replace sample values with the intended records from y
 
 **不自动填同意或结论。** 不给审批、停工、删除、撤销、恢复、发布、外发、重启、付费调用或独立判词生成可照抄执行的写请求。正在等待核验时只发待审回执。`confirm`、`authorized`、`confirmRevoke`、确认切代等值即使在合成用例里为真，也没有任何真实授权效力。技能内说明一个明确授权的情景，与在错误提示中自动补一个批准值是两件事。
 
-## 目标接口示意
+## 调用示例
 
 以下示例采用当前注册声明。每项独立使用。示例中的编号和成员为合成数据，实际调用必须使用本次获准的项目、成员、版本和回执。
 
@@ -36,13 +36,13 @@ Main 在已有课题上用 [team](calls.md#t60-team) 派遣两人，指定 Iris 
 {"action":"assign","objectiveId":"obj-1","researchers":["Iris","Rose"],"leader":"Iris","individualGuidance":{"Rose":"Try joining two fixed planar domains by a narrowing passage."}}
 ```
 
-Rose 通过 [objective_memory](calls.md#t60-objective_memory) 分享构造。Iris 即使待机也能读到、维护课题笔记和向 Main 汇报。
+Rose 通过 [worker_objective_memory](calls.md#t60-worker_objective_memory) 分享构造。Iris 即使待机也能读到、维护课题笔记和向 Main 汇报。
 
 ```json
 {"action":"write","content":"On two congruent disks joined by a thin rectangular neck, try opposite constants on the disks and a linear transition along the neck. By symmetry the mean vanishes."}
 ```
 
-[提交新命题或另证](calls.md#t20-fact_submit)后按提交编号接收核验结果。待审期间可以继续提交、读取资料和交流。登记后仍在课题组内。Main 可用 [fact_graph](calls.md#t60-fact_graph) 换证，Worker 用同一入口查询依赖。
+[提交新命题或另证](calls.md#t20-fact_submit)后按提交编号接收核验结果。待审期间可以继续提交、读取资料和交流。登记后仍在课题组内。Main 可用 [main_fact_graph](calls.md#t60-main_fact_graph) 换证，Worker 用 [worker_fact_graph](calls.md#t60-worker_fact_graph) 查询依赖。
 
 ## 怎样选择现有样本
 

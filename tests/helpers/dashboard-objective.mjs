@@ -6,6 +6,7 @@ import { createWorkspaceSnapshotArchive } from '../../packages/hana-math/workspa
 import { liveChannels } from '../../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createPrivatePool } from '../../packages/hana-math/private-pool.mjs';
+import { RUN_RESOURCE_FLAGS, runSettlementState } from '../../packages/hana-math/worker-stop-reconciliation.mjs';
 import { origin } from './project-service-fixture.mjs';
 import { proofCoreCaller, seedFacts } from './proof-core-fixture.mjs';
 
@@ -42,7 +43,7 @@ export async function seedDashboardHistory(f, projects) {
     const [{ profileId: workerId }] = await authorizeTeam(f, project, [name]);
     await f.service.invokeObjective('objective', { action: 'create', title: 'Earlier work', statement: 'Historical result.' }, project.context);
     jobs.push({ projectId: project.projectId, workerId, runId: `run-${randomUUID()}`, researcher: name,
-      mode: 'project-worker', state: 'stopped', coordinatorActive: false, cleanupPending: false });
+      mode: 'project-worker', state: 'stopped', pendingMutations: [], ...Object.fromEntries(RUN_RESOURCE_FLAGS.map(key => [key, false])) });
   }
   await f.service.dispose();
   for (const job of jobs) {
@@ -56,6 +57,37 @@ export async function seedDashboardHistory(f, projects) {
   }
   await f.open();
   return jobs;
+}
+
+// Persisted jobs are not a dashboard observation until Project authorizes their exact scope.
+export function observeDashboardHistory({ research, jobs }) {
+  const prepared = new Set(), writes = new Map(), uncertain = new Set();
+  const prepare = research.prepareProjectHistory;
+  research.prepareProjectHistory = async (id, ...args) => {
+    const result = await prepare(id, ...args);
+    prepared.add(id);
+    return result;
+  };
+  research.projectWorkerMonitor = (id, workerId, runId) => {
+    if (!prepared.has(id)) return { state: 'unknown' };
+    const job = jobs.get(runId);
+    assert.equal(job.projectId, id); assert.equal(job.workerId, workerId);
+    if (job.cleanupPending) return { state: 'unknown' };
+    if (job.terminal) return { state: 'idle', terminal: job.terminal };
+    return job.state === 'running' ? { state: 'active', gracefulRound: job.stopRequested === true } : { state: 'idle' };
+  };
+  research.projectDashboardWriteState = id => {
+    if (!prepared.has(id)) return null;
+    return writes.has(id) ? writes.get(id) : { pending: false, endedAt: 0 };
+  };
+  research.projectDashboardHistorySeal = (id, runs) => {
+    if (!prepared.has(id) || uncertain.has(id)) return null;
+    const actual = [...jobs.values()].filter(job => job.projectId === id);
+    if (actual.some(job => runSettlementState(research.projectWorkerDiagnostic(id, job.runId)) !== 'settled')) return null;
+    assert.deepEqual([...runs].sort(), actual.map(job => job.runId).sort());
+    return 'a'.repeat(64);
+  };
+  return { prepared, writes, uncertain };
 }
 
 export async function assignObjective(service, { context }, researchers) {

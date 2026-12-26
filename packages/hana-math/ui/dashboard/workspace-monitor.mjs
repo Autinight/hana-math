@@ -1,3 +1,4 @@
+import { dashboardProjectId, parseDashboardCatalog } from './catalog.mjs';
 import { exact, id, liveChannels } from './live-protocol.mjs';
 
 const PREFIX = '/workspace-monitor';
@@ -7,8 +8,6 @@ const LABEL = { idle: '当前没有正在推进的研究', unavailable: '研究�
   pending: '正在确认研究状态', active: '正在跟踪研究', snapshot: '只读快照', saved: '当前已保存结果（只读）' };
 const TABS = { overview: '/api/overview', graph: '/api/factgraph', memory: '/api/channels' };
 const channelNames = new Set(liveChannels);
-const PROJECT_STATES = new Set(['active', 'paused', 'stopped', 'completed', 'blocked', 'idle']);
-const SUBGOAL_ID = /^sg-[a-z0-9][a-z0-9-]{0,60}$/;
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v) && !Object.hasOwn(v, 'error');
 const readable = scope => scope.state === 'active' || scope.state === 'snapshot' || scope.state === 'saved';
 const epochMs = value => Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
@@ -32,36 +31,18 @@ export const workspaceSdkUnavailable = Object.freeze({ state: 'unavailable', tex
 const comparable = value => JSON.stringify(value, (_, part) => object(part)
   ? Object.fromEntries(Object.keys(part).sort().map(key => [key, part[key]])) : part);
 
-function parseProjects(list) {
-  if (!Array.isArray(list) || list.length < 2 || list.length > 32) return null;
-  const out = [], seen = new Set();
-  for (const item of list) {
-    if (!object(item) || !id(item.projectId) || seen.has(item.projectId)) return null;
-    if (item.role !== 'parent') return null;
-    if (typeof item.label !== 'string' || !item.label.trim() || item.label.length > 96) return null;
-    if (!PROJECT_STATES.has(item.state)) return null;
-    if (Object.hasOwn(item, 'subgoalId') && !(typeof item.subgoalId === 'string' && SUBGOAL_ID.test(item.subgoalId))) return null;
-    seen.add(item.projectId);
-    out.push(Object.freeze({
-      projectId: item.projectId, role: item.role, label: item.label, state: item.state,
-      ...(Object.hasOwn(item, 'subgoalId') ? { subgoalId: item.subgoalId } : {}),
-    }));
-  }
-  return Object.freeze(out);
-}
-
 function discovery(value) {
   if (!object(value)) throw refusal();
   if (value.state === 'idle' || value.state === 'unavailable') return { state: value.state };
   if (!readable(value) || !id(value.projectId) || !id(value.generation)) throw refusal();
   const hasProjects = Object.hasOwn(value, 'projects');
-  const projects = hasProjects ? parseProjects(value.projects) : null;
+  const projects = hasProjects ? parseDashboardCatalog(value.projects) : null;
   if (hasProjects && !projects) throw refusal();
   const { state, projectId, generation } = value;
   if (state === 'active') return Object.freeze({ state, projectId, generation, ...(projects ? { projects } : {}) });
   if (state === 'saved') {
     if (!exact(value, ['state', 'projectId', 'generation', 'asOf', ...(hasProjects ? ['projects'] : [])])
-      || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)
+      || !dashboardProjectId(projectId)
       || generation.includes(',') || !epochMs(value.asOf)) throw refusal();
     return Object.freeze({ state, projectId, generation, asOf: value.asOf, ...(projects ? { projects } : {}) });
   }
@@ -396,7 +377,7 @@ export function createWorkspaceMonitor(transport, { clear, render, status, graph
   }
 
   async function selectProject(targetProjectId) {
-    if (stopped || !life || !id(targetProjectId) || scope?.projectId === targetProjectId) return false;
+    if (stopped || !life || !dashboardProjectId(targetProjectId) || scope?.projectId === targetProjectId) return false;
     const l = life;
     selectAbort?.abort();
     const myToken = ++selectToken;

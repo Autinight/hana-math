@@ -1,6 +1,6 @@
 import { isProxy } from 'node:util/types';
 import { researchAppToolNames } from '../research-bindings.mjs';
-import { objectiveTools } from '../objective-tools.mjs';
+import { objectiveTools, objectiveWorkerTools } from '../objective-tools.mjs';
 import { workerSubmission } from '../verification-report.mjs';
 
 const limit = 32;
@@ -47,7 +47,7 @@ export function recordWorkerFailure(meta, row, code) {
 export function workerFailures(meta) {
   if (!Array.isArray(meta.workerToolFailures)) return [];
   const allowed = meta.privateAssignment?.objectiveId
-    ? [...researchAppToolNames('worker', { objective: true }), ...researchAppToolNames('worker', { objective: true, leader: true })]
+    ? objectiveWorkerTools
     : researchAppToolNames('worker', { refinement: !!meta.refinementScope });
   const rows = [];
   for (const item of meta.workerToolFailures.slice(-limit)) {

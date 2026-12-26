@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as tmp:
     left = add('左侧结论', sorted([base, mid], reverse=True))
     right = add('右侧结论', [base])
     duplicate = add('重复前驱', [base, base])
-    def extract(roots, kind='goal_proof', target=None):
+    def extract(roots, kind, target):
         return extract_closure(root, project_id=project, root_fact_ids=roots,
                                artifact_kind=kind, target_statement=target)
 
@@ -39,7 +39,8 @@ with tempfile.TemporaryDirectory() as tmp:
     detached['contentHash'] = compute_content_hash(
         artifact_kind=detached['artifactKind'], target_statement=detached['targetStatement'],
         root_fact_ids=[left], facts=detached['facts'], definitions=detached['definitions'])
-    print(json.dumps(dict(goal=extract([left]), multi=multi, detached=detached, repeated=extract([duplicate])),
+    print(json.dumps(dict(goal=extract([left], 'goal_proof', '左侧结论'), multi=multi, detached=detached,
+                          repeated=extract([duplicate], 'goal_proof', '重复前驱')),
                      ensure_ascii=False))
 `], {
   env: { ...process.env, PYTHONPATH: fileURLToPath(new URL('../engine/src/', import.meta.url)) },

@@ -8,7 +8,6 @@ import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
 import { normalizeProjectCoreArguments } from '../packages/hana-math/project-core-access.mjs';
 import { researchAppToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchRuntime, runtimeFailureInfo } from '../packages/hana-math/runtime/research-runtime.mjs';
-import { exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
 const binding = { projectId: 'fixture', runId: 'fixture-run', role: 'main', author: 'fixture' };
 const runtimeKeys = ['runtimeState', 'exitCode', 'signal', 'enforcement', 'backend'];
 const runtimePart = (value) => Object.fromEntries(runtimeKeys.map((key) => [key, value[key]]));
@@ -180,9 +179,10 @@ test('trusted task ID is constructor-only, strictly bounded, with no per-call or
 
 for (const operation of researchAppToolNames('main', { timed: true }).filter(name => name.startsWith('fact_'))) {
   test(`Main fact runtime registration: ${operation}`, async (t) => {
-    const example = exampleForTool(operation);
-    assert.ok(example, `Missing tool example for ${operation}`);
-    const args = normalizeProjectCoreArguments(operation, example);
+    const args = normalizeProjectCoreArguments(operation, {
+      fact_search: { query: 'compactness lemma', limit: 10 },
+      fact_get: { fact_id: '0123456789abcdef' },
+    }[operation]);
     const f = await fixture(t);
     t.after(() => f.bridge.dispose());
     await f.bridge.call(binding, operation, args);

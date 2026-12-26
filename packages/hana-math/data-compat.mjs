@@ -623,13 +623,3 @@ export function normalizeProjectLineage(raw, { projectId = null, goalState = nul
     derivedFrom,
   };
 }
-
-/** Normalize a Project metadata record (project.json) into a read-only domain view without mutating the input. */
-export function loadProjectMeta(raw, { projectId = null, goalState = null } = {}) {
-  const lineage = normalizeProjectLineage(raw, { projectId, goalState });
-  return {
-    ...structuredClone(raw),
-    schemaVersion: raw.schemaVersion ?? 1,
-    ...lineage,
-  };
-}

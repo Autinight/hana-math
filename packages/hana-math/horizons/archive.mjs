@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readSnapshot, writeSnapshot } from './storage.mjs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { BODY_LIMIT, CLAIM_LIMIT, factId, parseClaims } from './validation.mjs';
 import { isAuthor } from './actors.mjs';
 import { horizonProject } from './sources.mjs';
 import { hashRequestPayload, IDEMPOTENCY_KEY_RE } from '../idempotency-store.mjs';
@@ -40,50 +41,21 @@ function parseActor(actor) {
   fail('DENIED', 'Invalid archive actor.');
 }
 
-function exact(value, keys) {
-  return plain(value) && Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
-function parseProof(proof) {
-  const direct = exact(proof, ['projectId', 'factId']);
-  requireInput(direct || exact(proof, ['projectId', 'artifactId', 'contentHash', 'factId']), 'proof');
-  const { projectId, artifactId, contentHash, factId } = proof;
-  requireInput(typeof projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(projectId), 'projectId');
-  requireInput(typeof factId === 'string' && /^[a-f0-9]{16}$/.test(factId), 'factId');
-  if (direct) return { projectId, factId };
-  requireInput(typeof artifactId === 'string' && /^pa-[a-f0-9]{12}$/.test(artifactId), 'artifactId');
-  requireInput(typeof contentHash === 'string' && /^[a-f0-9]{64}$/.test(contentHash), 'contentHash');
-  return { projectId, artifactId, contentHash, factId };
-}
-
-function parseClaims(claims, body) {
-  const seen = new Set();
-  return claims.map(claim => {
-    requireInput(exact(claim, ['statement', 'proofs']), 'claim');
-    const { statement, proofs } = claim;
-    requireInput(text(65536)(statement) && body.includes(statement) && !seen.has(statement), 'statement');
-    seen.add(statement);
-    requireInput(Array.isArray(proofs) && proofs.length <= 4, 'proofs');
-    return { statement, proofs: Array.from(proofs, parseProof) };
-  });
-}
-
 const validators = {
   kind: v => typeof v === 'string' && Object.hasOwn(ids, v),
   type: v => ['reasoning', 'assessment', 'investigation'].includes(v),
-  scope: text(2048), claimIndexes: v => list(v, n => Number.isSafeInteger(n) && n >= 0 && n < 8, 8),
+  scope: text(2048), claimIndexes: v => list(v, n => Number.isSafeInteger(n) && n >= 0 && n < CLAIM_LIMIT, CLAIM_LIMIT),
   nominationStatus: v => v === 'Pending' || decisions.includes(v),
   relatedTo: v => Object.keys(ids).some(kind => recordId(kind, v)),
   correctsNominationId: v => recordId('nomination', v), originGoalId: token,
-  factIds: v => list(v, id => typeof id === 'string' && /^[a-f0-9]{16}$/.test(id), 32),
+  factIds: v => list(v, factId, 32),
   query: v => typeof v === 'string' && v.length <= 512,
   offset: v => Number.isSafeInteger(v) && v >= 0 && v <= 1000000,
   limit: v => version(v) && v <= 100,
   idempotencyKey: v => typeof v === 'string' && IDEMPOTENCY_KEY_RE.test(v) && !Object.hasOwn(Object.prototype, v),
-  body: text(65536), reason: text(2048), source: text(4096), note: text(4096), shared: v => typeof v === 'boolean',
+  body: text(BODY_LIMIT), reason: text(2048), source: text(4096), note: text(4096), shared: v => typeof v === 'boolean',
   originProjectId: token, reviewId: v => typeof v === 'string' && /^dr-[a-f0-9]{12}$/.test(v),
   expectedVersion: version, expectedInspirationVersion: version, decision: v => decisions.includes(v),
-  claims: v => Array.isArray(v) && v.length <= 8,
   status: v => ['open', 'deferred', 'withdrawn'].includes(v),
   sourceInspirationIds: v => list(v, id => recordId('inspiration', id), 64),
   sourceAspirationIds: v => list(v, id => recordId('aspiration', id), 64),
@@ -119,11 +91,14 @@ function parseInput(actor, input, actions) {
     const key = field.replace(/\?$/, '');
     if (field.endsWith('?') && !Object.hasOwn(input, key)) continue;
     const value = input[key];
+    if (key === 'claims') {
+      data.claims = parseClaims(value, data.body, requireInput);
+      continue;
+    }
     requireInput(Object.hasOwn(input, key) && validators[key](value), key);
     data[key] = Array.isArray(value) ? [...value] : value;
   }
   requireInput(Object.keys(input).every(k => Object.hasOwn(data, k)), 'field');
-  if (data.claims) data.claims = parseClaims(data.claims, data.body);
   if (action === 'search' && actor.role === 'main' && (data.nominationStatus || data.relatedTo || data.originProjectId)) fail('DENIED', 'Only shared summaries are available.');
   if (action === 'annotate' && data.type === 'investigation') requireInput(data.scope && data.source, 'investigation scope and source');
   if (action === 'get' || action === 'revise' || action === 'annotate') requireInput(Object.values(ids).filter(k => data[k]).length === 1, 'record ID');

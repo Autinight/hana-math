@@ -3,9 +3,9 @@ import { contextId } from '../context-service.mjs';
 import { isResearcherId } from '../project-workers.mjs';
 import { message, line, substitute } from '../messages.mjs';
 import templates from '../messages.generated.mjs';
-import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
 import { MATERIAL_READ, readMaterial } from '../material-read.mjs';
 import { readResearchSessionInfo, readFastSessionInfo } from '../research-session-info.mjs';
+import { objectiveOperation } from '../objective-tools.mjs';
 import {
   REFINER_ROLE, REFINER_READ_TOOLS, createRefinerSession, writeRefinerBrief, sendToRefiner,
   refinementDelivery, deliverRefinerKickoff, kickoffError,
@@ -14,7 +14,6 @@ import { normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { normalizeProjectLineage } from '../data-compat.mjs';
 import { REFINEMENT_REVIEW_DELIVERY } from '../id-resolver.mjs';
 import { callerLabel } from '../operator-identity.mjs';
-import { setRefinementWorkerRuns } from '../proof-refinement-service.mjs';
 import { checkRefinerTransition } from '../refinement/primitives.mjs';
 import { mapTaskResearchers, publicProofResult, withoutRefinerSession } from '../refinement/public-view.mjs';
 import {
@@ -48,13 +47,11 @@ export function createProjectRefinementOrchestration({
   store,
   dataDir,
   profiles,
-  research,
   literature,
   idempotency,
   proofArtifacts,
   proofRefinement,
   bounded,
-  deferHistoricalWork,
   projects,
   get,
   openForBusiness,
@@ -66,9 +63,7 @@ export function createProjectRefinementOrchestration({
   listAgents,
   ownSessions,
   requireIdleWorkers,
-  jobStatus,
   refreshWorker,
-  workerRunsStartedHere,
   queueRefinerReadCore,
   getGoals,
 }) {
@@ -190,8 +185,8 @@ export function createProjectRefinementOrchestration({
       check(Buffer.byteLength(args.query) <= 16384, 'PROJECT_INVALID_INPUT');
       return literature.search(args.query, args.num_results ?? 10);
     }
-    check(name !== 'fact_graph' || args.action !== 'switch_proof', 'REFINER_TOOL_DENIED');
-    const value = await queueRefinerReadCore(bound.p, 'objective_' + name, args, bound);
+    check(name !== 'refiner_fact_graph' || args.action !== 'switch_proof', 'REFINER_TOOL_DENIED');
+    const value = await queueRefinerReadCore(bound.p, 'objective_' + objectiveOperation(name), args, bound);
     const current = await authorizeRefinerBinding(await findRefinerBinding(ctx), ctx, { confirmLifecycle: true });
     check(current.p === bound.p && current.branchId === bound.branchId
       && current.leadSession.sessionId === bound.leadSession.sessionId, 'REFINER_SESSION_DENIED');
@@ -219,18 +214,6 @@ export function createProjectRefinementOrchestration({
     return !start.runId && ['pending', 'unknown'].includes(start.state) && ownsRefinement(start.ownership, task);
   }
 
-  async function refinementRunStatus(p, worker, runId) {
-    const projectId = p.meta.projectId;
-    try {
-      if (deferHistoricalWork && workerRunsStartedHere.get(worker) !== runId && research.prepareProjectWorkerHistory) {
-        await bounded(research.prepareProjectWorkerHistory({ projectId, workerId: worker.workerId, runId }, () => {
-          live(p); check(worker.runs.includes(runId), 'PROJECT_WORKER_MISMATCH');
-        }));
-      }
-      return jobStatus(p, worker, await bounded(research.projectWorkerStatus(projectId, runId)), runId);
-    } catch { return null; } // Unavailable or mismatched receipts cannot release capacity.
-  }
-
   async function handleRefinementWorkerEvent(event) {
     const { projectId, refinementBranchId: branchId, refinementTaskId: taskId, workerId, runId, state } = event;
     if (!branchId || !projectId) return;
@@ -238,28 +221,12 @@ export function createProjectRefinementOrchestration({
       await proofRefinement.recordBranchFact({ projectId, branchId, taskId, factId: event.factId });
       return;
     }
-    if (!taskId || !['worker_handoff', 'worker_exited'].includes(event.kind)) return;
-    const p = get(projectId);
-    const worker = workerFor(p, event);
-    const owner = worker.runOwnership?.[runId];
-    const receipt = await dispatch.refinementReceipt(projectId, runId, owner);
-    const points = receipt ? line('branchPoints', receipt) : '';
-    let text;
-    if (event.kind === 'worker_handoff') {
-      const status = receipt || await refinementRunStatus(p, worker, runId);
-      const { factIds, summary } = event;
-      await proofRefinement.recordTaskHandoff({
-        projectId, taskId, settled: !!receipt || status !== null && !jobUnsettled(status),
-        handoff: { status: event.status, factIds, summary, runId, workerId, at: event.at },
-      });
-      const header = { branchId, taskId, runId, status: event.status, factIdsOrNone: factIds.join(', ') || 'none' };
-      text = message('Q4', { ...header, summary: [points, summary].filter(Boolean).join('\n') });
-      if (Buffer.byteLength(text) > SESSION_PROMPT_BYTES) text = message('Q4', { ...header,
-        summary: [points, line('branchPartial', { taskId })].filter(Boolean).join('\n') });
-    } else {
-      await proofRefinement.recordWorkerExit({ projectId, taskId, state, runId, workerId });
-      text = [line('branchExit', { runId, taskId, branchId, state }), points].filter(Boolean).join('\n');
-    }
+    if (event.kind !== 'worker_exited' || !taskId) return;
+    const worker = workerFor(get(projectId), event);
+    const receipt = await dispatch.refinementReceipt(projectId, runId, worker.runOwnership?.[runId]);
+    await proofRefinement.recordWorkerExit({ projectId, taskId, state, runId, workerId });
+    const text = [line('branchExit', { runId, taskId, branchId, state }), receipt && line('branchPoints', receipt)]
+      .filter(Boolean).join('\n');
     await wakeRefinementOrchestrator(projectId, branchId, text);
   }
 
@@ -590,24 +557,16 @@ export function createProjectRefinementOrchestration({
     for (const fact of records) if (isResearcherId(fact?.author)) fact.author = resolved.get(fact.author) ?? null;
   }
 
-  async function taskView(p, raw, { activity, includeRoster = false } = {}) {
+  async function taskView(p, raw, activity) {
     const result = publicProofResult(raw);
     const { task } = result;
     if (!task) {
       await mapBranchAuthors(p, result.branch);
       return result;
     }
-    const { active, pending } = activity ?? { active: Array.isArray(task.activeWorkerRuns) ? task.activeWorkerRuns : [], pending: [] };
-    const projectId = p.meta.projectId;
-    const roster = includeRoster && await pool.roster(projectId, { operator: true });
-    let names = roster ? new Map(roster.researchers.map(row => [row.profileId, row.romanName])) : null;
-    if (active.length || pending.length || task.lastWorkerExit || task.lastWorkerHandoff) {
-      names ??= await pool.authorizedNames(projectId);
-      setRefinementWorkerRuns(task, active.map(run => task.activeWorkerRuns?.find(saved =>
-        saved.runId === run.runId && saved.workerId === run.workerId) ?? run));
-      Object.assign(task, mapTaskResearchers(task, names));
-      if (pending.length) task.pendingResearchers = pending.map(id => names.get(id) ?? null);
-    } else setRefinementWorkerRuns(task, []);
+    activity ??= (await dispatch.refinementSnapshot(p.meta.projectId))(task.taskId);
+    const { active, pending, names, roster } = activity;
+    result.task = mapTaskResearchers(task, activity);
     await mapBranchAuthors(p, result.branch, names);
     if (roster) {
       result.team = { occupied: active.length + pending.length, maxWorkers: task.budget.maxWorkers,
@@ -726,8 +685,8 @@ export function createProjectRefinementOrchestration({
     if (action === 'task_get') {
       const result = await proofRefinement.getTask({ projectId, taskId: args.taskId });
       if (actorRole === 'refiner') check(result.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
-      const activity = await dispatch.refinementActivity(projectId, result.task.taskId);
-      return taskView(p, result, { activity, includeRoster: actorRole === 'refiner' });
+      const activity = await dispatch.refinementActivity(projectId, result.task.taskId, actorRole === 'refiner');
+      return taskView(p, result, activity);
     }
     if (action === 'task_transition') {
       checkRefinerTransition(args.toStatus);
@@ -879,28 +838,23 @@ export function createProjectRefinementOrchestration({
       if (actorRole === 'refiner') {
         check(taskInfo.task.branchId === boundBranchId, 'REFINEMENT_BRANCH_SCOPE_DENIED');
       }
-      const { active, pending } = await dispatch.refinementActivity(projectId, taskInfo.task.taskId);
+      const { active, pending, names } = await dispatch.refinementActivity(projectId, taskInfo.task.taskId);
       check(args.runId != null || active.length + pending.length <= 1, 'REFINEMENT_WORKER_RUN_ID_REQUIRED');
       const targetRunId = args.runId ?? active[0]?.runId;
       check(targetRunId, 'REFINEMENT_NO_ACTIVE_WORKER');
       const target = active.find(run => run.runId === targetRunId);
       check(target && args.workerId == null, 'REFINEMENT_WORKER_MISMATCH');
-      if (args.researcher != null) {
-        const names = await pool.authorizedNames(projectId);
-        check(names.get(target.workerId) === args.researcher, 'REFINEMENT_WORKER_MISMATCH');
-      }
+      if (args.researcher != null) check(names.get(target.workerId) === args.researcher, 'REFINEMENT_WORKER_MISMATCH');
       const worker = workerFor(p, target);
       check(worker.lastRun === targetRunId && worker.start.runId === targetRunId && worker.runs.includes(targetRunId)
         && ownsRefinement(worker.runOwnership?.[targetRunId], taskInfo.task), 'REFINEMENT_WORKER_MISMATCH');
       const stopRes = await refreshWorker(p, worker, true, { force: args.force === true });
-      if (!jobUnsettled(stopRes)) {
-        await proofRefinement.recordWorkerExit({ projectId, taskId: args.taskId, state: stopRes.state, runId: targetRunId, workerId: worker.workerId });
-      }
+      const settled = !jobUnsettled(stopRes) && await dispatch.reconcile(projectId, new Set([targetRunId]));
       return {
         projectId,
         taskId: args.taskId,
         runId: targetRunId,
-        workerStop: { state: stopRes.state, settlement: jobUnsettled(stopRes) ? 'pending' : 'settled' },
+        workerStop: { state: stopRes.state, settlement: settled ? 'settled' : 'pending' },
         originalGoalUntouched: true,
       };
     }
@@ -943,12 +897,12 @@ export function createProjectRefinementOrchestration({
         return taskView(p, { ...decisionResult, orchestratorWoken });
       }
       const { task } = decisionResult;
-      const { active } = await dispatch.refinementActivity(projectId, task.taskId);
+      const activity = await dispatch.refinementActivity(projectId, task.taskId);
       const failedWake = {
         task,
         // Admission alone is not a launch. Check the gap before attachWorkerRun
         // without waiting for the worker, which may itself be awaiting this turn.
-        workerBusy: () => active.length > 0 || workersOf(p.meta).some(worker => {
+        workerBusy: () => activity.active.length > 0 || workersOf(p.meta).some(worker => {
           const { state, runId } = worker.start;
           if (pendingRefinement(worker.start, task)) {
             if (state === 'pending') failedWakeByProject.set(p, task);

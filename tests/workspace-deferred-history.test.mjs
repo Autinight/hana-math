@@ -5,7 +5,7 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
-import { assignObjective, seedDashboardHistory, publishDashboardHistory } from './helpers/dashboard-objective.mjs';
+import { assignObjective, seedDashboardHistory, observeDashboardHistory, publishDashboardHistory } from './helpers/dashboard-objective.mjs';
 import { defer, fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const unavailable = { state: 'unavailable' };
@@ -21,14 +21,7 @@ async function setup(t, { followed = true, archived = false } = {}) {
   for (const p of [a, b]) {
     await fs.mkdir(path.join(f.dataDir, 'research/projects', p.projectId, 'core'), { recursive: true });
   }
-  const monitor = (id, worker, runId) => {
-    const job = f.jobs.get(runId);
-    assert.equal(job.projectId, id); assert.equal(job.workerId, worker);
-    return { state: job.state === 'running' ? 'active' : 'idle' };
-  };
-  f.research.projectWorkerMonitor = monitor;
-  f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
-  f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
+  const { prepared } = observeDashboardHistory(f);
   if (followed) await f.service.dashboardFollow({ projectId: a.projectId }, origin);
   function apiFor(service) {
     const routes = new Map();
@@ -45,24 +38,27 @@ async function setup(t, { followed = true, archived = false } = {}) {
   if (followed) assert.equal(prior.state, 'saved');
   await f.service.dispose();
   const endedAt = archived ? await publishDashboardHistory(f, a) : undefined;
-  const prepared = new Set(), attempts = [], host = [], disk = [];
+  prepared.clear();
+  const attempts = [], host = [], disk = [];
   const controls = { owner: true, seal: true, prepare: async () => {} };
-  f.research.projectWorkerMonitor = (id, worker, runId) => prepared.has(id) ? monitor(id, worker, runId) : { state: 'unknown' };
+  const { prepareProjectHistory, projectDashboardHistorySeal } = f.research;
   f.research.projectDashboardHistorySeal = (id, exact) => {
     assert.equal(id, a.projectId, 'a scoped seal must not probe B');
     assert.deepEqual(exact, [aRun.runId]);
-    return prepared.has(id) && controls.seal ? 'a'.repeat(64) : null;
+    return controls.seal ? projectDashboardHistorySeal(id, exact) : null;
   };
-  f.research.projectDashboardWriteState = id => prepared.has(id) ? { pending: false, endedAt: 0 } : null;
   f.research.prepareProjectHistory = async (id, expected, guard, options) => {
-    attempts.push(id);
+    if (!options.verifyTerminal) attempts.push(id);
     assert.equal(id, a.projectId); assert.deepEqual(expected, [{ runId: aRun.runId, workerId: aRun.workerId }]);
-    assert.deepEqual(options, { fresh: false }); guard();
-    assert.ok(disk.some(([method, name]) => method === 'readdir' && name === a.projectId), 'Project details load before Research');
-    await controls.prepare(guard); guard(); prepared.add(id);
+    if (!options.verifyTerminal) {
+      assert.deepEqual(options, { fresh: false }); guard();
+      assert.ok(disk.some(([method, name]) => method === 'readdir' && name === a.projectId), 'Project details load before Research');
+      await controls.prepare(guard);
+    }
+    return prepareProjectHistory(id, expected, guard, options);
   };
   const service = await createProjectService(f.sdk, { contexts: f.contexts, profiles: f.profiles, research: f.research,
-    createCore() { assert.fail('discovery must not create a Core'); }, literature: { search() { assert.fail('unexpected literature'); } }, deferHistoricalWork: true });
+    createCore() { assert.fail('discovery must not create a Core'); }, literature: { search() { assert.fail('unexpected literature'); } } });
   t.after(() => service.dispose());
   const get = f.sdk.tasks.get;
   f.sdk.tasks.get = async id => {
@@ -119,7 +115,6 @@ test('an authorized current worker takes precedence over restored saved history'
   const { f, a, api, attempts, service } = await setup(t);
   const saved = (await api()).body;
   assert.equal(saved.state, 'saved');
-  f.research.confirmProjectAdmission = async (id, _refs, guard) => { assert.equal(id, a.projectId); guard(); };
   await service.goal('start', { projectId: a.projectId, authorized: true }, origin);
   const [run] = await assignObjective(service, a, ['Iris']);
   assert.equal(f.jobs.get(run.runId).state, 'running');

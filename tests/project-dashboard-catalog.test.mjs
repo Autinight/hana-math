@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -12,7 +13,6 @@ import {
   buildDashboardProjectEntry,
   isHistoricalOrDerivedCandidateViewable,
   selectDefaultFallbackRootId,
-  selectDefaultSelectRootId,
 } from '../packages/hana-math/project/dashboard-catalog.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
@@ -187,23 +187,19 @@ test('project access when the unfiltered session list exceeds the RPC limit', as
   });
 });
 
-test('current preserves sync vs async timing and canonical group ordering with saved-follow fallback', async t => {
-  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
+test('current preserves canonical group ordering with saved-follow fallback', async t => {
+  const f = await fixture(t, { directorAccess, coreCall: proofCore, recoveryIdle: true }), guard = () => true;
 
-  // 1. Empty workspace: synchronous idle return (not a Promise).
-  const emptyCur = f.service.workspaceDashboard.current(guard, 'sync-surface');
-  assert.equal(typeof emptyCur?.then, 'undefined', 'empty workspace current() must return synchronously');
+  const emptyCur = await f.service.workspaceDashboard.current(guard, 'surface-order');
   assert.equal(emptyCur.state, 'idle');
 
-  // 2. Single active project: after initial discovery, single-root current() returns synchronously.
   const activeProj = await f.create({ problem: 'Active group project', title: 'Alpha Active', researchers: [], capacity: 1 });
-  const singleCur = f.service.workspaceDashboard.current(guard, 'sync-surface');
-  assert.equal(typeof singleCur?.then, 'undefined', 'single active root without deferred work must return synchronously');
+  const singleCur = await f.service.workspaceDashboard.current(guard, 'surface-order');
   assert.equal(singleCur.state, 'active');
   assert.equal(singleCur.projectId, activeProj.projectId);
   assert.equal(singleCur.projects, undefined, 'single catalog item omits projects array');
 
-  // 3. Build all 4 groups: active, paused, completed, and an unmanaged next-gen (idleForked) project.
+  // Build all 4 groups: active, paused, completed, and an unmanaged next-gen (idleForked) project.
   const completedProj = await f.create({ problem: 'Completed group project', title: 'Delta Done', researchers: [], capacity: 1 });
   await completeDashboardGoal(f, completedProj);
 
@@ -211,7 +207,7 @@ test('current preserves sync vs async timing and canonical group ordering with s
   await f.service.goal('pause', { projectId: pausedProj.projectId }, origin);
 
   const forkedIdle = await f.create({ problem: 'Forked idle project', title: 'Gamma Fork', startGoal: false });
-  // Reopen with deferHistoricalWork: false after marking forkedIdle on disk as a derived primary project.
+  // Mark forkedIdle as a derived primary project before reopening.
   await f.service.dispose();
   const forkedMetaPath = path.join(f.dataDir, 'research/projects', forkedIdle.projectId, 'project.json');
   const forkedMeta = JSON.parse(await fs.readFile(forkedMetaPath, 'utf8'));
@@ -236,10 +232,7 @@ test('current preserves sync vs async timing and canonical group ordering with s
   await reopened.goal('resume', { projectId: activeProj.projectId }, origin);
   await waitGoalKickoff(t, reopened, activeProj.projectId);
 
-  // First call with multiple projects refreshes Host snapshot asynchronously (returns Promise).
-  const multiAsync = reopened.workspaceDashboard.current(guard, 'surface-order');
-  assert.equal(typeof multiAsync?.then, 'function', 'stale Host snapshot with multiple projects returns a Promise');
-  const multiCur = await multiAsync;
+  const multiCur = await reopened.workspaceDashboard.current(guard, 'surface-order');
   assert.equal(multiCur.state, 'active');
   assert.equal(multiCur.projectId, activeProj.projectId);
   assert.deepEqual(
@@ -255,11 +248,7 @@ test('current preserves sync vs async timing and canonical group ordering with s
   assert.match(multiCur.projects[0].label, /^#[0-9a-f]{4} Alpha Active$/);
   assert.match(multiCur.projects[1].label, /^#[0-9a-f]{4} Beta Paused$/);
 
-  // While Host snapshot is still fresh, same-project baseReadable current() returns synchronously!
-  const multiSync = reopened.workspaceDashboard.current(guard, 'surface-order');
-  assert.equal(typeof multiSync?.then, 'undefined', 'fresh Host snapshot on default active project returns synchronously');
-  assert.equal(multiSync.projectId, activeProj.projectId);
-  assert.equal(multiSync.projects.length, 4);
+  assert.deepEqual(await reopened.workspaceDashboard.current(guard, 'surface-order'), multiCur);
 
   // Pause activeProj, explicitly follow completedProj, and reopen so no in-process terminal snapshot exists:
   // default fallback (!baseReadable) must prefer savedFollowChoice over paused/idleForked roots!
@@ -408,7 +397,9 @@ test('select distinguishes forbidden vs unavailable, isolates surfaces, and read
     projA.projectId,
   );
 
-  // Revoking follow consent invalidates read() on surface-a while surface-b remains readable.
+  // A second surface stays quiet through both revocation and re-consent.
+  const quiet = await f.service.workspaceDashboard.select(projA.projectId, guard, 'surface-quiet');
+  assert.equal(quiet.projectId, projA.projectId);
   await f.service.dashboardUnfollow({ projectId: projA.projectId }, origin);
   assert.deepEqual(
     await f.service.workspaceDashboard.read(OVERVIEW_SELECTION, savedA.generation, guard, 'surface-a'),
@@ -423,6 +414,12 @@ test('select distinguishes forbidden vs unavailable, isolates surfaces, and read
   // Re-follow projA, verify positive read, then remove its shared dir on disk:
   // read() detects disk loss directly (without prior select()) and subsequent select() returns unavailable (not forbidden).
   await f.service.dashboardFollow({ projectId: projA.projectId }, origin);
+  const dashboard = f.service.workspaceDashboard;
+  assert.deepEqual(await dashboard.read(OVERVIEW_SELECTION, quiet.generation, guard, 'surface-quiet'), unavailable);
+  const renewed = await dashboard.current(guard, 'surface-quiet');
+  assert.notEqual(renewed.generation, quiet.generation);
+  assert.equal((await dashboard.read(OVERVIEW_SELECTION, renewed.generation, guard, 'surface-quiet')).project, projA.projectId);
+  assert.equal((await dashboard.read(OVERVIEW_SELECTION, curB.generation, guard, 'surface-b')).project, projB.projectId);
   const reselected = await f.service.workspaceDashboard.select(projA.projectId, guard, 'surface-a');
   assert.equal(reselected.projectId, projA.projectId);
   assert.equal(
@@ -453,7 +450,7 @@ test('select distinguishes forbidden vs unavailable, isolates surfaces, and read
 });
 
 test('select allows historical and derived sources but rejects unrelated superseded projects', async t => {
-  const f = await fixture(t, { directorAccess }), guard = () => true;
+  const f = await fixture(t, { directorAccess, recoveryIdle: true }), guard = () => true;
   const root1 = await f.create({ problem: 'Parent root 1', title: 'Parent One', researchers: [], capacity: 1 });
   const root2 = await f.create({ problem: 'Parent root 2', title: 'Parent Two', researchers: [], capacity: 1 });
 
@@ -544,6 +541,26 @@ test('select allows historical and derived sources but rejects unrelated superse
   assert.equal(lin.derivedFrom.sourceProjectId, hist.projectId);
   assert.equal(lin.derivedFrom.sourceSelectable, true);
 
+  const lineagePath = path.join(f.dataDir, 'research/lineages', `${lineageId}.json`);
+  const bytes = await fs.readFile(lineagePath);
+  try {
+    await fs.writeFile(lineagePath, '{');
+    await assert.rejects(svc.workspaceDashboard.getProjectLineage(guard, 'surface-lin'), { code: 'LINEAGE_RECORD_INVALID' });
+  } finally { await fs.writeFile(lineagePath, bytes); }
+  // A read begun on the old selection must not appear on the new one.
+  const read = fs.readFile;
+  const during = t.mock.method(fs, 'readFile', async (file, ...args) => {
+    if (file === lineagePath) {
+      during.mock.restore(); syncBuiltinESMExports();
+      const next = await svc.workspaceDashboard.select(root1.projectId, guard, 'switching');
+      assert.equal(next.projectId, root1.projectId);
+    }
+    return read(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.deepEqual(await svc.workspaceDashboard.getProjectLineage(guard, 'switching'), unavailable); }
+  finally { during.mock.restore(); syncBuiltinESMExports(); }
+
   // Historical generation of root2 IS selectable; hopping from selected hist to its cross-lineage derived source works
   // via select()'s selectedItem fallback (even though hist itself is superseded and not in primary catalog);
   // unrelated superseded project is forbidden.
@@ -628,7 +645,7 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, ded
   assert.equal(new Set(deduped.projectIds).size, deduped.projectIds.length);
 
   // Fallback selection helpers
-  assert.equal(selectDefaultSelectRootId(items), 'project-blocked-new');
+  assert.equal(selectDefaultFallbackRootId(items), 'project-blocked-new');
   assert.equal(selectDefaultFallbackRootId(items, 'project-done-old'), 'project-done-old');
   assert.equal(selectDefaultFallbackRootId(items, 'project-act-low'), 'project-blocked-new');
 
@@ -649,7 +666,10 @@ test('pure dashboard-catalog enforces group order, intra-group tie-breakers, ded
   assert.equal(buildDashboardProjectEntry(titled, false).label, 'Curvature Bound');
   assert.equal(buildDashboardProjectEntry(titled, true).label, '#ef56 Curvature Bound');
   const truncatedLabel = buildDashboardProjectEntry(longTitled, false).label;
-  assert.equal(truncatedLabel, '测'.repeat(21) + '…');
+  assert.equal(truncatedLabel, '测'.repeat(20) + '…');
+  const mixed = buildDashboardProjectEntry({ ...longTitled, title: 'A' + '测'.repeat(30) }, false).label;
+  assert.equal(mixed, 'A' + '测'.repeat(20) + '…');
+  assert.equal(Buffer.byteLength(mixed), 64);
 
   // 4. Intra-group tie-breakers (updatedAt/createdAt and projectId asc) and non-live fallback appending
   const tieItems = [

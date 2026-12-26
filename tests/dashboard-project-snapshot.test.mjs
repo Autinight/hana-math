@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { projectDashboardFactgraphOptions } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { fixture, initialCollaboration, origin, defer } from './helpers/project-service-fixture.mjs';
 
 const MIB=1<<20, A='a'.repeat(16), B='b'.repeat(16);
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -70,7 +70,7 @@ test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit sur
   const lower=Date.now(), reply=await g.request();assert.equal(reply.isError,false,JSON.stringify(reply.details));
   assert.equal(g.f.calls.tasks.length-g.startTasks,1);assert.equal(g.calls.length,1);assert.equal(g.stages.length,1);
   const [{body,bytes,input}]=g.stages;
-  assert.deepEqual(body,{schemaVersion:1,kind:'hana-math.factgraph-snapshot',projectId:g.p.projectId,asOf:serial(1),capturedAt:body.capturedAt,graph:graphFor(g.p.projectId),collaboration:{projectNotes:'',objectives:[]}});
+  assert.deepEqual(body,{schemaVersion:1,kind:'hana-math.factgraph-snapshot',projectId:g.p.projectId,asOf:serial(1),capturedAt:body.capturedAt,graph:graphFor(g.p.projectId),collaboration:await initialCollaboration(g.f,g.p.projectId)});
   assert.ok(Number.isSafeInteger(body.capturedAt)&&body.capturedAt>=lower&&body.capturedAt<=Date.now());
   assert.equal(input.name,'factgraph.hanamathgraph');assert.equal(input.mime,'application/vnd.hana-math.factgraph+json');assert.equal(input.deliverAs,'attachment');
   assert.ok(bytes.length<=MIB);assert.equal((await fs.stat(input.path)).mode&0o777,0o600);

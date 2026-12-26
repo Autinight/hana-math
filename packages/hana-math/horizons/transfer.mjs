@@ -1,15 +1,23 @@
 import { createHash } from 'node:crypto';
-import { types } from 'node:util';
+import {
+  BODY_LIMIT,
+  CLAIM_LIMIT,
+  dataKeys,
+  dataList,
+  digest,
+  factId,
+  matches,
+  parseClaims,
+  validPin,
+  validStatement,
+} from './validation.mjs';
 import { isAuthor } from './actors.mjs';
 
 const format = 'hana-math-horizons';
 const ids = { inspiration: 'inspirationId', aspiration: 'aspirationId', nomination: 'nominationId', candidate: 'candidateGoalId' };
 const assets = ['inspiration', 'aspiration'];
 const annotationTypes = { reasoning: '推演', assessment: '独立评价', investigation: '调查记录' };
-const matches = (v, pattern) => typeof v === 'string' && pattern.test(v);
 const token = v => matches(v, /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/) && /[A-Za-z0-9]/.test(v) && !Object.hasOwn(Object.prototype, v);
-const digest = v => matches(v, /^[a-f0-9]{64}$/);
-const factId = v => matches(v, /^[a-f0-9]{16}$/);
 const recordId = (kind, v) => typeof v === 'string' && v.startsWith(`${kind}-`) && /^[a-f0-9]{32}$/.test(v.slice(kind.length + 1));
 const text = (v, max) => typeof v === 'string' && v.length <= max && v.trim().length > 0;
 const version = v => Number.isSafeInteger(v) && v > 0;
@@ -18,17 +26,9 @@ function check(ok) {
   if (!ok) throw Object.assign(new Error('Invalid or unsupported Horizons backup.'), { code: 'HORIZONS_INVALID_BACKUP' });
 }
 
-// Validate the input itself, not a JSON round trip that could silently drop
-// accessors, extra properties, sparse entries or an unexpected prototype.
-function dataProperty(value, key) {
-  const d = Object.getOwnPropertyDescriptor(value, key);
-  return d?.enumerable && Object.hasOwn(d, 'value') && d.value !== undefined;
-}
-
 function keys(value) {
-  check(value && typeof value === 'object' && !types.isProxy(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value)));
-  const names = Reflect.ownKeys(value);
-  check(names.every(k => typeof k === 'string' && dataProperty(value, k)));
+  const names = dataKeys(value);
+  check(names);
   return names;
 }
 
@@ -36,10 +36,8 @@ function fields(value, required, optional = []) {
   check(keys(value).every(k => required.includes(k) || optional.includes(k)) && required.every(k => Object.hasOwn(value, k)));
 }
 
-function list(value, max = Infinity) {
-  check(!types.isProxy(value) && Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype && value.length <= max);
-  check(Reflect.ownKeys(value).length === value.length + 1);
-  for (let i = 0; i < value.length; i++) check(dataProperty(value, i));
+function list(value, max) {
+  check(dataList(value, max));
   return value;
 }
 
@@ -51,28 +49,7 @@ function attribution(row, nomination = false) {
   fields(row.actor, ['role', 'agentId']);
   check(token(row.actor.agentId) && (nomination ? row.actor.role === 'main' : isAuthor(row.actor)));
   check(typeof row.updatedAt === 'string' && Number.isFinite(Date.parse(row.updatedAt)) && new Date(row.updatedAt).toISOString() === row.updatedAt);
-  check(text(row.body, 65536) && (row.source === undefined || text(row.source, 4096)));
-}
-
-function validPin(ref) {
-  return matches(ref.projectId, /^project-[a-z0-9][a-z0-9-]{0,59}$/) && factId(ref.factId)
-    && ((ref.artifactId === undefined && ref.contentHash === undefined)
-      || (matches(ref.artifactId, /^pa-[a-f0-9]{12}$/) && digest(ref.contentHash)));
-}
-
-function checkClaims(row, projects) {
-  const seen = new Set();
-  for (const claim of list(row.claims, 8)) {
-    fields(claim, ['statement', 'proofs']);
-    const { statement, proofs } = claim;
-    check(text(statement, 65536) && row.body.includes(statement) && !seen.has(statement));
-    seen.add(statement);
-    for (const ref of list(proofs, 4)) {
-      fields(ref, ['projectId', 'factId'], ['artifactId', 'contentHash']);
-      check(validPin(ref));
-      projects.add(ref.projectId);
-    }
-  }
+  check(text(row.body, BODY_LIMIT) && (row.source === undefined || text(row.source, 4096)));
 }
 
 function annotations(record, expected) {
@@ -90,7 +67,7 @@ function annotations(record, expected) {
     if (type === 'investigation') check(scope && note.source);
     if (claimIndexes !== undefined) {
       const count = record.versions[last - 1].claims?.length ?? 0;
-      unique(claimIndexes, n => Number.isSafeInteger(n) && n >= 0 && n < count, 8);
+      unique(claimIndexes, n => Number.isSafeInteger(n) && n >= 0 && n < count, CLAIM_LIMIT);
       check(claimIndexes.length);
     }
     const key = ids[record.kind];
@@ -190,7 +167,11 @@ function checkSources(records, expected) {
     const projects = new Set(record.originProjectId ? [record.originProjectId] : []);
     let previous;
     for (const row of record.versions) {
-      if (row.claims !== undefined) checkClaims(row, projects);
+      if (row.claims !== undefined) {
+        for (const claim of parseClaims(row.claims, row.body, check)) {
+          for (const ref of claim.proofs) projects.add(ref.projectId);
+        }
+      }
       if (row.nominationId !== previous?.nominationId) {
         const nomination = reference(records, 'nomination', row.nominationId);
         const decision = nomination.versions.at(-1);
@@ -289,7 +270,7 @@ function requireEntry(ok) {
 }
 
 function byline(row) {
-  requireEntry(version(row.version) && text(row.body, 65536) && (row.source === undefined || text(row.source, 4096)));
+  requireEntry(version(row.version) && text(row.body, BODY_LIMIT) && (row.source === undefined || text(row.source, 4096)));
   requireEntry(isAuthor(row.actor) && token(row.actor.agentId) && typeof row.updatedAt === 'string' && Number.isFinite(Date.parse(row.updatedAt)));
   return `${row.updatedAt} · ${row.actor.role === 'operator' ? 'Operator' : 'Director'} ${row.actor.agentId}`;
 }
@@ -319,7 +300,7 @@ function revision(lines, row, historical) {
   if (row.source) lines.push(`- 出处：${row.source}`);
   if (recordId('nomination', row.nominationId)) lines.push(`- 提名：${row.nominationId}`);
   for (const [index, claim] of (row.claims ?? []).entries()) {
-    requireEntry(text(claim.statement, 65536) && row.body.includes(claim.statement));
+    requireEntry(validStatement(claim.statement, row.body));
     let label = '历史引用，未复核';
     if (!historical) label = typeof claim.status === 'string' && Object.hasOwn(claimLabels, claim.status)
       ? `${claimLabels[claim.status]} (${claim.status})` : '待核对';

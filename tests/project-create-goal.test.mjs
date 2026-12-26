@@ -12,7 +12,7 @@ const setup = (t, options) => fixture(t, { privatePool: true, directorAccess, re
 function checkKickoff(text, projectId, problem) {
   assert.ok(text.includes(`Project ${projectId} · Goal\n${problem}`));
   assert.match(text, /Research team/);
-  assert.match(text, /main_material_read: PROBLEM.md, OPERATOR.md/);
+  assert.match(text, /math_material_read: PROBLEM\.md, OPERATOR\.md, skills/);
   assert.doesNotMatch(text, /math_subgoal|math_assign|acknowledge|math_goal_main|controlAt|auditAt/i);
 }
 
@@ -47,7 +47,8 @@ test('math_project create with startGoal:false leaves main idle (0 messages) and
   // Zero messages sent to main (0 tokens), no Goal started.
   assert.equal(f.calls.sends.length, 0);
   const before = await f.service.goal('status', { projectId: p.projectId }, origin);
-  assert.deepEqual(before, { projectId: p.projectId, managed: false });
+  assert.deepEqual(before, { projectId: p.projectId, managed: false, state: 'unmanaged',
+    authorized: false, researchers: null, inFlight: false });
 
   // Doctor treats skipped startup as settled and ready (once setup job exits).
   await t.waitFor(async () => {

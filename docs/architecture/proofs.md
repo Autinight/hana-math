@@ -1,49 +1,77 @@
 # 证明版本与精炼
 
-**1.1.7 单证明实现基线。** 新版 Fact 与多份 Proof 分离，固定版本、精炼和论文的接入见[数学成果接口](../design/research-tools.md)。
+[双证明回归](../checklist.md#证明版本) · [证明工具](../prompts/tools/proof.md) · [开发指南](../development.md) · [验收](../checklist.md)
 
-## 版本记录什么，指针选择什么
+排查时先问：要查的是某次送审、图上正在用的证明，还是某次交付固定的版本？依次用 `submissionId`、`factId + proofId`、`artifactId + contentHash` 定位，始终保留来源 `projectId`。
 
-[Python Core](../../engine/src/hana_math_engine/proof_artifact.py) 从结论根集沿已验 Fact 的真实前驱求传递闭包。Proof Artifact 固定这一次证明，不收整段研究历史。`contentHash` 涵盖成果类型、目标、根集、依赖、陈述与证明、定义和外部引用，不含运行状态。`factDigests` 另记逐份事实文件的摘要。改证要产生新 Fact，不能在版本层改接旧证明的前驱。
+**下游引用命题，交付固定证明。** 一条 Fact 的正式陈述不随换证改变。若推理依赖某份证明中的中间结果，而该结果不在正式陈述内，就须另行确立或在本次论证中推导。否则切换证明会破坏下游依据。
 
-[版本服务](../../packages/hana-math/proof-artifact-service.mjs) 分别回答三个问题：
+## 从送审到登记
 
-- **现在还有效吗？** `validationSnapshot` 只记创建时的核验。读时重算 `currentValidity`：撤销、缺件、摘要变化或基座失效可使版本失效；源图不可查时，历史仍可读，`source_unavailable` 不算有效。
-- **维护哪一版？** 项目规范指针与各成果族的当前指针分开。首次提取也不默认设为规范版。切回历史版须显式确认并持锁重验依赖。`family` 只动本族，`canonical` 同时更新项目与本族指针，不删除后续版本。
-- **覆盖原题吗？** `independent_result` 可以是规范版，但 `coversOriginalGoal` 恒为假，不改 Goal。`goal_proof` 要求项目已完成且有覆盖证据。公开提取时，闭包须包含全部结题事实，结论根须来自其中，陈述与目标规范化后相同。精炼可换结论根，不能换原目标；陈述不匹配须另经 Verifier 核验覆盖。仅凭所有根已验或人工确认都不够。
+1. [工具定义](../../packages/hana-math/objective-tools.mjs)区分角色和动作。[提交协调](../../packages/hana-math/research/verification.mjs)把候选交给 [Core](../../engine/src/hana_math_engine/research.py) 的 `prepare_submission`。候选摘要绑定上下文与解析后的提交内容，`predecessorDigests` 只取直接前件陈述的摘要，不取整份证明文件。
+2. Objective 核验会话经[运行分发](../../packages/hana-math/research/run-invocation.mjs)的 `verifier_fact_get` 进入 `readStatement`。先检查提交、委派和会话仍有效，再从项目当前记录提取陈述，排除失效基座的影响。这里按项目和字段限制读取，不以直接前件清单作编号白名单。[读取审计](../../packages/hana-math/verification-read-evidence.mjs)另按清单核对宿主记录中实际返回的文本和连续页；工具可见或有游标都不是读全的证据。
+3. `math_verification_report` 给出判断。核验可并行，同一运行内的登记与回读串行。`registerReview` 校验报告摘要，Core 的 `fact_submit` 重算候选、前件资格及摘要，仅 `correct` 登记。App 按返回的 `proof_id` 回读，核对命题和证明后才记 `accepted`。排查另证时看 `alternative`，不要用当前选中的证明代替回读。`not-recorded` 是登记失败，`interrupted` 是核验中断，均不同于 `rejected`。
 
-`manage_proof_artifact` 将读取与写入分开。短记录保持原样。若提取或恢复已提交但全文超出单次预算，先返回版本与 `nextRead`，再用 `get` 读取同一版本。列表和全文均可续读。每页重验当前授权及有效性，不能拿游标再次写入。复现见 [T47 长证明](../../tests/refiner-orchestration.test.mjs)。
+## 活跃图与固定闭包
 
-## 退出闭包、剪枝和撤销
+[身份计算](../../engine/src/hana_math_engine/core/schema.py)用 `compute_statement_id` 和 `compute_proof_id` 分别处理陈述和证明。[ObjectiveGraph](../../engine/src/hana_math_engine/objective_graph.py) 在同一份锁内清单上计算变更，由 `research.py` 校验容量后发布。下面的路径均相对项目的 `shared/fact_graph/`。
 
-新版不再依赖某引理，差异预览只列出退出节点，不动事实图。Main 的 `fact_prune` 才把事实移出活跃图。仅被剪枝且摘要一致的依赖仍可支撑历史切版和按版本派生，不自动恢复。新提取（含从分支指定根派生）要求活跃闭包，遇到剪枝先由 Main 执行 `fact_unprune`。数学错误走 `fact_revoke`，可从已剪枝节点发起并级联；即使其他目录残留副本，撤销也优先。
+| 现象 | 核对位置 |
+|---|---|
+| 有另证，图的边却没变 | `proofs/<factId>/<proofId>.md` 保存各份原文，`facts/<factId>.md` 是当前选择的副本。`graph` 只按已选边遍历；`switch_proof` 才更换副本。缺失原件不能用副本补证。 |
+| 归档后不能启用备选 | `prune` 区分 `blockingFactIds` 与 `affectedProofs`。`_pruned` 保留原选择，按 `missingFactIds` 用 `fact_prune` 的 `restore` 恢复。新提取要求活跃闭包；读已有版本不自动恢复归档。 |
+| 撤证影响和预期不同 | `revoke` 与预览共用 `_impact`，从全部证明求独立支撑。看 `_revoked_proofs` 的逐证标记、`_unproved` 的失证命题和 `_revoked` 的被否定命题，不能只查活跃目录。 |
 
-从证明派生项目时挂载整张闭包 DAG 为只读基座，中间引理也可引用。有效性须追查上游撤销、失效与摘要变化；[严格溯源](../../packages/hana-math/seed-provenance.mjs)还逐代核对来源身份，不要把普通读取当成严格证据。派生项目的 `seed_invalidate` 只在本地停用指定种子及其下游，给源项目留复核提示，不替源项目撤销。
+归档只改变活跃范围，不否定结论。仅备选证明引用某个前件时，不阻止归档；启用前须先恢复该前件。撤掉最后一份有效证明使命题变为未证，不表示命题为假。撤销命题则否定它及其全部证明。两种撤销都要检查归档成果；备选证明互相成环不能构成独立支撑。返回 `switch_required` 时，先按预览恢复必要前件、切换证明，再重算影响。
 
-## 精炼独立调度，共用 Worker
+[提取与验效](../../engine/src/hana_math_engine/proof_artifact.py)沿根集求传递闭包。`proofManifest.proofIds` 记每个节点采用的证明，`factDigests` 记原件摘要。`contentHash` 覆盖成果类型、目标、根集、依赖、陈述、证明、定义和外部引用，不含运行状态。若 Core 省略大正文，[版本服务](../../packages/hana-math/proof-artifact-service.mjs)的 `readClosureFacts` 按指定证明补读并逐件核对摘要。
 
-主线活跃时可用 `plan_save` 固定当前有效的独立成果、项目代际、成果族、内容哈希、目标、约束和预算，不建分支。`plan_start` 重查基线，换版或失效不能自动跟随。按计划或直接启动精炼，都要等原 Goal 非活跃、Worker 结清。`started` 只表示宿主受理了指定 Refiner 的消息；投递未知先查原任务和会话，不重发。
+`validationSnapshot` 记录创建时的核验。检查 `currentValidity` 时，`_pinned_proof` 可按摘要找到换证前的原件；仅换证或归档不会使旧版失效。原件丢失、被改、撤销或基座失效要单独报告。`source_unavailable` 表示历史可读但现时有效性未确认。排查撤证尤其要看 `revokedProofs`，即使 `revokedFactIds` 为空也可能有旧版失效。
 
-[精炼调度](../../packages/hana-math/project/refinement-orchestration.mjs)将 Refiner 绑定到分支，由 Refiner 派工、引入原项目事实并送审。分支范围是基线闭包、显式引入的完整前驱闭包和新增已验事实。查到域外材料不等于可引用。精炼不唤醒原 Goal；本轮指令随运行传入，不覆盖 Main 派工。
+[撤证协调](../../packages/hana-math/project/proof-coordination.mjs)在 Core 提交后分别刷新成果并通知精炼、论文和研究视野。某一步失败仍继续其余步骤，`impactUnconfirmed` 只列出未确认的部分（`artifacts`、`refinement`、`papers`、`horizons`）。根据这些名称回读对应记录，不要把空的影响列表当成核验结论，也不要重发撤证。
 
-主线和精炼共用 `startWorkerRun` 与独立核验、登记、回读机制。新项目按罗马名从本项目名单选择研究员，必须同时满足任务人数上限和共享点数。旧项目继续用原槽位。外部管理者使用 `math_proof_refinement`，旧项目和新项目的 Refiner 分别选择 `math_refiner` 和 `math_team_refinement`。
+[看板导出](../../packages/hana-math/workspace-dashboard-routes.mjs#L250)按本地页面选中的项目读取指定版本，交付前复核请求身份。[ZIP](../../packages/hana-math/proof-artifact-export.mjs)在内存中生成，由[页面](../../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs#L207)保存。包内的 `MANIFEST.json` 和 `verification/provenance.json` 同时给出创建时的 `validationSnapshot` 与导出时的 `validityAtExport`，不会追踪之后的撤证。能下载旧版不代表能把它恢复为当前版本。
 
-[分支 Worker](../../packages/hana-math/research-bindings.mjs)通过 `math_branch_context` 取得实际任务和核验意见，使用自己的 `math_branch_memory`。本次任务不接收原项目 Main 的普通指导。分支图只含允许引用的 Fact 和依赖。`branch_fact_submit` 不接受全局笔记编号。Refiner 在任务上下文中检查前驱与替代范围。
+## 结题、覆盖与指针
 
-## 送审、决定与发布
+[结题服务](../../packages/hana-math/project/completion.mjs)的 `verifyCompletion` 检查基座、提取所选闭包，把逐件摘要交给 `pinCompletion`。[Main 控制](../../packages/hana-math/main-control-service.mjs)先将 Goal 置为 `completed`，再发布版本。查 `completion.artifact` 或 `completion.publicationError`；发布失败不重启研究，也不能由完成状态推断已建版。
 
-[送审](../../packages/hana-math/refinement/review.mjs)时重算候选闭包，检查禁用与保留节点、替代关系、新增假设、联合图环路及目标覆盖。`review_ready` 固定基线、候选根与内容哈希、目标、替代和差异等审核信息，不代表获准发布。若报告原证疑错，先冻结受影响分支，复核确认并显式授权后才撤销。
+- **覆盖**：`completionTarget` 对空白和末尾句号做规范化比较，不做语义推断。公开提取 `goal_proof` 时，`evaluateGoalCoveragePreflightSync` 要求已结题，结论根来自结题事实且与原题同文，闭包包含全部结题事实。精炼可换结论根，不换原目标；不匹配时另走独立覆盖核验。
+- **选择**：`manage_proof_artifact` 首次提取也不默认设为规范版。`restore` 经显式确认并重验后，`family` 只改本族 `currentArtifactId`，公开入口默认的 `canonical` 同时改项目 `canonicalArtifactId` 和本族指针。不会删除后续版本或切换图上的证明。独立成果可为规范版，但 `coversOriginalGoal` 仍为假。
+- **长回执**：提取或恢复已提交而全文超页时，按 `nextRead` 用 `get` 续读同一版本，不重发写请求。逐页复核授权和有效性。
 
-工具侧的 `creator` 指获准的外部助手，不限最初建项会话。用户或 Director 另行决定后，由外部助手执行 `decide_refinement_review`；Main、Refiner 不能自行发布。合并和另存均需 `confirm: true` 与精确 `reviewId`。服务在锁内重算 `reviewDigest` 和候选闭包；即使 Fact ID 不变，只改外部引用也须重审。若额外核验过覆盖，合并凭证只存于内存，重启后要重新送审。
+### 成果版本与当前有效性
 
-`merge_promote` 复查本族当前版，原题证明还检查规范证明冲突；默认仅在基线是规范版时接替它。`save_alternative` 另建独立成果族，不动原指针；转换成果类型会改变哈希，提交时改用逐件摘要比对。两条路径都在事实锁内复核磁盘内容，防止核验后、提交前发生撤销。
+[版本服务](../../packages/hana-math/proof/versions.mjs)固定根集、闭包、证明与核验快照。[目标覆盖](../../packages/hana-math/proof/coverage.mjs)按原题和结题事实判断，接受的核验凭据须绑定目标和结论摘要。[有效性](../../packages/hana-math/proof/validity.mjs)读当前证据，提交前在事实写入锁内复核。[存储层](../../packages/hana-math/proof/store.mjs)独占记录、索引和版本指针写入。先写原件，再原子提交索引。恢复系列只改该系列，恢复主版本同时移动所属系列指针。未被索引收录的原件只供诊断。
 
-[发布协调器](../../packages/hana-math/refinement/publish-coordinator.mjs)以证明版本索引原子落盘为提交点。之后中断，按分支、任务、审核 ID、审核摘要和决定精确匹配已发布版本，只补齐发现回顾、任务、必要的分支记录和精炼索引，不重复建版或回退指针。
+2026-12-26 的 254 项成果相关回归通过，覆盖[换证及撤证](../../tests/proof-artifact-pins.test.mjs)、[孤立文件](../../tests/proof-artifact.test.mjs)、[来源传播](../../tests/project-succession-phase3.test.mjs)和[论文读回](../../tests/proof-refinement-phase4.test.mjs)。旧格式历史记录仍可读。正式的 `fact_revoke` 需要 Objective 证明身份，不能给旧图自动补造身份。
+
+## 精炼与发布
+
+[精炼调度](../../packages/hana-math/project/refinement-orchestration.mjs)把 Refiner 绑定到分支。外部助手可在主线活跃时用 `math_proof_refinement` 的 `plan_save` 保存本族当前有效的独立成果、项目代次、哈希、目标、约束与预算，不建分支。`plan_start` 重查基线，不跟随换版。直接 `start_refinement` 或按计划启动都要等 Goal 非活跃、在途工作结清。投递不明先查原任务和会话，`started` 只说明开场消息已受理。
+
+Refiner 用 `math_team_refinement` 派工，受项目名单、任务人数和共享点数约束。分支可引用范围由基线闭包、`import_facts` 显式引入的前件闭包和新增已验事实组成，仍须排除禁用项。`refiner_fact_graph` 只读；成员用 `fact_submit` 独立送审。精炼不唤醒原 Goal，也不继承 Main 的普通派工指令。
+
+`task_get`、任务转移、决定回执和看板均按[私池占点记录](../../packages/hana-math/project/private-dispatch.mjs)列出活跃与待确认的 Worker。任务文件里的运行记录用于保留启动时间、计数和识别重放，不证明仍在运行。`stop_worker` 返回 `pending` 时仍须等结算；结清后只移除匹配的任务、研究员和运行，不另唤醒 Refiner。辅助退出记录写失败不改变已提交的结算结果。
+
+[精炼集成测试](../../tests/proof-refinement-e2e-integration.test.mjs)在调用 `task_get` 前检查普通停止、强停和再派工后的看板与任务回执。首次派工的启动结果未明时，区分[确认没有运行日志](../../tests/over-defensive-unit2.test.mjs)和[已有日志但诊断未明](../../tests/refiner-orchestration.test.mjs)：前者释放占点，后者保留占点。
+
+首条 Fact 确认登记后，`fact_accepted` 将成果记入分支。运行结清后，非主动停止的完成或失败运行只发一次 `worker_exited`；[精炼调度](../../packages/hana-math/project/refinement-orchestration.mjs#L218)记录退出，通知本分支 Refiner，取得结清回执时附上余额。退出不替代任务转移、送审或覆盖核验。`task_transition.handoff` 仍由任务单独写入；历史运行的 `handoff` 和任务的 `lastWorkerHandoff` 可读，不重发通知。
+
+1. **送审**：[审核服务](../../packages/hana-math/refinement/review.mjs)重算闭包，检查替代、保留与禁用节点、新增假设、联合图环路和目标覆盖。[差异](../../packages/hana-math/proof-refinement-diff.mjs)把前件不变的改证记为 `rewritten`，改边为 `rewired`，退出闭包不等于归档。`review_ready` 固定审核快照，不是发布许可。疑错先冻结相关分支，复核和撤销另行处理。
+2. **决定**：用户或 Director 单独决定后，获授权的外部助手用 `decide_refinement_review` 执行。发布须 `confirm: true` 和精确 `reviewId`。[决定服务](../../packages/hana-math/refinement/decisions.mjs)持锁重验候选和 `reviewDigest`，外部引用变化也须重审。额外覆盖核验的合并凭证只在内存中，重启后须重新送审。
+3. **发布**：`merge_promote` 检查本族当前版，原题证明还检查规范证明冲突；默认仅在基线是规范版时接替它。`save_alternative` 新建独立成果族，不动原指针。转换成果类型会改变哈希，此时用逐件摘要核对。[发布协调器](../../packages/hana-math/refinement/publish-coordinator.mjs)以版本索引原子落盘为提交点。中断后按分支、任务、审核 ID、审核摘要和决定匹配已发布版本，只补回顾、任务、必要的分支记录与精炼索引。
+
+## 派生与溯源
+
+`fork_project_from_proof` 从有效版本挂载只读闭包；若从分支指定根，则先从活跃闭包建快照。派生项目可以引用中间引理，但不能直接改写基座。[严格溯源](../../packages/hana-math/seed-provenance.mjs)逐代核对来源身份、内容与撤销情况。下游在本地停用种子只影响本地依赖，并向源项目提示复核，不代替源项目撤销。
+
+逐跳先验挂载副本，再用其中的 `proof_id` 与来源摘要查原件。上游换用新证或归档时，旧证仍可用。撤掉旧证或撤掉其前提后，依靠旧证的挂载失效。`upstreamRevokedFactIds` 只收明确撤回的陈述，失去证明的结论列入 `upstreamInvalidatedFactIds`。来源缺失另记可用性，不会抹去已知的本地失效。Horizons 还要求每代项目元数据和挂载记录能相互印证。
 
 ## 交给论文
 
-Editor 维护规划与整稿，Writer 按委托写正文。Referee、Citation 与 Reader 分别只得到当次材料。审稿、引文台账、阅读诊断和编译记录由各自入口写入并绑定版本。主编不能用文件编辑替代独立记录。阶段草稿可以带占位编译，交付时仍有证明占位或未解决的缺口则保持草稿。见[写入权限](../design/paper-studio-2.0-methodology.md#独立记录的写入权限)和[交付检查](../design/paper-studio-2.0-methodology.md#未完成标记的交付检查)。
+[论文来源读取](../../packages/hana-math/paper-studio/paper-source-reader.mjs)有两条固定路径。按成果建稿时，规范指针只供初选，随后绑定项目、`artifactId` 和 `artifactContentHash`，主结论须在闭包内。直接挂载项目时，`proofPins` 为闭包内各节点记录 `proofId` 和 `sha256`。恢复、骨架、正文取材和引文台账须读同一选择。排查失效要查整份闭包，不只看主结论。
 
-[论文来源](../../packages/hana-math/paper-studio/paper-source-reader.mjs)仍支持直接挂载项目。按成果建稿时，规范指针只供初选，随后固定项目、版本 ID 和内容哈希，主结论必须在该闭包内。换版只提示，撤销要报告风险。编辑可调整文字；实质改证走提案，另行授权启动源项目精炼，不等于授权合并或替换稿件来源。
+编辑可调整表达；实质改证走提案，另行授权精炼，不等于授权合并或替换稿件来源。审稿、引文与编译证据见[论文工作流](paper-studio.md)。
 
-回归入口：[剪枝与撤销](../../tests/revocation-precedence-phase0.test.mjs) · [运行隔离](../../tests/proof-refinement-e2e-integration.test.mjs) · [审核漂移与中断恢复](../../tests/proof-refinement-a2-baselines.test.mjs) · [论文绑定与提案](../../tests/proof-refinement-phase4.test.mjs)
+定向回归：[图与纠错](../../engine/tests/test_objective_graph.py) · [Verifier 入口](../../tests/verifier-fact-get.test.mjs) · [固定版本与论文](../../tests/proof-artifact-pins.test.mjs) · [精炼调度](../../tests/refiner-orchestration.test.mjs) · [审核漂移与中断恢复](../../tests/proof-refinement-a2-baselines.test.mjs)

@@ -6,6 +6,7 @@ import unittest
 import uuid
 from pathlib import Path
 
+from legacy_subgoals import goal, write_subgoals
 from hana_math_engine import research
 from hana_math_engine.core.factgraph import FactGraph
 
@@ -101,13 +102,9 @@ class TestProofRefinementScope(unittest.TestCase):
         )
         self.assertTrue(gm_res['ok'], gm_res)
         self.gm_id = gm_res['result']['id']
-        sg_res = _dispatch(
-            self.data_dir, self.project_id, 'subgoal_create',
-            {'title': 'Original project subgoal', 'description': 'Should be isolated.'},
-            role='main',
-        )
-        self.assertTrue(sg_res['ok'], sg_res)
-        self.subgoal_id = sg_res['result']['subgoal']['subgoalId']
+        self.subgoal_id = 'sg-original'
+        write_subgoals(self.shared_root, goal(self.subgoal_id, 'Original project subgoal',
+                                               description='Should be isolated.'))
 
         self.scope = {
             'branchId': 'rb-scope-1',
@@ -225,7 +222,6 @@ class TestProofRefinementScope(unittest.TestCase):
         for op, args in [
             ('subgoal_list', {}),
             ('subgoal_get', {'subgoalId': self.subgoal_id}),
-            ('subgoal_create', {'title': 'Attempted subgoal write from scoped worker'}),
         ]:
             res = _dispatch(
                 self.data_dir, self.project_id, op, args, refinement_scope=self.scope,

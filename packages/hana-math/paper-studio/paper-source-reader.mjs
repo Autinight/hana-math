@@ -103,7 +103,6 @@ export function matchingSourceFacts(nodes, key) {
 /** Deterministic sorted-pass topological ordering + depth + dependents for one project's fact map. */
 function topoOrderProject(factMap, headlineSet) {
   const remainingInitial = [...factMap.keys()].sort(byStr);
-  const placed = new Set();
   const ordered = [];
   const depthMap = new Map();
   const dependentsMap = new Map(remainingInitial.map(id => [id, 0]));
@@ -121,16 +120,15 @@ function topoOrderProject(factMap, headlineSet) {
     for (const id of remaining) {
       const fact = factMap.get(id);
       const preds = fact.predecessors || [];
-      if (preds.every(p => placed.has(p))) {
-        const depth = preds.length === 0 ? 0 : Math.max(...preds.map(p => depthMap.get(p) ?? 0)) + 1;
+      if (preds.every(p => depthMap.has(p))) {
+        const depth = preds.length === 0 ? 0 : Math.max(...preds.map(p => depthMap.get(p))) + 1;
         depthMap.set(id, depth);
         ordered.push({
           fact,
           depth,
-          dependents: dependentsMap.get(id) ?? 0,
+          dependents: dependentsMap.get(id),
           isHeadline: headlineSet.has(id),
         });
-        placed.add(id);
       } else {
         still.push(id);
       }

@@ -6,15 +6,26 @@ import os from 'node:os';
 import { fixtureFactPage } from '../fact-page-fixture.mjs';
 import { createContextService } from '../../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../../packages/hana-math/project-service.mjs';
+import { assertWorkerAdmission, check } from '../../packages/hana-math/research/primitives.mjs';
+import { runSettlementState } from '../../packages/hana-math/worker-stop-reconciliation.mjs';
+import { objectiveEvent, objectiveToolNames } from '../../packages/hana-math/objective-tools.mjs';
+import { REFINER_APP_TOOLS } from '../../packages/hana-math/refiner-session.mjs';
 
-const teamNames = ['objective', 'team', 'goal', 'project_notes', 'main_objective_notes', 'main_objective_memory',
-  'objective_fact_search', 'objective_fact_get', 'objective_reference_read', 'fact_graph', 'objective_fact_prune',
-  'objective_fact_revoke', 'main_material_read', 'search_arxiv_theorems'];
-const availableAppTools = [...teamNames, 'math_team_refinement', 'submit_refinement_review',
-  'math_material_read', 'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors', 'gm_search', 'gm_recent', 'gm_get'];
+const teamNames = objectiveToolNames('main');
+const availableAppTools = [...new Set([...teamNames, ...REFINER_APP_TOOLS])];
 export const APP = 'hana-math';
 export const defer = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 export const origin = { callToken: 'opaque-origin-token', sessionPath: '/fixture/creator.jsonl' };
+
+export async function initialCollaboration(f, projectId) {
+  const dir = path.join(f.dataDir, 'research/projects', projectId, 'objectives');
+  const files = (await fs.readdir(dir)).filter(name => name.endsWith('.json'));
+  assert.equal(files.length, 1);
+  const objectiveId = files[0].slice(0, -5);
+  assert.match(objectiveId, /^obj-[a-f0-9-]+$/);
+  return { projectNotes: '', objectives: [{ objectiveId, title: 'Free Exploration', statement: objectiveEvent('freeExploration'),
+    leader: null, members: [], notes: '', memory: [] }] };
+}
 
 export async function fixture(t, behavior = {}) {
   const multiWorker = behavior.multiWorker === true;
@@ -60,7 +71,7 @@ export async function fixture(t, behavior = {}) {
   const sdk = { dataDir,
     bus: { async subscribe(listener, options) {
       assert.ok(host.has(options.sessionPath));
-      assert.deepEqual(options.types, ['agent_end', 'turn_end']);
+      assert.deepEqual(options.types, ['agent_start', 'agent_end', 'turn_end']);
       return Object.assign(() => {}, { ready: Promise.resolve() });
     } },
     agents: { list: async () => ({ agents: structuredClone(agents) }) },
@@ -178,7 +189,38 @@ export async function fixture(t, behavior = {}) {
   }
   const statusOf = (projectId, runId) => { const value = jobs.get(runId); assert.equal(value.projectId, projectId); return structuredClone(value); };
   const declined = new WeakSet();
+  // Jobs survive reopen; only this instance's own runs can still be live at admission.
+  let startedHere;
+  function workerJob(projectId, { workerId, runId }) {
+    const job = jobs.get(runId);
+    check(job, 'RUN_NOT_FOUND');
+    check(job.mode === 'project-worker' && job.projectId === projectId && job.workerId === workerId && job.runId === runId,
+      'PROJECT_WORKER_MISMATCH');
+    return job;
+  }
   const research = {
+    async prepareProjectWorkerHistory(identity, guard) {
+      check(typeof guard === 'function', 'INVALID_INPUT');
+      assertWorkerAdmission(guard);
+      workerJob(identity.projectId, identity);
+    },
+    async prepareProjectHistory(projectId, expected, guard, { fresh = false, verifyTerminal = false } = {}) {
+      check(typeof guard === 'function', 'INVALID_INPUT');
+      assertWorkerAdmission(guard);
+      // Successor projects have no setup task. Only the referenced jobs establish their run history.
+      check(Array.isArray(expected), 'PROJECT_HISTORY_UNCONFIRMED');
+      const scope = expected.map(ref => workerJob(projectId, ref));
+      check(new Set(scope).size === scope.length && scope.length === [...jobs.values()].filter(job => job.projectId === projectId).length,
+        'PROJECT_HISTORY_UNCONFIRMED');
+      const prior = scope.filter(job => !startedHere.has(job));
+      check(!fresh || !prior.length, 'PROJECT_HISTORY_UNCONFIRMED');
+      if (verifyTerminal) return prior.every(job => runSettlementState(research.projectWorkerDiagnostic(projectId, job.runId)) === 'settled');
+    },
+    async confirmProjectAdmission(projectId, expected, guard, options) {
+      const ready = await research.prepareProjectHistory(projectId, expected, guard, { ...options, verifyTerminal: true });
+      assertWorkerAdmission(guard);
+      check(ready === true, 'PROJECT_HISTORY_UNCONFIRMED');
+    },
     isWorkerAdmissionRejection: error => declined.has(error),
     async prepareResearcher({ profile, projectId, assertAdmission }) {
       assertAdmission();
@@ -207,9 +249,11 @@ export async function fixture(t, behavior = {}) {
       }
       const runId = options.privateAssignment?.attempt ?? `run-${calls.starts.length}`, row = { ...input, runId, mode: 'project-worker', state: 'running', coordinatorActive: true,
         ...(options.privateAssignment && { researcher: options.privateAssignment.romanName }),
-        cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, finalizing: false, coreTaskCreatePending: false, coreTaskSettlementPending: false,
+        ...(options.privateAssignment?.objectiveId && { objectiveRecoveryPending: false }),
+        pendingMutations: [], cleanupPending: false, runtimeCleanupPending: false, indeterminate: false, finalizing: false, coreTaskCreatePending: false, coreTaskSettlementPending: false,
         resourceBlocked: false, taskCreatePending: false, taskSettlementPending: false, schedulePending: false, recoveryUnsettled: false, theoremEstablished: false };
       jobs.set(runId, row);
+      startedHere.add(row);
       behavior.onStart?.(runId);
       if (behavior.startGate) await behavior.startGate.promise;
       if (behavior.startError) throw Object.assign(new Error('opaque start uncertainty'), { code: behavior.startErrorCode ?? 'START_UNKNOWN', ...(behavior.knownRun ? { runId } : {}) });
@@ -219,11 +263,24 @@ export async function fixture(t, behavior = {}) {
     projectWorkerDiagnostic(projectId, runId) {
       const value = statusOf(projectId, runId);
       assert.equal(value.runId, runId); assert.equal(value.mode, 'project-worker');
-      return { ...value, pendingMutationCount: Object.hasOwn(value, 'pendingMutationCount') ? value.pendingMutationCount
-        : Array.isArray(value.pendingMutations) ? value.pendingMutations.length : 0,
-        unsettledMutation: Object.hasOwn(value, 'unsettledMutation') ? value.unsettledMutation : !!value.pendingMutations?.length,
+      const count = Array.isArray(value.pendingMutations) ? value.pendingMutations.length : 'unknown';
+      return { ...value, pendingMutationCount: Object.hasOwn(value, 'pendingMutationCount') ? value.pendingMutationCount : count,
+        unsettledMutation: Object.hasOwn(value, 'unsettledMutation') ? value.unsettledMutation : count === 'unknown' ? 'unknown' : count > 0,
         recoveryWarnings: (value.recoveryWarnings ?? []).filter(warning => warning.runId === runId)
           .map(warning => ({ runId, error: { code: warning.error.code } })) };
+    },
+    async readProjectWorkerDiagnostic(projectId, runId) {
+      return research.projectWorkerDiagnostic(projectId, runId);
+    },
+    async projectWorkerReconcile({ projectId, targets, mode, cleanupOnly }, { guard }) {
+      guard();
+      assert.equal(mode, 'apply'); assert.equal(cleanupOnly, true);
+      return { runs: targets.map(({ workerId, runId }) => {
+        const view = research.projectWorkerDiagnostic(projectId, runId);
+        assert.equal(view.workerId, workerId);
+        const settled = runSettlementState(view) === 'settled';
+        return { workerId, runId, view, settled, status: settled ? 'already-settled' : 'blocked', persisted: false };
+      }) };
     },
     async projectWorkerRecheck(identity, { guard }) {
       calls.rechecks ??= []; calls.rechecks.push(structuredClone(identity)); guard();
@@ -266,12 +323,15 @@ export async function fixture(t, behavior = {}) {
   };
   const literature = { async search(...args) { calls.literature.push(args); return { query: args[0], results: [] }; } };
   let service;
-  async function open() { service = await createProjectService(sdk, { directorAccess: behavior.directorAccess, contexts, profiles, research, createCore, literature,
-    // Timing tests are written against short deterministic budgets; production defaults are longer.
-    timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
-    ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
-    ...(behavior.deferHistoricalWork ? { deferHistoricalWork: true } : {}),
-    ...(behavior.onSuccessionPhase ? { onSuccessionPhase: behavior.onSuccessionPhase } : {}) }); return service; }
+  async function open() {
+    startedHere = new WeakSet();
+    service = await createProjectService(sdk, { directorAccess: behavior.directorAccess, contexts, profiles, research, createCore, literature,
+      // Timing tests are written against short deterministic budgets; production defaults are longer.
+      timeouts: behavior.timeouts ?? { controlMs: 10000, coreQueueWaitMs: 10000 },
+      ...(multiWorker && behavior.summaryWriter ? { summaryWriter: behavior.summaryWriter } : {}),
+      ...(behavior.onSuccessionPhase ? { onSuccessionPhase: behavior.onSuccessionPhase } : {}) });
+    return service;
+  }
   await open();
   t.after(async () => {
     await service.dispose();

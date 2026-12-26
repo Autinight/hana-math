@@ -7,7 +7,7 @@
 //   3. Major 1 fix: importProjectFacts while a refinement Worker is RUNNING immediately syncs into the live
 //      Worker's refinementScope so the next round reads & cites the newly imported fact without restart!
 //   4. Lifecycle isolation across paused & completed projects: zero original Goal wakeups, zero original GM
-//      writes, byte-identical goal file, untouched Canonical Proof hash/closure across run/handoff/stop/abandon.
+//      writes, byte-identical goal file, untouched Canonical Proof hash/closure across run/exit/stop/abandon.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -19,11 +19,10 @@ import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
-import { objectiveToolNames } from '../packages/hana-math/objective-tools.mjs';
 import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
 import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { packagedProofCore } from './helpers/proof-runtime-fixture.mjs';
-import { seedFacts } from './helpers/proof-core-fixture.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const APP = 'hana-math';
 
@@ -43,7 +42,7 @@ async function snapshotDir(dirPath) {
   return out;
 }
 
-async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefinerSend } = {}) {
+async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) {
   const { dataDir, packageRoot, runtime } = await packagedProofCore(t);
 
   const model = { provider: 'fixture', id: 'scripted' };
@@ -79,6 +78,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
   const schedStore = new Map();
   const handlers = new Map();
   const completions = new Map();
+  const tools = new Map();
   const toolSelections = new Map();
   const mainSessionSends = [];
   const refinerSessionSends = [];
@@ -112,14 +112,13 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
       },
     },
     tools: {
+      async register(spec) {
+        assert.equal(tools.has(spec.name), false);
+        tools.set(spec.name, spec);
+        return () => tools.delete(spec.name);
+      },
       async list() {
-        return [
-          ...objectiveToolNames('main'),
-          'gm_search', 'gm_recent', 'gm_get', 'fact_search', 'fact_get', 'fact_graph_map', 'graph_neighbors',
-          'math_coverage_report', 'math_branch_context', 'math_branch_memory', 'branch_fact_submit', 'branch_fact_graph_map', 'branch_graph_neighbors',
-          'math_material_read', 'math_reference_read', 'math_worker_handoff', 'math_verification_report',
-          'math_proof_refinement', 'math_team_refinement', 'submit_refinement_review',
-        ].map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
+        return [...tools.keys()].map(name => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
       },
     },
     runtime,
@@ -168,6 +167,9 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
         toolSelections.set(q.sessionId, rec);
         return structuredClone(rec);
       },
+      async tools({ sessionId }) {
+        return { sessionId, toolNames: [...toolSelections.get(sessionId).toolNames] };
+      },
       async getToolSelection(q) {
         return structuredClone(toolSelections.get(q.sessionId) || { sessionId: q.sessionId, toolNames: [], pendingToolNames: null, effective: 'current' });
       },
@@ -181,7 +183,6 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
         }
         if (row.agentId === refinerAgent.id) {
           refinerSessionSends.push(req);
-          onRefinerSend?.(req);
           return { accepted: true, ok: true, sessionId: row.sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
         }
         setImmediate(async () => {
@@ -191,7 +192,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
             if (privateSdk.configs.has(row.agentId) && onWorkerSend) {
               await onWorkerSend({ row, req, ctx, researchSvc, projectSvc });
             } else if (row.agentId === verifierAgent.id && onVerifierSend) {
-              await onVerifierSend({ row, req, ctx, researchSvc, projectSvc });
+              await onVerifierSend({ row, req, ctx, researchSvc, projectSvc, tools });
             }
           } finally {
             const msg = { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Completed round.' }] };
@@ -355,7 +356,9 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
     literature: { async search() { return { results: [] }; } },
   });
 
+  const registration = await registerMathResearch(sdk, researchSvc, projectSvc);
   t.after(async () => {
+    await registration.dispose();
     await projectSvc.dispose();
     await researchSvc.dispose();
   });
@@ -378,17 +381,9 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
     const sharedRoot = path.join(dataDir, 'context', 'projects', queued.projectId, 'shared');
     const ids = seedFacts(sharedRoot, queued.projectId, specs.map(spec => ({ ...spec, author: 'Iris' })));
 
-    // Seed original project Global Memory through real Core
-    const core = createCore();
-    try {
-      await core.call(
-        { projectId: queued.projectId, runId: 'control-seed-gm', role: 'main', author: 'saved-main' },
-        'gm_add',
-        { kind: 'direction', claim: 'Original project GM note before refinement.' },
-      );
-    } finally {
-      await core.dispose();
-    }
+    // Legacy GM is accessible to the Python fixture, not on the App runtime allowlist.
+    const seedMemory = proofCoreCaller(dataDir, 'control-seed-gm', 'saved-main');
+    await seedMemory(queued.projectId, 'gm_add', { kind: 'direction', claim: 'Original project GM note before refinement.' });
 
     const main = [...sessionMap.values()].find(row => row.agentId === mainAgent.id);
     const goal = state === 'completed'
@@ -412,18 +407,17 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend, onRefin
   }
 
   return {
-    dataDir, sdk, handlers, schedStore, researchSvc, projectSvc, creatorOrigin, refinerContext, profileId,
-    mainSessionSends, refinerSessionSends, toolSelections, createReadyProject, launchScheduledWorkerRun, createCore,
+    dataDir, sdk, researchSvc, projectSvc, creatorOrigin, refinerContext, profileId,
+    mainSessionSends, refinerSessionSends, toolSelections, createReadyProject, launchScheduledWorkerRun,
   };
 }
 
 test('coverage: registered verifier report delivers a review without confirmation, reintroducing old dependencies or switching proofs', { timeout: 30000 }, async t => {
-  const tools = new Map();
   const delivered = Promise.withResolvers();
   const target = 'For every real x, S(x) is nonnegative.';
   const stronger = 'For real x, x² is nonnegative and vanishes exactly at zero.';
   const f = await createFullStackFixture(t, {
-    async onVerifierSend({ ctx, row }) {
+    async onVerifierSend({ ctx, tools }) {
       try {
         const read = async path => {
           const result = await tools.get('math_material_read').execute({ context: ctx, path });
@@ -441,11 +435,8 @@ test('coverage: registered verifier report delivers a review without confirmatio
       } catch (error) { delivered.reject(error); }
     },
   });
-  f.sdk.tools.register = async spec => { tools.set(spec.name, spec); return () => tools.delete(spec.name); };
-  const registration = await registerMathResearch(f.sdk, f.researchSvc, f.projectSvc);
-  t.after(() => registration.dispose());
   const { projectId, ids } = await f.createReadyProject({
-    problem: 'Prove the bound for S.', state: 'completed', completionFactsFn: facts => [facts.root],
+    problem: target, state: 'completed', completionFactsFn: facts => [facts.root],
     specs: [{ key: 'definition', statement: 'Define S(x) = x² for real x.' },
       { key: 'root', statement: target, preds: ['definition'] }, { key: 'newRoot', statement: stronger }],
   });
@@ -475,105 +466,50 @@ test('coverage: registered verifier report delivers a review without confirmatio
   assert.equal((await f.projectSvc.proofArtifacts.list({ projectId })).canonicalArtifactId, artifact.artifactId);
 });
 
-test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + ResearchService + Python Core full refinement flow & live scope sync', { timeout: 30000 }, async (t) => {
-  const handoffReceived = Promise.withResolvers();
+test('Refinement: live import, verified Fact and automatic Worker exit notify only the Refiner', { timeout: 30000 }, async t => {
   let workerRound = 0;
-  let capturedProjectId = null;
-  let capturedBranchId = null;
-  let capturedRefinerCtx = null;
-  let capturedIds = null;
-  let submittedFactId = null;
+  let submissionId;
   const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
   const proof = 'First step.\n\n## Second step\nLast step.';
   const intuition = 'A geometric illustration is not evidence.';
-  const report = 'Proved direct bypass theorem using base + live-imported ext1.\n' + 'x'.repeat(1300)
-    + '\n  Only under condition $H$. {{factId}}  ';
-  let round1OutOfScopeError = null;
-  let round2ImportedFactId = null;
-  let liveImportDone = false;
-  let capturedWorkerTools = null;
-
   const f = await createFullStackFixture(t, {
-    onRefinerSend(req) {
-      if (req.text?.startsWith('Refinement handoff · branch ')) handoffReceived.resolve(req);
-    },
     async onWorkerSend({ row, ctx, researchSvc, projectSvc }) {
-      workerRound += 1;
-      if (workerRound === 1) {
-        capturedWorkerTools = f.toolSelections.get(row.sessionId)?.toolNames || [];
-        assert.ok(capturedWorkerTools.includes('math_material_read') && !capturedWorkerTools.includes('read'));
-        for (const path of ['TASK.md', 'PATHS.json', `facts/${capturedIds.ext1}.md`]) {
+      const tools = f.toolSelections.get(row.sessionId).toolNames;
+      for (const required of ['math_material_read', 'fact_get', 'fact_submit']) assert.ok(tools.includes(required));
+      for (const stripped of ['read', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read', 'math_worker_handoff']) {
+        assert.equal(tools.includes(stripped), false, `Refinement worker must not receive ${stripped}`);
+      }
+      const readExternal = () => researchSvc.invoke('fact_get', { factId: ids.ext1 }, ctx);
+      if (++workerRound === 1) {
+        for (const path of ['TASK.md', 'PATHS.json', `facts/${ids.ext1}.md`]) {
           await assert.rejects(researchSvc.invoke('math_material_read', { path }, ctx), { code: 'ROLE_DENIED' });
         }
-        // Round 1: Verify ext1 is blocked BEFORE import, then trigger LIVE import while Worker is still running!
-        try {
-          await researchSvc.invoke('fact_get', { fact_id: capturedIds.ext1 }, ctx);
-          assert.fail('Round 1 must reject unimported ext1');
-        } catch (err) {
-          round1OutOfScopeError = err?.coreError?.code || err?.code;
-        }
-        // Trigger live importProjectFacts as bound Refiner WITHOUT restarting the Worker!
+        await assert.rejects(readExternal, error => error.coreError?.code === 'fact_out_of_refinement_scope');
         const imp = await projectSvc.refinement({
-          action: 'import_facts',
-          projectId: capturedProjectId,
-          branchId: capturedBranchId,
-          factIds: [capturedIds.ext1],
-          reason: 'Live mid-run import of external geometric lemma',
-        }, capturedRefinerCtx);
-        assert.ok(imp.importedClosureFactIds.includes(capturedIds.ext0));
-        assert.ok(imp.importedClosureFactIds.includes(capturedIds.ext1));
-        liveImportDone = true;
-        // End round 1 cleanly without submission so round 2 runs on the SAME Worker session
+          action: 'import_facts', projectId, branchId: branch.branchId, taskId: task.taskId,
+          factIds: [ids.ext1], reason: 'Live mid-run import of external geometric lemma',
+        }, refinerCtx);
+        assert.ok(imp.importedClosureFactIds.includes(ids.ext0));
+        assert.ok(imp.importedClosureFactIds.includes(ids.ext1));
         return;
       }
 
-      if (workerRound === 2) {
-        // Round 2 (SAME running Worker, NO restart!): ext1 MUST now be readable AND citable in fact_submit!
-        const fetchedExt = await researchSvc.invoke('fact_get', { fact_id: capturedIds.ext1 }, ctx);
-        round2ImportedFactId = fetchedExt.fact_id;
-
-        // Also confirm forbidden heavy lemma is STILL blocked
-        await assert.rejects(
-          () => researchSvc.invoke('branch_fact_submit', {
-            statement: 'Forbidden bypass attempt.',
-            proof: 'Cites forbidden heavy lemma.',
-            predecessors: [capturedIds.heavy],
-          }, ctx),
-          (err) => err?.coreError?.code === 'predecessor_forbidden_in_refinement',
-        );
-
-        // Submit clean bypass theorem citing [base, ext1] -> goes to Verifier -> Core write -> canonical readback!
-        const pending = await researchSvc.invoke('branch_fact_submit', {
-          statement, proof, intuition,
-          predecessors: [capturedIds.base, capturedIds.ext1],
-        }, ctx);
-        assert.equal(pending.pending, true);
-        return;
-      }
-
-      if (workerRound === 3) {
-        // A new assignment reads the accepted branch fact and hands it off.
-        const status = await researchSvc.projectWorkerStatus(capturedProjectId, capturedRunId);
-        assert.equal(status.verifiedFactIds.length, 1, 'Blocker 2: Worker must settle with verifiedFactIds=[newFactId]');
-        submittedFactId = status.verifiedFactIds[0];
-
-        // Worker can immediately read back its newly accepted branch fact too!
-        const selfRead = await researchSvc.invoke('fact_get', { fact_id: submittedFactId }, ctx);
-        assert.equal(selfRead.fact_id, submittedFactId);
-
-        // Finish cleanly via math_worker_handoff
-        const handoff = await researchSvc.invoke('math_worker_handoff', {
-          status: 'completed',
-          summary: report,
-          fact_ids: [submittedFactId],
-        }, ctx);
-        assert.equal(handoff.ok, true);
-      }
+      // The next round of the same assignment may now read and cite the imported closure.
+      assert.equal(workerRound, 2);
+      assert.equal((await readExternal()).factId, ids.ext1);
+      await assert.rejects(researchSvc.invoke('fact_submit', {
+        statement: 'Forbidden bypass attempt.', proof: 'Cites forbidden heavy lemma.', predecessors: [ids.heavy],
+      }, ctx), error => error.coreError?.code === 'predecessor_forbidden_in_refinement');
+      const pending = await researchSvc.invoke('fact_submit', {
+        statement, proof, intuition, predecessors: [ids.base, ids.ext1],
+      }, ctx);
+      assert.equal(pending.pending, true);
+      submissionId = pending.submissionId;
     },
     async onVerifierSend({ ctx, researchSvc }) {
       const read = id => researchSvc.invoke('math_material_read', { path: `facts/${id}.md` }, ctx);
-      assert.ok((await read(capturedIds.ext1)).content.includes(capturedIds.ext1));
-      await assert.rejects(read(capturedIds.heavy), { code: 'ROLE_DENIED' });
+      assert.ok((await read(ids.ext1)).content.includes(ids.ext1));
+      await assert.rejects(read(ids.heavy), { code: 'ROLE_DENIED' });
       await researchSvc.invoke('math_verification_report', {
         verdict: 'correct',
         verification_report: {
@@ -597,10 +533,7 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
       { key: 'ext1', preds: ['ext0'], statement: 'External Geometric Helper X1.' },
     ],
   });
-  capturedProjectId = projectId;
-  capturedIds = ids;
-
-  assert.ok(mainTools.includes('objective_fact_prune') && mainTools.includes('team'));
+  assert.ok(mainTools.includes('fact_prune') && mainTools.includes('team'));
   assert.ok(!mainTools.includes('math_proof_refinement') && !mainTools.includes('math_team_refinement'));
 
   const gmDir = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
@@ -657,10 +590,8 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     taskBudget: { maxRounds: 4, maxWorkers: 2, maxFacts: 7, timeoutSeconds: 180 },
   }, f.creatorOrigin);
   const { branch, task } = started;
-  capturedBranchId = branch.branchId;
   const refinerCtx = await f.refinerContext(projectId, branch.branchId);
   assert.doesNotMatch(JSON.stringify(started), /leadSession|refinerSession/);
-  capturedRefinerCtx = refinerCtx;
   assert.equal(f.refinerSessionSends.length, 1, 'Refiner must receive kickoff turn');
 
   // Verify L4 original-project search works through real ProjectService sdk+createCore (Blocker 1!)
@@ -670,7 +601,6 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
     branchId: branch.branchId,
     layer: 'L4',
     query: 'External Geometric Helper',
-    searchKind: 'facts',
   }, refinerCtx);
   assert.ok(l4.results.some((r) => (r.fact_id || r.factId) === ids.ext1 && r.inBranchScope === false));
 
@@ -726,45 +656,44 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   assert.match(workerTaskMd, /Excluded methods: spectral-theory/);
   assert.match(workerTaskMd, /Target Theorem \(via Heavy Spectral Lemma\)\./);
 
-  // Live import and submission share a run. An accepted Fact settles this private assignment.
+  const taskQuery = { action: 'task_get', projectId, taskId: task.taskId };
+  const active = await f.projectSvc.refinement(taskQuery, refinerCtx);
+  assert.deepEqual(active.task.activeWorkerRuns.map(({ researcher, runId }) => [researcher, runId]), [['Iris', capturedRunId]]);
+  assert.equal(active.team.occupied, 1);
+  assert.equal(active.team.remaining, 0);
+
+  // One accepted Fact ends the assignment automatically, with no further Worker turn.
+  const events = [];
+  t.after(f.researchSvc.subscribeProjectWorkerEvents(event => {
+    if (event.runId === capturedRunId) events.push(event);
+  }));
   await f.launchScheduledWorkerRun(capturedRunId);
   const finalRun = await t.waitFor(async () => {
     const run = await f.researchSvc.projectWorkerStatus(projectId, capturedRunId);
-    assert.ok(!['queued', 'running'].includes(run.state));
+    assert.ok(!['queued', 'running'].includes(run.state) && !run.coordinatorActive);
     return run;
   }, { timeout: 25000 });
   assert.equal(finalRun.state, 'finished', JSON.stringify(finalRun));
-
-  await t.waitFor(async () => {
-    const { task: current } = await f.projectSvc.refinement({ action: 'task_get', projectId, taskId: task.taskId }, refinerCtx);
-    assert.equal(current.lastWorkerExit?.runId, capturedRunId);
-    assert.deepEqual(current.activeWorkerRuns, []);
-  });
-  const followUp = await f.projectSvc.refinement({
-    action: 'run_worker', researcher: 'Iris', projectId, branchId: branch.branchId, taskId: task.taskId,
-    workerTask: 'Read the accepted result and report it to the branch coordinator.',
-  }, refinerCtx);
-  assert.notEqual(followUp.run.runId, capturedRunId);
-  await f.launchScheduledWorkerRun(followUp.run.runId);
-  const wake = await handoffReceived.promise;
-  assert.ok(wake.text.includes(followUp.run.runId));
-
-  // === ASSERT ALL FIXES ===
-  // Narrowed refinement Worker tools: zero GM and zero subgoal tools exposed to Worker!
-  assert.ok(Array.isArray(capturedWorkerTools) && capturedWorkerTools.includes('branch_fact_submit'));
-  for (const stripped of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read']) {
-    assert.equal(capturedWorkerTools.includes(stripped), false, `Refinement worker must not receive ${stripped}`);
-  }
-  // Refiner received automatic wakeup after worker handoff/exit (while Main received ZERO wakeups)
-  assert.ok(wake.text.endsWith(report), 'Refiner must receive the complete worker handoff');
-  // Major 1: Round 1 blocked ext1 -> live import synced -> Round 2 read & cited ext1 on SAME Worker!
-  assert.equal(round1OutOfScopeError, 'fact_out_of_refinement_scope');
-  assert.equal(liveImportDone, true);
-  assert.equal(round2ImportedFactId, ids.ext1);
-
-  // Blocker 2: Worker settled cleanly, verifiedFactIds matches Core & branch.newFactIds recorded EXACTLY ONCE!
+  assert.equal(workerRound, 2);
+  assert.equal(finalRun.cleanupPending, false);
+  assert.equal(finalRun.coreTaskSettlementPending, false);
+  assert.equal(finalRun.candidateSettlement, null);
+  const root = await f.sdk.tasks.get(finalRun.taskId);
+  assert.equal(root.parentSessionId, refinerCtx.sessionId);
+  assert.equal(root.status, 'completed');
+  assert.deepEqual(root.result, { state: 'finished', assignmentVersion: lease.version, settlement: 'pending' });
+  assert.equal((await f.sdk.tasks.get(finalRun.coreTaskId)).status, 'completed');
   assert.equal(finalRun.verifiedFactIds.length, 1);
-  assert.equal(finalRun.verifiedFactIds[0], submittedFactId);
+  const [submittedFactId] = finalRun.verifiedFactIds;
+  assert.deepEqual(finalRun.submissions, [{ submissionId, state: 'accepted', factId: submittedFactId }]);
+
+  await t.waitFor(() => assert.equal(f.refinerSessionSends.length, 2));
+  assert.deepEqual(events.map(event => event.kind), ['fact_accepted', 'worker_exited']);
+  assert.equal(events[0].factId, submittedFactId);
+  const wake = f.refinerSessionSends[1];
+  assert.equal(wake.sessionId, refinerCtx.sessionId);
+  assert.ok(wake.text.startsWith(`Refinement run ${capturedRunId} for task ${task.taskId} on branch ${branch.branchId} ended in state finished`), wake.text);
+  assert.ok(wake.text.includes('Shared points available: 1 / 1.'), wake.text);
 
   const branchFinal = await f.projectSvc.refinement({ action: 'branch_get', projectId, branchId: branch.branchId }, f.creatorOrigin);
   assert.deepEqual(branchFinal.branch.newFactIds, [submittedFactId], 'newFactIds must record accepted fact exactly once');
@@ -772,12 +701,21 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   assert.equal(recorded.statement, statement);
   assert.equal(recorded.proof, proof);
   assert.equal(recorded.intuition, intuition);
+  assert.equal(recorded.factId, submittedFactId);
+  assert.deepEqual(recorded.predecessors, [ids.base, ids.ext1]);
 
-  const taskFinal = await f.projectSvc.refinement({ action: 'task_get', projectId, taskId: task.taskId }, f.creatorOrigin);
-  assert.equal(taskFinal.task.lastWorkerHandoff?.status, 'completed');
-  assert.deepEqual(taskFinal.task.lastWorkerHandoff?.factIds, [submittedFactId]);
-  assert.equal(taskFinal.task.lastWorkerHandoff.researcher, 'Iris');
-  assert.doesNotMatch(JSON.stringify([launched, branchFinal, taskFinal]), /person-|workerId|hmr-|leadSession|refinerSession/);
+  const settled = await f.projectSvc.refinement(taskQuery, refinerCtx);
+  assert.deepEqual(settled.task.activeWorkerRuns, []);
+  assert.equal(settled.team.occupied, 0);
+  assert.equal(settled.team.remaining, 1);
+  const taskFinal = await f.projectSvc.refinement(taskQuery, f.creatorOrigin);
+  const exit = taskFinal.task.lastWorkerExit;
+  assert.equal(exit.runId, capturedRunId);
+  assert.equal(exit.state, 'finished');
+  assert.equal(exit.researcher, 'Iris');
+  assert.deepEqual(settled.task.lastWorkerExit, exit);
+  assert.doesNotMatch(JSON.stringify([launched, active, branchFinal, taskFinal, settled]), /person-|workerId|hmr-|leadSession|refinerSession/);
+  assert.equal(taskFinal.task.metrics.workerRuns, 1);
   assert.equal(taskFinal.task.metrics.newFactsAdded, 1);
   assert.equal(taskFinal.task.metrics.importedFactsCount, 2, 'importedFactsCount must track both ext0 and ext1');
 
@@ -794,19 +732,9 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
   const branchAuditText = await fs.readFile(branchAuditPath, 'utf8');
   assert.match(branchAuditText, new RegExp(submittedFactId));
 
-  const coreCheck = f.createCore();
-  try {
-    const gmLeak = await coreCheck.call(
-      { projectId, runId: 'control-check-gm', role: 'main', author: 'saved-main' },
-      'gm_search',
-      { query: 'PRIVATE_BRANCH_NOTE_E2E' },
-    );
-    const byKind = gmLeak.results_by_kind || gmLeak.results || {};
-    const totalHits = Object.values(byKind).reduce((n, v) => n + (Array.isArray(v?.results) ? v.results.length : Array.isArray(v) ? v.length : 0), 0);
-    assert.equal(totalHits, 0);
-  } finally {
-    await coreCheck.dispose();
-  }
+  const checkMemory = proofCoreCaller(f.dataDir, 'control-check-gm', 'saved-main');
+  const gmLeak = await checkMemory(projectId, 'gm_search', { query: 'PRIVATE_BRANCH_NOTE_E2E' });
+  for (const channel of Object.values(gmLeak.results_by_kind)) assert.deepEqual(channel.results, []);
 
   // (c) Original Canonical Proof closure & contentHash untouched
   const canonicalAfter = await f.projectSvc.proofArtifacts.get({ projectId, artifactId: extracted.artifact.artifactId });
@@ -816,25 +744,22 @@ test('Phase 2 E2E (Blocker 1 + Blocker 2 + Major 1): real ProjectService + Resea
 });
 
 test('Phase 2 E2E: completed project refinement stop_worker & abandon leave original Goal & Canonical Proof untouched', async (t) => {
-  let workerEntered = null;
-  let releaseWorker = null;
-  const enteredPromise = new Promise((r) => { workerEntered = r; });
-  const gatePromise = new Promise((r) => { releaseWorker = r; });
-
+  let entered, release;
   const f = await createFullStackFixture(t, {
     async onWorkerSend() {
-      workerEntered();
-      await gatePromise;
+      entered.resolve();
+      await release.promise;
     },
   });
 
+  const target = 'Completed Main Theorem.';
   const { projectId, ids, goalPath } = await f.createReadyProject({
-    problem: '# Completed Theorem\nProve Completed Main Theorem.',
+    problem: target,
     state: 'completed',
     completionFactsFn: (m) => [m.root],
     specs: [
       { key: 'base', statement: 'Completed Base Axiom.' },
-      { key: 'root', preds: ['base'], statement: 'Completed Main Theorem.' },
+      { key: 'root', preds: ['base'], statement: target },
     ],
   });
 
@@ -845,7 +770,7 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
     projectId,
     rootFactIds: [ids.root],
     artifactKind: 'goal_proof',
-    targetStatement: 'Completed Main Theorem.',
+    targetStatement: target,
     title: 'Completed Canonical v1.0',
     setCanonical: true,
   });
@@ -863,27 +788,64 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
   const { branch, task } = started2;
   const refinerCtx2 = await f.refinerContext(projectId, branch.branchId);
 
-  const launched = await f.projectSvc.refinement({
-    action: 'run_worker', researcher: 'Iris',
-    projectId,
-    branchId: branch.branchId,
-    taskId: task.taskId,
-    workerTask: 'Explore alternate derivation.',
-  }, refinerCtx2);
+  const dashboard = f.projectSvc.workspaceDashboard, guard = () => true;
+  await dashboard.select(projectId, guard);
+  const targetTask = { projectId, taskId: task.taskId };
+  const transition = toStatus => f.projectSvc.refinement({ action: 'task_transition', ...targetTask, toStatus }, refinerCtx2);
+  const activeRuns = view => view.activeWorkerRuns.map(({ researcher, runId }) => [researcher, runId]);
+  async function checkPausedViews(label, expected) {
+    const { tasks } = await dashboard.getProofRefinementState(guard);
+    const paused = await transition('paused');
+    await t.test(label, () => {
+      const shown = activeRuns(tasks.find(row => row.taskId === task.taskId));
+      assert.deepEqual({ dashboard: shown, transition: activeRuns(paused.task) }, { dashboard: expected, transition: expected });
+    });
+  }
 
-  const runPromise = f.launchScheduledWorkerRun(launched.run.runId);
-  await enteredPromise;
+  let previousRunId, settledProject;
+  t.after(f.researchSvc.subscribeProjectWorkerSettlement(id => { settledProject = id; }));
+  for (const force of [false, true]) {
+    settledProject = null;
+    entered = Promise.withResolvers();
+    release = Promise.withResolvers();
+    const { run: { runId } } = await f.projectSvc.refinement({
+      action: 'run_worker', researcher: 'Iris', ...targetTask,
+      branchId: branch.branchId, workerTask: 'Explore alternate derivation.',
+    }, refinerCtx2);
+    assert.notEqual(runId, previousRunId);
+    previousRunId = runId;
+    const runPromise = f.launchScheduledWorkerRun(runId);
+    try {
+      await entered.promise;
+      if (force) {
+        // Pausing the task does not stop its new Worker or revive the previous run.
+        await checkPausedViews('redispatch shows only the new run', [['Iris', runId]]);
+        await transition('running');
+      }
+      const stopRes = await f.projectSvc.refinement({
+        action: 'stop_worker', ...targetTask, force,
+      }, f.creatorOrigin);
+      assert.equal(stopRes.runId, runId);
+      assert.equal(stopRes.originalGoalUntouched, true);
+    } finally {
+      release.resolve();
+      await runPromise;
+    }
+    await t.waitFor(() => assert.equal(settledProject, projectId), { timeout: 10000 });
+    const run = await f.researchSvc.projectWorkerStatus(projectId, runId);
+    assert.equal(run.state, 'stopped');
+    assert.equal(run.coordinatorActive, false);
+    assert.equal((await f.sdk.tasks.get(run.taskId)).status, 'canceled');
 
-  const stopRes = await f.projectSvc.refinement({
-    action: 'stop_worker',
-    projectId,
-    taskId: task.taskId,
-    force: true,
-  }, f.creatorOrigin);
-  releaseWorker();
-  await runPromise;
+    // Neither surface should need a task_get to reconcile a settled stop.
+    await checkPausedViews(`settled stop_worker (force=${force}) leaves no active run`, []);
+    const settled = await f.projectSvc.refinement({ action: 'task_get', ...targetTask }, refinerCtx2);
+    assert.deepEqual(settled.task.activeWorkerRuns, []);
+    assert.equal(settled.team.occupied, 0);
+    assert.equal(settled.team.remaining, 1);
+  }
+  assert.deepEqual(f.refinerSessionSends.map(send => send.sessionId), [refinerCtx2.sessionId]);
 
-  assert.equal(stopRes.originalGoalUntouched, true);
   const decision = { projectId, taskId: task.taskId, decision: 'abandon', reason: 'Alternate route not shorter' };
   await assert.rejects(f.projectSvc.refinement({
     action: 'task_transition', taskId: task.taskId, toStatus: 'abandoned',

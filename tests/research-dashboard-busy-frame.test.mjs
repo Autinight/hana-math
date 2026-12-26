@@ -158,7 +158,7 @@ test('busy evidence is exclusive to branded graph/overview/memory frames, not su
     ['memory', memory, { view: 'channel', kind: 'direction' }, () => runtime.projectDashboardViewOptions(memory, undefined, () => {}), true],
     ['fact read', 'fact_get', { id: 'a'.repeat(16) }, () => runtime.projectReadScratchOptions(), false],
     ['legacy dashboard', memory, overview, () => runtime.projectDashboardMemoryOptions(), false],
-    ['mutation', 'gm_add', {}, () => ({}), false],
+    ['mutation', 'objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'Synthetic.' }, () => ({}), false],
   ]) await t.test(name, async st => {
     const f = await setup(st), attempt = f.bridge.call(binding, operation, args, undefined, options());
     const error = await rejection(attempt), rearm = take(f.bridge, attempt, operation, error);

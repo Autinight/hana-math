@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -147,6 +148,62 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
             'glossary': dict(self.artifact['definitions']),
         }
 
+    def test_historical_flat_seeds_and_imports_are_readable_without_replaying_a_merge(self):
+        # A v1 seed is a local root with the original project and Fact ID.
+        projects = self.data_dir / 'context/projects'
+        source = projects / self.src_id / 'shared/fact_graph'
+        target = projects / self.dst_id / 'shared/fact_graph'
+        fid = self.fid_a
+        raw = (source / 'facts' / f'{fid}.md').read_bytes()
+        mounted = raw.replace(b'author: worker-1\n', b'author: parent-seed\n')
+        (target / 'facts').mkdir(parents=True)
+        (target / 'facts' / f'{fid}.md').write_bytes(mounted)
+        pin = {'factId': fid, 'parentProjectId': self.src_id, 'parentAuthor': 'worker-1',
+               'parentSha256': hashlib.sha256(raw).hexdigest(), 'mountedSha256': hashlib.sha256(mounted).hexdigest(),
+               'statementPreview': 'Axiom A'}
+        (target / 'seeds.json').write_text(json.dumps({
+            'version': 1, 'parentProjectId': self.src_id, 'seeds': {fid: pin},
+        }), encoding='utf-8')
+
+        def call(op, args=None):
+            return _call(self.data_dir, self.dst_id, op, args or {}, run_id=f'control-{uuid.uuid4()}')
+
+        before = _tree_snapshot(target)
+        status = call('seed_status')['result']
+        self.assertEqual(status['mode'], 'subproject_flat')
+        self.assertEqual(status['parentProjectId'], self.src_id)
+        self.assertEqual(status['seeds'], {fid: pin})
+        self.assertTrue(call('fact_frontier')['result']['frontier'][0]['is_seed'])
+        preview = call('fact_prune_preview', {'fact_ids': [fid]})['result']
+        self.assertEqual(preview['blocked_seeds'], [fid])
+        self.assertEqual(preview['prunable'], [])
+        self.assertEqual(preview['count'], 0)
+        self.assertEqual(preview['proof_chars'], 0)
+        for op, fields in [('fact_revoke', {'fact_id': fid}), ('fact_prune', {'fact_ids': [fid]})]:
+            self.assertEqual(call(op, {**fields, 'reason': 'fixture'})['error']['code'], 'seed_readonly')
+        self.assertEqual(_tree_snapshot(target), before)
+
+        got = _call(self.data_dir, self.dst_id, 'fact_get', {'fact_id': fid}, role='worker', author='worker-1')
+        self.assertIn('author: parent-seed', got['result']['markdown'])
+        self.assertEqual(got['result']['predecessors'], [])
+        child = _submit_verified(self.data_dir, self.dst_id, 'Child step.', 'Cite the inherited root.', predecessors=[fid])
+        preview = call('fact_prune_preview', {'fact_ids': [child]})['result']
+        self.assertEqual(preview['prunable'], [child])
+        self.assertEqual(preview['shared_boundary'], [fid])
+        self.assertEqual(preview['blocked_seeds'], [])
+
+        # The parent dashboard retains the provenance of earlier imports.
+        ledger = {'version': 1, 'nextSeq': 2, 'imports': [{
+            'importId': 'imp-0001', 'subgoalId': 'sg-1', 'childProjectId': self.dst_id, 'author': 'sub-dst',
+            'mode': 'encapsulated', 'importedParentFactIds': [self.fid_b], 'seedFactIds': [fid],
+            'closure': [{'childFactId': child, 'author': 'René', 'statementPreview': 'Child step.', 'selected': True}],
+        }]}
+        (source / 'imports.json').write_text(json.dumps(ledger), encoding='utf-8')
+        before = _tree_snapshot(source)
+        parent = _call(self.data_dir, self.src_id, 'dashboard_factgraph', {}, run_id=f'control-{uuid.uuid4()}')
+        self.assertEqual(parent['result']['graph']['provenance']['imports'], [{**ledger['imports'][0], 'closureCount': 1}])
+        self.assertEqual(_tree_snapshot(source), before)
+
     def test_prune_preview_stops_at_mounted_closure_and_matches_execution(self) -> None:
         mounted = _call(self.data_dir, self.dst_id, 'seed_mount_closure', self._mount_args())
         self.assertTrue(mounted['ok'], mounted)
@@ -173,11 +230,16 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
         self.assertEqual(pruned['result']['pruned'], [local])
 
     def test_full_dag_mount_intermediate_citation_and_self_contained_artifact(self) -> None:
-        mounted = _call(self.data_dir, self.dst_id, 'seed_mount_closure', self._mount_args())
+        args = self._mount_args()
+        args['glossary'].update({f'k{i}': f'value {i}' for i in range(200)})
+        args['glossary']['f: B^n -> R^n'] = '# notation with colon and leading hash  '
+        mounted = _call(self.data_dir, self.dst_id, 'seed_mount_closure', args)
         self.assertTrue(mounted['ok'], mounted)
         res = mounted['result']
         self.assertEqual(res['mode'], 'closure_dag')
         self.assertEqual(res['mountedCount'], 3)
+        glossary_path = self.data_dir / 'context/projects' / self.dst_id / 'shared/fact_graph/glossary.json'
+        self.assertEqual(json.loads(glossary_path.read_bytes()), args['glossary'])
         self.assertEqual(res['edgeCount'], 2)
         self.assertEqual(set(res['seedFactIds']), {self.fid_a, self.fid_b, self.fid_c})
         self.assertNotIn(self.fid_u, res['seedFactIds'])
@@ -214,11 +276,6 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
         self.assertEqual(dash['result']['graph']['provenance']['seedMode'], 'closure_dag')
         self.assertEqual(set(dash['result']['graph']['provenance']['seedFactIds']),
                          {self.fid_a, self.fid_b, self.fid_c})
-
-        # Subproject bundle export cleanly rejects closure_dag projects
-        exp = _call(self.data_dir, self.dst_id, 'subproject_export_bundle', {'factIds': [self.fid_c]})
-        self.assertFalse(exp['ok'])
-        self.assertEqual(exp['error']['code'], 'not_subproject')
 
         # Worker can cite intermediate seeded lemma B directly (not collapsed!) and build D -> E
         fid_d = _submit_verified(
@@ -348,17 +405,6 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
             predecessors=[self.fid_a],
         )
         self.assertTrue(fid_alt)
-
-        # Subgoal solve with tainted fact E -> blocked
-        sg = _call(self.data_dir, self.dst_id, 'subgoal_create', {'title': 'Prove E'})
-        self.assertTrue(sg['ok'], sg)
-        sg_id = sg['result']['subgoal']['subgoalId']
-        bad_solve = _call(self.data_dir, self.dst_id, 'subgoal_solve', {
-            'subgoalId': sg_id,
-            'factIds': [fid_e],
-        })
-        self.assertFalse(bad_solve['ok'])
-        self.assertEqual(bad_solve['error']['code'], 'seed_invalidated')
 
         # Proof Artifact extraction over tainted closure -> blocked
         bad_ext = _call(self.data_dir, self.dst_id, 'proof_artifact_extract', {

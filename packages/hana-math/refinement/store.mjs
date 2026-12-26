@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { contextId } from '../context-service.mjs';
-import { ARTIFACT_ID_RE } from '../proof-artifact-service.mjs';
+import { ARTIFACT_ID_RE } from '../proof/records.mjs';
 import { hashRequestPayload, normalizeIdempotencyKey } from '../idempotency-store.mjs';
 import { queryListItems } from '../id-resolver.mjs';
 import {
@@ -17,7 +17,6 @@ import {
   TASK_ID_RE,
   DISCOVERY_REVIEW_ID_RE,
   REFINEMENT_MEMORY_AUTHORITY,
-  FACT_ID_RE,
   MAX_RECORD_BYTES,
   isPlainObject,
   fail,
@@ -836,48 +835,27 @@ export function createRefinementStore({
     });
   }
 
-  /** Record a Worker handoff on a Refinement Task without touching the original Goal. */
-  async function recordTaskHandoff({ projectId: rawProjectId, taskId, handoff, settled = false } = {}) {
-    assertOpen();
-    const projectId = contextId(rawProjectId);
-    await assertProjectNotSuperseded(projectId);
-    check(isPlainObject(handoff), 'REFINEMENT_INVALID_INPUT', 'handoff must be an object');
-    return withProjectLock(projectId, async () => {
-      assertOpen();
-      const task = await readTask(projectId, taskId);
-      const summary = typeof handoff.summary === 'string' ? handoff.summary : '';
-      const status = typeof handoff.status === 'string' ? handoff.status.trim() : 'completed';
-      const factIds = Array.isArray(handoff.factIds) ? handoff.factIds.filter((f) => typeof f === 'string' && FACT_ID_RE.test(f)) : [];
-      task.lastWorkerHandoff = {
-        status,
-        factIds,
-        summary,
-        runId: typeof handoff.runId === 'string' ? handoff.runId : null,
-        workerId: typeof handoff.workerId === 'string' ? handoff.workerId : null,
-        at: new Date().toISOString(),
-      };
-      if (summary) task.handoff = summary;
-      if (settled) releaseWorkerRun(task, handoff.runId, handoff.workerId);
-      await saveTask(projectId, task);
-      return { task: structuredClone(task) };
-    });
-  }
-
   /** Record a Worker run exit on a Refinement Task without touching the original Goal. */
-  async function recordWorkerExit({ projectId: rawProjectId, taskId, state, runId = null, workerId = null } = {}) {
+  async function recordWorkerExit({ projectId: rawProjectId, taskId, state, runId = null, workerId = null, settledAt } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     await assertProjectNotSuperseded(projectId);
     return withProjectLock(projectId, async () => {
       assertOpen();
       const task = await readTask(projectId, taskId);
-      task.lastWorkerExit = {
-        state: typeof state === 'string' ? state : 'unknown',
-        runId: typeof runId === 'string' ? runId : null,
-        workerId: typeof workerId === 'string' ? workerId : null,
-        at: new Date().toISOString(),
-      };
+      // A delayed stop receipt can retire only its own attachment, not a newer exit.
+      const count = task.activeWorkerRuns.length;
       releaseWorkerRun(task, runId, workerId);
+      if (settledAt !== undefined && count === task.activeWorkerRuns.length) return { task: structuredClone(task) };
+      const lateStop = settledAt !== undefined && Date.parse(task.lastWorkerExit?.at) > settledAt;
+      if (!lateStop) {
+        task.lastWorkerExit = {
+          state: typeof state === 'string' ? state : 'unknown',
+          runId: typeof runId === 'string' ? runId : null,
+          workerId: typeof workerId === 'string' ? workerId : null,
+          at: new Date(settledAt ?? Date.now()).toISOString(),
+        };
+      }
       await saveTask(projectId, task);
       return { task: structuredClone(task) };
     });
@@ -1032,7 +1010,6 @@ export function createRefinementStore({
     listTasks,
     getTask,
     attachWorkerRun,
-    recordTaskHandoff,
     recordWorkerExit,
     listDiscoveryReviews,
     getDiscoveryReview,

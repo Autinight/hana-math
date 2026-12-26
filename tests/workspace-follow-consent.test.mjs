@@ -55,6 +55,27 @@ test('policy readers see invalid before durable commit; callbacks cannot enable 
   assert.equal(p.meta.workspaceFollow.enabled, false);
 });
 
+test('dashboard follow can be the first authorized action after a lost setup receipt', async t => {
+  const f = await fixture(t, { completeUnconfirmed: true });
+  const { projectId, queued, context } = await f.create();
+  const task = f.tasks.get(queued.taskId);
+  await f.service.dispose();
+  await f.open();
+  const before = await metadata(f, projectId);
+  assert.equal(before.taskSettlement, 'unknown');
+  const follow = ctx => f.service.dashboardFollow({ projectId }, ctx);
+  await assert.rejects(follow(origin), { code: 'PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE' });
+  task.status = 'completed';
+  await assert.rejects(follow(context), { code: 'PROJECT_OWNER_DENIED' });
+  assert.deepEqual(await metadata(f, projectId), before);
+  assert.deepEqual(await follow(origin), { projectId, enabled: true });
+  const saved = await metadata(f, projectId);
+  assert.equal(saved.taskSettlement, 'confirmed');
+  assert.equal(saved.taskError, undefined);
+  assert.equal(saved.workspaceFollow.enabled, true);
+  assert.equal(f.calls.sends.length, 0);
+});
+
 test('explicit creator consent and tombstone persist only for the selected project; no business work', async t => {
   const f = await fixture(t), { projectId } = await f.create(), other = (await f.create()).projectId;
   const args = { projectId }, before = calls(f);
@@ -260,10 +281,13 @@ test('failed persistence reports no consent and keeps the previous disk state', 
   try {
     await assert.rejects(f.service.dashboardFollow({ projectId }, origin), { code: 'EIO' });
     assert.equal((await metadata(f, projectId)).workspaceFollow, undefined);
+    await assert.rejects(f.service.dashboardFollow({ projectId }, origin), { code: 'PROJECT_PERSISTENCE_FAILED' });
   } finally { mock.mock.restore(); syncBuiltinESMExports(); }
   const health = await f.service.status(projectId, origin);
-  assert.equal(health.persistenceFailed, true);
-  await assert.rejects(f.service.dashboardFollow({ projectId }, origin), { code: 'PROJECT_PERSISTENCE_FAILED' });
+  assert.equal(health.persistenceFailed, false);
+  assert.equal((await metadata(f, projectId)).workspaceFollow, undefined);
+  await f.service.dashboardFollow({ projectId }, origin);
+  assert.equal((await metadata(f, projectId)).workspaceFollow.enabled, true);
 });
 
 test('malformed legacy extension does not invalidate ordinary status or authorize absent an explicit creator request', async t => {

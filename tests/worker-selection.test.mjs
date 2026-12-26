@@ -19,7 +19,8 @@ test('per-run selection validates exact model/support and preserves omission wit
     assert.throws(() => validateWorkerSelection({ model, thinkingLevel }, catalog), { code: 'INVALID_THINKING_LEVEL' });
   }
   assert.throws(() => validateWorkerSelection({ model: { provider: 'p', id: 'absent' } }, catalog), { code: 'MODEL_NOT_AVAILABLE' });
-  assert.throws(() => validateWorkerSelection({ model }, [...catalog, ...catalog]), { code: 'INVALID_MODEL_CATALOG' });
+  assert.deepEqual(validateWorkerSelection({ model }, [...catalog, ...structuredClone(catalog)]), { model });
+  assert.throws(() => validateWorkerSelection({ model }, [...catalog, { ...model, thinkingLevels: ['low'] }]), { code: 'INVALID_MODEL_CATALOG' });
   assert.throws(() => validateWorkerModel({ provider: ' ', id: 'm' }), { code: 'INVALID_MODEL' });
   const other = { provider: 'q', id: 'other', thinkingLevels: 12 };
   assert.deepEqual(validateWorkerSelection({ model }, [...catalog, other, other, {}]), { model });

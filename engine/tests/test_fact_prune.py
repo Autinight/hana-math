@@ -8,6 +8,7 @@ import unittest
 import uuid
 from pathlib import Path
 
+from legacy_subgoals import goal, write_subgoals
 from hana_math_engine import graph_nav, proof_artifact, research
 from hana_math_engine.core import FactGraph
 
@@ -119,12 +120,11 @@ class FactPruneTests(unittest.TestCase):
         dead_l = self._add("Dead-end Lemma D not needed.", [a])
         new_l = self._add("Superior Lemma L* subsuming old L.", [a])
 
-        sg_old = self._call("subgoal_create", {"title": "Prove old L", "dependsOnFactIds": [a]})["result"]["subgoal"]["subgoalId"]
-        self._call("subgoal_solve", {"subgoalId": sg_old, "factIds": [old_l]})
-        sg_down = self._call("subgoal_create", {"title": "Downstream depending on old L", "dependsOnFactIds": [old_l]})["result"]["subgoal"]["subgoalId"]
-
-        sg_dead = self._call("subgoal_create", {"title": "Dead-end exploration", "dependsOnFactIds": [a]})["result"]["subgoal"]["subgoalId"]
-        self._call("subgoal_solve", {"subgoalId": sg_dead, "factIds": [dead_l]})
+        sg_old, sg_down, sg_dead = 'sg-old', 'sg-down', 'sg-dead'
+        write_subgoals(self.shared_root,
+            goal(sg_old, 'Prove old L', dependsOnFactIds=[a], status='solved', solvedFactIds=[old_l]),
+            goal(sg_down, 'Downstream depending on old L', dependsOnFactIds=[old_l]),
+            goal(sg_dead, 'Dead-end exploration', dependsOnFactIds=[a], status='solved', solvedFactIds=[dead_l]))
 
         # 1. Subsumption prune with replaced_by migrates both solvedFactIds and dependsOnFactIds to new_l
         res_migrate = self._call("fact_prune", {
@@ -158,8 +158,9 @@ class FactPruneTests(unittest.TestCase):
         left = self._add("Left tip.", [branch])
         right = self._add("Right tip.", [branch])
         keep = self._add("Independent live tip.", [base])
-        solved = self._call("subgoal_create", {"title": "Both tips", "dependsOnFactIds": [base, branch]})["result"]["subgoal"]["subgoalId"]
-        self.assertTrue(self._call("subgoal_solve", {"subgoalId": solved, "factIds": [left, right]})["ok"])
+        solved = 'sg-both'
+        write_subgoals(self.shared_root, goal(solved, 'Both tips', dependsOnFactIds=[base, branch],
+                                               status='solved', solvedFactIds=[left, right]))
 
         single = self._call("fact_prune_preview", {"fact_ids": [left]})["result"]
         self.assertEqual(single["prunable"], [left])

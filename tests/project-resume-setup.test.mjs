@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { fixture, initialCollaboration, origin, defer } from './helpers/project-service-fixture.mjs';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -26,8 +26,8 @@ const directorAccess = { withStaffingDirector(ctx, fn) {
 } };
 const input = { problem: '  Existing fixture problem\r\n', operatorProfile: 'Existing fixture profile', researchers: [], capacity: 2 };
 
-async function failedSetup(t, { failReadback = false, deferredOpen = false, projectInput = input } = {}) {
-  const behavior = { recoveryIdle: true, privatePool: true, directorAccess }, f = await fixture(t, behavior), sets = [];
+async function failedSetup(t, { failReadback = false, projectInput = input } = {}) {
+  const f = await fixture(t, { recoveryIdle: true, privatePool: true, directorAccess }), sets = [];
   const { sessions } = f.sdk;
   const normalSet = sessions.setActiveTools, normalGet = sessions.getToolSelection, normalContext = sessions.context;
   const projectRows = result => {
@@ -68,7 +68,7 @@ async function failedSetup(t, { failReadback = false, deferredOpen = false, proj
   assert.equal(original.main.identityConfirmed, true); assert.equal(original.startup.state, 'not-sent');
   assert.equal(original.taskSettlement, 'confirmed'); assert.equal(f.tasks.get(taskId).status, 'failed');
   assert.equal(f.calls.sends.length, 0);
-  fail = false; sets.length = 0; behavior.deferHistoricalWork = deferredOpen;
+  fail = false; sets.length = 0;
   await f.open();
   return { f, projectId, taskId, file, fence, workspace, disk, original, sets, main: f.host.get(original.main.sessionPath),
     setHook: value => { setHook = value; }, getHook: value => { getHook = value; }, contextHook: value => { contextHook = value; },
@@ -104,7 +104,7 @@ async function allFiles(base, relative = '') {
 test('registered resume_setup restores only the original Objective Main, kickoff and failed task', async t => {
   const projectInput = { ...input, startGoal: true, researchMode: 'focused' };
   const normal = await fixture(t, { privatePool: true, directorAccess }); const healthy = await normal.create(projectInput);
-  const h = await failedSetup(t, { failReadback: true, deferredOpen: true, projectInput });
+  const h = await failedSetup(t, { failReadback: true, projectInput });
   const { f, projectId, taskId, original } = h;
   const originalTask = structuredClone(f.tasks.get(taskId)), material = await allFiles(h.workspace), originalBytes = await fs.readFile(h.file);
   const tool = await publicTool(t, f);
@@ -129,7 +129,10 @@ test('registered resume_setup restores only the original Objective Main, kickoff
   assert.deepEqual(result.details, { state: 'ready', projectId, mainSessionId: original.main.sessionId, taskId, originalTaskStatus: 'failed', startup: 'accepted', theoremEstablished: false });
   assert.equal(f.calls.sends.length, 1);
   assert.equal(f.calls.sends[0].sessionId, original.main.sessionId);
-  assert.equal(f.calls.sends[0].text, normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId));
+  const initialId = (await initialCollaboration(normal, healthy.projectId)).objectives[0].objectiveId;
+  const recoveredId = (await initialCollaboration(f, projectId)).objectives[0].objectiveId;
+  assert.ok(f.calls.sends[0].text.includes(recoveredId));
+  assert.equal(f.calls.sends[0].text, normal.calls.sends[0].text.replaceAll(healthy.projectId, projectId).replaceAll(initialId, recoveredId));
   assert.match(f.calls.sends[0].text, /Focused:/);
   assert.doesNotMatch(f.calls.sends[0].text, /math_goal_main|acknowledge|subgoal/i);
   assert.equal(h.sets.length, 1); assert.equal(h.sets[0].sessionId, original.main.sessionId);
@@ -301,7 +304,6 @@ test('dashboard_follow after resume_setup and Main handoff verifies the original
     await h.reopen(m => { Object.assign(m, structuredClone(current)); alter(m); });
     await denied('PROJECT_DASHBOARD_FOLLOW_UNAVAILABLE');
   }
-  f.behavior.deferHistoricalWork = true;
   await h.reopen(m => Object.assign(m, current));
   assert.deepEqual(await f.service.dashboardFollow(id, origin), { projectId, enabled: true });
 });
@@ -368,15 +370,17 @@ test('a recovered Objective Goal is tracked on the dashboard after startGoal:fal
   f.research.projectDashboardHistorySeal = (id, runs) => {
     assert.equal(id, projectId); assert.deepEqual(runs, [...f.jobs.keys()]); return 'a'.repeat(64);
   };
-  f.research.confirmProjectAdmission = f.research.prepareProjectHistory = async (id, expected, guard, options) => {
+  const prepare = f.research.prepareProjectHistory;
+  f.research.prepareProjectHistory = async (id, expected, guard, options) => {
     assert.equal(id, projectId); assert.deepEqual(options, { fresh: false }); assert.equal(guard(), true);
     assert.deepEqual(expected, [...f.jobs.values()].map(({ runId, workerId }) => ({ runId, workerId })));
+    return prepare(id, expected, guard, options);
   };
   let service;
   const reopen = async () => {
     await service?.dispose();
     service = await createProjectService(f.sdk, { contexts: f.contexts, profiles: f.profiles, research: f.research,
-      createCore: core.createCore, literature: { search() { assert.fail('unexpected literature'); } }, deferHistoricalWork: true });
+      createCore: core.createCore, literature: { search() { assert.fail('unexpected literature'); } } });
     return dashboardRoute(service);
   };
   try {
@@ -396,7 +400,7 @@ test('a recovered Objective Goal is tracked on the dashboard after startGoal:fal
     const live = await api('/api/overview', active.generation);
     const diagnostic = live.status === 200 ? undefined : JSON.stringify({ reads, core: (await service.status(projectId, origin)).coreOperations });
     assert.equal(live.status, 200, diagnostic);
-    assert.deepEqual(live.body, { ...overview, researchMode: 'default', collaboration: { objectives: [], projectNotes: '' },
+    assert.deepEqual(live.body, { ...overview, researchMode: 'default', collaboration: await initialCollaboration(f, projectId),
       team: { capacity: 2, remaining: 2, members: [] } });
     const fence = await fs.readFile(h.fence);
     await fs.unlink(h.fence);

@@ -71,7 +71,8 @@
 | `PROJECT_WORKER_UNSETTLED`、`PROJECT_RECOVERY_UNSETTLED` | 运行或清理未结清 | Outstanding work or cleanup remains. Check the original run and its settlement evidence. |
 | `RECHECK_NOT_NEEDED` | 无待修项目 | This run has no active recovery blocker. No repair is needed. |
 | `PROJECT_RECOVERY_CHANGED`、`MAIN_CONTROL_BINDING_MISMATCH` | 控制权变化 | Check the current Main binding and Goal generation. The earlier control record cannot authorize this action. |
-| `MAIN_CONTROL_WORK_DENIED`、`MAIN_CONTROL_INACTIVE` | 仅在本次动作确实被拒时 | The current Goal state prevents this action. Check its status and outstanding work. |
+| `MAIN_CONTROL_WORK_DENIED`、`MAIN_CONTROL_INACTIVE` | Main 查状态 | The Goal is inactive. Check goal({action:"status"}). A Director or external assistant can resume scheduling. |
+| `MAIN_CONTROL_WORK_DENIED`、`MAIN_CONTROL_INACTIVE` | Director 或普通外部助手 | The Goal is inactive. Check math_goal({action:"status"}). If it can resume, use math_goal({action:"resume"}) before continuing. |
 | `MAIN_CONTROL_WORKER_STOP_UNCONFIRMED` | 核对原停止对象 | Check the original stop targets and their settlement in Goal status. Later assignments cannot settle those runs. |
 | `MAIN_CONTROL_RECOVERY_NOT_READY` | 受阻 | Inspect the remaining recovery blockers in the Goal and project diagnostics. |
 | `PROJECT_MAIN_HANDOFF_PENDING` | 已提交换任，外部操作者 | The new Main is already bound. Use ordinary resume to finish this handoff without replacing Main again. |

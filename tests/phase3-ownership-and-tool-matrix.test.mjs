@@ -1,7 +1,10 @@
+import { exampleForTool } from '../packages/hana-math/research/tool-declarations.mjs';
+import { proofCoreCaller } from './helpers/proof-core-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -10,14 +13,10 @@ import {
   evaluateUpstreamSeedProvenance,
 } from '../packages/hana-math/seed-provenance.mjs';
 import { isProjectSuperseded } from '../packages/hana-math/project/primitives.mjs';
-import { SPOOF_KEYS, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
+import { SPOOF_KEYS } from '../packages/hana-math/tool-normalizer.mjs';
 import { UNSAFE_TOOLS } from '../packages/hana-math/prepared-tool-selection.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import {
-  researchToolNames,
-  createResearchBindings,
-} from '../packages/hana-math/research-bindings.mjs';
-import { createResearchService } from '../packages/hana-math/research-service.mjs';
+import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
 import {
   PAPER_ROLE_IDS,
@@ -92,14 +91,7 @@ test('Core seed_status and JS agree on downstream invalidation of proof seeds', 
     await fs.writeFile(path.join(fgDir, 'seeds.json'), JSON.stringify(seedsStore, null, 2), 'utf8');
 
     const jsResult = await computeLocalDownstreamAffected(dataDir, projectId, [seedA]);
-    const pyResult = runPython(`
-import json, sys
-from pathlib import Path
-from hana_math_engine.research import execute
-req = json.loads(sys.stdin.read())
-result = execute(Path(req['sharedRoot']), None, {'operation': 'seed_status', 'arguments': {}, 'context': {'projectId': req['projectId']}})
-sys.stdout.write(json.dumps(result))
-`, { sharedRoot, projectId });
+    const pyResult = await proofCoreCaller(dataDir, 'run-parity')(projectId, 'seed_status');
 
     assert.deepEqual(jsResult.affectedSeedFactIds, pyResult.affectedSeedFactIds);
     assert.deepEqual(jsResult.affectedLocalFactIds, pyResult.affectedLocalFactIds);
@@ -118,7 +110,7 @@ sys.stdout.write(json.dumps(result))
 test('Phase 3.2 cross-language parity: Python _load_revocation_reasons matches JS upstream revocation reason parsing', async () => {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p3-revlog-'));
   const dataDir = await fs.realpath(rawTmp);
-  const srcProjectId = 'proj-src-revlog';
+  const srcProjectId = 'project-src-revlog';
   const childProjectId = 'proj-child-revlog';
   const srcFg = path.join(dataDir, 'context', 'projects', srcProjectId, 'shared', 'fact_graph');
   const childFg = path.join(dataDir, 'context', 'projects', childProjectId, 'shared', 'fact_graph');
@@ -142,19 +134,16 @@ test('Phase 3.2 cross-language parity: Python _load_revocation_reasons matches J
       ].join('\n') + '\n',
       'utf8',
     );
+    const digest = createHash('sha256').update(md).digest('hex');
+    const source = { sourceProjectId: srcProjectId, sourceArtifactId: 'pa-aaaaaaaaaaaa', sourceContentHash: 'a'.repeat(64) };
     await fs.writeFile(path.join(childFg, 'seeds.json'), JSON.stringify({
-      version: 2,
-      kind: 'closure_dag',
-      sourceProjectId: srcProjectId,
-      sourceArtifactId: 'pa-aaaaaaaaaaaa',
-      mountedAt: '2026-01-01T00:00:00Z',
-      rootSeedIds: [fid],
-      seedIds: [fid],
+      version: 2, mode: 'closure_dag', source, mountedAt: '2026-01-01T00:00:00Z', rootFactIds: [fid],
       seeds: {
         [fid]: {
-          factId: fid,
-          predecessors: [],
-          seedProvenance: { sourceProjectId: srcProjectId, sourceFactId: fid },
+          factId: fid, predecessors: [], sourceAuthor: 'worker-1', statementPreview: 'Source lemma',
+          origin: 'seeded', readonly: true, mountedSha256: digest,
+          seedProvenance: { sourceProjectId: srcProjectId, sourceArtifactId: source.sourceArtifactId,
+            sourceFactId: fid, sourceContentSha256: digest },
         },
       },
       invalidated: {},
@@ -191,7 +180,7 @@ test('Phase 3.2 consolidated predicates: isProjectSuperseded, SPOOF_KEYS, UNSAFE
     assert.equal(UNSAFE_TOOLS.has(tool), true);
   }
   const main = researchToolNames('main', { objective: true });
-  for (const name of ['fact_graph', 'team', 'goal', 'search_arxiv_theorems']) assert.ok(main.includes(name), name);
+  for (const name of ['main_fact_graph', 'team', 'goal', 'main_objective', 'fact_prune', 'fact_revoke', 'search_arxiv_theorems']) assert.ok(main.includes(name), name);
   for (const name of ['math_timed_assign', 'math_project', 'math_goal']) assert.ok(!main.includes(name), name);
 });
 
@@ -248,19 +237,15 @@ async function registerResearchToolSurface({
 test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', async () => {
   const tools = await registerResearchToolSurface();
   const expectedReadOnlyMarked = [
-    'fact_get', 'fact_search', 'fact_graph_map', 'graph_neighbors',
-    'branch_fact_graph_map', 'branch_graph_neighbors', 'math_branch_context',
-    'gm_recent', 'gm_get', 'gm_search', 'search_arxiv_theorems',
-    'math_subgoal_read', 'math_worker_context', 'math_material_read', 'math_reference_read',
+    'fact_get', 'verifier_fact_get', 'fact_search', 'search_arxiv_theorems', 'math_material_read', 'math_reference_read',
   ];
   for (const name of expectedReadOnlyMarked) {
     assert.equal(tools.get(name)?.sessionPermission?.readOnly, true, `${name} should declare sessionPermission.readOnly=true`);
   }
 
   const mustNotBeReadOnly = [
-    'math_research', 'math_project', 'math_goal', 'goal', 'team', 'objective', 'fact_graph',
-    'math_timed_assign', 'gm_add', 'fact_submit', 'fact_revoke', 'objective_fact_prune', 'objective_fact_revoke',
-    'math_timed_subgoal', 'math_timed_memory', 'math_branch_memory', 'math_worker_handoff',
+    'math_research', 'math_project', 'math_goal', 'goal', 'team', 'main_objective', 'main_fact_graph',
+    'fact_submit', 'fact_revoke', 'fact_prune', 'main_project_notes', 'leader_objective_notes', 'worker_objective_memory',
     'math_verification_report', 'math_proof_refinement', 'math_team_refinement',
   ];
   for (const name of mustNotBeReadOnly) {
@@ -269,210 +254,15 @@ test('Wave 5C catalog: readOnly sessionPermission markers vs mutating tools', as
   }
 });
 
-test('timed assignment is task-only; team assignment requires an Objective and a named roster', async () => {
+test('team assignment requires an Objective and a named roster', async () => {
   const tools = await registerResearchToolSurface();
   const context = { sessionPath: '/fixture/main.jsonl', callToken: 'fixture' };
-  const timed = tools.get('math_timed_assign'), team = tools.get('team');
-  const task = { task: 'Check the bound' }, assignment = { action: 'assign', objectiveId: 'obj-1', researchers: ['Iris'] };
-  assert.deepEqual((await timed.execute({ ...task, context })).details, { routedTo: 'research', name: timed.name, args: task });
+  assert.equal(tools.has('math_timed_assign'), false);
+  const team = tools.get('team'), assignment = { action: 'assign', objectiveId: 'obj-1', researchers: ['Iris'] };
   assert.deepEqual((await team.execute({ ...assignment, context })).details, { routedTo: 'main', name: team.name, args: assignment });
-  for (const [tool, args] of [[timed, { ...task, subgoalId: null }], [timed, { ...task, ...assignment }],
-    [team, { action: 'assign', researchers: ['Iris'] }], [team, { ...assignment, workerId: 'worker-1' }],
-    [team, { ...assignment, researchers: [] }], [team, { ...assignment, individualGuidance: { Vera: 'Other' } }]]) {
-    assert.equal((await tool.execute({ ...args, context })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
-  }
-});
-
-test('timed Main cannot invoke persistent Objective operations even with a live binding', async () => {
-  const advertised = researchToolNames('main', { assign: true, timed: true });
-  const projectOnly = ['team', 'goal', 'objective', 'fact_graph', 'objective_fact_prune', 'objective_fact_revoke', 'objective_fact_get'];
-  const projectAdvertised = researchToolNames('main', { objective: true });
-  for (const name of projectOnly) {
-    assert.ok(!advertised.includes(name), name);
-    assert.ok(projectAdvertised.includes(name), name);
-  }
-
-  // Launch a real timed research run with fake Host/model and test live research.invoke during planning turn
-  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p3-timed-'));
-  const dataDir = await fs.realpath(rawTmp);
-  const projectId = 'proj-timed-a5';
-  const mainCwd = path.join(dataDir, 'context', 'projects', projectId, 'research');
-  let scheduledPayload = null;
-  let handler = null;
-  const tasks = new Map();
-  let taskSeq = 0;
-
-  const mainSessionId = 'sess-timed-main';
-  const mainSessionPath = path.join(dataDir, 'sessions', 'main.jsonl');
-  const mainToken = 'tok-timed-main';
-
-  const sdk = {
-    dataDir,
-    models: {
-      listAvailable: async () => ({ ok: true, models: [{ provider: 'test', id: 'model-1' }] }),
-    },
-    sessions: {
-      list: async () => ({
-        ok: true,
-        sessions: [{
-          sessionId: mainSessionId,
-          path: mainSessionPath,
-          agentId: 'agent-main',
-          cwd: path.join(mainCwd, scheduledPayload.runId, 'main'),
-          ownerPluginId: 'hana-math',
-          visibility: 'plugin_private',
-          namespace: 'app',
-          kind: `math-research:${scheduledPayload.runId}:0`,
-          active: true,
-          lifecycle: 'active',
-        }],
-      }),
-      get: async () => ({
-        ok: true,
-        session: {
-          sessionId: mainSessionId,
-          path: mainSessionPath,
-          agentId: 'agent-main',
-          cwd: path.join(mainCwd, scheduledPayload.runId, 'main'),
-          ownerPluginId: 'hana-math',
-          visibility: 'plugin_private',
-          namespace: 'app',
-          kind: `math-research:${scheduledPayload.runId}:0`,
-          active: true,
-          lifecycle: 'active',
-        },
-      }),
-      getToolSelection: async () => ({ ok: true, toolNames: advertised }),
-      context: async () => ({ ok: true, session: { sessionId: mainSessionId, active: true } }),
-      abort: async () => ({ ok: true, aborted: true }),
-    },
-    tasks: {
-      registerHandler: async (_key, h) => { handler = h; return { ready: Promise.resolve(), disposeAsync: async () => {} }; },
-      create: async (opts) => {
-        const taskId = `task-${++taskSeq}`;
-        const rec = {
-          ok: true,
-          taskId,
-          pluginId: 'hana-math',
-          scope: opts.scope,
-          delivery: opts.delivery,
-          parentSessionId: opts.scope === 'session' ? 'orig-sess' : null,
-          parentSessionPath: opts.scope === 'session' ? '/tmp/orig.jsonl' : null,
-          handlerKey: opts.scope === 'session' ? opts.handlerKey : null,
-          metadata: opts.metadata,
-          status: 'running',
-        };
-        tasks.set(taskId, rec);
-        return rec;
-      },
-      schedule: async (opts) => {
-        scheduledPayload = opts.payload;
-        return { ok: true, scheduleId: 'sched-1', scope: opts.scope, handlerKey: opts.handlerKey, pluginId: 'hana-math' };
-      },
-      unschedule: async () => ({ ok: true }),
-      get: async (id) => tasks.get(id) ?? null,
-      list: async () => [...tasks.values()],
-      listSchedules: async () => [],
-      complete: async (id) => { const t = tasks.get(id); t.status = 'completed'; return t; },
-      fail: async (id) => { const t = tasks.get(id); t.status = 'failed'; return t; },
-      cancel: async (id) => { const t = tasks.get(id); t.status = 'canceled'; return t; },
-      getDelivery: async () => ({ state: 'delivered', delivered: true }),
-    },
-    capabilities: { get: async () => ({ ok: true, capabilities: [] }) },
-    agents: {
-      list: async () => ({
-        ok: true,
-        agents: [{
-          id: 'agent-main',
-          ownerPluginId: 'hana-math',
-          visibility: 'plugin_private',
-          state: 'active',
-          deletedAt: null,
-          plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'main' },
-        }],
-      }),
-    },
-  };
-
-  let releasePlanningTurn;
-  const planningStarted = new Promise((resolve) => {
-    // resolved inside sessions.start
-    releasePlanningTurn = { resolveStarted: resolve };
-  });
-  let finishPlanningTurn;
-  const planningDone = new Promise((resolve) => { finishPlanningTurn = resolve; });
-
-  const bindings = createResearchBindings(sdk, {
-    isRunActive: () => true,
-  });
-
-  let startedToolNames = null;
-  let startedPrompt = '';
-  const service = await createResearchService(sdk, {
-    bindings,
-    contexts: {
-      prepare: async () => ({ state: 'ready', projectId, reused: false }),
-      prepareResearchWorkspace: async ({ projectId: pid, runId, role }) => {
-        const cwd = path.join(dataDir, 'context', 'projects', pid, 'research', runId, role);
-        await fs.mkdir(cwd, { recursive: true });
-        return { state: 'ready', projectId: pid, runId, role, cwd };
-      },
-    },
-    profiles: {
-      getRoleModel: async (role) => ({ role, source: 'saved-role', agentId: `agent-${role}`, model: { provider: 'test', id: 'model-1' } }),
-      getRoleToolStatus: async (role) => ({ role, agentId: `agent-${role}`, resolvedMode: 'full', appEnabled: true, disabledTools: [] }),
-    },
-    createCore: () => ({
-      call: async (_b, op, args) => ({ ok: true, op, args, subgoals: [], counts: { active: 0, solved: 0, abandoned: 0, delegated: 0, total: 0 }, truncated: false }),
-      dispose: async () => {},
-    }),
-    literature: { search: async () => ({ results: [] }) },
-    sessions: {
-      start: ({ role, cwd, toolNames, prompt, onBound }) => {
-        startedToolNames = [...toolNames];
-        startedPrompt = String(prompt || '');
-        const done = (async () => {
-          await onBound({
-            role,
-            agentId: `agent-${role}`,
-            cwd,
-            sessionId: mainSessionId,
-            sessionPath: mainSessionPath,
-            model: { provider: 'test', id: 'model-1' },
-          });
-          releasePlanningTurn.resolveStarted();
-          await planningDone;
-          return { state: 'stopped', abortOutcome: 'aborted', finalText: 'stopped' };
-        })();
-        return {
-          done,
-          stop: async () => { finishPlanningTurn(); return { state: 'stopped', abortOutcome: 'aborted' }; },
-          snapshot: () => ({ state: 'running' }),
-        };
-      },
-    },
-  });
-
-  try {
-    await service.run({ problem: 'Synthetic timed research A5 test' }, { sessionPath: '/tmp/orig.jsonl', callToken: 'tok-orig' });
-    await handler.run({ kind: 'schedule', scheduleId: 'sched-1', input: scheduledPayload });
-    await planningStarted;
-
-    for (const name of projectOnly) assert.ok(!startedToolNames.includes(name), name);
-
-    const mainCtx = { sessionId: mainSessionId, sessionPath: mainSessionPath, callToken: mainToken };
-
-    for (const name of projectOnly) {
-      await assert.rejects(() => service.invoke(name, {}, mainCtx), { code: 'ROLE_DENIED' }, name);
-    }
-    assert.match(startedPrompt, /one attainable objective.*math_timed_assign/);
-    assert.doesNotMatch(startedPrompt, /subproject_merge|subproject_status/);
-    const sgList = await service.invoke('math_timed_subgoal', { action: 'list' }, mainCtx);
-    assert.equal(sgList.op, 'subgoal_list');
-  } finally {
-    finishPlanningTurn?.();
-    await service.dispose();
-    await fs.rm(rawTmp, { recursive: true, force: true });
+  for (const args of [{ action: 'assign', researchers: ['Iris'] }, { ...assignment, workerId: 'worker-1' },
+    { ...assignment, researchers: [] }, { ...assignment, individualGuidance: { Vera: 'Other' } }]) {
+    assert.equal((await team.execute({ ...args, context })).details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
 });
 
@@ -480,13 +270,10 @@ test('role capabilities keep Objective, timed, refinement and paper authority se
   const tools = await registerResearchToolSurface();
   const refinementWorker = researchToolNames('worker', { refinement: true });
   const timedWorker = researchToolNames('worker', { timed: true });
-  for (const name of ['gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read']) {
-    assert.ok(timedWorker.includes(name), name);
-    assert.ok(!refinementWorker.includes(name), name);
-  }
-  for (const name of ['branch_fact_submit', 'math_branch_memory', 'math_branch_context']) {
-    assert.ok(refinementWorker.includes(name), name);
-    assert.ok(!timedWorker.includes(name), name);
+  assert.deepEqual(timedWorker, ['web_search', 'web_fetch', 'fact_search', 'fact_get', 'search_arxiv_theorems', 'math_material_read', 'fact_submit']);
+  assert.deepEqual(refinementWorker, timedWorker);
+  for (const name of ['gm_add', 'math_subgoal_read', 'branch_fact_submit', 'math_branch_memory', 'math_branch_context']) {
+    assert.equal(tools.has(name), false, name);
   }
   for (const role of ['main', 'worker', 'verifier']) {
     for (const options of [{ objective: true }, { timed: true }, ...(role === 'worker' ? [{ objective: true, leader: true }, { refinement: true }] : [])]) {
@@ -498,7 +285,7 @@ test('role capabilities keep Objective, timed, refinement and paper authority se
   }
   assert.deepEqual(researchToolNames('verifier'), ['web_search', 'web_fetch', 'search_arxiv_theorems', 'math_material_read', 'math_verification_report']);
 
-  for (const forbidden of ['fact_submit', 'fact_revoke', 'gm_add', 'math_timed_assign', 'math_timed_subgoal', 'team', 'goal', 'objective_fact_prune', 'decide_refinement_review', 'manage_proof_artifact', 'start_refinement']) {
+  for (const forbidden of ['fact_submit', 'fact_revoke', 'gm_add', 'math_timed_assign', 'math_timed_subgoal', 'team', 'goal', 'fact_prune', 'main_fact_graph', 'decide_refinement_review', 'manage_proof_artifact', 'start_refinement']) {
     assert.ok(!REFINER_APP_TOOLS.includes(forbidden), `refiner must not have ${forbidden}`);
   }
   for (const unsafe of UNSAFE_TOOLS) {
@@ -563,12 +350,8 @@ test('role capabilities keep Objective, timed, refinement and paper authority se
 });
 
 test('retired actions are absent from schemas and fail before dispatch', async () => {
-  const timedSubgoalCalls = [];
-  const tools = await registerResearchToolSurface({ research: { invoke: async (name, args) => {
-    timedSubgoalCalls.push({ name, args });
-    return { subgoals: [] };
-  } } });
-
+  const calls = [];
+  const tools = await registerResearchToolSurface({ projects: { invokeObjective: async (...args) => { calls.push(args); return {}; } } });
   // 1. branch_create is absent from math_proof_refinement schema, examples, error replies, and diagnostics skill
   const refTool = tools.get('math_proof_refinement');
   assert.ok(!refTool.parameters.properties.action.enum.includes('branch_create'));
@@ -588,9 +371,9 @@ test('retired actions are absent from schemas and fail before dispatch', async (
   const diagSkill = await fs.readFile(path.join(REPO_ROOT, 'packages/hana-math/skills/research-diagnostics/SKILL.md'), 'utf8');
   assert.doesNotMatch(diagSkill, /branch_create/);
 
-  const subgoalTool = tools.get('math_timed_subgoal');
+  assert.equal(tools.has('math_timed_subgoal'), false);
   for (const [name, forbidden] of [
-    ['math_timed_subgoal', /delegate|subproject_/],
+    ['main_objective', /delegate|subproject_/],
     ['team', /worker_models|workerId|slot|thinkingLevel/i],
     ['goal', /continue_work|math_project_main/],
     ['math_team_refinement', /workerId|legacy slot|plan_save|plan_start/],
@@ -602,13 +385,12 @@ test('retired actions are absent from schemas and fail before dispatch', async (
       assert.ok(parameters.properties.action.description?.includes(action), name + '.' + action);
     }
   }
-  const timedCtx = { sessionId: 'timed-main', sessionPath: '/tmp/timed-main.jsonl', callToken: 'tok-timed' };
-  const okList = await subgoalTool.execute({ action: 'list', context: timedCtx });
-  assert.equal(okList.isError ?? false, false);
-  assert.deepEqual(timedSubgoalCalls, [{ name: 'math_timed_subgoal', args: { action: 'list' } }]);
+  const context = { sessionId: 'main', sessionPath: '/tmp/main.jsonl', callToken: 'tok' };
+  const objectives = tools.get('main_objective');
+  assert.equal((await objectives.execute({ action: 'list', context })).isError, false);
   for (const action of ['delegate', 'subproject_status', 'subproject_merge']) {
-    const denied = await subgoalTool.execute({ action, subgoalId: 'sg-1', context: timedCtx });
+    const denied = await objectives.execute({ action, context });
     assert.equal(denied.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   }
-  assert.equal(timedSubgoalCalls.length, 1);
+  assert.deepEqual(calls, [['objective', { action: 'list' }, context]]);
 });

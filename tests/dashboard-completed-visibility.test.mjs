@@ -29,7 +29,7 @@ test('completed project stays visible immediately after goal complete, after def
     assert.ok(immediate.endedAt >= before && immediate.endedAt <= after);
   }
 
-  // 2. Simulate a pre-existing stale `pending` archive barrier on disk + restart with deferHistoricalWork: true.
+  // 2. Simulate a pre-existing stale `pending` archive barrier on disk and restart.
   await f.service.dispose();
   const archive = createWorkspaceSnapshotArchive(createContextStore(f.dataDir));
   await archive.begin({ projectId: id, endedAt: Date.now() + 1000, scopeSeal: 'd'.repeat(64) }, () => true);
@@ -40,7 +40,6 @@ test('completed project stays visible immediately after goal complete, after def
     research: f.research,
     createCore: () => assert.fail('discovery must not create a Core'),
     literature: { search: async () => ({ results: [] }) },
-    deferHistoricalWork: true,
   });
   t.after(() => reopened.dispose());
 
@@ -284,7 +283,7 @@ test('after deferred restart with 0 active projects, pausing one project still e
   const projCompleted = await f.create({ problem: 'Completed before restart', researchers: [], capacity: 1 });
   await completeDashboardGoal(f, projCompleted);
 
-  // Add an unrelated damaged project dir on disk and restart with deferHistoricalWork: true.
+  // Add an unrelated damaged project dir on disk and restart.
   const brokenDir = path.join(f.dataDir, 'research/projects/project-damaged-other');
   await fs.mkdir(brokenDir, { recursive: true });
   await fs.writeFile(path.join(brokenDir, 'project.json'), '{not-valid-json');
@@ -296,7 +295,6 @@ test('after deferred restart with 0 active projects, pausing one project still e
     research: f.research,
     createCore: () => assert.fail('discovery must not create a Core'),
     literature: { search: async () => ({ results: [] }) },
-    deferHistoricalWork: true,
   });
   t.after(() => reopened.dispose());
 

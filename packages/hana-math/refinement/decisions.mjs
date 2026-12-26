@@ -65,8 +65,9 @@ export function createRefinementDecisions({
       });
 
       if (failedWake) {
-        // L1 reads update telemetry even when worker admission is later denied.
-        const progress = (t) => canonicalJson({ ...t, updatedAt: undefined, metrics: { ...t.metrics, factsRead: undefined } });
+        // Reads and retiring an earlier run are not progress. A new attachment increments workerRuns.
+        const progress = ({ updatedAt, activeWorkerRun, activeWorkerRuns, lastWorkerExit, metrics, ...task }) =>
+          canonicalJson({ ...task, metrics: { ...metrics, factsRead: undefined } });
         // Only a current wake may register a deferred pause on a pending worker start.
         if (fromStatus !== 'running' || idx.activeTaskId !== taskId
           || progress(task) !== progress(failedWake.task) || failedWake.workerBusy()) return snapshot();
@@ -270,14 +271,15 @@ export function createRefinementDecisions({
       check(hasCoreAdapter(), 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is required for objective_fact_revoke');
 
       const revokedSet = new Set();
+      const unproved = new Set();
       const invalidProofs = [];
       await runWithFactLock(projectId, async () => {
         for (const fid of suspectFactIds) {
           try {
             const res = await invokeCore(projectId, 'objective_fact_revoke', { action: 'revoke_fact', factId: fid, reason: cleanReason });
-            for (const r of res?.revokedFactIds || res?.revoked || [fid]) revokedSet.add(r);
-            for (const u of res?.unprovedFactIds || []) revokedSet.add(u);
-            if (Array.isArray(res?.invalidProofs)) invalidProofs.push(...res.invalidProofs);
+            for (const r of res.revokedFactIds) revokedSet.add(r);
+            for (const u of res.unprovedFactIds) unproved.add(u);
+            invalidProofs.push(...res.invalidProofs);
           } catch (err) {
             const code = err?.coreError?.code || err?.coreCode || err?.cause?.coreError?.code || err?.code;
             if (code === 'revoked' || code === 'fact_revoked') {
@@ -289,19 +291,21 @@ export function createRefinementDecisions({
         }
       });
       const revokedFactIds = [...revokedSet];
+      const unprovedFactIds = [...unproved].filter(fid => !revokedSet.has(fid));
+      const lost = fid => revokedSet.has(fid) || unproved.has(fid);
 
       // Mark ONLY branches actually affected by the confirmed revocation (never terminate unrelated pending_review branches!)
       for (const bid of Object.keys(idx.branches)) {
         const b = bid === branchId ? branch : await store.readBranch(projectId, bid);
         const overlapsRevoked = bid === branchId
-          || computeBranchAllowedFactIds(b).some((f) => revokedSet.has(f))
-          || (b.errorFreeze?.suspectFactIds || []).some((f) => revokedSet.has(f));
+          || computeBranchAllowedFactIds(b).some(lost)
+          || (b.errorFreeze?.suspectFactIds || []).some(lost);
         if (overlapsRevoked) {
           b.errorFreeze = {
             ...(b.errorFreeze || { suspectFactIds }),
             frozen: true,
             status: 'revoked',
-            resolution: { outcome: 'confirmed_error', reason: cleanReason, actor: cleanActor, revokedFactIds, resolvedAt: now },
+            resolution: { outcome: 'confirmed_error', reason: cleanReason, actor: cleanActor, revokedFactIds, unprovedFactIds, resolvedAt: now },
           };
           await store.saveBranch(projectId, b);
           idx.branches[bid] = summarizeBranch(b);
@@ -343,6 +347,7 @@ export function createRefinementDecisions({
         branchId,
         outcome: 'confirmed_error',
         revokedFactIds,
+        unprovedFactIds,
         affectedArtifacts,
         ...(downstreamBroadcast ? { downstreamBroadcast } : {}),
         errorFreeze: structuredClone(branch.errorFreeze),

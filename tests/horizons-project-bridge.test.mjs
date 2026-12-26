@@ -84,7 +84,9 @@ async function setup(t) {
     assert.equal(receipt.startGoal, false);
     assert.equal(receipt.startup.state, 'skipped');
     assert.equal(receipt.goalState, 'unmanaged');
-    assert.deepEqual(await projects.goal('status', { projectId }, origin), { projectId, managed: false });
+    assert.deepEqual(await projects.goal('status', { projectId }, origin), {
+      projectId, managed: false, state: 'unmanaged', authorized: false, inFlight: false, researchers: null,
+    });
     assert.equal(f.calls.sends.length, 0);
     assert.equal(f.calls.starts.length, 0);
     return receipt;

@@ -1,61 +1,27 @@
+import { exampleForTool } from '../packages/hana-math/research/tool-declarations.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { normalizeToolInput, exampleForTool } from '../packages/hana-math/tool-normalizer.mjs';
+import { normalizeToolInput } from '../packages/hana-math/tool-normalizer.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildPaperToolDefinitions } from '../packages/hana-math/paper-studio/paper-tools.mjs';
 
 const FID = '0123456789abcdef';
-const PRED = 'fedcba9876543210';
 
 test('tool-normalizer maps snake_case <-> camelCase aliases across research and paper tools', () => {
   const cases = [
-    // Facts and graph navigation
-    ['fact_get', { factId: FID }, { fact_id: FID }],
-    ['fact_get', { id: FID }, { fact_id: FID }],
-    ['fact_revoke', { factId: FID, reason: 'bad' }, { fact_id: FID, reason: 'bad' }],
     ['search_arxiv_theorems', { query: 'Q', numResults: '15' }, { query: 'Q', num_results: 15 }],
     ['search_arxiv_theorems', { query: 'riemann', numResults: '500' }, { query: 'riemann', num_results: 100 }],
-    ['fact_graph_map', { includeSolvedSubgoals: true }, { include_solved_subgoals: true }],
-    ['graph_neighbors', { subgoal_id: 'sg-01', depth: '2', includeFolded: true }, { anchorId: 'sg-01', depth: 2, include_folded: true }],
-    ['graph_neighbors', { anchor_id: 'sg-1', includeFolded: true, includeVerified: false, depth: '2' },
-      { anchorId: 'sg-1', include_folded: true, include_verified: false, depth: 2 }],
-
-    // Memory, assignments and project controls
-    ['gm_recent', { subgoalId: 'sg-02', beforeId: FID, includeVerified: true, limit: 200 },
-      { subgoal: 'sg-02', before_id: FID, include_verified: true, limit: 50 }],
-    ['gm_recent', { beforeId: FID, includeVerified: true, includeFolded: false, limit: '999' },
-      { before_id: FID, include_verified: true, include_folded: false, limit: 50 }],
-    ['gm_search', { query: 'Q', limit: '8', includeFolded: false }, { query: 'Q', limit_per_kind: 8, include_folded: false }],
-    ['gm_search', { query: 'x', limitPerKind: '999', includeVerified: true, includeFolded: true },
-      { query: 'x', limit_per_kind: 128, include_verified: true, include_folded: true }],
-    ['gm_get', { entry_id: FID }, { id: FID }],
-    ['gm_get', { entryId: FID }, { id: FID }],
-    ['math_subgoal_read', { action: 'get', subgoal_id: 'sg-01', status: null }, { action: 'get', subgoalId: 'sg-01' }],
-    ['math_timed_subgoal', { action: 'solve', subgoal_id: 'sg-01', fact_ids: [FID] }, { action: 'solve', subgoalId: 'sg-01', factIds: [FID] }],
-    ['math_timed_subgoal', { action: 'create', title: 'T', depends_on_fact_ids: [FID], depends_on_subgoal_ids: ['sg-00'] },
-      { action: 'create', title: 'T', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-00'] }],
-    ['math_timed_subgoal', { action: 'create', title: 'T', description: 'D', depends_on_fact_ids: FID, depends_on_subgoal_ids: 'sg-01' },
-      { action: 'create', title: 'T', description: 'D', dependsOnFactIds: [FID], dependsOnSubgoalIds: ['sg-01'] }],
     ['math_project', { action: 'recheck', project_id: 'project-1', researcher: 'Iris', run_id: 'run-1' },
       { action: 'recheck', projectId: 'project-1', researcher: 'Iris', runId: 'run-1' }],
     ['math_project', { action: 'result', project_id: 'project-1', fact_id: FID, limit: '32' },
       { action: 'result', projectId: 'project-1', factId: FID, limit: 32 }],
-    ['math_goal', { action: 'resume', project_id: 'project-1', max_automatic_continues: '3' },
-      { action: 'resume', projectId: 'project-1', maxAutomaticContinues: 3 }],
-    ['math_reference_read', { action: 'fact_get', project_id: 'project-ref', fact_id: FID },
-      { action: 'fact_get', projectId: 'project-ref', factId: FID }],
-    ['math_reference_read', { action: 'gm_search', query: 'q', limit_per_kind: '100', include_verified: true },
-      { action: 'gm_search', query: 'q', limitPerKind: 25, includeVerified: true }],
-    ['math_timed_memory', { action: 'read', limit: '500', offset: '0' }, { action: 'read', limit: 500, offset: 0 }],
-
-    // Submission, independent review and paper tools
-    ['fact_submit', { statement: 'S', proof: 'P', sourceId: FID, externalRefs: [{ key: 'K1' }], glossaryIntroduces: { X: 'set' } },
-      { statement: 'S', proof: 'P', source_id: FID, external_refs: [{ key: 'K1' }], glossary_introduces: { X: 'set' } }],
-    ['fact_submit', { statement: 'S', proof: 'P', predecessors: FID, intuition: null, sourceId: FID, externalRefs: [], glossaryIntroduces: { X: 'def' } },
-      { statement: 'S', proof: 'P', predecessors: [FID], source_id: FID, external_refs: [], glossary_introduces: { X: 'def' } }],
+    ['math_goal', { action: 'resume', project_id: 'project-1', new_main: true },
+      { action: 'resume', projectId: 'project-1', newMain: true }],
+    ['math_proof_refinement', { action: 'task_list', project_id: 'project-1', branch_id: 'rb-1' },
+      { action: 'task_list', projectId: 'project-1', branchId: 'rb-1' }],
     ['math_verification_report', { reportPath: '/tmp/v.json', filePath: '/tmp/v.json', verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] } },
       { verdict: 'correct', verification_report: { summary: 'ok', critical_errors: [], gaps: [] }, repair_hints: '' }],
     ['paper_file', { action: 'read', path: 'OUTLINE.md', start_line: '1', end_line: '20', line_numbers: true },
@@ -75,9 +41,6 @@ test('tool-normalizer maps snake_case <-> camelCase aliases across research and 
   for (const [tool, input, expected] of cases) {
     assert.deepEqual(normalizeToolInput(tool, input), expected, `normalizer mismatch for ${tool} ${JSON.stringify(input)}`);
   }
-  for (const tool of new Set(cases.map(([name]) => name))) {
-    if (!tool.startsWith('paper_') && tool !== 'math_paper') assert.ok(exampleForTool(tool), `missing example for ${tool}`);
-  }
 });
 
 test('tool-normalizer fixes harmless LLM quirks without weakening security/bounds checks', () => {
@@ -85,13 +48,12 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
   const stop = { action: 'stop_worker', researcher: 'Iris' };
   assert.deepEqual(normalizeToolInput('math_proof_refinement', stop), stop);
 
-  // Null intuition is omitted, an empty string survives, and predecessors are deduplicated.
-  assert.deepEqual(normalizeToolInput('fact_submit', {
-    statement: 'S', proof: 'P', intuition: null, predecessors: PRED,
-  }), { statement: 'S', proof: 'P', predecessors: [PRED] });
-  assert.deepEqual(normalizeToolInput('fact_submit', {
-    statement: 'S', proof: 'P', intuition: '', predecessors: [PRED, PRED],
-  }), { statement: 'S', proof: 'P', intuition: '', predecessors: [PRED] });
+  // Coercion applies to declared project selectors. Conflicting spellings
+  // stay visible so the action validator can reject the whole request.
+  assert.deepEqual(normalizeToolInput('math_project', { run_ids: 'run-1' }), { runIds: ['run-1'] });
+  assert.deepEqual(normalizeToolInput('math_project', { fact_ids: [FID, FID] }), { factIds: [FID] });
+  const conflict = { project_id: 'project-a', projectId: 'project-b' };
+  assert.deepEqual(normalizeToolInput('math_project', conflict), conflict);
 
   // math_verification_report strips accidental filePath/reportPath and fills empty repair_hints on correct
   assert.deepEqual(normalizeToolInput('math_verification_report', {
@@ -105,31 +67,24 @@ test('tool-normalizer fixes harmless LLM quirks without weakening security/bound
     repair_hints: '',
   });
 
-  // Read-only limits clamp gracefully instead of failing
-  assert.equal(normalizeToolInput('fact_search', { query: 'Q', limit: 999 }).limit, 128);
   assert.equal(normalizeToolInput('search_arxiv_theorems', { query: 'Q', num_results: 500 }).num_results, 100);
-  assert.equal(normalizeToolInput('graph_neighbors', { anchorId: 'sg-01', depth: 5 }).depth, 5);
-  assert.equal(normalizeToolInput('math_reference_read', { action: 'fact_search', query: 'Q', limit: 200 }).limit, 50);
+  assert.equal(normalizeToolInput('math_project', { action: 'list', limit: 200 }).limit, 200);
 
   // Security spoof keys are NEVER silently stripped
   for (const key of ['sessionId', 'sessionPath', 'agentId', 'callToken', 'ownerPluginId', 'scope', 'role', 'cwd', 'readOnly', 'budget']) {
-    assert.equal(normalizeToolInput('fact_get', { factId: FID, [key]: 'forged' })[key], 'forged', key);
+    assert.equal(normalizeToolInput('math_project', { factId: FID, [key]: 'forged' })[key], 'forged', key);
   }
-  const spoofed = normalizeToolInput('fact_get', { fact_id: FID, sessionPath: '/evil', callToken: 'tok', author: 'spoof' });
+  const spoofed = normalizeToolInput('math_project', { fact_id: FID, sessionPath: '/evil', callToken: 'tok', author: 'spoof' });
   assert.equal(spoofed.sessionPath, '/evil');
   assert.equal(spoofed.callToken, 'tok');
   assert.equal(spoofed.author, 'spoof');
 
-  const assignment = { task: 'T', worker_id: 'W1', thinking_level: 'auto' };
-  assert.deepEqual(normalizeToolInput('math_timed_assign', assignment), assignment);
-
-  // Self-healing example helper returns clean per-action and fallback examples
-  assert.deepEqual(exampleForTool('fact_get'), { fact_id: FID });
+  assert.deepEqual(exampleForTool('fact_get'), { factId: FID });
   assert.ok(exampleForTool('math_verification_report')?.verdict === 'correct');
   assert.equal(exampleForTool('math_project', 'create')?.action, 'create');
-  assert.ok(typeof exampleForTool('math_project', 'create')?.operatorProfile === 'string');
+  assert.deepEqual(exampleForTool('math_project', 'attach_reference').referenceProjects, [{ projectId: 'project-ref' }]);
   assert.equal(exampleForTool('math_project', 'unknown_action')?.action, 'status');
-  assert.equal(exampleForTool('math_timed_subgoal', 'solve')?.action, 'solve');
+  assert.equal(exampleForTool('math_team_refinement', 'unknown')?.action, 'branch_list');
 });
 
 test('paper readers reject patch aliases under the original field name while writers can patch', async () => {
@@ -174,7 +129,7 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   t.after(() => reg.dispose());
   const mathProject = registered.get('math_project');
   const goal = registered.get('goal');
-  const mathSubgoal = registered.get('math_timed_subgoal');
+  assert.equal(registered.has('math_timed_subgoal'), false);
   const parseErr = (res) => JSON.parse(res.content[0].text).error;
   const creatorCtx = { sessionPath: '/creator.jsonl', callToken: 'tok-creator' };
   const boundMainCtx = { sessionPath: '/bound-main.jsonl', callToken: 'tok-main' };
@@ -224,11 +179,11 @@ test('pinpoint actionFields errors include exact offending/missing fields and ac
   assert.match(vrMissingErr.message, /missing required field\(s\) \[projectId, runId, submissionId\]/);
   assert.equal(vrMissingErr.example?.action, 'verification_reads');
 
-  const sgErr = parseErr(await mathSubgoal.execute({
-    action: 'solve', subgoalId: 'sg-01', context: boundMainCtx,
-  }));
-  assert.match(sgErr.message, /missing required field\(s\) \[factIds\]/);
-  assert.equal(sgErr.example?.action, 'solve');
+  const graphErr = parseErr(await registered.get('worker_fact_graph').execute({ action: 'closure', context: boundMainCtx }));
+  assert.equal(graphErr.code, 'RESEARCH_TOOL_INVALID_INPUT');
+  assert.match(graphErr.message, /factIds/);
+  assert.equal(graphErr.example?.action, 'map');
+  assert.equal(calls.length, 2);
 
   const startErr = parseErr(await registered.get('math_goal').execute({ action: 'start', projectId: 'project-1', context: creatorCtx }));
   assert.ok(startErr.message.includes('missing required field(s) [authorized]'));

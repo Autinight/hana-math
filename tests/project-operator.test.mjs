@@ -241,7 +241,9 @@ test('create inherits the App profile after existing admission, snapshots at enq
   await assertFiles(f.dataDir, explicit.projectId, explicitText);
   await assertFiles(f.dataDir, old.projectId, fallback);
   await assertLegacyUnchanged();
-  assert.equal(f.calls.sends.length, 1, 'only explicitly started Goal sends');
+  assert.deepEqual(f.calls.sends.map(s => s.sessionId), [main.sessionId, main.sessionId]);
+  assert.ok(f.calls.sends[0].text.includes(newer.projectId));
+  assert.ok(f.calls.sends[1].text.includes(`Objective ${objectiveId} · Bounds\nJoined: Iris, Rowan`));
   assert.equal(f.calls.tasks.length, 4);
   assert.ok(f.calls.tasks.every(row => row.scope === 'session' && row.delivery === 'next-step' && row.handlerKey === 'math-project-setup'));
   assert.deepEqual(f.calls.starts.map(r => r.input.workerId).sort(), workers.sort());

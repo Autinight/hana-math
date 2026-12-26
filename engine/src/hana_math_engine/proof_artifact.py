@@ -16,7 +16,7 @@ import heapq
 import json
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from hana_math_engine.core._util import utc_now
 from hana_math_engine.core.factgraph import fact_sections, parse_frontmatter
@@ -471,7 +471,7 @@ def extract_closure(
     project_id: str,
     root_fact_ids: Sequence[str],
     artifact_kind: str,
-    target_statement: Optional[str],
+    target_statement: str,
     read_file_bytes: Optional[Callable[[Path], bytes]] = None,
 ) -> Dict[str, Any]:
     """Deterministically extract ``Cl_V(R_V)`` over real verified predecessors.

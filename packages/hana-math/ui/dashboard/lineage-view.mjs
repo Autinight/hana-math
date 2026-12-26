@@ -156,7 +156,7 @@ export function createProjectLineageController({
     }
 
     // 3. Concise top read-only seed review alert banner (for source projects with pending downstream alerts)
-    const pendingAlerts = (data.seedReviewAlerts?.alerts || []).filter((a) => a.reviewStatus === 'pending_review');
+    const { pendingCount, alerts: pendingAlerts = [] } = data.seedReviewAlerts || {};
     if (pendingAlerts.length > 0) {
       const banner = makeEl(doc, 'div', 'lineage-alert-banner');
       banner.setAttribute('role', 'status');
@@ -168,7 +168,7 @@ export function createProjectLineageController({
         : shortTag(first.reporterProjectId);
       const fullFid = typeof first.sourceFactId === 'string' ? first.sourceFactId : '';
       const alertTextEl = makeEl(doc, 'span', 'lineage-alert-text');
-      alertTextEl.appendChild(makeEl(doc, 'span', '', `待复核基座告警（${pendingAlerts.length}）：来自 ${reporter} · Fact `));
+      alertTextEl.appendChild(makeEl(doc, 'span', '', `待复核基座告警（${pendingCount}）：来自 ${reporter} · Fact `));
       const fidCode = makeEl(doc, 'code', 'lineage-fact-id', fullFid);
       fidCode.dataset.factId = fullFid;
       fidCode.title = '完整 Fact ID';
@@ -177,7 +177,8 @@ export function createProjectLineageController({
       banner.appendChild(alertTextEl);
 
       if (pendingAlerts.length > 1) {
-        const moreBtn = makeEl(doc, 'button', 'lineage-alert-toggle', alertsExpanded ? '收起' : `查看全部 ${pendingAlerts.length} 条`);
+        const label = pendingCount > pendingAlerts.length ? `查看最近 ${pendingAlerts.length} 条` : `查看全部 ${pendingCount} 条`;
+        const moreBtn = makeEl(doc, 'button', 'lineage-alert-toggle', alertsExpanded ? '收起' : label);
         moreBtn.type = 'button';
         moreBtn.dataset.action = 'toggle-alerts-list';
         moreBtn.onclick = () => {

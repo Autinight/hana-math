@@ -424,10 +424,10 @@ def graph_neighbors(
         for dep_id in sg['dependsOnSubgoalIds']:
             if dep_id in traversable_subgoals:
                 add_edge(('subgoal', sg_id), ('subgoal', dep_id), 'subgoal_depends_on_subgoal')
-            elif not include_folded:
+            else:
                 # Bridge through a solved prerequisite subgoal directly to its verified solving facts
-                dep_sg = subgoals_by_id.get(dep_id)
-                if dep_sg is not None and dep_sg['status'] == 'solved':
+                dep_sg = subgoals_by_id[dep_id]
+                if dep_sg['status'] == 'solved':
                     for fid in dep_sg['solvedFactIds']:
                         if fid in visible_facts:
                             add_edge(('subgoal', sg_id), ('fact', fid), 'solved_subgoal_fact')

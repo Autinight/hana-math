@@ -1,7 +1,7 @@
 import { check, fields, assertNotSuperseded, isProjectSuperseded } from './primitives.mjs';
 import { readAvatarAttachment } from '../session-attachments.mjs';
 import { objectiveEvent } from '../objective-tools.mjs';
-import { objectiveSessionInstructions } from '../profile-service.mjs';
+import { objectiveMainInstructions } from '../profile-service.mjs';
 import { contextId } from '../context-service.mjs';
 import { line, referenceText } from '../messages.mjs';
 import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
@@ -169,7 +169,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
       : (referenceProjects?.length ? 'Read-only references: math_reference_read (action: "list")' : '');
     const title = typeof p.meta.title === 'string' && p.meta.title.trim() ? Array.from(p.meta.title.trim()).slice(0, 128).join('') : '';
     return [
-      objectiveSessionInstructions('main'),
+      objectiveMainInstructions(),
       `Project ${projectId}${title ? ` · ${title}` : ''}`,
       [strategyText(researchMode), refLine].filter(Boolean).join('\n'),
       restoredContext(),
@@ -187,14 +187,14 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
         : referenceReader.getObjectiveMounted(projectId),
     ]);
     check(context.team.researchers, 'POOL_ROSTER_REQUIRED');
-    const prefix = [objectiveSessionInstructions('main'), `Project ${projectId} · Goal\n${problem}`,
+    const prefix = [objectiveMainInstructions(), `Project ${projectId} · Goal\n${problem}`,
       `Operator instructions\n${operatorProfile ?? line('noPreferences')}`,
       teamText(context.team),
       [strategyText(researchMode), 'math_material_read: PROBLEM.md, OPERATOR.md, skills', referenceText(referenceProjects)]
         .filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
     const available = SESSION_PROMPT_BYTES - Buffer.byteLength(prefix) - 512;
     const work = currentWork(context);
-    return prefix + '\n\n' + (Buffer.byteLength(work) <= available ? work : 'objective.list');
+    return prefix + '\n\n' + (Buffer.byteLength(work) <= available ? work : 'main_objective.list');
   }
   return { privateProjectList, privateProjectSettings, staffing, researcher, kickoff, handoff, publicProject, status, update };
 }

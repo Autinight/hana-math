@@ -50,15 +50,25 @@ test('any external Hana assistant can list, inspect, configure, finalize, follow
   const unfollowed = await f.service.dashboardUnfollow({ projectId: p.projectId }, ASSISTANT_B);
   assert.deepEqual(unfollowed, { projectId: p.projectId, enabled: false });
 
-  // Goal lifecycle from Assistant B (start -> pause -> resume -> stop)
+  // External sessions share Goal control. The bound Main cannot use either control path.
   const startedGoal = await f.service.goal('start', { projectId: p.projectId, authorized: true }, ASSISTANT_B);
   assert.equal(startedGoal.state, 'active');
+  const mainDenied = async action => {
+    await assert.rejects(f.service.invokeObjective('goal', { action }, p.context), { code: 'PROJECT_TOOL_DENIED' });
+    await assert.rejects(f.service.goal(action, { projectId: p.projectId }, p.context), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  };
+  await mainDenied('stop');
   const pausedGoal = await f.service.goal('pause', { projectId: p.projectId }, ASSISTANT_B);
   assert.equal(pausedGoal.state, 'paused');
   const resumedGoal = await f.service.goal('resume', { projectId: p.projectId }, ASSISTANT_C);
   assert.equal(resumedGoal.state, 'active');
   const stoppedGoal = await f.service.goal('stop', { projectId: p.projectId }, ASSISTANT_C);
   assert.equal(stoppedGoal.state, 'stopped');
+  await mainDenied('resume');
+  await assert.rejects(f.service.goal('resume', { projectId: p.projectId, newMain: true }, p.context), { code: 'PROJECT_OWNER_DENIED' });
+  const current = await f.service.invokeObjective('goal', { action: 'status' }, p.context);
+  assert.equal(current.state, 'stopped');
+  assert.equal(current.generation, stoppedGoal.generation);
 
   // External assistant can also run read-only doctor diagnostics
   const doc = await f.service.doctor({ projectId: p.projectId }, ASSISTANT_B);

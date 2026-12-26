@@ -3,14 +3,13 @@ import { objectiveEvent } from '../objective-tools.mjs';
 import { readPages } from '../read-pages.mjs';
 import { assertNotSuperseded, check, text } from './primitives.mjs';
 
-export function createObjectiveTeam({ records, dispatch, research, ready, queueCore, getGoals }) {
+export function createObjectiveTeam({ records, dispatch, ready, queueCore, registerMainEvent, peekGoalState }) {
   records.connectTeam(dispatch.liveTeam);
   async function notify(lease, text, eventId = randomUUID()) {
     const { projectId, objectiveId, attempt: runId } = lease;
-    const registered = await getGoals().notifyEvent(projectId, {
+    await registerMainEvent({
       kind: 'objective_message', projectId, objectiveId, runId, eventId, text,
-    }, { confirmRegistration: true });
-    check(registered, 'MAIN_RESULT_UNCONFIRMED');
+    });
     return { registered: true };
   }
   async function publish(pid, { result, messages = [] }, deliver = dispatch.deliverObjective) {
@@ -38,7 +37,7 @@ export function createObjectiveTeam({ records, dispatch, research, ready, queueC
     const lease = (await records.assignments(projectId)).find(a => a.attempt === runId && a.person === workerId && a.version === assignmentVersion);
     if (!lease || state === 'not-started') return; // Settled failures are reported with the released balance.
     const team = await dispatch.teamStatus(p);
-    const goal = getGoals().peekState(projectId);
+    const goal = peekGoalState(projectId);
     if (goal.state !== 'active' || goal.goalId !== event.goalId || goal.generation !== event.generation) return;
     const result = objectiveEvent('assignment', { researcher, outcome: state, objectiveTitle: lease.title });
     return notify(lease, result + '\n' + objectiveEvent('capacity', team), 'launch-' + runId);
@@ -66,16 +65,14 @@ export function createObjectiveTeam({ records, dispatch, research, ready, queueC
     const others = (await records.assignments(lease.projectId)).filter(a => a.objectiveId === lease.objectiveId && a.id !== lease.id);
     return publish(lease.projectId, { messages: others.map(a => ({ runId: a.attempt, text })) });
   }
-  async function corrected(pid, { revokedFactIds, invalidProofs }, reason) {
-    const lost = new Set(revokedFactIds);
-    const notices = [...revokedFactIds.map(factId => objectiveEvent('premiseLost', { factId, reason })),
-      ...invalidProofs.filter(ref => !lost.has(ref.factId)).map(ref => objectiveEvent('proofRevoked', ref))];
+  async function corrected(pid, { revokedFactIds, unprovedFactIds, invalidProofs }, reason) {
+    const lost = new Set([...revokedFactIds, ...unprovedFactIds]);
+    const notices = [...lost].map(factId => objectiveEvent('premiseLost', { factId, reason }));
+    for (const ref of invalidProofs) {
+      if (!lost.has(ref.factId)) notices.push(objectiveEvent('proofRevoked', ref));
+    }
     const team = await records.assignments(pid);
     return publish(pid, { messages: team.map(member => ({ runId: member.attempt, text: notices.join('\n') })) });
-  }
-  async function standby(lease, reason) {
-    const current = await records.context(lease);
-    return notify(lease, objectiveEvent('standby', { ...current, researcher: lease.romanName, reason }));
   }
   const status = (p, ctx, options) => dispatch.status(p, ctx, records.summaries, options);
   async function main(p, ctx, name, args, readOnly) {
@@ -117,5 +114,5 @@ export function createObjectiveTeam({ records, dispatch, research, ready, queueC
       researchers: [researcher], ...(guidance !== undefined && { individualGuidance: { [researcher]: guidance } }) },
       () => records.load(pid, objectiveId));
   }
-  return { main, worker, status, context: records.context, verified, corrected, standby, reserved, launched, departed };
+  return { main, worker, status, context: records.context, verified, corrected, reserved, launched, departed };
 }

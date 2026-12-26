@@ -37,6 +37,14 @@ test('official get/list projections jointly prove the session, never internal se
   assert.equal(Object.hasOwn(f.get, 'kind'), false); assert.equal(Object.hasOwn(f.get, 'lifecycle'), false); assert.equal(Object.hasOwn(f.row, 'namespace'), false);
 });
 
+test('a nullable list namespace leaves the namespace proof to get', async () => {
+  const f = fixture(); f.row.namespace = null;
+  assert.equal((await f.read()).namespace, 'app');
+  f.get.namespace = 'home';
+  await assert.rejects(f.read(), { code: 'SESSION_INFO_INVALID' });
+  assert.equal(f.calls.some(c => c.verb === 'session:abort'), false);
+});
+
 test('future fully populated projections work only when public fields agree', async () => {
   const f = fixture(); Object.assign(f.get, { kind: f.row.kind, lifecycle: 'active' }); f.row.namespace = 'app';
   assert.equal((await f.read()).kind, f.row.kind);
@@ -52,7 +60,6 @@ for (const [label, change] of [
   ['get locator missing', (f) => { delete f.get.path; }],
   ['get wrong stable ID', (f) => { f.get.sessionId = 'other'; }],
   ['list namespace contradictory', (f) => { f.row.namespace = 'code'; }],
-  ['list namespace explicit null', (f) => { f.row.namespace = null; }],
   ['list owner contradictory', (f) => { f.row.ownerPluginId = 'foreign'; }],
   ['list visibility contradictory', (f) => { f.row.visibility = 'public'; }],
   ['list agent contradictory', (f) => { f.row.agentId = 'other-agent'; }],

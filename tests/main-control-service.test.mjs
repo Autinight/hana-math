@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { createProjectRoster } from '../packages/hana-math/project/roster.mjs';
+import { createProjectRoster, restoredContext } from '../packages/hana-math/project/roster.mjs';
 import assert from 'node:assert/strict';
 import { createMainControlService, MAIN_CONTROL_INTERVAL_MS as BEAT, MAIN_CONTROL_AUDIT_MS as AUDIT } from '../packages/hana-math/main-control-service.mjs';
 
@@ -42,6 +42,7 @@ async function fixture(t, behavior = {}, seed = {}) {
         const record = { ...structuredClone(input), scheduleId: 'alarm-' + (++nextSchedule), pluginId: APP, enabled: true, intervalMs: null };
         schedules.set(record.scheduleId, record); if (behavior.schedule) await behavior.schedule(record); return structuredClone(record); },
       async getSchedule(id) { call('getSchedule', { id }); if (behavior.getSchedule) await behavior.getSchedule(id); return schedules.has(id) ? structuredClone(schedules.get(id)) : null; },
+      async listSchedules() { call('listSchedules'); const rows = structuredClone([...schedules.values()]); return behavior.listSchedules ? behavior.listSchedules(rows) : rows; },
       async unschedule(id) { call('unschedule', { id }); if (behavior.unschedule) await behavior.unschedule(id);
         if (!schedules.delete(id)) throw Object.assign(new Error('Host delete is not idempotent'), { code: 'APP_HOST_ERROR' }); return { ok: true }; },
       create: unexpected('tasks.create'), complete: unexpected('tasks.complete'), fail: unexpected('tasks.fail'),
@@ -102,33 +103,36 @@ async function fixture(t, behavior = {}, seed = {}) {
 
 test('deferred historical alarm cannot hold startup or fresh admission', { timeout: 4000 }, async t => {
   const before = await fixture(t), freshId = 'project-fresh', key = `${BASE}/${PROJECT}.json`;
-  const old = await before.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 3 });
+  const old = await before.start();
   const image = before.files.get(key), schedules = new Map(before.schedules);
   const staleEvent = { kind: 'schedule', scheduleId: old.alarm.id, input: schedules.get(old.alarm.id).payload };
   await before.service.dispose(); // Retain the pre-disposal crash image, with no live old owner.
   const entered = deferred(), release = deferred(), reads = [];
   const opening = fixture(t, { read: (_row, name) => reads.push(name), async getSchedule(id) {
     if (id === staleEvent.scheduleId) { entered.resolve('historical alarm lookup'); await release.promise; }
-  } }, { files: [[key, image]], schedules, options: { deferHistoricalWork: true } });
+  } }, { files: [[key, image], [`${BASE}/project-unregistered.json`, '{}']], schedules,
+    options: { includesProject: id => id === PROJECT || id === freshId } });
   try {
     const outcome = await Promise.race([opening.then(() => 'ready'), entered.promise]);
     assert.equal(outcome, 'ready', 'fresh admission must be reachable while the old alarm lookup is held');
     const f = await opening;
     assert.deepEqual(reads, []);
+    assert.equal(f.service.diagnostic('project-unregistered'), null);
+    assert.deepEqual(f.service.peekState(PROJECT), { managed: true, state: 'blocked', historicalDeferred: true });
     assert.deepEqual(f.service.monitorLifecycle(PROJECT), { state: 'unknown' });
+    await assert.rejects(f.service.startFromSetup(PROJECT, BINDING), { code: 'MAIN_CONTROL_ALREADY_EXISTS' });
     assert.equal(f.service.diagnostic(PROJECT).state, 'unknown');
     assert.throws(() => f.service.admit(PROJECT), { code: 'MAIN_CONTROL_WORK_DENIED' });
     assert.equal(f.service.assertAdmission(f.service.admit(freshId)), true);
     assert.deepEqual(before.rawHandler(staleEvent), { status: 'ignored' });
     assert.deepEqual(f.rawHandler(staleEvent), { status: 'ignored' });
-    await f.service.activateRestarts();
-    const fresh = await f.service.start({ projectId: freshId, authorized: true, maxAutomaticContinues: 2 }, f.creator);
+    const fresh = await f.service.start({ projectId: freshId, authorized: true }, f.creator);
     assert.equal(fresh.state, 'active');
     const freshStatus = () => f.service.status({ projectId: freshId }, f.creator);
     await until(async () => (await freshStatus()).send?.state === 'accepted');
     await f.service.notifyEvent(freshId, syntheticMessage(1, { projectId: freshId }), { confirmRegistration: true });
-    await until(async () => (await freshStatus()).continuationBudget.reserved === 1 && f.count('send') === 2);
-    assert.deepEqual((await freshStatus()).continuationBudget, { limit: 2, reserved: 1 });
+    await until(async () => { const { send } = await freshStatus(); return send?.kind === 'event' && send.state === 'accepted'; });
+    assert.deepEqual(sent(f).slice(1).map(s => s.text), [syntheticMessage(1).text]);
     assert.equal(f.count('schedule'), 1);
     assert.deepEqual(reads, []);
     assert.deepEqual(await f.service.prepareProject(PROJECT), { state: 'loaded' });
@@ -136,7 +140,7 @@ test('deferred historical alarm cannot hold startup or fresh admission', { timeo
     assert.equal(historical.managed, true);
     assert.equal(historical.state, 'blocked');
     assert.equal(historical.historicalDeferred, true);
-    assert.deepEqual(historical.continuationBudget, old.continuationBudget);
+    assert.equal(historical.goalId, old.goalId);
     assert.deepEqual(reads, [key]);
     assert.deepEqual(f.rawHandler(staleEvent), { status: 'ignored' });
     assert.equal(f.count('getSchedule'), 0);
@@ -150,27 +154,30 @@ test('deferred historical alarm cannot hold startup or fresh admission', { timeo
   }
 });
 
-test('deferred resume confirms only its own alarm, fences concurrent requests, and preserves spent budget', { timeout: 4000 }, async t => {
+test('deferred resume confirms only its own alarm, fences concurrent requests and preserves review deadlines', { timeout: 4000 }, async t => {
   const before = await fixture(t), sibling = 'project-neighbor', key = `${BASE}/${PROJECT}.json`, otherKey = `${BASE}/${sibling}.json`;
-  await before.start({ maxAutomaticContinues: 3 });
+  await before.start();
   before.service.notifyEvent(PROJECT, syntheticMessage(1));
   await until(() => before.count('send') === 2);
   const old = await before.settled(), image = before.files.get(key), schedules = new Map(before.schedules);
-  assert.deepEqual(old.continuationBudget, { limit: 3, reserved: 1 });
+  assert.equal(old.send.kind, 'event');
   const stale = { kind: 'schedule', scheduleId: old.alarm.id, input: schedules.get(old.alarm.id).payload };
   const otherImage = JSON.stringify({ ...JSON.parse(image), projectId: sibling });
   await before.service.dispose();
   const entered = deferred(), release = deferred(), reads = [];
   const f = await fixture(t, { read: (_row, name) => reads.push(name), async getSchedule(id) {
     if (id === old.alarm.id) { entered.resolve(); await release.promise; }
-  } }, { options: { deferHistoricalWork: true }, files: [[key, image], [otherKey, otherImage]], schedules });
+  } }, { files: [[key, image], [otherKey, otherImage]], schedules });
   const args = { projectId: PROJECT };
   const outsider = { callToken: 'opaque-outsider-token', sessionPath: '/fixture/outsider.jsonl' };
   await assert.rejects(f.service.resume(args, outsider), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  await assert.rejects(f.service.resume({ ...args, maxAutomaticContinues: 5 }, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(f.service.resume({ ...args, maxAutomaticContinues: 5 }, f.main), { code: 'MAIN_CONTROL_INVALID_INPUT' });
   assert.deepEqual(reads, []);
   await assert.rejects(f.service.start({ ...args, authorized: true }, f.creator), { code: 'MAIN_CONTROL_ALREADY_EXISTS' });
   await assert.rejects(f.service.stop(args, f.creator), { code: 'MAIN_CONTROL_HISTORY_DEFERRED' });
+  assert.deepEqual(reads, []);
+  await assert.rejects(f.service.resume(args, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  assert.equal(f.count('getSchedule'), 0);
   assert.equal(f.files.get(key), image);
   const resumed = f.service.resume(args, f.creator);
   try {
@@ -186,28 +193,30 @@ test('deferred resume confirms only its own alarm, fences concurrent requests, a
   assert.equal(active.goalId, old.goalId);
   assert.equal(active.generation, old.generation + 1);
   assert.notEqual(active.alarm.token, old.alarm.token);
-  assert.deepEqual(active.continuationBudget, old.continuationBudget);
+  assert.equal(active.nextControlAt, old.nextControlAt);
+  assert.equal(active.nextAuditAt, old.nextAuditAt);
   assert.deepEqual(f.rawHandler(stale), { status: 'ignored' });
   assert.deepEqual(before.rawHandler(stale), { status: 'ignored' });
   assert.deepEqual(f.calls.filter(c => ['getSchedule', 'unschedule'].includes(c.name)), [
     { name: 'getSchedule', input: { id: old.alarm.id } }, { name: 'unschedule', input: { id: old.alarm.id } },
   ]);
   assert.equal(f.count('send'), 1);
-  assert.match(f.calls.find(c => c.name === 'send').input.text, /Outstanding events: none/);
+  assert.match(sent(f)[0].text, /Research has resumed after an interruption/);
+  assert.equal(sent(f)[0].text.includes(syntheticMessage(1).text), false);
   assert.deepEqual(reads, [key]);
   assert.equal(f.files.get(otherKey), otherImage);
 });
 
 for (const concern of ['schedule-receipt', 'pending-send', 'dispose']) test(`deferred resume fails closed on ${concern}`, { timeout: 4000 }, async t => {
   const before = await fixture(t), key = `${BASE}/${PROJECT}.json`;
-  const old = await before.start({ maxAutomaticContinues: 3 }), meta = JSON.parse(before.files.get(key));
+  const old = await before.start(), meta = JSON.parse(before.files.get(key));
   const schedules = new Map(before.schedules), entered = deferred(), release = deferred();
   if (concern === 'schedule-receipt') schedules.get(old.alarm.id).payload.token = 'foreign-token';
   if (concern === 'pending-send') meta.send.state = 'pending';
   const image = JSON.stringify(meta);
   await before.service.dispose();
   const f = await fixture(t, { async getSchedule() { if (concern === 'dispose') { entered.resolve(); await release.promise; } } },
-    { options: { deferHistoricalWork: true }, files: [[key, image]], schedules });
+    { files: [[key, image]], schedules });
   const result = f.service.resume({ projectId: PROJECT }, f.creator);
   if (concern === 'dispose') try {
     await Promise.race([entered.promise, result.then(() => assert.fail('resume bypassed held schedule lookup'))]);
@@ -220,14 +229,95 @@ for (const concern of ['schedule-receipt', 'pending-send', 'dispose']) test(`def
   for (const name of ['unschedule', 'send', 'schedule', 'subscribe']) assert.equal(f.count(name), 0, name);
 });
 
+async function alarmCrash(t, creation) {
+  const before = await fixture(t), key = `${BASE}/${PROJECT}.json`;
+  const old = await before.start(), meta = JSON.parse(before.files.get(key));
+  const row = before.schedules.get(old.alarm.id);
+  if (creation) Object.assign(meta.alarm, { id: null, creation });
+  await before.service.dispose();
+  return { row, seed: { files: [[key, JSON.stringify(meta)]] } };
+}
+
+for (const creation of ['pending', 'unknown']) for (const registered of [false, true])
+test(`deferred ${creation} alarm without ID: registered=${registered} reconciles once and fences late delivery`, async t => {
+  const { row, seed } = await alarmCrash(t, creation);
+  const f = await fixture(t, {}, seed);
+  if (registered) f.schedules.set(row.scheduleId, row);
+  if (creation === 'unknown') f.schedules.set('other', { ...row, scheduleId: 'other', handlerKey: null, payload: null });
+  assert.equal((await f.status()).goalCleanupPending, true);
+  assert.equal(f.count('listSchedules'), 0);
+  await f.service.resume({ projectId: PROJECT }, f.creator);
+  const active = await f.settled();
+  assert.equal(active.state, 'active');
+  assert.equal(active.generation, row.payload.generation + 1);
+  assert.notEqual(active.alarm.token, row.payload.token);
+  assert.equal(f.count('listSchedules'), 1);
+  assert.equal(f.count('getSchedule'), 0);
+  assert.deepEqual(f.calls.filter(c => c.name === 'unschedule').map(c => c.input.id), registered ? [row.scheduleId] : []);
+  assert.equal(f.schedules.has('other'), creation === 'unknown');
+  assert.deepEqual(f.rawHandler({ kind: 'schedule', scheduleId: row.scheduleId, input: row.payload }), { status: 'ignored' });
+  assert.equal(f.count('send'), 1);
+  assert.equal(f.count('schedule'), 1);
+});
+
+test('deferred alarm lookup rejects invalid, conflicting and ambiguous lists; retry cleans the original generation once', async t => {
+  const { row, seed } = await alarmCrash(t, 'pending'), behavior = {}, args = { projectId: PROJECT };
+  const f = await fixture(t, behavior, { ...seed, schedules: [[row.scheduleId, row]] });
+  behavior.listSchedules = () => { throw Object.assign(new Error(), { code: 'APP_HOST_ERROR' }); };
+  const paused = await f.service.pause(args, f.creator);
+  assert.equal(paused.error, 'APP_HOST_ERROR');
+  assert.equal(paused.goalCleanupPending, true);
+  for (const rows of [null, [null], [{ ...row, runAt: row.runAt + 1 }], [{ ...row, payload: { ...row.payload, generation: paused.generation } }],
+    [row, { ...row, scheduleId: 'duplicate' }]]) {
+    behavior.listSchedules = () => rows;
+    await assert.rejects(f.service.resume(args, f.creator), { code: 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED' });
+    assert.deepEqual((await f.status()).alarm, paused.alarm);
+  }
+  assert.equal(f.count('unschedule'), 0);
+  assert.equal(f.count('send'), 0);
+  assert.equal(f.count('schedule'), 0);
+  const release = f.gate(), calls = f.count('listSchedules');
+  behavior.listSchedules = async rows => { await release.promise; return rows; };
+  const pausing = f.service.pause(args, f.creator);
+  await until(() => f.count('listSchedules') > calls);
+  const resuming = f.service.resume(args, f.creator);
+  await flush();
+  assert.equal(f.count('listSchedules'), calls + 1);
+  assert.equal(f.count('send'), 0);
+  release.resolve();
+  await pausing;
+  assert.equal((await resuming).state, 'active');
+  assert.equal(f.count('unschedule'), 1);
+  assert.equal(f.count('getSchedule'), 0);
+  assert.ok(f.writes.some(m => m.alarm.id === row.scheduleId && m.alarm.cleanup.state === 'pending'));
+});
+
+test('deferred pause never deletes by a stale alarm ID; retries require a matching receipt or explicit absence', async t => {
+  const { row, seed } = await alarmCrash(t), behavior = {}, args = { projectId: PROJECT };
+  const f = await fixture(t, behavior, { ...seed, schedules: [[row.scheduleId, { ...row, handlerKey: 'other' }]] });
+  const paused = await f.service.pause(args, f.creator);
+  assert.equal(paused.error, 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED');
+  assert.equal(paused.alarm.id, row.scheduleId);
+  assert.equal(paused.goalCleanupPending, true);
+  behavior.getSchedule = () => { throw Object.assign(new Error(), { code: 'APP_HOST_ERROR' }); };
+  await assert.rejects(f.service.resume(args, f.creator), { code: 'APP_HOST_ERROR' });
+  assert.equal(f.schedules.has(row.scheduleId), true);
+  behavior.getSchedule = null;
+  f.schedules.delete(row.scheduleId);
+  assert.equal((await f.service.resume(args, f.creator)).state, 'active');
+  assert.equal(f.count('getSchedule'), 3);
+  assert.equal(f.count('unschedule'), 0);
+  assert.equal(f.count('listSchedules'), 0);
+});
+
 test('deferred completed Goal remains readable with its original negative archive witness and unchanged journal', async t => {
   const before = await fixture(t), key = `${BASE}/${PROJECT}.json`;
-  const s = await before.start({ maxAutomaticContinues: 3 });
+  const s = await before.start();
   const done = await before.service.complete({ ...before.args(s), factIds: ['0123456789abcdef'] }, before.main);
   const image = before.files.get(key), witness = before.service.dashboardCompletionSeal(PROJECT);
   assert.match(witness, /^[0-9a-f]{64}$/);
   await before.service.dispose();
-  const f = await fixture(t, {}, { options: { deferHistoricalWork: true }, files: [[key, image]] });
+  const f = await fixture(t, {}, { files: [[key, image]] });
   assert.deepEqual(f.service.monitorLifecycle(PROJECT), { state: 'unknown' });
   assert.equal(f.service.dashboardCompletionSeal(PROJECT), null);
   const [prepared, other] = await Promise.all([f.service.prepareProject(PROJECT), f.service.prepareProject('project-absent')]);
@@ -236,7 +326,7 @@ test('deferred completed Goal remains readable with its original negative archiv
   assert.deepEqual(f.service.monitorLifecycle(PROJECT), { state: 'completed' });
   assert.equal(f.service.dashboardCompletionSeal(PROJECT), witness);
   const historical = await f.status();
-  for (const field of ['goalId', 'generation', 'revision', 'completion', 'continuationBudget', 'nextControlAt', 'nextAuditAt']) assert.deepEqual(historical[field], done[field]);
+  for (const field of ['goalId', 'generation', 'revision', 'completion', 'nextControlAt', 'nextAuditAt']) assert.deepEqual(historical[field], done[field]);
   await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_NOT_RESUMABLE' });
   await f.service.dispose();
   assert.equal(f.files.get(key), image);
@@ -245,10 +335,10 @@ test('deferred completed Goal remains readable with its original negative archiv
 
 test('deferred historical Goal can be paused directly without resuming or sending to Main', async t => {
   const before = await fixture(t), key = `${BASE}/${PROJECT}.json`;
-  const old = await before.start({ maxAutomaticContinues: 3 });
+  const old = await before.start();
   const image = before.files.get(key), schedules = new Map(before.schedules);
   await before.service.dispose();
-  const f = await fixture(t, {}, { options: { deferHistoricalWork: true }, files: [[key, image]], schedules });
+  const f = await fixture(t, {}, { files: [[key, image]], schedules });
   const paused = await f.service.pause({ projectId: PROJECT }, f.creator);
   assert.equal(paused.state, 'paused');
   assert.equal(paused.historicalDeferred, undefined);
@@ -256,6 +346,7 @@ test('deferred historical Goal can be paused directly without resuming or sendin
   assert.equal(paused.generation, old.generation + 1);
   assert.equal(f.count('send'), 0);
   assert.equal(f.count('schedule'), 0);
+  assert.equal(f.count('getSchedule'), 1);
   assert.equal(f.count('unschedule'), 1);
   assert.equal(f.service.peekState(PROJECT).state, 'paused');
   assert.equal(f.service.peekState(PROJECT).historicalDeferred, undefined);
@@ -292,6 +383,37 @@ test('a non-Objective binding cannot start a Goal or claim an alarm', async t =>
   const f = await fixture(t, { binding: { privatePool: false } });
   await assert.rejects(f.start(), { code: 'MAIN_CONTROL_BINDING_INVALID' });
   assert.equal(f.files.size, 0); assert.equal(f.count('schedule'), 0); assert.equal(f.count('send'), 0);
+});
+
+test('an idle objective notifies once while another works; reviews show current staffing and points', async t => {
+  const iris = { romanName: 'Iris', objectiveId: 'obj-A', assignment: 'Boundary', reserved: 2, status: 'standby', inFlight: true };
+  const rose = { romanName: 'Rose', objectiveId: 'obj-B', assignment: 'Interior', reserved: 1, status: 'started', inFlight: true };
+  const teamStatus = async () => ({ researchers: [iris, rose], capacity: 4, remaining: 1, inFlight: true });
+  const f = await fixture(t, {}, { options: { teamStatus } });
+  const start = await f.start();
+  f.emit({ type: 'agent_start' });
+  const change = async id => { f.service.notifyResearchState(PROJECT, id); await f.settled(); };
+  await change();
+  assert.equal(sent(f).length, 1, 'Iris is still processing mail');
+  iris.inFlight = false;
+  await change();
+  assert.match(sent(f)[1].text, /obj-A · Boundary\nAll researchers are on standby\.\nIris · Capacity occupied: 2/);
+  iris.inFlight = true; await change();
+  iris.inFlight = false; await change();
+  assert.equal(sent(f).length, 2);
+  f.clock.jump(start.nextControlAt);
+  f.fire(start.alarm.id);
+  await until(() => sent(f).length === 3);
+  assert.match(sent(f)[2].text, /Research review.*obj-A · Standby: Iris.*obj-B · Researching: Rose.*Capacity occupied: 2.*Available capacity: 1 \/ 4/s);
+  const next = await f.settled();
+  iris.status = 'started'; iris.inFlight = true; await change('obj-A');
+  f.clock.jump(next.nextAuditAt);
+  f.fire(next.alarm.id);
+  await until(() => sent(f).length === 4);
+  assert.match(sent(f)[3].text, /Strategic review.*obj-A · Researching: Iris.*Standby: 0/s);
+  await f.settled();
+  iris.status = 'standby'; iris.inFlight = false; await change();
+  assert.equal(sent(f)[4].text, sent(f)[1].text);
 });
 
 test('30m/4h deadlines stay anchored; missed periods coalesce once, not across every future boundary', async t => {
@@ -446,15 +568,16 @@ async function deliverEvent(f) {
   return f.settled();
 }
 
-for (const options of [{}, { maxAutomaticContinues: 0 }]) test(`continuation budget ${JSON.stringify(options)} stays unlimited without a growing counter`, async t => {
-  const f = await fixture(t); await f.start(options);
+test('successive events do not require or accumulate a continuation budget', async t => {
+  const f = await fixture(t); await f.start();
   for (let i = 0; i < 3; i++) await deliverEvent(f);
-  const state = await f.status(); assert.equal(f.count('send'), 4); assert.equal(state.send.kind, 'event');
-  if (Object.hasOwn(options, 'maxAutomaticContinues')) assert.deepEqual(state.continuationBudget, { limit: 0, reserved: 0 });
-  else assert.equal(Object.hasOwn(state, 'continuationBudget'), false);
+  const state = await f.status();
+  assert.equal(f.count('send'), 4);
+  assert.equal(state.send.kind, 'event');
+  assert.equal(Object.hasOwn(state, 'continuationBudget'), false);
 });
 
-for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, null, '1', false]) test(`invalid explicit continuation budget ${JSON.stringify(value)} fails without writes`, async t => {
+for (const value of [0, 1, null]) test(`retired continuation budget ${JSON.stringify(value)} fails without writes`, async t => {
   const f = await fixture(t);
   await assert.rejects(f.start({ maxAutomaticContinues: value }), { code: 'MAIN_CONTROL_INVALID_INPUT' });
   assert.equal(f.files.size, 0); assert.equal(f.count('send'), 0);
@@ -463,84 +586,87 @@ for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, null, '1', false]) te
   assert.deepEqual(await f.status(), before);
 });
 
-for (const action of ['pause', 'stop']) test(`a persisted no-send event cancelled by ${action} never refunds its reservation`, async t => {
-  const behavior = {}, f = await fixture(t, behavior); await f.start({ maxAutomaticContinues: 1 });
+for (const action of ['pause', 'stop']) test(`a persisted no-send event cancelled by ${action} retains the original receipt`, async t => {
+  const behavior = {}, f = await fixture(t, behavior); await f.start();
   const entered = f.gate(), release = f.gate(); let reserved;
   behavior.write = async record => { if (!reserved && record.send?.kind === 'event' && record.send.state === 'pending') { reserved = record; entered.resolve(); await release.promise; } };
   f.service.notifyEvent(PROJECT, syntheticMessage(1)); await entered.promise;
   const operation = f.service[action]({ projectId: PROJECT }, f.creator);
   await until(async () => (await f.status()).state === (action === 'pause' ? 'paused' : 'stopping'));
   release.resolve(); await operation; await until(async () => !(await f.status()).sendInFlight); await flush();
-  const after = await f.status(); assert.deepEqual(reserved.continuationBudget, { limit: 1, reserved: 1 });
-  assert.deepEqual(after.continuationBudget, reserved.continuationBudget); assert.equal(after.send.notSent, true);
+  const after = await f.status();
+  assert.equal(reserved.send.state, 'pending');
+  assert.equal(after.send.id, reserved.send.id);
+  assert.equal(after.send.notSent, true);
   assert.equal(after.send.invoked, false); assert.equal(after.send.state, 'rejected'); assert.equal(f.count('send'), 1);
   assert.equal(after.state, action === 'pause' ? 'paused' : 'stopped');
 });
 
-for (const outcome of ['rejected', 'unknown']) test('event keeps its reservation after ' + outcome, async t => {
+for (const outcome of ['rejected', 'unknown']) test('event is not replayed after ' + outcome, async t => {
   const behavior = {}, f = await fixture(t, behavior);
-  await f.start({ maxAutomaticContinues: 1 });
+  await f.start();
   behavior.send = async () => ({ sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath, accepted: outcome === 'rejected' ? false : undefined });
   f.service.notifyEvent(PROJECT, syntheticMessage(1));
-  await until(async () => (await f.status()).send?.state === outcome);
-  f.end(); f.service.notifyEvent(PROJECT, syntheticMessage(2)); await flush();
-  assert.equal(f.count('send'), 2);
-  assert.deepEqual((await f.status()).continuationBudget, { limit: 1, reserved: 1 });
+  await until(async () => (await f.service.outstanding(PROJECT))[0]?.delivery === outcome);
+  behavior.send = null;
+  f.end(); f.service.notifyEvent(PROJECT, syntheticMessage(2));
+  await until(() => f.count('send') === 3); await f.settled();
+  assert.deepEqual(sent(f).slice(1).map(row => row.text), [syntheticMessage(1).text, syntheticMessage(2).text]);
+  assert.deepEqual(Object.fromEntries((await f.service.outstanding(PROJECT)).map(r => [r.eventId, r.delivery])),
+    { 'event-1': outcome, 'event-2': 'accepted' });
 });
 
-test('stale resume cannot reset a budget while awaiting binding', async t => {
-  const behavior = {}, f = await fixture(t, behavior); await f.start({ maxAutomaticContinues: 1 }); await deliverEvent(f);
+test('stale resume cannot reactivate a Goal stopped while awaiting binding', async t => {
+  const behavior = {}, f = await fixture(t, behavior); await f.start(); await deliverEvent(f);
   await f.service.pause({ projectId: PROJECT }, f.creator);
   const entered = f.gate(), release = f.gate(); behavior.getMainBinding = async () => { entered.resolve(); await release.promise; };
-  const resume = assert.rejects(f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 9 }, f.creator), { code: 'MAIN_CONTROL_STALE' });
+  const resume = assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_STALE' });
   await entered.promise; await f.service.stop({ projectId: PROJECT }, f.creator); release.resolve(); await resume;
-  assert.deepEqual((await f.status()).continuationBudget, { limit: 1, reserved: 1 }); assert.equal(f.count('send'), 2);
+  assert.equal((await f.status()).state, 'stopped'); assert.equal(f.count('send'), 2);
 });
 
-for (const phase of ['reservation', 'receipt']) test(`budget ${phase} persistence failure closes admission without another send`, async t => {
-  const behavior = {}, f = await fixture(t, behavior); await f.start({ maxAutomaticContinues: 1 });
+for (const phase of ['reservation', 'receipt']) test(`event ${phase} persistence failure closes admission without another send`, async t => {
+  const behavior = {}, f = await fixture(t, behavior); await f.start();
   behavior.write = async record => {
-    if (record.continuationBudget?.reserved === 1 && (phase === 'reservation' ? record.send?.state === 'pending' : record.send?.state === 'accepted')) {
+    if (record.send?.kind === 'event' && record.send.state === (phase === 'reservation' ? 'pending' : 'accepted')) {
       throw Object.assign(new Error('OPAQUE_WRITE'), { code: 'EIO' });
     }
   };
   f.service.notifyEvent(PROJECT, syntheticMessage(1)); await until(async () => (await f.status()).persistenceFailed); await flush(); const failed = await f.status();
-  assert.deepEqual(failed.continuationBudget, { limit: 1, reserved: 1 }); assert.throws(() => f.service.admit(PROJECT), { code: 'MAIN_CONTROL_WORK_DENIED' });
+  assert.equal(failed.persistenceFailed, true);
+  assert.throws(() => f.service.admit(PROJECT), { code: 'MAIN_CONTROL_WORK_DENIED' });
   assert.equal(f.count('send'), phase === 'reservation' ? 1 : 2);
-  await assert.rejects(f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 9 }, f.creator), { code: 'MAIN_CONTROL_NOT_RESUMABLE' });
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_NOT_RESUMABLE' });
   behavior.write = null;
 });
 
-test('restart preserves a reserved pending event as unknown and cannot reset through resume', async t => {
-  const behavior = {}, f = await fixture(t, behavior); await f.start({ maxAutomaticContinues: 1 });
-  const entered = f.gate(), release = f.gate(); behavior.send = async () => { entered.resolve(); await release.promise; return { accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath }; };
-  f.service.notifyEvent(PROJECT, syntheticMessage(1)); await entered.promise;
-  const g = await fixture(t, {}, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
-  const recovered = await g.status(); assert.equal(recovered.state, 'blocked'); assert.equal(recovered.send.state, 'unknown');
-  assert.deepEqual(recovered.continuationBudget, { limit: 1, reserved: 1 });
-  assert.equal(g.count('send'), 0);
-  const resumed = await g.service.resume({ projectId: PROJECT, maxAutomaticContinues: 7 }, g.creator);
-  assert.equal(resumed.state, 'active'); assert.deepEqual(resumed.continuationBudget, { limit: 1, reserved: 1 });
-  release.resolve();
-});
+test('malformed retired fields cannot block a valid Goal or replace its explicit authorization', async t => {
+  const f = await fixture(t); await f.start();
+  const key = `${BASE}/${PROJECT}.json`, meta = JSON.parse(f.files.get(key));
+  Object.assign(meta, { restartAuthorization: { resume: 'auto' }, restartIntent: 'invalid', continuationBudget: { limit: -1 } });
+  const files = new Map([[key, JSON.stringify(meta)]]);
+  const g = await fixture(t, {}, { files, schedules: f.schedules });
+  const state = await g.status();
+  assert.equal(state.state, 'blocked');
+  for (const field of ['restartAuthorization', 'restartIntent', 'continuationBudget']) assert.equal(Object.hasOwn(state, field), false);
+  assert.throws(() => g.service.admit(PROJECT), { code: 'MAIN_CONTROL_WORK_DENIED' });
+  assert.equal(g.writes.length, 0); assert.equal(g.count('send'), 0);
+  await g.service.resume({ projectId: PROJECT }, g.creator);
+  assert.equal((await g.settled()).goalId, meta.goalId); assert.equal(g.count('send'), 1);
 
-test('malformed explicit budget records fail closed instead of becoming unlimited', async t => {
-  const f = await fixture(t); await f.start(); const file = BASE + '/' + PROJECT + '.json';
-  for (const budget of [null, {}, { limit: 1 }, { limit: -1, reserved: 0 }, { limit: 1, reserved: -1 }, { limit: 1, reserved: 2 },
-    { limit: 0, reserved: 1 }, { limit: 1.5, reserved: 0 }, { limit: Number.MAX_SAFE_INTEGER + 1, reserved: 0 }, { limit: 1, reserved: 0, used: 0 }]) {
-    const record = JSON.parse(f.files.get(file)); record.continuationBudget = budget;
-    const g = await fixture(t, {}, { files: new Map([[file, JSON.stringify(record)]]) });
-    await assert.rejects(g.status(), { code: 'MAIN_CONTROL_RECORD_INVALID' }); assert.throws(() => g.service.admit(PROJECT), { code: 'MAIN_CONTROL_RECORD_INVALID' });
-    assert.equal(g.writes.length, 0); assert.equal(g.count('send'), 0);
-  }
+  meta.authorization.explicit = false;
+  const invalid = await fixture(t, {}, { files: [[key, JSON.stringify(meta)]] });
+  await assert.rejects(invalid.status(), { code: 'MAIN_CONTROL_RECORD_INVALID' });
+  assert.throws(() => invalid.service.admit(PROJECT), { code: 'MAIN_CONTROL_RECORD_INVALID' });
+  assert.equal(invalid.writes.length, 0); assert.equal(invalid.count('send'), 0);
 });
 
 test('completed projection distinguishes bound-main decision, verified closure and unobserved operator finalize', async t => {
-  const f = await fixture(t), state = await f.start({ maxAutomaticContinues: 1 });
+  const f = await fixture(t), state = await f.start();
   const done = await f.service.complete({ ...f.args(state), factIds: ['dddddddddddddddd'] }, f.main);
   assert.deepEqual(done.completionSemantics, { decisionBy: 'bound-main', appCheck: 'verified-dependency-closure',
-    targetCoverage: 'not-checked-by-app', operatorFinalize: { performedByThisAction: false, observedState: 'unknown' } });
-  assert.deepEqual(done.continuationBudget, { limit: 1, reserved: 0 });
+    publication: 'recorded', targetCoverage: 'not-established', operatorFinalize: { performedByThisAction: false, observedState: 'unknown' } });
+  assert.equal(Object.hasOwn(done, 'continuationBudget'), false);
   const g = await fixture(t, {}, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
   assert.deepEqual((await g.status()).completionSemantics, done.completionSemantics);
 });
@@ -632,12 +758,33 @@ test('backwards clock during awaited cleanup enters a cancellable second wait wi
   const disposed = await f.service.dispose(); assert.equal(disposed.cleanupPending, false); assert.deepEqual(disposed.errors, []);
 });
 
-test('first schedule cleanup failure is retained, never swallowed or retried on another pause', async t => {
+test('a failed alarm intent write leaves no Host creation in flight and permits a clean retry', async t => {
+  const behavior = {}, f = await fixture(t, behavior);
+  behavior.write = record => {
+    if (record.alarm?.creation !== 'pending') return;
+    delete behavior.write;
+    throw Object.assign(new Error(), { code: 'WRITE_FAILED' });
+  };
+  const args = { projectId: PROJECT };
+  const blocked = await f.service.start({ ...args, authorized: true }, f.creator);
+  assert.equal(blocked.state, 'blocked');
+  assert.equal(blocked.error, 'WRITE_FAILED');
+  assert.equal(f.count('schedule'), 0);
+  assert.equal(f.count('send'), 0);
+  await f.service.resume(args, f.creator);
+  assert.equal((await f.settled()).state, 'active');
+  assert.equal(f.count('schedule'), 1);
+  assert.equal(f.count('send'), 1);
+});
+
+test('failed schedule cleanup is retained and retries verify the original receipt', async t => {
   const behavior = {}, f = await fixture(t, behavior); await f.start();
   behavior.unschedule = async () => { throw Object.assign(new Error('PRIVATE_CLEANUP'), { code: 'APP_HOST_ERROR' }); };
   let result = await f.service.pause({ projectId: PROJECT }, f.creator); assert.equal(result.alarm.cleanup.state, 'failed'); assert.equal(result.goalCleanupPending, true);
+  assert.equal(f.count('getSchedule'), 0);
   result = await f.service.pause({ projectId: PROJECT }, f.creator); assert.equal(f.count('unschedule'), 2);
   await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'APP_HOST_ERROR' });
+  assert.equal(f.count('getSchedule'), 2);
   assert.equal(f.count('unschedule'), 3); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CLEANUP/);
 });
 
@@ -670,6 +817,7 @@ for (const mutation of ['deadline', 'interval', 'id']) test(`alarm rejects wrong
   if (mutation === 'id') row.scheduleId = 'foreign-schedule';
   f.fire(s.alarm.id); await until(async () => (await f.status()).state === 'blocked'); await flush();
   assert.equal((await f.status()).error, 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED'); assert.equal(f.count('send'), 1); assert.equal(f.clock.timers.size, 0);
+  assert.equal(f.count('unschedule'), 0);
 });
 
 for (const phase of ['receipt', 'wait']) for (const action of ['pause', 'stop', 'resume', 'block', 'dispose'])
@@ -705,9 +853,9 @@ test('early alarm waits beyond native timer range in bounded chunks without chan
   assert.equal(after.nextControlAt, s.nextControlAt + BEAT); assert.equal(after.nextAuditAt, s.nextAuditAt);
 });
 
-test('event schedule ID must agree with its exact receipt even when the receipt itself names the original alarm', async t => {
+for (const missing of [false, true]) test(`event schedule ID must agree with the original alarm (missing receipt: ${missing})`, async t => {
   const f = await fixture(t), s = await f.start();
-  f.schedules.set('foreign-event', structuredClone(f.schedules.get(s.alarm.id)));
+  if (!missing) f.schedules.set('foreign-event', structuredClone(f.schedules.get(s.alarm.id)));
   f.rawHandler({ kind: 'schedule', scheduleId: 'foreign-event', input: structuredClone(f.schedules.get(s.alarm.id).payload) });
   await until(async () => (await f.status()).state === 'blocked'); await flush();
   assert.equal((await f.status()).error, 'MAIN_CONTROL_SCHEDULE_UNCONFIRMED'); assert.equal(f.count('send'), 1); assert.equal(f.clock.timers.size, 0);
@@ -770,38 +918,59 @@ test('pause during narrative storage cannot publish a completion or stop researc
 });
 
 test('recovery uses formal schedule receipts and blocks pending/unknown sends rather than replaying them', async t => {
-  const f = await fixture(t); await f.start(); const files = new Map(f.files), schedules = new Map(f.schedules);
-  const key = BASE + '/' + PROJECT + '.json', record = JSON.parse(files.get(key)); record.send.state = 'pending'; files.set(key, JSON.stringify(record));
-  const g = await fixture(t, {}, { files, schedules, now: f.clock.now() }); const state = await g.status();
-  assert.equal(state.state, 'blocked'); assert.equal(state.send.state, 'unknown'); assert.equal(g.count('send'), 0);
+  const f = await fixture(t), old = await f.start();
+  const key = `${BASE}/${PROJECT}.json`, record = JSON.parse(f.files.get(key));
+  record.send.state = 'pending';
+  const files = new Map([[key, JSON.stringify(record)]]);
+  const g = await fixture(t, {}, { files, schedules: f.schedules });
+  const state = await g.status();
+  assert.equal(state.state, 'blocked'); assert.equal(state.send.state, 'pending');
+  assert.equal(state.goalCleanupPending, true);
+  const args = { projectId: PROJECT };
+  await assert.rejects(g.service.resume(args, g.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.deepEqual(g.files, files);
+  assert.deepEqual(g.calls.map(c => c.name), ['registerHandler']);
+  const paused = await g.service.pause(args, g.creator);
+  assert.equal(paused.send.state, 'unknown'); assert.equal(paused.send.id, old.send.id);
   assert.equal(g.count('getSchedule'), 1); assert.equal(g.count('unschedule'), 1);
-  const resumed = await g.service.resume({ projectId: PROJECT }, g.creator);
-  assert.equal(resumed.state, 'active');
+  assert.equal(g.count('send'), 0);
+  await g.service.resume(args, g.creator);
+  const resumed = await g.settled();
+  assert.equal(resumed.state, 'active'); assert.notEqual(resumed.send.id, old.send.id);
+  assert.equal(g.count('send'), 1);
 });
 
-test('recovery of a known accepted send still needs creator or bound main resume; past boundaries are not reset', async t => {
+test('recovery of a known accepted send needs explicit creator resume; past boundaries are not reset', async t => {
   const f = await fixture(t), original = await f.start();
   const g = await fixture(t, {}, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() + BEAT + 5 });
   const blocked = await g.status(); assert.equal(blocked.state, 'blocked'); assert.equal(g.count('send'), 0);
   const outsider = { callToken: 'opaque-outsider-token', sessionPath: '/fixture/outsider.jsonl' };
   await assert.rejects(g.service.resume({ projectId: PROJECT }, outsider), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  await assert.rejects(g.service.resume({ projectId: PROJECT, maxAutomaticContinues: 5 }, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(g.service.resume({ projectId: PROJECT }, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  assert.deepEqual(g.calls.map(c => c.name), ['registerHandler']);
+  assert.equal(g.writes.length, 0);
   await g.service.resume({ projectId: PROJECT }, g.creator); const resumed = await g.settled();
+  assert.equal(resumed.generation, original.generation + 1);
   assert.equal(resumed.nextControlAt, original.nextControlAt + BEAT); assert.equal(resumed.nextAuditAt, original.nextAuditAt);
-  assert.doesNotMatch(sent(g)[0].text, /Strategic review/); assert.equal(g.count('send'), 1);
+  assert.equal(g.count('send'), 2);
+  assert.match(sent(g)[0].text, /Research has resumed after an interruption/);
+  assert.match(sent(g)[1].text, /Research review/);
+  assert.doesNotMatch(sent(g)[1].text, /Strategic review/);
 });
 
 test('M04 diagnostic is a synchronous memory-only whitelist with no caller authorization or I/O', async t => {
   const f = await fixture(t); assert.equal(f.service.diagnostic(PROJECT), null);
-  await f.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 2 });
+  await f.start();
   const files = new Map(f.files), calls = f.calls.length, callbacks = f.callbacks.length;
   const result = f.service.diagnostic(PROJECT);
-  assert.equal(result.state, 'active'); assert.equal(result.budgetExhausted, false);
-  assert.equal(result.restartAuthorization, 'preserve-budget'); assert.equal(result.priorActive, 'unknown');
+  assert.equal(result.state, 'active');
+  assert.equal('restartAuthorization' in result || 'priorActive' in result, false);
   assert.equal(result.sendState, 'accepted'); assert.equal(result.cleanupPending, false);
   assert.equal(f.calls.length, calls); assert.equal(f.callbacks.length, callbacks); assert.deepEqual(f.files, files);
   assert.doesNotMatch(JSON.stringify(result), /opaque-|sessionPath|agentId|model|prompt|callToken/);
   const invalid = await fixture(t, {}, { files: new Map([[`${BASE}/${PROJECT}.json`, '{}']]) });
+  assert.deepEqual(invalid.service.diagnostic(PROJECT), { state: 'unknown', error: { code: 'MAIN_CONTROL_HISTORY_DEFERRED' } });
+  assert.deepEqual(await invalid.service.prepareProject(PROJECT), { state: 'invalid' });
   assert.deepEqual(invalid.service.diagnostic(PROJECT), { state: 'invalid', error: { code: 'MAIN_CONTROL_RECORD_INVALID' } });
 });
 
@@ -819,71 +988,98 @@ test('2.0.0 Objective journals retain the same Goal and anchored review on expli
   const resumed = await g.settled();
   assert.equal(resumed.goalId, first.goalId);
   assert.equal(resumed.nextControlAt, first.nextControlAt + BEAT);
-  assert.match(sent(g)[0].text, /Research review/);
+  assert.match(sent(g)[0].text, /Research has resumed after an interruption/);
+  assert.match(sent(g)[1].text, /Research review/);
   g.end(); await flush();
-  assert.equal(g.count('send'), 1);
+  assert.equal(g.count('send'), 2);
 });
 
-test('D04 restart authorization is start-only, strict and optional', async t => {
+test('D04 retired restart permission is not accepted on start or resume', async t => {
   const f = await fixture(t);
-  for (const restartAuthorization of [null, {}, { resume: 'auto' }, { resume: 'preserve-budget', extra: true }]) {
-    await assert.rejects(f.service.start({ projectId: PROJECT, authorized: true, restartAuthorization }, f.creator), { code: 'MAIN_CONTROL_INVALID_INPUT' });
-  }
-  await f.start(); assert.equal(Object.hasOwn(await f.status(), 'restartAuthorization'), false);
-  await f.service.pause({ projectId: PROJECT }, f.creator);
-  await assert.rejects(f.service.resume({ projectId: PROJECT, restartAuthorization: { resume: 'preserve-budget' } }, f.creator), { code: 'MAIN_CONTROL_INVALID_INPUT' });
+  const args = { projectId: PROJECT, restartAuthorization: { resume: 'preserve-budget' } };
+  await assert.rejects(f.service.start({ ...args, authorized: true }, f.creator), { code: 'MAIN_CONTROL_INVALID_INPUT' });
+  assert.equal(f.writes.length, 0); assert.equal(f.count('schedule'), 0); assert.equal(f.count('send'), 0);
+  await f.start();
+  const paused = await f.service.pause({ projectId: PROJECT }, f.creator);
+  await assert.rejects(f.service.resume(args, f.creator), { code: 'MAIN_CONTROL_INVALID_INPUT' });
+  assert.deepEqual(await f.status(), paused);
 });
 
-test('D04 authorized crash recovery is deferred, shared once, preserves budget and anchored reviews', async t => {
-  const f = await fixture(t), original = await f.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 3 });
-  const files = new Map(f.files), key = `${BASE}/${PROJECT}.json`, saved = JSON.parse(files.get(key));
-  saved.continuationBudget.reserved = 1; files.set(key, JSON.stringify(saved));
-  const g = await fixture(t, {}, { files, schedules: new Map(f.schedules), now: f.clock.now() });
-  assert.equal(g.count('send'), 0); assert.equal((await g.status()).state, 'blocked');
-  const first = g.service.activateRestarts(); assert.strictEqual(g.service.activateRestarts(), first); await first;
-  const result = await g.settled(); assert.equal(result.state, 'active'); assert.ok(result.generation > original.generation);
-  assert.deepEqual(result.continuationBudget, { limit: 3, reserved: 1 });
-  assert.equal(result.nextControlAt, original.nextControlAt); assert.equal(result.nextAuditAt, original.nextAuditAt);
-  assert.equal(g.callbacks.filter(c => c.name === 'recoveryReadiness').length, 2);
-  assert.equal(g.callbacks.filter(c => c.name === 'binding').length, 0);
-  assert.equal(g.count('send'), 1); assert.match(sent(g)[0].text, /Outstanding events: none/);
-  assert.equal(result.send.generation, result.generation);
+test('start cannot replace a setup Goal created while awaiting the Main binding', async t => {
+  const entered = deferred(), release = deferred();
+  const f = await fixture(t, { getMainBinding: () => { entered.resolve(); return release.promise; } });
+  const starting = f.service.start({ projectId: PROJECT, authorized: true }, f.creator);
+  await entered.promise;
+  const setup = await f.service.startFromSetup(PROJECT, BINDING);
+  release.resolve();
+  await assert.rejects(starting, { code: 'MAIN_CONTROL_ALREADY_EXISTS' });
+  assert.equal((await f.status()).goalId, setup.goalId);
+  assert.equal(f.count('schedule'), 1); assert.equal(f.count('send'), 0);
 });
 
-test('D04 normal dispose writes only a clean three-field intent, consumed exactly once', async t => {
-  const f = await fixture(t); await f.start({ restartAuthorization: { resume: 'preserve-budget' } });
-  assert.equal((await f.service.dispose()).cleanupPending, false);
-  const meta = JSON.parse(f.files.get(`${BASE}/${PROJECT}.json`));
-  assert.deepEqual(meta.restartIntent, { goalId: meta.goalId, generation: meta.generation, priorActive: true });
-  const g = await fixture(t, { recoveryReadiness: async () => { throw Object.assign(new Error('fixture'), { code: 'PROJECT_WORKER_UNSETTLED' }); } },
-    { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
-  assert.equal(g.count('send'), 0); await g.service.activateRestarts();
-  assert.equal((await g.status()).error, 'PROJECT_WORKER_UNSETTLED');
-  assert.equal(Object.hasOwn(await g.status(), 'restartIntent'), false);
-  const h = await fixture(t, {}, { files: new Map(g.files), schedules: new Map(g.schedules), now: g.clock.now() });
-  await h.service.activateRestarts(); assert.equal(h.callbacks.filter(c => c.name === 'recoveryReadiness').length, 0); assert.equal(h.count('send'), 0);
+test('D04 clean restart intent and legacy budget stay read-only until explicit creator recovery', async t => {
+  const f = await fixture(t), active = await f.start();
+  assert.deepEqual(await f.service.dispose(), { disposed: true, errors: [], cleanupPending: false });
+  const key = `${BASE}/${PROJECT}.json`, meta = JSON.parse(f.files.get(key));
+  assert.equal(meta.state, 'blocked'); assert.equal(meta.generation, active.generation + 1);
+  assert.equal(meta.error, 'MAIN_CONTROL_DISPOSED');
+  assert.equal(f.writes.some(row => 'restartIntent' in row || 'restartAuthorization' in row), false);
+  assert.equal(f.count('unsubscribe'), 1); assert.equal(f.count('disposeHandler'), 1); assert.equal(f.schedules.size, 0);
+  // Historical schema-2 fields are inert even with a matching marker.
+  meta.restartAuthorization = { resume: 'preserve-budget' };
+  meta.restartIntent = { goalId: meta.goalId, generation: meta.generation, priorActive: true };
+  meta.continuationBudget = { limit: 3, reserved: 1 };
+  const files = new Map([[key, JSON.stringify(meta)]]), reads = [];
+  const behavior = { read: (_, name) => reads.push(name) };
+  const g = await fixture(t, behavior, { files });
+  const args = { projectId: PROJECT }, outsider = { ...g.creator };
+  for (const action of ['status', 'resume', 'pause']) await assert.rejects(g.service[action](args, outsider), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(g.service.stop({ ...args, force: true }, outsider), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  assert.deepEqual(reads, []);
+  const [first, second] = await Promise.all([g.status(), g.status()]);
+  assert.deepEqual(reads, [key]);
+  assert.deepEqual(first, second); assert.equal(first.state, 'blocked');
+  assert.equal(first.generation, meta.generation);
+  for (const field of ['restartAuthorization', 'restartIntent', 'continuationBudget']) assert.equal(Object.hasOwn(first, field), false);
+  const diagnostic = g.service.diagnostic(PROJECT);
+  assert.equal('restartAuthorization' in diagnostic || 'priorActive' in diagnostic, false);
+  await assert.rejects(g.service.resume(args, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(g.service.stop(args, g.creator), { code: 'MAIN_CONTROL_HISTORY_DEFERRED' });
+  assert.equal(g.callbacks.some(c => c.name === 'recoveryReadiness'), false);
+  assert.deepEqual(g.calls.map(c => c.name), ['registerHandler']);
+  assert.equal(g.writes.length, 0); assert.deepEqual(g.files, files);
+  behavior.recoveryReadiness = async () => { throw Object.assign(new Error('fixture'), { code: 'PROJECT_WORKER_UNSETTLED' }); };
+  await assert.rejects(g.service.resume(args, g.creator), { code: 'PROJECT_WORKER_UNSETTLED' });
+  assert.deepEqual(g.files, files);
+  assert.equal(g.count('send'), 0); assert.equal(g.count('schedule'), 0);
+  behavior.recoveryReadiness = null;
+  await g.service.resume(args, g.creator);
+  const current = await g.settled();
+  assert.equal(current.goalId, meta.goalId); assert.equal(current.generation, meta.generation + 1);
+  assert.equal(current.send.generation, current.generation);
+  assert.equal(current.nextControlAt, meta.nextControlAt); assert.equal(current.nextAuditAt, meta.nextAuditAt);
+  assert.equal(g.count('send'), 1);
+  const saved = JSON.parse(g.files.get(key));
+  assert.equal(Object.hasOwn(saved, 'restartIntent'), false);
+  assert.equal(Object.hasOwn(saved, 'restartAuthorization'), false);
+  assert.equal(Object.hasOwn(saved, 'continuationBudget'), false);
 });
 
-for (const gate of ['send', 'worker-cleanup', 'marker', 'marker-generation']) test(`D04 restart gate ${gate} stays blocked without arming or sending`, async t => {
-  const f = await fixture(t); await f.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 1 });
+test('D04 unconfirmed worker cleanup blocks explicit recovery before arming or sending', async t => {
+  const f = await fixture(t); await f.start();
   const files = new Map(f.files), key = `${BASE}/${PROJECT}.json`, meta = JSON.parse(files.get(key));
-  if (gate === 'send') meta.send.state = 'pending';
-  if (gate === 'worker-cleanup') meta.workerStop = { state: 'requested', cleanupPending: null };
-  if (gate === 'marker' || gate === 'marker-generation') {
-    meta.state = 'blocked'; meta.error = 'MAIN_CONTROL_DISPOSED';
-    meta.restartIntent = { goalId: gate === 'marker' ? 'goal-foreign' : meta.goalId,
-      generation: meta.generation + (gate === 'marker-generation' ? 1 : 0), priorActive: true };
-  }
+  meta.workerStop = { state: 'requested', cleanupPending: null };
   files.set(key, JSON.stringify(meta));
-  const g = await fixture(t, {}, { files, schedules: new Map(f.schedules), now: f.clock.now() }); await g.service.activateRestarts();
-  const result = await g.status(); assert.equal(result.state, 'blocked'); assert.equal(g.count('schedule'), 0); assert.equal(g.count('send'), 0);
-  assert.equal(g.callbacks.filter(c => c.name === 'recoveryReadiness').length, 0);
-  assert.deepEqual(result.continuationBudget, meta.continuationBudget);
-  if (gate === 'send') assert.equal(result.send.state, 'unknown');
+  const g = await fixture(t, {}, { files, schedules: new Map(f.schedules), now: f.clock.now() });
+  assert.equal((await g.status()).state, 'blocked');
+  await assert.rejects(g.service.resume({ projectId: PROJECT }, g.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  assert.equal(g.count('schedule'), 0); assert.equal(g.count('send'), 0);
+  assert.equal(g.callbacks.some(c => c.name === 'recoveryReadiness'), false);
+  assert.deepEqual(g.files, files);
 });
 
-test('D04 queued restart candidate keeps its load epoch when another candidate delays activation', async t => {
-  const f = await fixture(t); await f.start({ restartAuthorization: { resume: 'preserve-budget' } });
+test('D04 delayed recovery of one Goal cannot retry a rejected wake on another Goal', async t => {
+  const f = await fixture(t); await f.start();
   const secondId = 'project-second', files = new Map(f.files), second = JSON.parse(files.get(`${BASE}/${PROJECT}.json`));
   // Two opaque Goal records share the fixture SID only for this controller
   // race; this is not evidence of a valid multi-project Host binding.
@@ -891,12 +1087,13 @@ test('D04 queued restart candidate keeps its load epoch when another candidate d
   files.set(`${BASE}/${secondId}.json`, JSON.stringify(second));
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
   const g = await fixture(t, { recoveryReadiness: async ({ projectId }) => {
-    assert.equal(projectId, PROJECT, 'Creator-changed second candidate must not reach restart readiness');
-    entered.resolve(); await release.promise; return { ready: true };
+    if (projectId === PROJECT) { entered.resolve(); await release.promise; }
+    return { ready: true };
   }, send: async (_input, count) => ({ accepted: count !== 1, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath }) },
   { files, schedules: new Map(f.schedules), now: f.clock.now() });
   const loaded = await g.service.status({ projectId: secondId }, g.creator);
-  const activation = g.service.activateRestarts(); await entered.promise;
+  const activation = g.service.resume({ projectId: PROJECT }, g.creator);
+  await Promise.race([entered.promise, activation.then(() => assert.fail('resume bypassed readiness'))]);
   await g.service.resume({ projectId: secondId }, g.creator);
   await until(async () => { const s = await g.service.status({ projectId: secondId }, g.creator); return s.state === 'blocked' && !s.sendInFlight; });
   const changed = await g.service.status({ projectId: secondId }, g.creator);
@@ -906,51 +1103,37 @@ test('D04 queued restart candidate keeps its load epoch when another candidate d
   const result = await g.service.status({ projectId: secondId }, g.creator);
   assert.equal(result.state, 'blocked'); assert.equal(result.generation, changed.generation); assert.equal(result.error, changed.error);
   assert.deepEqual(result.send, changed.send);
-  assert.equal(g.callbacks.filter(c => c.name === 'recoveryReadiness' && c.input.projectId === secondId).length, 0);
   assert.equal(g.calls.filter(c => c.name === 'schedule' && c.input.payload.projectId === secondId).length, schedules);
-  assert.equal(g.count('send'), 2); // One rejected explicit send; one first-candidate restart send.
+  assert.equal(g.count('send'), 2); // One rejected wake, one successful recovery.
 });
 
 test('D04 late readiness failure cannot block a newer explicit creator epoch', async t => {
-  const f = await fixture(t); await f.start({ restartAuthorization: { resume: 'preserve-budget' } });
-  const entered = deferred(), release = deferred();
-  const g = await fixture(t, { recoveryReadiness: async () => { entered.resolve(); await release.promise; throw Object.assign(new Error('fixture'), { code: 'PROJECT_MAIN_DENIED' }); } },
-    { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
-  const activation = g.service.activateRestarts(); await entered.promise;
-  await g.service.resume({ projectId: PROJECT }, g.creator); const newer = await g.settled();
-  release.resolve(); await activation;
+  const f = await fixture(t); await f.start();
+  const entered = f.gate(), release = f.gate(); let first = true;
+  const g = await fixture(t, { recoveryReadiness: async () => {
+    if (!first) return { ready: true };
+    first = false; entered.resolve(); await release.promise;
+    throw Object.assign(new Error('fixture'), { code: 'PROJECT_MAIN_DENIED' });
+  } }, { files: f.files, schedules: f.schedules });
+  const args = { projectId: PROJECT };
+  const timeout = assert.rejects(g.service.resume(args, g.creator), { code: 'MAIN_CONTROL_TIMEOUT' });
+  await Promise.race([entered.promise, timeout.then(() => assert.fail('resume bypassed readiness'))]);
+  g.clock.tick(60000); await timeout;
+  assert.equal(g.count('send'), 0);
+  await g.service.resume(args, g.creator); const newer = await g.settled();
+  release.resolve(); await flush();
+  assert.equal(g.count('send'), 1);
   const result = await g.status(); assert.equal(result.state, 'active'); assert.equal(result.generation, newer.generation); assert.equal(result.error, null);
 });
 
-test('D04 failed dispose cleanup and invalid persisted authorization cannot authorize a restart', async t => {
-  const behavior = {}, f = await fixture(t, behavior); await f.start({ restartAuthorization: { resume: 'preserve-budget' } });
+test('D04 failed dispose cleanup is reported without writing restart intent', async t => {
+  const behavior = {}, f = await fixture(t, behavior); await f.start();
   behavior.unschedule = async () => { throw Object.assign(new Error('fixture'), { code: 'APP_HOST_ERROR' }); };
-  assert.equal((await f.service.dispose()).cleanupPending, true);
-  const files = new Map(f.files), key = `${BASE}/${PROJECT}.json`, meta = JSON.parse(files.get(key));
+  assert.deepEqual(await f.service.dispose(), { disposed: true, cleanupPending: true, errors: [{ code: 'APP_HOST_ERROR' }] });
+  const meta = JSON.parse(f.files.get(`${BASE}/${PROJECT}.json`));
+  assert.equal(meta.alarm.cleanup.state, 'failed');
   assert.equal(Object.hasOwn(meta, 'restartIntent'), false);
-  meta.restartAuthorization = { resume: 'auto' }; files.set(key, JSON.stringify(meta));
-  const g = await fixture(t, {}, { files, now: f.clock.now() }); await g.service.activateRestarts();
-  await assert.rejects(g.status(), { code: 'MAIN_CONTROL_RECORD_INVALID' }); assert.equal(g.count('send'), 0);
-});
-
-test('D04 second idle observation can refuse before pending send, without retrying', async t => {
-  const f = await fixture(t); await f.start({ restartAuthorization: { resume: 'preserve-budget' } });
-  let reads = 0;
-  const g = await fixture(t, { recoveryReadiness: async () => {
-    if (++reads === 2) throw Object.assign(new Error('fixture'), { code: 'MAIN_CONTROL_MAIN_NOT_IDLE' }); return { ready: true };
-  } }, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
-  const send = (await g.status()).send; await g.service.activateRestarts();
-  const result = await g.status(); assert.equal(result.state, 'blocked'); assert.equal(result.error, 'MAIN_CONTROL_MAIN_NOT_IDLE');
-  assert.deepEqual(result.send, send); assert.equal(g.count('send'), 0); assert.equal(g.count('schedule'), 0);
-  await g.service.activateRestarts(); assert.equal(reads, 2);
-});
-
-for (const state of ['none', 'paused', 'stopped', 'completed']) test(`D04 ${state} dispose cannot produce a restart intent`, async t => {
-  const f = await fixture(t); const active = await f.start(state === 'none' ? {} : { restartAuthorization: { resume: 'preserve-budget' } });
-  if (state === 'paused') await f.service.pause({ projectId: PROJECT }, f.creator);
-  if (state === 'stopped') await f.service.stop({ projectId: PROJECT }, f.creator);
-  if (state === 'completed') await f.service.complete({ ...f.args(active), factIds: ['a'.repeat(16)] }, f.main);
-  await f.service.dispose(); assert.equal(Object.hasOwn(JSON.parse(f.files.get(`${BASE}/${PROJECT}.json`)), 'restartIntent'), false);
+  assert.equal(f.count('unsubscribe'), 1); assert.equal(f.count('disposeHandler'), 1);
 });
 
 test('damaged partial Goal never becomes an unrestricted project', async t => {
@@ -970,9 +1153,8 @@ test('persistence failure closes admission and prevents sends; tokens and raw er
 
 async function interruptedReview(t) {
   const f = await fixture(t, { stopWorkers: async () => ({ requested: true, cleanupPending: true }) });
-  const first = await f.start({ maxAutomaticContinues: 3 });
-  await deliverEvent(f);
-  f.clock.jump(first.nextControlAt); f.fire(first.alarm.id); await until(() => f.count('send') === 3); await f.settled();
+  const first = await f.start();
+  f.clock.jump(first.nextControlAt); await f.fire(first.alarm.id); await until(() => f.count('send') === 2); await f.settled();
   await f.service.stop({ projectId: PROJECT }, f.creator);
   const key = `${BASE}/${PROJECT}.json`, m = JSON.parse(f.files.get(key));
   m.main.sessionId = 'prior-main'; m.main.sessionPath = '/fixture/prior.jsonl';
@@ -983,7 +1165,7 @@ async function interruptedReview(t) {
   const aligned = { state: 'aligned', previousSessionId: 'first-main', sessionId: m.main.sessionId };
   const committed = { state: 'committed', previousSessionId: m.main.sessionId, sessionId: BINDING.sessionId, retiredReview };
   const load = (transfer, options = {}, behavior = {}) => fixture(t, behavior, { files: [[key, JSON.stringify(m)]], now: f.clock.now(),
-    options: { deferHistoricalWork: true, inspectMainHandoff: ({ main }) => main.sessionId === BINDING.sessionId
+    options: { inspectMainHandoff: ({ main }) => main.sessionId === BINDING.sessionId
       ? { state: 'aligned', sessionId: main.sessionId, previousSessionId: 'prior-main' } : { ...transfer },
     acceptMainRebind: () => 'Replacement Main kickoff', ...options } });
   return { m, aligned, committed, load };
@@ -996,7 +1178,7 @@ test('persisted accepted/unknown review offers a read-only handoff, rechecking t
   assert.equal(status.mainDelivery.state, 'interrupted'); assert.equal(status.mainDelivery.recovery, 'new-main');
   assert.deepEqual(f.service.diagnostic(PROJECT).mainDelivery, status.mainDelivery);
   assert.deepEqual(f.service.peekState(PROJECT).mainDelivery, status.mainDelivery);
-  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
   const plan = await f.service.prepareMainHandoff(PROJECT);
   assert.deepEqual(plan.retiredReview, committed.retiredReview); plan.guard();
   aligned.state = 'unconfirmed'; plan.guard(); // Project is saving its creating attempt.
@@ -1011,18 +1193,18 @@ test('persisted accepted/unknown review offers a read-only handoff, rechecking t
   assert.throws(() => clean.guard(false));
 });
 
-test('retired review requires the pinned creator handoff and fresh checks, never refilling spent budget or acknowledging old work', async t => {
+test('retired review requires the pinned creator handoff and fresh checks without replaying old work', async t => {
   const { m, committed, load } = await interruptedReview(t);
   let checked = 0;
   const f = await load(committed, { async checkRetiredMain({ projectId, main, guard }) {
     assert.equal(projectId, PROJECT); assert.deepEqual(main, m.main); guard(false); guard(); checked++;
   } });
   const before = await f.status(); assert.equal(before.mainDelivery.recovery, 'resume');
-  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
   assert.equal(checked, 0); assert.equal(f.writes.length, 0);
-  await f.service.resume({ projectId: PROJECT, maxAutomaticContinues: 9 }, f.creator);
+  await f.service.resume({ projectId: PROJECT }, f.creator);
   const resumed = await f.settled(); assert.equal(checked, 1); assert.equal(resumed.main.sessionId, committed.sessionId);
-  assert.equal(resumed.goalId, m.goalId); assert.deepEqual(resumed.continuationBudget, { limit: 3, reserved: 1 });
+  assert.equal(resumed.goalId, m.goalId); assert.equal(resumed.generation, m.generation + 1);
   assert.equal('due' in resumed || 'ack' in resumed, false);
   assert.notEqual(resumed.send.id, m.send.id); assert.equal(resumed.mainHandoff.wakeSendId, resumed.send.id);
   assert.equal(f.count('send'), 1); assert.match(sent(f)[0].text, /Replacement Main kickoff/);
@@ -1035,7 +1217,10 @@ test('an interrupted review never overrides conflicting delivery, scope or candi
     r => { r.lateDelivery.id = 'other'; }, r => { r.lateDelivery.generation++; }, r => { r.handoffWake.sendId = r.send.id; },
     r => { r.handoffWake.state = 'unknown'; }, r => { r.state = 'paused'; }]) {
     const f = await load(aligned, {}, { read: change }); await f.status();
-    await assert.rejects(f.service.prepareMainHandoff(PROJECT), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+    const plan = await f.service.prepareMainHandoff(PROJECT);
+    assert.equal(plan.retiredReview, undefined);
+    assert.deepEqual(plan.retiredUnsettled, { generation: m.generation });
+    plan.guard();
     assert.equal(f.count('send'), 0); assert.equal(f.writes.length, 0);
   }
   for (const change of [r => { r.workerStopScope = null; r.workerStop.cleanupPending = false; }, r => { r.workerStopScope.generation++; },
@@ -1064,7 +1249,10 @@ test('pause before schedule acknowledgement cleans its late receipt once and sen
   const starting = f.service.start({ projectId: PROJECT, authorized: true }, f.creator);
   await until(() => scheduled); const paused = await f.service.pause({ projectId: PROJECT }, f.creator);
   assert.equal(paused.goalCleanupPending, true); assert.equal(f.count('unschedule'), 0);
-  gate.resolve(); await starting; await flush(); const result = await f.status();
+  f.clock.tick(30000); await starting; await flush();
+  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_SCHEDULE_UNSETTLED' });
+  assert.equal(f.count('listSchedules'), 0);
+  gate.resolve(); await flush(); const result = await f.status();
   assert.equal(result.state, 'paused'); assert.equal(result.alarm.id, null); assert.equal(result.alarm.cleanup.removed, true);
   assert.equal(f.count('unschedule'), 1); assert.equal(f.count('send'), 0);
 });
@@ -1140,53 +1328,51 @@ test('workerStop observer cannot attach a prior epoch result after synchronous d
 async function workerStopRestartFixture(t, behavior = {}) {
   const f = await fixture(t, { stopWorkers: async () => ({ requested: true, cleanupPending: true }),
     capture: () => ({ targets: [{ workerId: PERSON, runId: 'run-old', complete: true }] }), ...behavior });
-  await f.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 3 });
+  await f.start();
   const stopped = await f.service.stop({ projectId: PROJECT }, f.creator);
   await f.service.resume({ projectId: PROJECT }, f.creator); await f.settled();
   return { f, stopped };
 }
 
-test('workerStop recovery resumes the former stale-receipt dead end after clean dispose or a crash without changing history or budget', async t => {
+test('workerStop recovery preserves the original receipt after clean dispose or a crash', async t => {
   const { f, stopped } = await workerStopRestartFixture(t);
-  await deliverEvent(f);
-  const original = await f.status(); assert.equal(original.continuationBudget.reserved, 1);
+  const original = await deliverEvent(f);
   assert.equal(original.workerStop.cleanupPending, true); assert.equal(original.workerStopReconciliation.state, 'settled');
-  const crashFiles = new Map(f.files), crashSchedules = new Map(f.schedules), stopCount = f.callbacks.filter(row => row.name === 'stopWorkers').length;
+  const crashFiles = new Map(f.files), crashSchedules = new Map(f.schedules), beforeDispose = f.callbacks.length;
   await f.service.dispose(); const saved = JSON.parse(f.files.get(`${BASE}/${PROJECT}.json`));
-  assert.deepEqual(saved.restartIntent, { goalId: saved.goalId, generation: saved.generation, priorActive: true });
+  assert.equal(Object.hasOwn(saved, 'restartIntent'), false);
   assert.deepEqual(saved.workerStop, stopped.workerStop); assert.deepEqual(saved.workerStopScope, stopped.workerStopScope);
-  assert.deepEqual(saved.continuationBudget, original.continuationBudget);
-  assert.equal(f.callbacks.filter(row => row.name === 'stopWorkers').length, stopCount);
-  const observations = f.callbacks.filter(row => row.name === 'observeWorkerStopScope');
-  assert.equal(observations.filter(row => row.input.disposeCheck === true).length, 2, 'Eligibility and post-unregister checks are fresh');
   assert.equal(f.service.diagnostic(PROJECT).workerStopReconciliation.state, 'unknown');
-  assert.equal(f.callbacks.filter(row => row.name === 'observeWorkerStopScope').length, observations.length, 'Ordinary disposed diagnostics cannot use the private check');
+  assert.deepEqual(f.callbacks.slice(beforeDispose), [], 'Disposal and disposed diagnostics cannot stop or observe Workers');
   await assert.rejects(f.status(), { code: 'MAIN_CONTROL_DISPOSED' });
   for (const seed of [{ files: new Map(f.files), schedules: new Map(f.schedules) }, { files: crashFiles, schedules: crashSchedules }]) {
     const reopened = await fixture(t, {}, { ...seed, now: f.clock.now() });
-    const activation = reopened.service.activateRestarts(); assert.strictEqual(reopened.service.activateRestarts(), activation); await activation;
+    const blocked = await reopened.status();
+    assert.equal(blocked.state, 'blocked'); assert.equal(reopened.count('send'), 0);
+    assert.deepEqual(blocked.workerStop, stopped.workerStop);
+    assert.deepEqual(blocked.workerStopScope, stopped.workerStopScope);
+    assert.deepEqual(reopened.files, seed.files);
+    await reopened.service.resume({ projectId: PROJECT }, reopened.creator);
     const current = await reopened.settled(); assert.equal(current.state, 'active'); assert.equal(reopened.count('send'), 1);
     assert.deepEqual(current.workerStop, stopped.workerStop); assert.deepEqual(current.workerStopScope, stopped.workerStopScope);
-    assert.deepEqual(current.continuationBudget, original.continuationBudget);
-    assert.equal(reopened.callbacks.filter(row => row.name === 'recoveryReadiness').length, 2);
+    assert.equal(current.generation, blocked.generation + 1);
+    assert.equal(current.nextControlAt, original.nextControlAt); assert.equal(current.nextAuditAt, original.nextAuditAt);
+    assert.equal(sent(reopened)[0].text.includes(sent(f).at(-1).text), false);
     assert.equal(reopened.callbacks.filter(row => row.name === 'stopWorkers').length, 0);
   }
 });
 
-for (const changed of ['epoch', 'goal', 'scope-identity', 'scope-bytes', 'receipt', 'main']) test(`workerStop restart dispose rejects ${changed} changes across handler unregistration`, async t => {
-  const { f } = await workerStopRestartFixture(t), entered = deferred(), release = deferred(); t.after(() => release.resolve()); let meta;
-  const behavior = { read: record => { meta = record; }, disposeHandler: async () => { entered.resolve(); await release.promise; } };
-  const g = await fixture(t, behavior, { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() });
-  await g.service.resume({ projectId: PROJECT }, g.creator); await g.settled();
-  const closing = g.service.dispose(); await entered.promise;
-  if (changed === 'epoch') meta.generation++;
-  if (changed === 'goal') meta.goalId = 'goal-newer';
-  if (changed === 'scope-identity') meta.workerStopScope = structuredClone(meta.workerStopScope);
-  if (changed === 'scope-bytes') meta.workerStopScope.targets[0].complete = false;
-  if (changed === 'receipt') meta.workerStop = { ...meta.workerStop };
-  if (changed === 'main') meta.main = { ...meta.main };
-  release.resolve(); await closing;
-  assert.equal(Object.hasOwn(JSON.parse(g.files.get(`${BASE}/${PROJECT}.json`)), 'restartIntent'), false);
+test('dispose bounds handler unregistration and reports pending cleanup without a later write', async t => {
+  const entered = deferred(), release = deferred();
+  const f = await fixture(t, { disposeHandler: () => { entered.resolve(); return release.promise; } });
+  await f.start();
+  const closing = f.service.dispose();
+  await entered.promise;
+  const files = new Map(f.files);
+  f.clock.tick(30000);
+  assert.deepEqual(await closing, { disposed: true, cleanupPending: true, errors: [{ code: 'MAIN_CONTROL_TIMEOUT' }] });
+  release.resolve(); await flush();
+  assert.deepEqual(f.files, files); assert.equal(f.count('disposeHandler'), 1);
 });
 
 for (const gate of ['readiness-unknown', 'second-idle', 'scope-after-readiness', 'scope-before-send']) test(`workerStop restart settled scope does not bypass ${gate}`, async t => {
@@ -1201,19 +1387,108 @@ for (const gate of ['readiness-unknown', 'second-idle', 'scope-after-readiness',
     return { ready: true };
   } };
   const g = await fixture(t, behavior, { files, schedules: new Map(f.schedules), now: f.clock.now() });
-  await g.service.activateRestarts(); const current = await g.status();
+  const resuming = g.service.resume({ projectId: PROJECT }, g.creator);
+  const code = gate === 'readiness-unknown' ? 'MAIN_CONTROL_RECOVERY_NOT_READY'
+    : gate === 'second-idle' ? 'MAIN_CONTROL_MAIN_NOT_IDLE' : 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED';
+  if (gate === 'second-idle' || gate === 'scope-before-send') {
+    assert.equal((await resuming).state, 'active');
+    await until(async () => { const s = await g.status(); return s.state === 'blocked' && !s.sendInFlight; });
+    assert.equal(g.schedules.size, 0);
+    assert.equal((await g.status()).error, code);
+    assert.equal(reads, 2);
+  } else {
+    await assert.rejects(resuming, { code });
+    assert.deepEqual(g.files, files);
+    assert.equal(g.count('schedule'), 0);
+  }
+  const current = await g.status();
   assert.equal(current.state, 'blocked'); assert.equal(g.count('send'), 0);
-  assert.deepEqual(current.continuationBudget, meta.continuationBudget); assert.deepEqual(current.workerStop, meta.workerStop);
-  assert.equal(current.error, gate === 'readiness-unknown' ? 'MAIN_CONTROL_RECOVERY_NOT_READY'
-    : gate === 'second-idle' ? 'MAIN_CONTROL_MAIN_NOT_IDLE' : 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
-  const count = reads; await g.service.activateRestarts(); assert.equal(reads, count, 'Startup candidates are consumed once');
+  assert.deepEqual(current.send, meta.send);
+  assert.deepEqual(current.workerStop, meta.workerStop);
+  assert.deepEqual(current.workerStopScope, meta.workerStopScope);
 });
 
-for (const receiptState of ['pending', 'unknown']) test(`workerStop restart cannot use scope proof with a ${receiptState} receipt`, async t => {
+test('workerStop lost receipt: a paused retry requires the original run, even across a second restart', async t => {
+  const { f } = await workerStopRestartFixture(t), args = { projectId: PROJECT }, key = `${BASE}/${PROJECT}.json`;
+  const intent = f.writes.find(m => m.workerStop.state === 'pending');
+  const before = await fixture(t, {}, { files: [[key, JSON.stringify(intent)]] });
+  const paused = await before.service.pause(args, before.creator);
+  assert.equal(paused.workerStop.state, 'unknown');
+  assert.ok(paused.generation > intent.workerStop.generation);
+  let settled = false;
+  const g = await fixture(t, { observe: ({ projectId, scope }) => ({ projectId, targets: scope.targets.map(target => ({ ...target,
+    state: settled ? 'settled' : 'pending', reasons: settled ? [] : ['WORKER_STOP_RUN_PENDING'] })) }) }, { files: before.files });
+  const force = { ...args, force: true };
+  await assert.rejects(g.service.resume(args, g.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  await assert.rejects(g.service.stop(force, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  await assert.rejects(g.service.stop(force, g.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+  assert.equal(g.count('send'), 0);
+  assert.deepEqual((await g.status()).workerStopScope, intent.workerStopScope);
+  settled = true;
+  const stopped = await g.service.stop(force, g.creator);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.workerStop.cleanupPending, false);
+  assert.equal(stopped.workerStopReconciliation.state, 'settled');
+  assert.equal(g.callbacks.some(c => c.name === 'captureWorkerStopScope'), false);
+  const calls = g.callbacks.filter(c => c.name === 'stopWorkers');
+  assert.deepEqual(calls.map(c => c.input.scope), [intent.workerStopScope, intent.workerStopScope]);
+  assert.equal((await g.service.resume(args, g.creator)).state, 'active');
+  assert.equal((await g.settled()).workerStopReconciliation.generation, intent.workerStop.generation);
+  assert.equal(g.count('send'), 1);
+});
+
+test('workerStop force after restart keeps the timed-out scope and retires a pending Main send', async t => {
+  const { f } = await workerStopRestartFixture(t), args = { projectId: PROJECT };
+  const intent = f.writes.find(m => m.workerStop.state === 'pending');
+  intent.workerStop = { ...intent.workerStop, state: 'unknown', error: 'MAIN_CONTROL_TIMEOUT' };
+  intent.state = 'stopped';
+  intent.send.state = 'pending';
+  const g = await fixture(t, {}, { files: [[`${BASE}/${PROJECT}.json`, JSON.stringify(intent)]] });
+  const force = { ...args, force: true };
+  assert.equal((await g.status()).workerStop.error, 'MAIN_CONTROL_TIMEOUT');
+  await assert.rejects(g.service.stop(force, g.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  const stopped = await g.service.stop(force, g.creator);
+  assert.deepEqual(g.callbacks.find(c => c.name === 'stopWorkers').input.scope, intent.workerStopScope);
+  assert.equal(stopped.send.state, 'unknown');
+  assert.equal(g.count('send'), 0);
+  await g.service.resume(args, g.creator);
+  assert.notEqual((await g.settled()).send.id, intent.send.id);
+  assert.equal(g.count('send'), 1);
+});
+
+test('workerStop lost receipt: missing, mismatched or incomplete targets cannot be recaptured', async t => {
+  const { f } = await workerStopRestartFixture(t), args = { projectId: PROJECT };
+  const intent = f.writes.find(m => m.workerStop.state === 'pending');
+  const { workerStopScope: scope, ...withoutScope } = intent;
+  for (const record of [
+    withoutScope,
+    { ...withoutScope, workerStop: { ...intent.workerStop, state: 'unknown', error: 'MAIN_CONTROL_TIMEOUT' } },
+    { ...intent, workerStopScope: null },
+    { ...intent, workerStopScope: { ...scope, generation: scope.generation + 1 } },
+    { ...intent, workerStopScope: { ...scope, targets: [{ ...scope.targets[0], complete: false }] } },
+  ]) {
+    const g = await fixture(t, {}, {
+      files: [[`${BASE}/${PROJECT}.json`, JSON.stringify(record)]] });
+    await g.service.pause(args, g.creator);
+    await assert.rejects(g.service.resume(args, g.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+    await assert.rejects(g.service.prepareMainHandoff(PROJECT), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+    await assert.rejects(g.service.stop({ ...args, force: true }, g.creator), { code: 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED' });
+    assert.equal(g.callbacks.some(c => c.name === 'stopWorkers' || c.name === 'captureWorkerStopScope'), false);
+    assert.equal(g.count('send'), 0);
+  }
+});
+
+for (const receiptState of ['pending', 'unknown']) test(`workerStop restart cannot automatically resume with a ${receiptState} receipt`, async t => {
   const { f } = await workerStopRestartFixture(t), files = new Map(f.files), key = `${BASE}/${PROJECT}.json`, meta = JSON.parse(files.get(key));
   meta.workerStop.state = receiptState; files.set(key, JSON.stringify(meta));
   const g = await fixture(t, {}, { files, schedules: new Map(f.schedules), now: f.clock.now() });
-  await g.service.activateRestarts(); assert.equal((await g.status()).error, 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED'); assert.equal(g.count('send'), 0);
+  const current = await g.status();
+  assert.equal(current.state, 'blocked'); assert.equal(current.workerStop.state, 'unknown');
+  assert.deepEqual(current.workerStopScope, meta.workerStopScope);
+  assert.equal(current.workerStop.generation, meta.workerStop.generation);
+  assert.equal(g.callbacks.some(c => ['stopWorkers', 'recoveryReadiness'].includes(c.name)), false);
+  assert.deepEqual(g.files, files);
+  assert.equal(g.count('send'), 0); assert.equal(g.count('schedule'), 0);
 });
 
 test('mode updates use the current strategy, never continue on a normal turn end or while paused', async t => {
@@ -1242,13 +1517,13 @@ const context = { projectNotes: 'Check the endpoint.', objectives: [{ objectiveI
 function objectiveRoster(service) {
   const project = { meta: { projectId: PROJECT, collaboration: 'objective', researchMode: 'focused', main: { ...BINDING },
     startup: { state: 'accepted' } } };
-  const team = { capacity: 5, remaining: 3, rows: [{ romanName: 'Iris', description: 'Geometry', cost: 2, active: { kind: 'goal' } }] };
+  const team = { capacity: 5, remaining: 3, researchers: [{ romanName: 'Iris', description: 'Geometry', cost: 2, status: 'busy' }] };
   const roster = createProjectRoster({
-    pool: { transaction: fn => fn({ index: {} }), team: () => team, roster: async () => team },
+    pool: { roster: async () => team },
     getGoals: () => service, projects: new Map([[PROJECT, project]]), location: (_, name) => name,
     store: { readJson: async () => ({ problem: 'A {{problem}}.', operatorProfile: 'Keep $x$ fixed.' }) },
     referenceReader: { getObjectiveMounted: async () => [] },
-    objectiveContext: async id => { assert.equal(id, PROJECT); return context; },
+    objectiveContext: async id => { assert.equal(id, PROJECT); return { ...context, team }; },
   });
   return { kickoff: info => roster.kickoff(project, info), update: () => roster.update({ projectId: PROJECT, reason: 'capacity' }) };
 }
@@ -1282,16 +1557,20 @@ test('private setup delivers the operator text and roster once, then dispatches 
   assert.equal(pending.text, stored.text);
   await f.service.resume({ projectId: PROJECT }, f.creator);
   await f.settled();
-  assert.ok(sent(f)[1].text.includes(pending.text));
+  // Capacity can change again while paused. The wake points to the live roster.
+  assert.equal(f.count('send'), 2);
+  assert.match(sent(f)[1].text, /team \(action: "status"\)/);
+  assert.ok(!sent(f)[1].text.includes(pending.text));
+  assert.deepEqual((await f.service.outstanding(PROJECT)).find(row => row.eventId === pending.eventId), pending);
 });
 
-test('replacing Main restores unsent and rejected bodies once, without exposing an accepted report twice', async t => {
+test('replacing Main preserves notification history without replaying accepted, rejected or pending bodies', async t => {
   const f = await fixture(t, { send: async (_, n) => ({
     accepted: n !== 3, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath,
   }) });
   await f.start();
   const notify = event => f.service.notifyEvent(PROJECT, event, { confirmRegistration: true });
-  const standby = syntheticMessage(2, { text: 'Iris entered standby · obj-A · Endpoint\nWaiting for boundary data.' });
+  const standby = syntheticMessage(2, { text: 'Objective obj-A · Endpoint\nAll researchers are on standby.\nIris · Capacity occupied: 2' });
   assert.equal(await notify(syntheticMessage(1)), true);
   await until(() => f.count('send') === 2);
   await f.settled();
@@ -1307,56 +1586,59 @@ test('replacing Main restores unsent and rejected bodies once, without exposing 
   const control = JSON.parse(files.get(key));
   control.main.sessionId = 'previous-main'; control.main.sessionPath = '/fixture/previous.jsonl';
   files.set(key, JSON.stringify(control));
-  const g = await fixture(t, {}, { files, options: { acceptMainRebind: () => objectiveRoster(g.service).kickoff(null),
+  const handoff = await objectiveRoster(f.service).kickoff(null);
+  const g = await fixture(t, {}, { files, options: { acceptMainRebind: () => handoff,
     verifyRecipient: async (pid, main) => pid === PROJECT && main.sessionId === BINDING.sessionId } });
   await g.service.resume({ projectId: PROJECT }, g.creator);
   await g.settled();
   const [wake] = sent(g);
-  assert.ok(wake.text.includes('A {{problem}}.'));
-  assert.ok(wake.text.includes('Main · restored context\nProject Notes: ' + context.projectNotes));
-  assert.ok(wake.text.includes('Objective obj-A · Endpoint\nConsider the closed interval.\nTeam: Iris, Joy\nLeader: Iris'));
-  assert.ok(wake.text.includes(standby.text) && wake.text.includes(syntheticMessage(3).text));
-  assert.ok(!wake.text.includes(syntheticMessage(1).text));
+  assert.equal(wake.text, handoff);
+  assert.ok(wake.text.includes(restoredContext()));
+  assert.ok(!wake.text.includes(context.projectNotes));
+  const history = await g.service.outstanding(PROJECT);
+  for (const [event, delivery] of [[syntheticMessage(1), 'accepted'], [standby, 'rejected'], [syntheticMessage(3), 'pending']]) {
+    assert.ok(!wake.text.includes(event.text));
+    assert.equal(history.find(row => row.text === event.text)?.delivery, delivery);
+  }
   assert.equal(sent(g).length, 1);
   assert.equal(await g.service.notifyEvent(PROJECT, standby, { confirmRegistration: true }), true);
   await flush();
   assert.equal(sent(g).length, 1);
-  assert.deepEqual((await g.service.outstanding(PROJECT)).map(r => r.delivery), ['accepted', 'accepted', 'accepted']);
-  const row = [...g.files].filter(([name]) => name.startsWith('research/main-events/'))
-    .map(([, data]) => JSON.parse(data)).find(r => r.source.eventId === standby.eventId);
-  assert.deepEqual(row.attempts.map(a => a.state), ['rejected', 'accepted']);
+  assert.deepEqual(await g.service.outstanding(PROJECT), history);
 });
 
-test('only the bound Main may resume its own stop; this restores scheduling, not researchers or budget', async t => {
-  const f = await fixture(t, {}, { options: { objectiveContext: async () => context } });
-  const initial = await f.start({ maxAutomaticContinues: 1 });
-  await f.service.notifyEvent(PROJECT, syntheticMessage(1), { confirmRegistration: true });
-  await until(() => f.count('send') === 2);
-  await f.settled();
+test('bound Main cannot stop or resume scheduling, even with a settled stop', async t => {
+  const f = await fixture(t);
   const args = { projectId: PROJECT };
-  await f.service.stop(args, f.main);
-  f.clock.jump(initial.nextAuditAt);
-  await assert.rejects(f.service.resume({ ...args, maxAutomaticContinues: 2 }, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  await assert.rejects(f.service.resume(args, { ...f.main }), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  const active = await f.service.resume(args, f.main);
-  assert.equal(active.state, 'active');
-  assert.equal(active.goalId, initial.goalId);
-  assert.deepEqual(active.continuationBudget, { limit: 1, reserved: 1 });
-  assert.match(active.researchModeGuidance, /Strategic review/);
-  assert.doesNotMatch(active.researchModeGuidance, /acknowledge|controlAt|auditAt|Research review/);
-  f.end(); await flush();
-  assert.equal(f.count('send'), 2);
-  assert.equal(f.callbacks.filter(c => c.name === 'stopWorkers').length, 1);
-  await f.service.pause(args, f.creator);
+  const initial = await f.start();
+  const writes = f.writes.length;
+  for (const input of [args, { ...args, force: true }]) {
+    await assert.rejects(f.service.stop(input, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  }
+  assert.equal(f.writes.length, writes);
+  assert.equal(f.callbacks.some(c => c.name === 'stopWorkers'), false);
+  assert.equal((await f.status()).generation, initial.generation);
+
+  const stopped = await f.service.stop(args, f.creator);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.workerStop.cleanupPending, false);
+  const afterStop = f.writes.length;
   await assert.rejects(f.service.resume(args, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  await f.service.resume(args, f.creator);
+  assert.equal(f.writes.length, afterStop);
+  const current = await f.service.status(args, f.main);
+  assert.equal(current.generation, stopped.generation);
+  assert.equal(current.state, 'stopped');
+  assert.equal(f.count('send'), 1);
+  assert.equal(f.callbacks.filter(c => c.name === 'stopWorkers').length, 1);
+  const resumed = await f.service.resume(args, f.creator);
+  assert.equal(resumed.goalId, initial.goalId);
   assert.equal((await f.settled()).state, 'active');
+  assert.equal(f.count('send'), 2);
 });
 
 test('F05 F13 replies and registered Facts do not wake Main; recovery merges missed beats without acknowledgements', async t => {
-  const options = { objectiveContext: async () => context };
-  const f = await fixture(t, {}, { options });
-  const init = await f.start({ restartAuthorization: { resume: 'preserve-budget' }, maxAutomaticContinues: 3 });
+  const f = await fixture(t);
+  const init = await f.start();
   assert.equal('due' in init || 'ack' in init, false);
   f.end();
   const fact = { kind: 'fact_accepted', projectId: PROJECT, runId: syntheticMessage(1).runId,
@@ -1367,23 +1649,24 @@ test('F05 F13 replies and registered Facts do not wake Main; recovery merges mis
   assert.equal(f.count('send'), 1);
   assert.equal((await f.status()).state, 'active');
   const now = f.clock.now() + 3 * AUDIT + BEAT + 100;
-  const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now, options };
+  const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now };
   await f.service.dispose();
   const g = await fixture(t, {}, seed);
-  await g.service.activateRestarts();
+  assert.equal((await g.status()).state, 'blocked');
+  assert.equal(g.count('send'), 0);
+  await g.service.resume({ projectId: PROJECT }, g.creator);
   const recovered = await g.settled();
-  assert.equal(recovered.generation, init.generation + 2);
-  assert.equal(recovered.continuationBudget.reserved, 0);
+  assert.equal(recovered.generation, init.generation + 1);
   assert.equal(recovered.nextControlAt, now + BEAT - 100);
   assert.equal(recovered.nextAuditAt, now + AUDIT - BEAT - 100);
   assert.equal(recovered.lastAuditAt, now - BEAT - 100);
-  const text = sent(g)[0].text;
-  assert.match(text, /Project Notes: Check the endpoint/);
-  assert.match(text, /Team: Iris, Joy\nLeader: Iris/);
+  assert.deepEqual((await g.service.outstanding(PROJECT)).map(row => row.factId), [fact.factId]);
+  assert.match(sent(g)[0].text, /Research has resumed after an interruption/);
+  const text = sent(g).map(s => s.text).join('\n');
   assert.equal(text.split('Strategic review').length, 2);
-  assert.doesNotMatch(text, /1234abcd|Equality includes|Research review|controlAt|auditAt|acknowledge/i);
+  assert.doesNotMatch(text, /1234abcd|Equality includes|Check the endpoint|Team: Iris, Joy|Research review|controlAt|auditAt|acknowledge/i);
   g.end(); await flush();
-  assert.equal(g.count('send'), 1);
+  assert.equal(g.count('send'), 2);
   await assert.rejects(g.service.invoke('acknowledge', { ...g.args(recovered), controlAt: now }, g.main), { code: 'MAIN_CONTROL_INVALID_ACTION' });
 });
 
@@ -1456,10 +1739,12 @@ test('F08 F10 A receipt cannot retire B, distinguish rejection, unknown and agen
   assert.equal((await f.status()).state, 'blocked');
 });
 
-test('F11 F12 F13 reviews stay anchored at the event cap, strategic replaces simultaneous research review', async t => {
+test('F11 F12 F13 reviews stay anchored across consecutive events, strategic replaces simultaneous research review', async t => {
   const noon = Date.UTC(2026, 0, 10, 12);
-  const f = await fixture(t, {}, { now: noon, options: { objectiveContext: async () => context } });
-  const first = await f.start({ maxAutomaticContinues: 1 });
+  const teamStatus = async () => ({ capacity: 3, remaining: 1, researchers: ['Iris', 'Joy'].map(romanName =>
+    ({ romanName, objectiveId: 'obj-A', status: 'started', reserved: 1 })) });
+  const f = await fixture(t, {}, { now: noon, options: { teamStatus } });
+  const first = await f.start();
   for (const action of ['wait', 'continue_work']) await assert.rejects(f.service.invoke(action, f.args(first), f.main),
     { code: 'MAIN_CONTROL_INVALID_ACTION' });
   f.clock.jump(noon + 17 * 60000);
@@ -1468,34 +1753,43 @@ test('F11 F12 F13 reviews stay anchored at the event cap, strategic replaces sim
   let status = await f.settled();
   assert.equal(status.nextControlAt, noon + BEAT);
   assert.equal(status.nextAuditAt, noon + AUDIT);
-  assert.equal(status.continuationBudget.reserved, 1);
   f.service.notifyEvent(PROJECT, syntheticMessage(2));
-  await flush();
-  assert.equal(f.count('send'), 2);
+  await until(() => f.count('send') === 3);
+  status = await f.settled();
+  assert.equal(sent(f)[2].text, syntheticMessage(2).text);
   assert.equal((await f.service.outstanding(PROJECT)).length, 2);
   for (const [i, dt] of [BEAT, AUDIT].entries()) {
     f.clock.jump(noon + dt);
     await f.fire(status.alarm.id);
-    await until(() => f.count('send') >= i + 3);
+    await until(() => f.count('send') >= i + 4);
     status = await f.settled();
     assert.equal(status.nextControlAt, noon + dt + BEAT);
     assert.equal(status.nextAuditAt, noon + (i + 1) * AUDIT);
-    assert.equal(status.continuationBudget.reserved, 1);
     const text = sent(f).at(-1).text;
     assert.equal(text.includes('Research review'), dt === BEAT);
     assert.equal(text.includes('Strategic review'), dt === AUDIT);
-    assert.equal(text.includes(syntheticMessage(2).text), dt === BEAT);
-    assert.ok(text.includes('Team: Iris, Joy'));
+    assert.equal(text.includes(syntheticMessage(2).text), false);
+    assert.ok(text.includes('obj-A · Researching: Iris, Joy'));
     assert.doesNotMatch(text, /dispatch idle|wait\(|workerId|Verification turn|controlAt|auditAt|acknowledge/i);
     f.end(); await flush();
-    assert.equal(f.count('send'), i + 3);
+    assert.equal(f.count('send'), i + 4);
   }
   await f.service.stop({ projectId: PROJECT }, f.creator);
   f.service.notifyEvent(PROJECT, syntheticMessage(3));
-  await flush(); assert.equal(f.count('send'), 4);
-  await assert.rejects(f.service.resume({ projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  await assert.rejects(f.service.stop({ projectId: PROJECT }, f.main), { code: 'MAIN_CONTROL_INACTIVE' });
+  await flush(); assert.equal(f.count('send'), 5);
   assert.equal((await f.status()).state, 'stopped');
+  const args = { projectId: PROJECT };
+  for (const action of ['resume', 'stop']) {
+    await assert.rejects(f.service.invoke(action, args, { ...f.main }), { code: 'MAIN_CONTROL_FORBIDDEN' });
+  }
+  const resumed = await f.service.invoke('resume', args, f.creator);
+  assert.equal(resumed.state, 'active');
+  assert.equal(resumed.goalId, first.goalId);
+  await f.settled();
+  assert.equal(f.count('send'), 6);
+  assert.match(sent(f)[5].text, /Scheduling has resumed/);
+  assert.ok(!sent(f)[5].text.includes(syntheticMessage(3).text));
+  assert.equal((await f.service.invoke('stop', args, f.creator)).state, 'stopped');
 });
 
 test('only Objective messages and Facts can enter the journal; unrelated task delivery cannot suppress an alert', async t => {
@@ -1524,27 +1818,38 @@ test('F10 crash while a result is being sent never guesses delivery or consumes 
   const start = await f.start();
   f.service.notifyEvent(PROJECT, syntheticMessage(17));
   await began.promise;
-  const seed = { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() };
-  gate.resolve(); await f.settled();
+  let seed;
+  try {
+    assert.equal(await f.service.notifyEvent(PROJECT, syntheticMessage(18), { confirmRegistration: true }), true);
+    seed = { files: new Map(f.files), schedules: new Map(f.schedules), now: f.clock.now() };
+  } finally { gate.resolve(); }
+  await f.settled();
   const g = await fixture(t, {}, seed);
   assert.equal((await g.status()).state, 'blocked');
   assert.equal((await g.status()).nextControlAt, start.nextControlAt);
   assert.equal(g.count('send'), 0);
   const unresolved = await g.service.outstanding(PROJECT);
-  assert.deepEqual(unresolved.map(r => r.delivery), ['unknown']);
-  assert.deepEqual((await f.service.outstanding(PROJECT)).map(r => r.delivery), ['accepted']);
-  await g.service.activateRestarts();
-  await flush();
+  assert.deepEqual(Object.fromEntries(unresolved.map(r => [r.eventId, r.delivery])), { 'event-17': 'unknown', 'event-18': 'pending' });
+  assert.deepEqual((await f.service.outstanding(PROJECT)).map(r => r.delivery), ['accepted', 'accepted']);
+  await assert.rejects(g.service.resume({ projectId: PROJECT, maxAutomaticContinues: 7 }, g.creator), { code: 'MAIN_CONTROL_INVALID_INPUT' });
+  await assert.rejects(g.service.resume({ projectId: PROJECT }, g.creator), { code: 'MAIN_CONTROL_SEND_UNSETTLED' });
+  assert.deepEqual(g.files, seed.files);
   assert.equal(g.count('send'), 0);
+  await g.service.pause({ projectId: PROJECT }, g.creator);
+  await g.service.resume({ projectId: PROJECT }, g.creator);
+  await g.settled();
+  assert.equal(g.count('send'), 1);
+  assert.doesNotMatch(sent(g)[0].text, /Report from Iris/);
+  assert.deepEqual(await g.service.outstanding(PROJECT), unresolved);
 });
 
-test('F08 F10 pause during send, old evidence remains separate and the next activation does not restore budget', async t => {
+test('F08 F10 pause during send preserves accepted and pending events without replay', async t => {
   const gate = deferred(), began = deferred();
   const f = await fixture(t, { send: async (_, n) => {
     if (n === 2) { began.resolve(); await gate.promise; }
     return { accepted: true, sessionId: BINDING.sessionId, sessionPath: BINDING.sessionPath };
   } });
-  const start = await f.start({ maxAutomaticContinues: 1 });
+  const start = await f.start();
   f.service.notifyEvent(PROJECT, syntheticMessage(23));
   await began.promise;
   const paused = f.service.pause({ projectId: PROJECT }, f.creator);
@@ -1557,13 +1862,18 @@ test('F08 F10 pause during send, old evidence remains separate and the next acti
   assert.equal(f.count('send'), 2);
   await f.service.resume({ projectId: PROJECT }, f.creator);
   const resumed = await f.settled();
-  assert.equal(resumed.continuationBudget.reserved, 1);
+  assert.equal(Object.hasOwn(resumed, 'continuationBudget'), false);
   assert.equal(resumed.nextControlAt, start.nextControlAt);
   assert.equal('due' in resumed, false);
   const message = sent(f).at(-1).text;
   assert.match(message, /Scheduling has resumed/);
-  assert.ok(!message.includes(syntheticMessage(23).text) && message.includes(syntheticMessage(24).text));
-  assert.doesNotMatch(message, /Verified Fact|Control review due/);
+  assert.ok(Buffer.byteLength(message) < 1200, `plain resume too large: ${Buffer.byteLength(message)} bytes`);
+  assert.ok(message.includes(restoredContext()));
+  assert.doesNotMatch(message, /Report from/);
+  assert.match(message, /outstanding events/);
+  assert.deepEqual(Object.fromEntries((await f.service.outstanding(PROJECT)).map(r => [r.eventId, r.delivery])),
+    { 'event-23': 'accepted', 'event-24': 'pending' });
+  assert.doesNotMatch(message, /Verified Fact ·|Control review due/);
 });
 
 test('A06 a declined periodic review records failure without a debt or an immediate retry', async t => {
@@ -1598,8 +1908,9 @@ test('F08 F10 A06 an unreadable prior receipt neither replays that result nor bl
   await f.service.resume({ projectId: PROJECT }, f.creator);
   await flush();
   assert.equal((await f.status()).state, 'active');
-  assert.match(sent(f)[0].text, /Some work remains unconfirmed/);
-  assert.doesNotMatch(sent(f)[0].text, /undefined|Verified Fact/);
+  assert.match(sent(f)[0].text, /Research has resumed after an interruption/);
+  // Restored context points to “Verified Facts and proof graph”; it does not include result bodies.
+  assert.doesNotMatch(sent(f)[0].text, /undefined|Verified Fact\b|Report from Iris/);
   assert.equal(await f.service.notifyEvent(PROJECT, syntheticMessage(31), { confirmRegistration: true }), false);
   for (const n of [32, 33]) f.service.notifyEvent(PROJECT, syntheticMessage(n));
   await until(() => f.count('send') === 2);
@@ -1607,6 +1918,7 @@ test('F08 F10 A06 an unreadable prior receipt neither replays that result nor bl
   assert.deepEqual(sent(f).slice(1).map(s => s.text), [syntheticMessage(33).text]);
   const results = await f.service.outstanding(PROJECT);
   assert.equal(results.filter(r => r.unavailable).length, 1);
+  assert.match(results.find(r => r.unavailable).unavailable, /Some work remains unconfirmed/);
   assert.deepEqual(results.filter(r => r.delivery === 'accepted').map(r => r.eventId).sort(),
     [syntheticMessage(32).eventId, syntheticMessage(33).eventId]);
   assert.equal(f.files.get(damaged), 'truncated event');
@@ -1639,12 +1951,12 @@ test('F08 F13 A06 withholding a revoked message cannot suppress an independently
   assert.equal(after.nextControlAt, start.nextControlAt + BEAT);
 });
 
-test('F08 a failed recipient check before send leaves an one merged recovery with its prior rejection intact', async t => {
+test('F08 recipient denial before send preserves the rejection through recovery', async t => {
   let unavailable = false;
   const f = await fixture(t, { write: row => {
     if (row.send?.kind === 'event' && row.send.state === 'pending') unavailable = true;
   } }, { options: { verifyRecipient: async () => {
-    if (unavailable) throw Object.assign(new Error('Selection unavailable'), { code: 'APP_HOST_ERROR' });
+    if (unavailable) throw Object.assign(new Error('Selection denied'), { code: 'APP_CAPABILITY_DENIED' });
     return true;
   } } });
   const start = await f.start();
@@ -1656,11 +1968,11 @@ test('F08 a failed recipient check before send leaves an one merged recovery wit
   await f.service.resume({ projectId: PROJECT }, f.creator);
   const resumed = await f.settled();
   assert.equal(resumed.nextAuditAt, start.nextAuditAt);
-  assert.deepEqual((await f.service.outstanding(PROJECT)).map(r => r.delivery), ['accepted']);
+  assert.deepEqual((await f.service.outstanding(PROJECT)).map(r => r.delivery), ['rejected']);
   assert.equal(f.count('send'), 2);
-  assert.ok(sent(f)[1].text.includes(syntheticMessage(1).text));
+  assert.doesNotMatch(sent(f)[1].text, /Report from/);
   const record = JSON.parse([...f.files].find(([path]) => path.startsWith('research/main-events/'))[1]);
-  assert.deepEqual(record.attempts.map(a => a.state), ['rejected', 'accepted']);
+  assert.deepEqual(record.attempts.map(a => a.state), ['rejected']);
 });
 
 test('F12 an event receipt cannot retire a newer beat that became due in flight', async t => {
@@ -1674,8 +1986,7 @@ test('F12 an event receipt cannot retire a newer beat that became due in flight'
   f.service.notifyEvent(PROJECT, syntheticMessage(1));
   await until(() => f.count('send') === 2);
   try {
-    assert.match(sent(f)[1].text, /Research review/);
-    assert.ok(sent(f)[1].text.endsWith(syntheticMessage(1).text));
+    assert.equal(sent(f)[1].text, syntheticMessage(1).text);
     f.clock.jump(start.nextAuditAt);
     await f.fire((await f.status()).alarm.id);
     await until(async () => (await f.status()).nextAuditAt > start.nextAuditAt);

@@ -1,16 +1,9 @@
-"""Smoke tests for danus.core — the truth layer.
-
-Exercises local memory, global memory (verifiable/evidence rule + status), and
-the fact graph (content addressing + DAG + cascade revoke + external_refs). The
-local->global->fact promotion is an *agent* behavior (prose); here we only drive
-the data-structure calls the agent would make.
-
-Runs standalone (``python -m danus.core.tests.test_core``) and under pytest.
-"""
+"""Hana Core smoke tests adapted from Danus, runnable directly or by discovery."""
 
 from __future__ import annotations
 
 import tempfile
+import unittest
 from pathlib import Path
 
 from hana_math_engine.core import (
@@ -240,9 +233,8 @@ def test_parse_frontmatter_edge_cases():
 
 
 def test_statement_of_helper():
-    # a fact with a section after statement: statement stops at the next `##`
-    raw = "## statement\nA holds\nand more\n\n## proof\nirrelevant\n"
-    assert _factgraph.statement_of(raw) == "A holds and more"
+    raw = "## statement\nA holds\n## Hypotheses\nand more\n\n## proof\nirrelevant\n"
+    assert _factgraph.statement_of(raw) == "A holds\n## Hypotheses\nand more"
 
 
 def test_local_memory():
@@ -388,39 +380,10 @@ def test_external_refs():
         assert clean_external_refs(None) == [] and clean_external_refs([]) == []
 
 
-def main() -> None:
-    test_local_memory()
-    print("  [ok] local memory append/search")
-    test_local_memory_edge_cases()
-    print("  [ok] local memory: non-dict record rejected + new-channel registration")
-    test_global_memory()
-    print("  [ok] global memory append/status/search + evidence rule")
-    test_global_memory_edge_cases()
-    print("  [ok] global memory: unknown kind / bad status / search limit+fold-in")
-    test_util_read_jsonl_missing_and_garbage()
-    print("  [ok] _util.read_jsonl: missing file + garbage/non-dict lines skipped")
-    test_schema_clean_external_refs_extra_keys()
-    print("  [ok] schema.clean_external_refs: extra keys preserved (sorted)")
-    test_glossary_flatten_and_undefined()
-    print("  [ok] glossary flatten (nested+flat) + undefined base-form")
-    test_glossary_global_load_and_fallback()
-    print("  [ok] glossary global load + missing/broken resource fallbacks")
-    test_glossary_missing_resource_fallback()
-    print("  [ok] glossary _load_global_text missing-resource -> None")
-    test_factgraph()
-    print("  [ok] fact graph content-addressing + DAG + cascade revoke")
-    test_factgraph_edge_cases()
-    print("  [ok] fact graph: intuition/search-limit/corrupt-glossary/revoke-unknown")
-    test_factgraph_set_external_refs_edge_cases()
-    print("  [ok] fact graph set_external_refs: unknown/legacy-insert/malformed")
-    test_parse_frontmatter_edge_cases()
-    print("  [ok] parse_frontmatter: bad external_refs JSON + glossary terminator")
-    test_statement_of_helper()
-    print("  [ok] statement_of stops at next heading")
-    test_external_refs()
-    print("  [ok] external_refs: not hashed (backward compat) + round-trip + auditor rewrite")
-    print("ALL CORE TESTS PASSED")
+def load_tests(loader, tests, pattern):
+    tests.addTests(unittest.FunctionTestCase(fn) for name, fn in globals().items() if name.startswith("test_"))
+    return tests
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

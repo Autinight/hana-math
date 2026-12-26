@@ -39,11 +39,11 @@ async function fixture(t, options = {}) {
   const calls = { creates: [], writer: [], stages: [], staged: [], reads: [], stops: 0, completes: [], sessionLookups: 0, aborts: 0 }, writerWaiters = [], boundWaiters = [];
   let sequence = 0, asOf = '1'.repeat(64), failStage = false, htmlStageFault = null, sessionLookupFails = 0, failWriterStart = options.failWriterStart === true;
   let activeFacts = [fact(B, [A], `Use fact_id ${A}.`), fact(A)];
-  let writerKind = 'math-summary:project-report-test:report-test';
+  let writerSession;
   const sdk = { dataDir, sessions: {
     async get() { calls.sessionLookups++; if (sessionLookupFails > 0) { sessionLookupFails--; throw Object.assign(new Error('session lookup unavailable'), { code: 'HOST_UNAVAILABLE' }); }
-      return { session: { sessionId: 'writer-session', ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app', agentId: 'writer-agent', cwd: '/fixture/report', path: '/writer-session', kind: writerKind } }; },
-    async list() { return { sessions: [{ sessionId: 'writer-session', ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app', agentId: 'writer-agent', cwd: '/fixture/report', path: '/writer-session', kind: writerKind, lifecycle: 'active' }] }; },
+      return { session: structuredClone(writerSession) }; },
+    async list() { return { sessions: [{ ...writerSession, lifecycle: 'active' }] }; },
     async abort() { calls.aborts++; return { aborted: true, sessionId: 'writer-session' }; },
     async context() { return { sessionId: 'writer-session', isStreaming: false, isCompacting: false, pendingMessageCount: 0 }; },
   }, resources: { async stage(input) {
@@ -69,6 +69,7 @@ async function fixture(t, options = {}) {
       if (options.scheduleGate) { options.entered.resolve(); await options.scheduleGate.promise; }
       if (options.autoDispatch) dispatches.push(handlers.get(input.handlerKey).run({ kind: 'schedule', scheduleId, input: input.payload }));
       return structuredClone(row); },
+    async getSchedule(id) { return structuredClone(schedules.get(id) ?? null); },
     async unschedule(id) { assert.ok(schedules.has(id)); schedules.delete(id); return { ok: true }; },
     async complete(id, result) { calls.completes.push(result); if (options.settlementFailure) throw Object.assign(new Error('settlement unavailable'), { code: 'HOST_UNAVAILABLE' }); const task = tasks.get(id); task.status = 'completed'; task.result = result; return structuredClone(task); },
     async fail(id, error) { if (options.settlementFailure) throw Object.assign(new Error('settlement unavailable'), { code: 'HOST_UNAVAILABLE' }); const task = tasks.get(id); task.status = 'failed'; task.error = error; return structuredClone(task); },
@@ -79,9 +80,10 @@ async function fixture(t, options = {}) {
     if (failWriterStart) { failWriterStart = false; throw Object.assign(new Error('writer setup failed before session start'), { code: 'SAVED_ROLE_INVALID' }); }
     calls.writer.push(input); for (const waiter of [...writerWaiters]) if (calls.writer.length >= waiter.count) waiter.resolve();
     const gate = defer(); outcomes.set(input.reportId, gate);
-    writerKind = `math-summary:${input.projectId}:${input.reportId}`;
     const state = { state: 'running', sessionId: 'writer-session', sessionPath: '/writer-session', agentId: 'writer-agent',
-      cwd: '/fixture/report', kind: writerKind, sendState: 'accepted', sendPending: false, cleanupPending: true };
+      cwd: input.cwd, kind: `math-summary:${input.projectId}:${input.reportId}`, sendState: 'accepted', sendPending: false, cleanupPending: true };
+    writerSession = { sessionId: state.sessionId, path: state.sessionPath, agentId: state.agentId, cwd: state.cwd, kind: state.kind,
+      ownerPluginId: 'hana-math', visibility: 'plugin_private', namespace: 'app' };
     await input.onBound({ sessionId: state.sessionId, sessionPath: state.sessionPath, agentId: state.agentId, cwd: state.cwd,
       kind: state.kind, sendState: state.sendState, sendPending: state.sendPending });
     calls.bound = (calls.bound ?? 0) + 1; for (const waiter of [...boundWaiters]) waiter.resolve();
@@ -329,6 +331,12 @@ test('archived flagged or nonzero findings do not gain HTML on re-read', async t
 
 test('summary result preserves authorization, kind, missing record and invalid archive errors without staging', async t => {
   const f = await fixture(t), q = await completeReport(f);
+  await f.service.dispose();
+  const broken = { reportId: 'report-00000000-0000-4000-8000-000000000001' };
+  await f.store.write(`${f.root(broken.reportId)}/metadata.json`, '{broken');
+  await f.open();
+  await assert.rejects(f.service.result(f.p, broken, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
+  await assert.rejects(f.service.result(f.p, broken, owner), { code: 'PROJECT_REPORT_RECORD_INVALID' });
   await assert.rejects(f.service.result(f.p, q, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
   await assert.rejects(f.service.result(f.p, q, owner, { kind: 'paper-source' }), { code: 'PROJECT_INVALID_INPUT' });
   await assert.rejects(f.service.result(f.p, { reportId: 'report-00000000-0000-4000-8000-000000000000' }, owner), { code: 'PROJECT_REPORT_NOT_FOUND' });
@@ -399,7 +407,7 @@ test('collection retries only one drift without starting writer on repeated drif
   const f = await fixture(t, { gather: () => { throw Object.assign(new Error('drift'), { code: 'PROJECT_SUMMARY_GRAPH_CHANGED' }); } }), q = await f.start();
   await f.dispatch(q); assert.equal(f.calls.reads.length, 2); assert.equal(f.calls.writer.length, 0);
 });
-test('summary_stop retries uncertain writer cleanup and preserves interrupted state', async t => {
+test('summary_stop retries uncertain historical writer cleanup without changing the stopped report', async t => {
   const f = await fixture(t, { cleanupPendingStop: true }), q = await f.start();
   const run = f.dispatch(q); await f.untilWriter(); await f.untilBound();
   const stopped = await f.service.stop(f.p, q, owner);
@@ -408,11 +416,18 @@ test('summary_stop retries uncertain writer cleanup and preserves interrupted st
   f.failSessionLookup(2);
   await f.open();
   const uncertain = await f.service.status(f.p, q, owner);
-  assert.equal(uncertain.state, 'interrupted'); assert.equal(uncertain.cleanupPending, true);
-  const stillUncertain = await f.service.stop(f.p, q, owner);
-  assert.equal(stillUncertain.state, 'interrupted'); assert.equal(stillUncertain.cleanupPending, true);
+  assert.equal(uncertain.state, 'stopped'); assert.equal(uncertain.cleanupPending, true);
+  assert.equal(uncertain.recoveryPending, true); assert.equal(f.calls.sessionLookups, 0);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const stillUncertain = await f.service.stop(f.p, q, owner);
+    assert.equal(stillUncertain.state, 'stopped'); assert.equal(stillUncertain.cleanupPending, true);
+    assert.equal(stillUncertain.sessionStop.error, 'HOST_UNAVAILABLE');
+    assert.equal(f.calls.sessionLookups, attempt); assert.equal(f.calls.aborts, 0);
+    await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY', reportId: q.reportId });
+  }
   const recovered = await f.service.stop(f.p, q, owner);
-  assert.equal(recovered.state, 'interrupted'); assert.equal(recovered.cleanupPending, false);
+  assert.equal(recovered.state, 'stopped'); assert.equal(recovered.cleanupPending, false);
+  assert.equal(recovered.sessionStop.confirmed, true); assert.equal(f.calls.aborts, 1);
   assert.equal((await f.start()).state, 'queued');
 });
 
@@ -447,7 +462,7 @@ test('writer setup failure before session binding releases project admission', a
   assert.equal((await f.start()).state, 'queued');
 });
 
-test('clean completed and leaky reports retry settlement only on recovery', async t => {
+test('completed and leaky reports retry settlement only on explicit stop without rewriting artifacts', async t => {
   for (const state of ['completed', 'leak']) await t.test(state, async t => {
     const f = await fixture(t, { settlementFailure: true }), q = await f.start(), run = f.dispatch(q); await f.untilWriter();
     f.complete(q.reportId, state === 'leak' ? `A worker uses ${A}.` : undefined); await run;
@@ -457,6 +472,11 @@ test('clean completed and leaky reports retry settlement only on recovery', asyn
     const artifact = `${f.root(q.reportId)}/${state === 'leak' ? 'report.leaky.md' : 'report.md'}`;
     const original = await f.store.read(artifact), lookups = f.calls.sessionLookups;
     f.setSettlementFailure(false); await f.open();
+    const historical = await f.service.status(f.p, q, owner);
+    assert.equal(historical.state, state); assert.equal(historical.taskSettlement, 'unknown');
+    assert.equal(historical.recoveryPending, true); assert.equal(f.tasks.get(q.taskId).status, 'pending');
+    await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY', reportId: q.reportId });
+    await f.service.stop(f.p, q, owner);
     const after = await f.service.status(f.p, q, owner);
     assert.equal(after.state, state); assert.equal(after.taskSettlement, 'confirmed');
     assert.equal(f.calls.writer.length, 1); assert.equal(f.calls.stops, 0); assert.equal(f.calls.aborts, 0); assert.equal(f.calls.sessionLookups, lookups);
@@ -470,12 +490,14 @@ test('unrecognized Host task status keeps settlement unknown and admission block
   for (const taskStatus of ['paused', 'blocked', 'unexpected']) await t.test(taskStatus, async t => {
     const f = await fixture(t, { settlementFailure: true }), q = await f.start(), run = f.dispatch(q); await f.untilWriter();
     f.complete(q.reportId); await run; f.setSettlementFailure(false); f.setTaskStatus(q.taskId, taskStatus); await f.open();
-    const status = await f.service.status(f.p, q, owner);
+    const status = await f.service.stop(f.p, q, owner);
     assert.equal(status.state, 'completed'); assert.equal(status.taskSettlement, 'unknown');
+    assert.equal(status.recoveryPending, true); assert.equal(f.tasks.get(q.taskId).status, taskStatus);
     await assert.rejects(f.start(), error => error.code === 'PROJECT_SUMMARY_BUSY' && error.reportId === q.reportId);
     assert.equal(f.calls.writer.length, 1); assert.equal(f.calls.aborts, 0);
-    f.setTaskStatus(q.taskId, 'completed'); await f.open();
-    assert.equal((await f.service.status(f.p, q, owner)).taskSettlement, 'confirmed');
+    f.setTaskStatus(q.taskId, 'completed');
+    assert.equal((await f.service.stop(f.p, q, owner)).taskSettlement, 'confirmed');
+    assert.equal((await f.start()).state, 'queued');
   });
 });
 
@@ -532,6 +554,8 @@ test('dispose cleans a late schedule receipt without starting the writer', async
   await entered.promise; const reportId = f.calls.creates[0].metadata.reportId;
   try { assert.deepEqual(await f.service.dispose(), { cleanupPending: true, errors: [] }); }
   finally { scheduleGate.resolve(); await rejected; }
+  await assert.rejects(f.service.status(f.p, { reportId }, owner), { code: 'PROJECT_DISPOSED' });
+  await f.open();
   const status = await f.service.status(f.p, { reportId }, owner);
   assert.equal(status.state, 'stopped'); assert.equal(status.cleanupPending, false); assert.equal(status.taskSettlement, 'confirmed');
   assert.equal(f.tasks.get(status.taskId).error, 'PROJECT_DISPOSED');
@@ -591,14 +615,33 @@ test('schedule receipt timeout retains stop and creation evidence until recovery
 
   f.sdk.tasks.listSchedules = async () => { listed++; return [...f.schedules.values()]; };
   await f.open();
-  const recovered = await f.service.status(f.p, q, owner);
-  assert.equal(recovered.state, 'interrupted'); assert.equal(recovered.cleanupPending, false);
+  const historical = await f.service.status(f.p, q, owner);
+  assert.equal(historical.state, 'stopped'); assert.equal(historical.recoveryPending, true);
+  assert.equal(historical.cleanupPending, true); assert.equal(listed, 0); assert.equal(f.schedules.size, 1);
+  const recovered = await f.service.stop(f.p, q, owner);
+  assert.equal(recovered.state, 'stopped'); assert.equal(recovered.cleanupPending, false);
   assert.equal(recovered.taskSettlement, 'confirmed'); assert.equal(listed, 1);
   assert.equal(f.schedules.size, 0); assert.equal(f.calls.writer.length, 0); assert.equal(f.calls.creates.length, 1);
 });
 
 test('restart never replays queued report', async t => {
-  const f = await fixture(t), q = await f.start(); await f.open();
-  const result = await f.service.status(f.p, q, owner); assert.equal(result.state, 'interrupted'); assert.equal(f.calls.writer.length, 0);
+  const f = await fixture(t), q = await f.start();
+  const list = t.mock.method(f.store, 'list');
+  await f.open();
+  await assert.rejects(f.service.stop(f.p, q, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
+  assert.equal(list.mock.callCount(), 0);
+  const io = t.mock.method(f.store, 'readJson', async () => { throw Object.assign(new Error('read failed'), { code: 'EIO' }); });
+  await assert.rejects(f.start(), { code: 'EIO' });
   assert.equal(f.calls.creates.length, 1);
+  io.mock.restore();
+  const result = await f.service.status(f.p, q, owner);
+  assert.equal(list.mock.callCount(), 2);
+  assert.equal(result.state, 'queued'); assert.equal(result.recoveryPending, true);
+  assert.equal((await f.dispatch(q)).status, 'ignored');
+  assert.equal(f.schedules.size, 1); assert.equal(f.tasks.get(q.taskId).status, 'pending');
+  await assert.rejects(f.start(), { code: 'PROJECT_SUMMARY_BUSY', reportId: q.reportId });
+  const stopped = await f.service.stop(f.p, q, owner);
+  assert.equal(stopped.state, 'stopped'); assert.equal(stopped.taskSettlement, 'confirmed');
+  assert.equal(f.schedules.size, 0); assert.equal(f.tasks.get(q.taskId).error, 'PROJECT_REPORT_STOPPED');
+  assert.equal(f.calls.writer.length, 0); assert.equal(f.calls.creates.length, 1);
 });

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { directorAccess } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { CORE_CALLS_MAX_BYTES, createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
-import { createWorkspaceDashboard, createWorkspaceMonitorTransport, workspaceProjectBusy } from '../packages/hana-math/dashboard-monitor-transport.mjs';
+import { createWorkspaceDashboard, workspaceProjectBusy } from '../packages/hana-math/dashboard-monitor-transport.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
@@ -16,9 +16,30 @@ import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspac
 
 const prefix = '/workspace-monitor';
 const header = 'x-hana-math-monitor-generation';
-const GET = { method: 'GET', cache: 'no-store' };
 const sha = bytes => createHash('sha256').update(bytes).digest();
 const expected = { state: 'unavailable' };
+const allowed = () => true;
+
+// Only the local App surface stamp and HTTP dispatch are synthetic.
+function mount(dashboard) {
+  const handlers = new Map();
+  registerWorkspaceDashboardRoutes({ get: (path, handler) => handlers.set(path, handler) }, dashboard);
+  const stamp = { appId: 'hana-math', agentId: null, document: null, principal: {
+    kind: 'app', appId: 'hana-math', credentialKind: 'app_surface_session', connectionKind: 'local', credentialId: 'synthetic',
+  } };
+  const fetch = (path, options) => {
+    const raw = new Request('http://fixture.invalid' + path, options);
+    return handlers.get(new URL(raw.url).pathname)({ req: { raw }, get: key => key === 'appRequestContext' && stamp });
+  };
+  const get = (route, generation, signal) => fetch(prefix + route, { signal, headers: { [header]: generation } });
+  return { fetch, get, current: async () => (await fetch(prefix + '/current')).json() };
+}
+
+async function checkRefusal(response, status, body = expected) {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), body);
+}
 
 async function until(predicate, label = 'observation') {
   const end = performance.now() + 3000;
@@ -44,7 +65,7 @@ async function projectFixture(t) {
   const f = await fixture(t, { directorAccess, createCore: options => appCore.createCore(options) });
   appCore = createAppResearchCore(f.sdk, { packageRoot: root });
   t.after(async () => { await appCore.dispose(); await fs.rm(root, { recursive: true, force: true }); });
-  const starts = [], runtimeReceipts = new Map(), grants = new Map();
+  const starts = [], runtimeReceipts = new Map();
   f.sdk.runtime = {
     async start(input) {
       assert.equal(input.network, 'none'); assert.equal(input.profile, 'scoped');
@@ -85,91 +106,86 @@ async function projectFixture(t) {
   const input = { problem: 'Synthetic dashboard fixture', researchers: [], capacity: 1 };
   const a = await f.create(input), b = await f.create(input);
   await assert.rejects(f.service.authorizeDashboardView({ projectId: a.projectId }, a.context), { code: 'PROJECT_OWNER_DENIED' });
-  async function grant(project) {
-    const projectId = project.projectId;
-    const read = await f.service.authorizeDashboardView({ projectId }, origin);
-    grants.set(projectId, Object.freeze({ projectId, read }));
-  }
-  let binding = Object.freeze({});
-  const dashboard = createWorkspaceDashboard({ workspaceMonitor: f.service.workspaceMonitor, lookupReader: id => grants.get(id) });
-  const transport = createWorkspaceMonitorTransport(dashboard, { current: () => binding });
-  t.after(() => transport.dispose());
-  const current = async () => (await transport.fetch(prefix + '/current', GET)).json();
-  const fetch = (route, generation) => transport.fetch(prefix + route, { ...GET, headers: { [header]: generation } });
-  return { f, a, b, starts, grants, grant, dashboard, transport, current, fetch,
-    loseChannel() { binding = null; },
+  return { f, a, b, starts,
     holdStart() { heldStart = { started: defer(), release: defer() }; const gate = heldStart; t.after(() => gate.release.resolve()); return gate; },
   };
 }
 
+// Control grant lifetime independently of Project selection at the FIFO and cleanup gates.
+function controlledDashboard(f) {
+  const grants = new Map();
+  const dashboard = createWorkspaceDashboard({ workspaceMonitor: f.service.workspaceMonitor, lookupReader: id => grants.get(id) });
+  return { ...mount(dashboard),
+    async grant({ projectId }) {
+      const read = await f.service.authorizeDashboardView({ projectId }, origin);
+      grants.set(projectId, { projectId, read });
+    },
+    revoke: project => grants.delete(project.projectId),
+  };
+}
+
 const managed = { skip: process.platform !== 'darwin' || process.arch !== 'arm64', timeout: 15_000 };
-test('there is no default channel or grant; discovery and leaked generations cannot authorize content', async () => {
-  let gotSelection = 0, readCalls = 0;
-  const projectId = 'project-fixture', token = Object.freeze({});
+const overview = dashboardSelection('/api/overview');
+const projectId = 'project-fixture';
+function selectedMonitor() {
   const ticket = { status: 'selected', selection: {}, generation: Symbol() };
-  const workspaceMonitor = { current() { gotSelection++; return ticket; }, read: () => ({ status:'ok', lifecycle:'active', projectId }) };
-  const dashboard = createWorkspaceDashboard({ workspaceMonitor, lookupReader: () => ({ projectId, read() { readCalls++; } }) });
-  const noChannel = createWorkspaceMonitorTransport(dashboard);
-  await assert.rejects(noChannel.ready(), { code:'WORKSPACE_MONITOR_UNAVAILABLE' });
-  assert.equal((await noChannel.fetch(prefix + '/current', GET)).status, 403);
-  assert.equal(gotSelection, 0);
-  assert.deepEqual(dashboard.current(async () => true), expected);
-  assert.deepEqual(dashboard.current(() => false), expected);
-  const noGrant = createWorkspaceMonitorTransport(createWorkspaceDashboard({ workspaceMonitor }), { current:() => token });
-  await noGrant.ready(); assert.deepEqual(await (await noGrant.fetch(prefix + '/current', GET)).json(), expected);
-  const running = createWorkspaceMonitorTransport(dashboard, { current: () => token });
-  await running.ready();
-  assert.equal((await running.fetch(prefix + '/api/overview', { ...GET, headers:{ [header]:'guessed' } })).status, 403);
-  assert.equal(readCalls, 0);
+  return { current: () => ticket, read: () => ({ status: 'ok', lifecycle: 'active', projectId }) };
+}
+
+test('selection needs a matching synchronous grant, guard and current generation', async () => {
+  const workspaceMonitor = selectedMonitor();
+  let calls = 0;
+  const reader = { projectId, read() { calls++; return { project: projectId }; } };
+  let grant = reader;
+  const dashboard = createWorkspaceDashboard({ workspaceMonitor, lookupReader: () => grant });
+  assert.deepEqual(createWorkspaceDashboard({ workspaceMonitor }).current(allowed), expected);
+  for (const guard of [undefined, () => false, async () => true]) {
+    const { generation } = dashboard.current(allowed);
+    assert.equal(typeof generation, 'string');
+    assert.deepEqual(await dashboard.read(overview, generation, guard), expected);
+    assert.deepEqual(dashboard.current(guard), expected);
+  }
+  const { generation } = dashboard.current(allowed);
+  assert.deepEqual(await dashboard.read({ view: 'overview' }, generation, allowed), expected);
+  for (grant of [undefined, Promise.resolve(reader), { ...reader, projectId: 'other' }]) {
+    assert.deepEqual(await dashboard.read(overview, generation, allowed), expected);
+    assert.deepEqual(dashboard.current(allowed), expected);
+  }
+  grant = { ...reader };
+  const refreshed = dashboard.current(allowed);
+  assert.notEqual(refreshed.generation, generation);
+  assert.deepEqual(await dashboard.read(overview, generation, allowed), expected);
+  assert.equal(calls, 0);
+  assert.deepEqual(await dashboard.read(overview, refreshed.generation, allowed), { project: projectId });
+  assert.equal(calls, 1);
 });
 
-test('busy is a scoped failure, never a data packet; copied errors and revoked late notices stay generic', async () => {
-  const projectId = 'synthetic-busy', selection = dashboardSelection('/api/overview');
-  const ticket = { status:'selected', selection:{}, generation:Symbol() };
-  const monitor = { current:()=>ticket, read:()=>({status:'ok',lifecycle:'active',projectId}) };
-  let failure = workspaceProjectBusy, pause;
-  let grant = {projectId, async read() { if (pause) await pause.promise; throw failure; }};
-  const dashboard = createWorkspaceDashboard({workspaceMonitor:monitor,lookupReader:()=>grant});
-  const token = {}, transport = createWorkspaceMonitorTransport(dashboard,{current:()=>token});
-  await transport.ready(); const {generation} = dashboard.current(()=>true);
-  const get = () => transport.fetch(prefix+'/api/overview',{...GET,headers:{[header]:generation}});
-  const busy = await get(); assert.equal(busy.status,409); assert.deepEqual(await busy.json(),workspaceProjectBusy);
-  failure = {...workspaceProjectBusy}; assert.deepEqual(await dashboard.read(selection,generation,()=>true),expected);
-  failure = Object.assign(new Error('synthetic lookalike'), {code:'RESEARCH_RUNTIME_CAPACITY', reason:'byte-limit'});
-  assert.deepEqual(await dashboard.read(selection,generation,()=>true),expected);
-  failure=workspaceProjectBusy; pause=defer(); const late=dashboard.read(selection,generation,()=>true);
-  grant=null; pause.resolve(); assert.deepEqual(await late,expected); transport.dispose();
+test('only genuine busy from a still-authorized reader survives; copied errors and late notices stay generic', async () => {
+  let failure = workspaceProjectBusy, pause, calls = 0;
+  let grant = { projectId, async read() { calls++; if (pause) await pause.promise; throw failure; } };
+  const dashboard = createWorkspaceDashboard({ workspaceMonitor: selectedMonitor(), lookupReader: () => grant });
+  const { generation } = dashboard.current(allowed);
+  const read = () => dashboard.read(overview, generation, allowed);
+  assert.equal(await read(), workspaceProjectBusy);
+  failure = { ...workspaceProjectBusy };
+  assert.deepEqual(await read(), expected);
+  failure = Object.assign(new Error('synthetic lookalike'), { code: 'RESEARCH_RUNTIME_CAPACITY', reason: 'byte-limit' });
+  assert.deepEqual(await read(), expected);
+  failure = workspaceProjectBusy;
+  pause = defer();
+  const late = read();
+  assert.equal(calls, 4);
+  grant = null;
+  pause.resolve();
+  assert.deepEqual(await late, expected);
 });
 
-test('closing the trusted channel suppresses a late reader and retires the public generation', async () => {
-  const projectId = 'project-fixture';
-  const channel = { current: () => binding }, binding = Object.freeze({});
-  const ticket = { status:'selected', selection:{}, generation: Symbol() };
-  const monitor = { current: () => ticket, read: () => ({ status:'ok', lifecycle:'active', projectId }) };
-  const hold = defer(); let calls = 0;
-  const grant = Object.freeze({ projectId, async read() { calls++; await hold.promise; return { project:projectId }; } });
-  const dashboard = createWorkspaceDashboard({ workspaceMonitor:monitor, lookupReader:() => grant });
-  const first = createWorkspaceMonitorTransport(dashboard, channel);
-  await first.ready();
-  const state = await (await first.fetch(prefix+'/current',GET)).json();
-  assert.deepEqual(await dashboard.read({ view:'overview' },state.generation,()=>true),expected);
-  assert.deepEqual(await dashboard.read(dashboardSelection('/api/overview'),state.generation,()=>false),expected);
-  assert.equal(calls,0);
-  const refreshed = await (await first.fetch(prefix+'/current',GET)).json();
-  const pending = first.fetch(prefix+'/api/overview',{...GET,headers:{[header]:refreshed.generation}});
-  assert.equal(calls,1);
-  first.dispose(); hold.resolve();
-  assert.equal((await pending).status,403);
-  await assert.rejects(first.ready(),{code:'WORKSPACE_MONITOR_UNAVAILABLE'});
-  const second = createWorkspaceMonitorTransport(dashboard, { current:() => ({}) });
-  await assert.rejects(second.ready(),{code:'WORKSPACE_MONITOR_UNAVAILABLE'});
-  assert.notEqual(dashboard.current(() => true).generation,refreshed.generation);
-});
-
-test('a managed IPC byte refusal becomes a closed 409 on both monitor transports', managed, async t => {
-  const g = await projectFixture(t);
-  await g.grant(g.b); await g.transport.ready();
-  const { generation } = await g.current();
+test('managed IPC byte refusal is scoped to the current grant and never launches Core', managed, async t => {
+  const g = await projectFixture(t), dashboard = controlledDashboard(g.f);
+  await dashboard.grant(g.a);
+  assert.deepEqual(await dashboard.current(), expected, 'an older project grant cannot authorize the winner');
+  await dashboard.grant(g.b);
+  const { generation } = await dashboard.current();
   assert.equal(typeof generation, 'string');
   const retained = path.join(g.f.dataDir, 'research/core-calls/retained-fixture');
   const file = path.join(retained, 'synthetic-private-name');
@@ -177,32 +193,16 @@ test('a managed IPC byte refusal becomes a closed 409 on both monitor transports
   await fs.writeFile(file, '');
   await fs.truncate(file, CORE_CALLS_MAX_BYTES + 1); // Sparse, no payload read or Python launch.
   const body = { state: 'unavailable', reason: 'ipc_capacity', resource: 'bytes' };
-  const reply = await g.fetch('/api/overview', generation);
-  assert.equal(reply.status, 409);
-  assert.deepEqual(await reply.json(), body);
-
-  const handlers = new Map();
-  registerWorkspaceDashboardRoutes({ get: (path, handler) => handlers.set(path, handler), post() {} }, g.dashboard);
-  const route = prefix + '/api/overview';
-  const stamp = { appId: 'hana-math', agentId: null, document: null, principal: {
-    kind: 'app', appId: 'hana-math', credentialKind: 'app_surface_session', connectionKind: 'local', credentialId: 'synthetic',
-  } };
-  const send = gen => handlers.get(route)({ req: { raw: new Request(`http://fixture.invalid${route}`, { headers: { [header]: gen } }) }, get: () => stamp });
-  const routed = await send(generation);
-  assert.equal(routed.status, 409);
-  assert.equal(routed.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await routed.json(), body);
-  const stale = await send('stale-generation');
-  assert.equal(stale.status, 409);
-  assert.deepEqual(await stale.json(), expected);
+  const send = gen => dashboard.get('/api/overview', gen);
+  await checkRefusal(await send(generation), 409, body);
+  await checkRefusal(await send('stale-generation'), 409);
 
   const projectDashboard = g.f.service.workspaceDashboard;
-  const base = await projectDashboard.current(() => true);
+  const base = await projectDashboard.current(allowed);
   assert.equal(base.projectId, g.b.projectId);
-  const scoped = await projectDashboard.select(g.a.projectId, () => true);
+  const scoped = await projectDashboard.select(g.a.projectId, allowed);
   assert.equal(scoped.projectId, g.a.projectId);
-  const scopedReply = await projectDashboard.read(dashboardSelection('/api/overview'), scoped.generation, () => true);
-  assert.deepEqual(scopedReply, body);
+  assert.deepEqual(await projectDashboard.read(overview, scoped.generation, allowed), body);
 
   const entered = defer(), release = defer(), fail = g.f.sdk.tasks.fail;
   t.after(() => release.resolve());
@@ -210,56 +210,51 @@ test('a managed IPC byte refusal becomes a closed 409 on both monitor transports
   const late = send(generation);
   try {
     await Promise.race([entered.promise, late.then(() => assert.fail('expected Core task failure before route delivery'))]);
-    g.grants.delete(g.b.projectId);
+    dashboard.revoke(g.b);
   } finally { release.resolve(); }
-  const revoked = await late;
-  assert.equal(revoked.status, 409);
-  assert.deepEqual(await revoked.json(), expected);
+  await checkRefusal(await late, 409);
   g.f.sdk.tasks.fail = fail;
-  await g.grant(g.b);
-  const refreshed = await g.current();
+  await dashboard.grant(g.b);
+  const refreshed = await dashboard.current();
+  assert.equal(typeof refreshed.generation, 'string');
   assert.notEqual(refreshed.generation, generation);
   await fs.truncate(file, 0);
   await fs.symlink(file, path.join(retained, 'unsafe-fixture'));
-  const unsafe = await send(refreshed.generation);
-  assert.equal(unsafe.status, 409);
-  assert.deepEqual(await unsafe.json(), expected);
+  await checkRefusal(await send(refreshed.generation), 409);
   assert.deepEqual(g.starts, []);
 });
 
-test('real workspace-monitor controller traverses Project selection and creator reader to settled fixture Core', managed, async t => {
+test('workspace UI reads the selected Project through registered routes and settles managed Core tasks', managed, async t => {
   const g = await projectFixture(t);
-  const status = [], renders = [], ui = { visible: null };
+  const { fetch, get } = mount(g.f.service.workspaceDashboard);
   const visibility = Object.assign(new EventTarget(), { hidden: false }), lifecycle = new EventTarget();
-  const timers = new Map(); let ordinal = 0;
-  const controller = createWorkspaceMonitor(g.transport, {
-    clear() { ui.visible = null; }, render(value) { renders.push(value); ui.visible = value; }, status(value) { status.push(value.state); },
-  }, { visibility, lifecycle, setTimer(fn, ms) { const id = ++ordinal; timers.set(id,{ fn, ms }); return id; }, clearTimer: id => timers.delete(id) });
+  let visible, status, renders = 0;
+  const controller = createWorkspaceMonitor({ ready() {}, fetch }, {
+    clear() { visible = null; }, render(value) { renders++; visible = value; }, status(value) { status = value.state; },
+  }, { visibility, lifecycle });
   t.after(() => controller.dispose());
-  const waitingForPoll = () => timers.size === 1 && [...timers.values()][0].ms === 8000;
-  const poll = async () => { await until(waitingForPoll); const [id,t] = [...timers][0]; timers.delete(id); t.fn(); };
-  await until(() => status.at(-1) === 'unavailable');
-  assert.deepEqual(g.starts, []);
-  // An available reader for the older project is not authority for the winner.
-  await g.grant(g.a); await poll(); await until(waitingForPoll);
-  assert.equal(ui.visible, null); assert.deepEqual(g.starts, []);
-  await g.grant(g.b); await poll();
-  await until(waitingForPoll, 'first settled overview');
-  assert.equal(renders.length, 1, `status=${status.at(-1)}; coreStarts=${g.starts.length}`);
-  assert.equal(ui.visible.scope.projectId, g.b.projectId);
-  assert.equal(ui.visible.data.project, g.b.projectId);
-  controller.select('graph'); await until(() => ui.visible?.tab === 'graph');
-  assert.equal(ui.visible.data.nodes[0].proof, `Proof for ${g.b.projectId}`);
+  await until(() => status === 'active', 'first settled overview');
+  assert.equal(renders, 1);
+  assert.equal(visible.scope.projectId, g.b.projectId);
+  assert.equal(visible.data.project, g.b.projectId);
+  const initial = visible.data.collaboration.objectives;
+  assert.deepEqual(initial.map(row => row.title), ['Free Exploration']);
+  controller.select('graph'); await until(() => visible?.tab === 'graph');
+  assert.equal(visible.data.nodes[0].statement, 'Synthetic fact');
+  assert.equal(visible.data.nodes[0].proof, `Proof for ${g.b.projectId}`);
   const { objectiveId } = await g.f.service.invokeObjective('objective', {
     action: 'create', title: 'Base step', statement: 'Prove the base case.',
   }, g.b.context);
-  controller.select('memory'); await until(() => ui.visible?.tab === 'overview');
-  assert.deepEqual(ui.visible.data.collaboration.objectives.map(row => row.objectiveId), [objectiveId]);
-  const generation = (await g.current()).generation;
-  const channels = await (await g.fetch('/api/channels', generation)).json();
-  assert.deepEqual(channels.channels.map(c => c.kind), liveChannels);
-  const packet = await (await g.fetch('/api/channel/verification', generation)).json();
-  assert.equal(packet.entries[0].claim, `Shared verification for ${g.b.projectId}`);
+  controller.select('memory'); await until(() => visible?.tab === 'overview');
+  const objectives = visible.data.collaboration.objectives.map(row => [row.title, row.objectiveId]);
+  assert.deepEqual(objectives.sort(), [['Base step', objectiveId], ['Free Exploration', initial[0].objectiveId]]);
+  const { generation } = visible.scope;
+  const channels = await get('/api/channels', generation);
+  assert.equal(channels.status, 200);
+  assert.deepEqual((await channels.json()).channels.map(c => c.kind), liveChannels);
+  const packet = await get('/api/channel/verification', generation);
+  assert.equal(packet.status, 200);
+  assert.equal((await packet.json()).entries[0].claim, `Shared verification for ${g.b.projectId}`);
   assert.deepEqual(g.starts.map(r => [r.operation, r.args]), [
     ['dashboard_memory',{view:'overview'}], ['dashboard_factgraph',{}], ['dashboard_memory',{view:'overview'}],
     ['dashboard_memory',{view:'channels'}], ['dashboard_memory',{view:'channel',kind:'verification'}],
@@ -268,9 +263,7 @@ test('real workspace-monitor controller traverses Project selection and creator 
   const completed = [...g.f.tasks.values()].filter(task => task.metadata?.operation?.startsWith('dashboard_'));
   assert.equal(completed.length, 5);
   assert.ok(completed.every(task => task.status === 'completed' && task.result?.coreOutcome === 'succeeded'));
-  for (const route of ['/api/overview?projectId=' + g.a.projectId, '/api/channel/_status', '/api/fact_get'])
-    assert.equal((await g.fetch(route,generation)).status, 404);
-  assert.equal((await g.transport.fetch(prefix + '/api/overview', { ...GET, projectId:g.a.projectId, headers:{[header]:generation} })).status, 400);
+  await checkRefusal(await get('/api/overview?projectId=' + g.a.projectId, generation), 400);
   assert.equal(g.starts.length, 5);
 });
 
@@ -301,34 +294,38 @@ test('Project recycles managed dashboard tasks but cannot deliver after revocati
   assert.equal(g.f.tasks.size, baseline);
 });
 
-test('FIFO revocation blocks launch; switching, abort and channel loss never deliver an in-flight old result', managed, async t => {
-  const g = await projectFixture(t); await g.grant(g.a); await g.grant(g.b); await g.transport.ready();
-  const old = await g.current();
+test('FIFO revocation prevents launch; project switch and abort suppress in-flight results', managed, async t => {
+  const g = await projectFixture(t), dashboard = controlledDashboard(g.f);
+  await dashboard.grant(g.a);
+  await dashboard.grant(g.b);
+  const old = await dashboard.current();
   const getTask = g.f.sdk.tasks.get, entered = defer(), release = defer(); let reads = 0;
   t.after(() => release.resolve());
   g.f.sdk.tasks.get = async id => {
     if (id === g.b.queued.taskId && ++reads === 2) { entered.resolve(); await release.promise; }
     return getTask(id);
   };
-  const queued = g.fetch('/api/overview',old.generation);
+  const queued = dashboard.get('/api/overview', old.generation);
   await entered.promise;
-  g.grants.delete(g.b.projectId); release.resolve();
-  assert.equal((await queued).status, 403); assert.equal(g.starts.length, 0);
+  dashboard.revoke(g.b); release.resolve();
+  await checkRefusal(await queued, 409);
+  assert.deepEqual(g.starts, []);
   g.f.sdk.tasks.get = getTask;
-  await g.grant(g.b);
-  const refreshed = await g.current(); assert.notEqual(refreshed.generation, old.generation);
-  const held = g.holdStart(), packet = g.fetch('/api/factgraph',refreshed.generation);
+  await dashboard.grant(g.b);
+  const refreshed = await dashboard.current();
+  assert.notEqual(refreshed.generation, old.generation);
+  const held = g.holdStart(), packet = dashboard.get('/api/factgraph', refreshed.generation);
   await held.started.promise;
   await g.f.service.goal('pause', { projectId: g.b.projectId }, origin);
-  const next = await g.current(); assert.equal(next.projectId,g.a.projectId);
+  const next = await dashboard.current();
+  assert.equal(next.projectId, g.a.projectId);
   held.release.resolve();
-  const switched = await packet; assert.equal(switched.status,403); assert.deepEqual(await switched.json(),expected);
-  assert.equal((await g.fetch('/api/factgraph',refreshed.generation)).status,403);
+  await checkRefusal(await packet, 409);
+  await checkRefusal(await dashboard.get('/api/factgraph', refreshed.generation), 409);
   const controller = new AbortController(), pendingGate = g.holdStart();
-  const pending = g.transport.fetch(prefix+'/api/overview',{ ...GET, signal:controller.signal, headers:{[header]:next.generation} });
+  const pending = dashboard.get('/api/overview', next.generation, controller.signal);
   await pendingGate.started.promise;
-  controller.abort(); g.loseChannel(); pendingGate.release.resolve();
-  assert.equal((await pending).status,403);
-  assert.equal((await g.fetch('/api/overview',next.generation)).status,403);
-  assert.equal(g.starts.length,2);
+  controller.abort(); pendingGate.release.resolve();
+  await checkRefusal(await pending, 403);
+  assert.deepEqual(g.starts.map(row => row.projectId), [g.b.projectId, g.a.projectId]);
 });

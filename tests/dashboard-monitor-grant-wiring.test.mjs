@@ -9,6 +9,7 @@ import { directorAccess, assignObjective, authorizeTeam } from './helpers/dashbo
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
+import { runSettlementState } from '../packages/hana-math/worker-stop-reconciliation.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 
@@ -249,6 +250,18 @@ test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow 
   const stillFollowed = await route('/api/overview',afterOtherStart.generation);
   assert.equal(stillFollowed.status,200); assert.equal((await stillFollowed.json()).project,p.projectId);
   await stop(unfollowed); await stop(p);
+  f.research.projectWorkerReconcile = async ({ projectId, targets, mode, cleanupOnly }, { guard }) => {
+    guard();
+    assert.equal(projectId, p.projectId);
+    assert.equal(mode, 'apply'); assert.equal(cleanupOnly, true);
+    const runs = targets.map(({ workerId, runId }) => {
+      const view = f.research.projectWorkerDiagnostic(projectId, runId);
+      assert.equal(view.workerId, workerId);
+      assert.equal(runSettlementState(view), 'settled');
+      return { workerId, runId, view, settled: true, status: 'already-settled', persisted: false };
+    });
+    return { runs };
+  };
   await f.service.dispose(); await f.open(); route = g.mount();
   const fresh = await start(p);
   assert.notEqual(fresh.runId,old.runId);
@@ -296,7 +309,9 @@ test('D44 private overview tracks stop receipt and holds charged cost until rele
   const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Monotonicity', statement: 'Check monotonicity.' }, context);
   assert.equal((await team()).members[0].state, 'idle');
   const preview = await f.service.authorizeDashboardView({ projectId }, origin);
-  assert.doesNotMatch(JSON.stringify(await preview({ view: 'overview' }, () => true)), /同名|profileId|person-|team/);
+  const document = await preview({ view: 'overview' }, () => true);
+  assert.deepEqual(document.team, await team());
+  assert.doesNotMatch(JSON.stringify(document), /profileId|person-|fixture-model|fixture-provider|agentId/);
   await f.service.invokeObjective('team', { action: 'assign', researchers: ['Iris'], leader: 'Iris', objectiveId }, context);
   await pool.saveProfile({ profileId: person.profileId, expectedRevision: person.revision, changes: { cost: 1 } }, operator);
   const row = [...f.jobs.values()][0];
@@ -309,12 +324,12 @@ test('D44 private overview tracks stop receipt and holds charged cost until rele
   assert.equal((await team()).members[0].state, 'requested');
   Object.assign(row, { state: 'stopped', cleanupPending: true, coordinatorActive: false, verifying: false });
   const stopping = await team();
-  assert.equal(stopping.members[0].state, 'delivered');
+  assert.equal(stopping.members[0].state, 'cleanup');
   assert.equal(stopping.remaining, 0);
   row.cleanupPending = false;
   await f.service.invokeObjective('team', { action: 'status' }, context);
   const completed = await team();
-  assert.equal(completed.members[0].state, 'settled');
+  assert.equal(completed.members[0].state, 'idle');
   assert.equal(completed.members[0].cost, 1);
   assert.equal(completed.remaining, 2);
 });

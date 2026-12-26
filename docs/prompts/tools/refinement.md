@@ -14,7 +14,7 @@
 
 **私池每次 `run_worker` 只委托一条分支 Fact。** 核对本项目授权和分支可派范围后，同时检查两项：本任务运行中与待启动的人数之和须小于 `taskBudget.maxWorkers`，所选人的 Cost 须不超过共享剩余点数。两项都通过才预占，不能直接比较人数与点数。预占转运行只记一次，启动不明、停止未结清继续占用。通过 [`math_team_refinement`](../calls.md#t33-math_team_refinement) 的 `researcher` 指定研究员。`task_get` 的人员与额度行只给获准的 Refiner，不从其他项目或分支拼人员和任务。
 
-A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写。先删去对方的独占字段，保留字段再按下表替换。外部管理者须给 `projectId` 实值，绑定的 Refiner 可传 `null` 使用绑定项目。`prepare_review` 与 [T44](proof.md) 共用审核条件与收尾回执，不能二次送审。`context_layer` 是材料选择，不是规定阅读顺序。原项目搜索不自动授权使用前件。 L1–L3 及 Q3 中的正式命题、证明须满足 [跨模块验收](../../design/worker-validation.md#正式数学文本的跨模块验收)。版本不明、读取不全时只发明确标注的预览或缺证提示。
+A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写。先删去对方的独占字段，保留字段再按下表替换。外部管理者须给 `projectId` 实值，绑定的 Refiner 可传 `null` 使用绑定项目。`prepare_review` 与 [T44](proof.md) 共用审核条件与收尾回执，不能二次送审。`context_layer` 是材料选择，不是规定阅读顺序。原项目搜索不自动授权使用前件。 L1–L3 及 Q3 中的正式命题、证明须满足 [跨模块验收](../../checklist.md#数学原文)。版本不明、读取不全时只发明确标注的预览或缺证提示。
 
 ### 按条件替换
 
@@ -47,7 +47,7 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | `math_proof_refinement` | `task_transition` | `Refiner`，`taskId`、`toStatus` | Update the task state. This does not create a review or publish a proof. Leave abandonment to the external decision maker. |
 | `math_proof_refinement` | `context_layer` | 共同，`branchId`、`layer`，`L4` 需 `query` | Inspect the relevant proof or source material. Without taskId, branch defaults can omit task-specific restrictions. |
 | `math_proof_refinement` | `branch_memory_add` | `Refiner`，`branchId`、`kind`、`claim` | Leave a working note in this branch only. |
-| `math_proof_refinement` | `run_worker` | `Refiner`，`branchId`、`taskId`、`workerTask`、`researcher` | Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run without a handoff. |
+| `math_proof_refinement` | `run_worker` | `Refiner`，`branchId`、`taskId`、`workerTask`、`researcher` | Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run automatically. |
 | `math_proof_refinement` | `stop_worker` | 共同，`taskId`，指定运行传 `runId`，多运行必填 | Request a stop for a particular refinement run. The original Goal is unchanged. |
 | `math_proof_refinement` | `prepare_review` | `Refiner`，`branchId`、`taskId`、`factIds` | Prepare a review of the verified candidate roots with optional commentary. Use this entry when the review needs a title or a qualitative assessment. |
 | `math_proof_refinement` | `report_error` | `Refiner`，`branchId`、`factIds`、`reason` | Flag a possible error in the original proof and freeze affected work for independent assessment. |

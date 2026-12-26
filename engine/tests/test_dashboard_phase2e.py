@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import uuid
 
+from legacy_subgoals import goal, write_subgoals
 from hana_math_engine.core.factgraph import FactGraph
 from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import dashboard_memory, research
@@ -86,15 +87,12 @@ class DashboardPhase2ETests(unittest.TestCase):
         mg = self._call('dashboard_memory', {'view': 'channel', 'kind': 'master_guidance'})
         self.assertEqual(mg['data']['count'], 2)
 
-        # Create subgoals via Core operations -> inventoryRevision changes & overview exposes subgoal_counts
-        self._call('subgoal_create', {'subgoalId': 'sg-1', 'title': 'First step', 'description': 'Prove $f_1$'})
-        self._call('subgoal_create', {
-            'subgoalId': 'sg-2', 'title': 'Second step', 'description': 'Use $f_1$ and sg-1',
-            'dependsOnFactIds': [f1], 'dependsOnSubgoalIds': ['sg-1'],
-        })
-        self._call('subgoal_create', {'subgoalId': 'sg-3', 'title': 'Dead end branch'})
-        self._call('subgoal_solve', {'subgoalId': 'sg-1', 'factIds': [f1]})
-        self._call('subgoal_abandon', {'subgoalId': 'sg-3', 'reason': 'Obstruction found'})
+        # A historical store contributes to inventoryRevision and the overview counts.
+        write_subgoals(self.shared,
+            goal('sg-1', 'First step', description='Prove $f_1$', status='solved', solvedFactIds=[f1]),
+            goal('sg-2', 'Second step', description='Use $f_1$ and sg-1',
+                 dependsOnFactIds=[f1], dependsOnSubgoalIds=['sg-1']),
+            goal('sg-3', 'Dead end branch', status='abandoned', abandonedReason='Obstruction found'))
 
         ov2 = self._call('dashboard_memory', {'view': 'overview', 'terminal': True})
         rev2 = ov2['inventoryRevision']
@@ -153,7 +151,7 @@ class DashboardPhase2ETests(unittest.TestCase):
 
     def test_empty_facts_with_active_subgoals_and_index_mode(self):
         # Project with zero verified facts yet, but active subgoals created by Main
-        self._call('subgoal_create', {'subgoalId': 'sg-init', 'title': 'Initial target', 'description': 'Before any fact exists'})
+        write_subgoals(self.shared, goal('sg-init', 'Initial target', description='Before any fact exists'))
         fg_full = self._call('dashboard_factgraph', {})
         self.assertEqual(fg_full['graph']['nodes'], [])
         self.assertEqual(fg_full['graph']['edges'], [])
@@ -182,10 +180,8 @@ class DashboardPhase2ETests(unittest.TestCase):
             (facts_dir / f'{fid}.md').write_bytes(raw.encode('utf-8'))
 
         long_desc = 'D' * 2000
-        self._call('subgoal_create', {
-            'subgoalId': 'sg-large', 'title': 'Large graph frontier',
-            'description': long_desc, 'dependsOnFactIds': [ids[0], ids[-1]],
-        })
+        write_subgoals(self.shared, goal('sg-large', 'Large graph frontier',
+                                          description=long_desc, dependsOnFactIds=[ids[0], ids[-1]]))
         p0 = self._call('dashboard_factgraph', {'mode': 'index', 'offset': 0, 'limit': 512})
         self.assertTrue(p0['page']['has_more'])
         self.assertEqual(len(p0['page']['subgoals']), 1)

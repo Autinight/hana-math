@@ -3,19 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { hash } from 'node:crypto';
 import { PROJECT_CORE_OPERATIONS } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createProofArtifactService, GOAL_PROOF_FAMILY_ID } from '../packages/hana-math/proof-artifact-service.mjs';
 import {
   BUNDLE_POINT_IN_TIME_DISCLAIMER,
-  buildProofArtifactBundleFiles,
   buildProofArtifactZip,
-  writeProofArtifactBundleDirectory,
-  exportAndStageProofArtifact,
 } from '../packages/hana-math/proof-artifact-export.mjs';
-import { proofCoreCaller, proofPython, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { publicArtifact } from '../packages/hana-math/refinement/public-view.mjs';
+import { proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
 
-async function createSyntheticWorkspace(projectId, { state = 'paused', problemText = '# Synthetic Index-4 Rigidity\n' } = {}) {
+async function createSyntheticWorkspace(projectId, { state = 'paused', problemText = 'θ 图刚性与正高度合并端对' } = {}) {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-pa-test-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
@@ -61,6 +59,7 @@ async function createSyntheticWorkspace(projectId, { state = 'paused', problemTe
     sharedRoot,
     callCore,
     facts,
+    problemText,
     cleanup: () => fs.rm(dataDir, { recursive: true, force: true }),
   };
 }
@@ -81,7 +80,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
         completionFactIds,
         completionAt: projectState === 'completed' ? 1797000000000 : null,
         title: 'Index-4 Rigidity',
-        problemText: '# Synthetic Index-4 Rigidity\n',
+        problemText: env.problemText,
       }),
     });
 
@@ -285,7 +284,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
         completionFactIds: [env.facts.fThetaRoot],
         completionAt: 1797000000000,
         title: 'Multi-Family Test',
-        problemText: '# Multi-Family Problem\n',
+        problemText: env.problemText,
       }),
     });
     const svc = makeSvc();
@@ -357,11 +356,16 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
     const diagClean = await svc.diagnose({ projectId: pid });
     assert.equal(diagClean.healthy, true);
     assert.equal(diagClean.orphanedArtifactIds.length, 0);
-    const orphanPath = path.join(env.dataDir, 'proof-artifacts', pid, 'artifacts', 'pa-deadbeef0001.json');
-    await fs.writeFile(orphanPath, '{"schemaVersion":1,"artifactId":"pa-deadbeef0001"}\n', 'utf8');
+    const orphanId = 'pa-deadbeef0001';
+    const orphanPath = path.join(env.dataDir, 'proof-artifacts', pid, 'artifacts', `${orphanId}.json`);
+    const original = path.join(path.dirname(orphanPath), `${g1.artifact.artifactId}.json`);
+    const orphan = { ...JSON.parse(await fs.readFile(original, 'utf8')), artifactId: orphanId };
+    await fs.writeFile(orphanPath, JSON.stringify(orphan));
+    await assert.rejects(svc.compare({ projectId: pid, baseArtifactId: g1.artifact.artifactId,
+      candidateArtifactId: orphanId }), { code: 'PROOF_ARTIFACT_NOT_FOUND' });
     const diagOrphan = await svc.diagnose({ projectId: pid });
     assert.equal(diagOrphan.healthy, false);
-    assert.deepEqual(diagOrphan.orphanedArtifactIds, ['pa-deadbeef0001']);
+    assert.deepEqual(diagOrphan.orphanedArtifactIds, [orphanId]);
     await fs.access(orphanPath); // diagnose() MUST remain read-only and never auto-delete
 
     // Revoke fDirichlet in live fact_graph via real Python Core!
@@ -401,7 +405,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
   }
 });
 
-test('Phase 1C: physical standalone export bundle completeness, UTF-8, point-in-time disclaimer, ZIP verification, staging, and path-escape guards', async () => {
+test('Phase 1C: standalone ZIP preserves the proof closure, file checksums and point-in-time verification', async () => {
   const pid = 'project-export-test';
   const env = await createSyntheticWorkspace(pid, { state: 'paused' });
   try {
@@ -424,80 +428,52 @@ test('Phase 1C: physical standalone export bundle completeness, UTF-8, point-in-
       title: 'Theta-Graph Rigidity',
     });
 
-    // Directory export
-    const outDir = path.join(env.dataDir, 'proof-artifacts', pid, 'exports', 'bundle-dir');
-    const dirRes = await writeProofArtifactBundleDirectory(artifact, outDir, env.dataDir);
-    for (const required of [
+    const { filename, zipBytes } = buildProofArtifactZip(artifact);
+    assert.equal(filename, `${pid}-${artifact.artifactId}-${artifact.displayVersion}.zip`);
+    const files = readProofZip(zipBytes, artifact.artifactId);
+    const { closureFactIds, factDigests } = artifact.proofManifest;
+    assert.equal(closureFactIds.length, 7);
+    assert.deepEqual(Object.keys(files).sort(), [
       'PROBLEM.md', 'THEOREM.md', 'PROOF_OVERVIEW.md', 'MANIFEST.json',
       'GLOSSARY.md', 'REFERENCES.bib', 'graph/dependencies.json', 'verification/provenance.json',
-    ]) {
-      assert.ok(dirRes.entries.includes(required), `Missing required bundle file: ${required}`);
-      const content = await fs.readFile(path.join(outDir, required), 'utf8');
-      assert.ok(content.length > 0, `Empty bundle file: ${required}`);
+      ...closureFactIds.map(id => `facts/${id}.md`),
+    ].sort());
+    assert.equal(files['PROBLEM.md'], artifact.problemText);
+    assert.ok(files['THEOREM.md'].includes(artifact.targetStatement));
+    assert.match(files['GLOSSARY.md'], /First Dirichlet eigenvalue/);
+    assert.match(files['REFERENCES.bib'], /@misc\{/);
+    assert.match(files['REFERENCES.bib'], /Fraser-Schoen 2016/);
+    const graph = JSON.parse(files['graph/dependencies.json']);
+    assert.deepEqual(graph.closureFactIds, closureFactIds);
+    assert.deepEqual(graph.edges, artifact.edges);
+    for (const fact of artifact.facts) {
+      const text = files[`facts/${fact.factId}.md`];
+      assert.ok(text.includes(`## Statement\n\n${fact.statement}\n`), fact.factId);
+      assert.ok(text.includes(`## Proof\n\n${fact.proof}\n`), fact.factId);
     }
-    for (const fid of artifact.proofManifest.closureFactIds) {
-      assert.ok(dirRes.entries.includes(`facts/${fid}.md`), `Missing fact file facts/${fid}.md`);
+
+    const manifest = JSON.parse(files['MANIFEST.json']);
+    const provenance = JSON.parse(files['verification/provenance.json']);
+    assert.equal(manifest.bundleFormat, 'hana-math-proof-artifact-v1');
+    assert.deepEqual(manifest.closureFactIds, closureFactIds);
+    assert.deepEqual(provenance.factDigests, factDigests);
+    for (const record of [manifest, provenance]) {
+      assert.equal(record.pointInTimeDisclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
+      assert.equal(record.contentHash, artifact.contentHash);
+      assert.deepEqual(record.validityAtExport, artifact.currentValidity);
     }
+    assert.equal(new Date(manifest.exportedAt).toISOString(), manifest.exportedAt);
+    assert.equal(provenance.exportedAt, manifest.exportedAt);
+    const overview = files['PROOF_OVERVIEW.md'];
+    assert.ok(overview.includes(BUNDLE_POINT_IN_TIME_DISCLAIMER));
+    assert.ok(overview.includes(`**Exported At**: ${manifest.exportedAt}`));
 
-    const manifest = JSON.parse(await fs.readFile(path.join(outDir, 'MANIFEST.json'), 'utf8'));
-    const provenance = JSON.parse(await fs.readFile(path.join(outDir, 'verification/provenance.json'), 'utf8'));
-    assert.equal(manifest.pointInTimeDisclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
-    assert.equal(provenance.pointInTimeDisclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
-    assert.equal(manifest.contentHash, artifact.contentHash);
-    assert.equal(provenance.contentHash, artifact.contentHash);
-
-    const bib = await fs.readFile(path.join(outDir, 'REFERENCES.bib'), 'utf8');
-    assert.match(bib, /@misc\{/);
-    assert.match(bib, /Fraser-Schoen 2016/);
-
-    // Path-escape refusal
-    await assert.rejects(
-      () => writeProofArtifactBundleDirectory(artifact, path.join(env.dataDir, '..', 'escaped-bundle'), env.dataDir),
-      (err) => err.code === 'PROOF_EXPORT_UNSAFE_PATH',
-    );
-
-    // ZIP packaging + sdk.resources.stage delivery
-    const stagedCalls = [];
-    const mockSdk = {
-      resources: {
-        stage: async (arg) => {
-          stagedCalls.push(arg);
-          return { stagedId: 'stg-1', ...arg };
-        },
-      },
-    };
-    const zipRes = await exportAndStageProofArtifact({
-      artifact,
-      dataDir: env.dataDir,
-      sdk: mockSdk,
-      stage: true,
-      format: 'zip',
-    });
-    assert.equal(zipRes.format, 'zip');
-    assert.equal(stagedCalls.length, 1);
-    assert.equal(stagedCalls[0].mime, 'application/zip');
-    assert.equal(stagedCalls[0].deliverAs, 'attachment');
-
-    // Verify ZIP archive integrity with Python stdlib zipfile
-    const zipEntriesJson = execFileSync(proofPython, ['-B', '-c', `
-import json, sys, zipfile
-with zipfile.ZipFile(sys.argv[1], 'r') as zf:
-    assert zf.testzip() is None
-    names = zf.namelist()
-    manifest_name = [n for n in names if n.endswith('/MANIFEST.json')][0]
-    m = json.loads(zf.read(manifest_name).decode('utf-8'))
-    sys.stdout.write(json.dumps({'names': names, 'contentHash': m['contentHash'], 'disclaimer': m['pointInTimeDisclaimer']}))
-`, zipRes.zipPath], { encoding: 'utf8' });
-    const zipCheck = JSON.parse(zipEntriesJson);
-    assert.equal(zipCheck.contentHash, artifact.contentHash);
-    assert.equal(zipCheck.disclaimer, BUNDLE_POINT_IN_TIME_DISCLAIMER);
-    assert.equal(zipCheck.names.length, 8 + 7, '8 standard files + 7 closure fact markdowns');
-
-    // Pure helper sanity
-    const pureFiles = buildProofArtifactBundleFiles(artifact);
-    const pureZip = buildProofArtifactZip(artifact);
-    assert.equal(pureFiles.length, 15);
-    assert.ok(pureZip.zipBytes.length > 200);
+    const checksums = {};
+    for (const [name, text] of Object.entries(files)) {
+      if (name === 'MANIFEST.json') continue;
+      checksums[name] = { bytes: Buffer.byteLength(text), sha256: hash('sha256', text) };
+    }
+    assert.deepEqual(manifest.files, checksums);
 
     await svc.dispose();
   } finally {
@@ -530,12 +506,15 @@ test('Phase 1 runtime allowlist regression: both project-core-access and researc
 
 test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes") rejected, Verifier attestation accepted, and restore re-checks coverageEvidence', async () => {
   const pid = 'project-blocker01-reg';
+  const targetStmt = 'There exist infinitely many prime numbers.';
   const env = await createSyntheticWorkspace(pid, {
     state: 'completed',
-    problemText: '# Problem\nThere exist infinitely many prime numbers.\n',
+    problemText: targetStmt,
   });
   try {
-    const { fAdd1, fAdd2 } = seedFacts(env.sharedRoot, pid, [
+    const { fAdd1, fAdd2, fPrime, fEquivalent } = seedFacts(env.sharedRoot, pid, [
+      { key: 'fPrime', statement: targetStmt, proof: 'Synthetic proof of the original target.' },
+      { key: 'fEquivalent', statement: 'The set of primes is infinite.', proof: 'Synthetic alternate statement.' },
       { key: 'fAdd1', statement: '1 + 1 = 2', proof: 'Peano arithmetic.', intuition: 'Synthetic test intuition.' },
       { key: 'fAdd2', statement: '2 + 1 = 3', proof: 'Follows from 1 + 1 = 2.', preds: ['fAdd1'], intuition: 'Synthetic test intuition.' },
     ]);
@@ -551,7 +530,7 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
         completionFactIds: liveCompletionIds,
         completionAt: 1797000000000,
         title: 'Infinitely Many Primes',
-        problemText: '# Problem\nThere exist infinitely many prime numbers.\n',
+        problemText: env.problemText,
       }),
     });
 
@@ -588,12 +567,17 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
     });
     assert.equal(ind.canonicalArtifactId, null);
 
+    // Even a matching Fact cannot redefine the project target.
+    await assert.rejects(svc.extract({
+      projectId: pid, artifactKind: 'goal_proof', rootFactIds: [fAdd2], targetStatement: '2 + 1 = 3.',
+    }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
+    liveCompletionIds = [fPrime];
     // Valid goal_proof with matching statement + authoritative completionFactIds
     const validGoal = await svc.extract({
       projectId: pid,
       artifactKind: 'goal_proof',
-      rootFactIds: [fAdd2],
-      targetStatement: '2 + 1 = 3.',
+      rootFactIds: [fPrime],
+      targetStatement: targetStmt,
       setCanonical: false,
     });
     assert.equal(validGoal.canonicalArtifactId, null, 'setCanonical:false must not promote');
@@ -607,21 +591,24 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
     );
 
     // Once restored in authoritative completionFactIds -> Restore succeeds!
-    liveCompletionIds = [fAdd2];
+    liveCompletionIds = [fPrime];
     const promoted = await svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId });
     assert.equal(promoted.canonicalArtifactId, validGoal.artifact.artifactId);
 
     // Plain forged JSON attestation MUST be rejected; only trusted branded attestation is accepted
     const { normalizeStatement, mintVerifierCoverageAttestation } = await import('../packages/hana-math/proof-artifact-service.mjs');
     const { createHash } = await import('node:crypto');
-    const targetStmt = 'There exist infinitely many prime numbers.';
     const targetSha = createHash('sha256').update(normalizeStatement(targetStmt), 'utf8').digest('hex');
-    const factSha = validGoal.artifact.proofManifest.factDigests[fAdd2];
+    const equivalent = await svc.extract({
+      projectId: pid, artifactKind: 'independent_result', rootFactIds: [fEquivalent],
+      targetStatement: 'The set of primes is infinite.',
+    });
+    const factSha = equivalent.artifact.proofManifest.factDigests[fEquivalent];
     const forgedPayload = {
       verdict: 'correct',
       verifierSessionId: 'forged-sess',
       goalId: 'goal-primes',
-      concludingFactId: fAdd2,
+      concludingFactId: fEquivalent,
       concludingFactSha256: factSha,
       targetStatementSha256: targetSha,
     };
@@ -629,7 +616,7 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
       () => svc.extract({
         projectId: pid,
         artifactKind: 'goal_proof',
-        rootFactIds: [fAdd2],
+        rootFactIds: [fEquivalent],
         targetStatement: targetStmt,
         setCanonical: false,
         verifierCoverageAttestation: forgedPayload,
@@ -637,20 +624,20 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
       (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
     await assert.rejects(svc.extract({
-      projectId: pid, artifactKind: 'goal_proof', rootFactIds: [fAdd2], targetStatement: targetStmt,
+      projectId: pid, artifactKind: 'goal_proof', rootFactIds: [fEquivalent], targetStatement: targetStmt,
       parentArtifactIds: [validGoal.artifact.artifactId], refinementMetadata: { baseArtifactId: validGoal.artifact.artifactId },
-      verifierCoverageAttestation: mintVerifierCoverageAttestation(forgedPayload),
+      verifierCoverageAttestation: mintVerifierCoverageAttestation({ ...forgedPayload, goalId: 'wrong-goal' }),
     }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
     const attested = await svc.extract({
       projectId: pid,
       artifactKind: 'goal_proof',
-      rootFactIds: [fAdd2],
+      rootFactIds: [fEquivalent],
       targetStatement: targetStmt,
       setCanonical: false,
       verifierCoverageAttestation: mintVerifierCoverageAttestation({
         verifierSessionId: 'ver-sess-001',
         goalId: 'goal-primes',
-        concludingFactId: fAdd2,
+        concludingFactId: fEquivalent,
         concludingFactSha256: factSha,
         targetStatementSha256: targetSha,
       }),
@@ -664,142 +651,45 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
   }
 });
 
-test('proof-artifact export rejects null/incomplete inputs with error codes and publicArtifact preserves non-object coverageEvidence', async () => {
-  const { buildProofArtifactZip, exportAndStageProofArtifact } = await import('../packages/hana-math/proof-artifact-export.mjs');
-  const { publicArtifact } = await import('../packages/hana-math/refinement/public-view.mjs');
-  for (const bad of [null, undefined, {}, []]) {
+test('proof-artifact export rejects invalid IDs and unsafe ZIP paths, and sanitizes the download name', () => {
+  const artifact = { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] };
+  for (const bad of [
+    null, undefined, {}, [],
+    { ...artifact, artifactId: '../escaped' },
+    { ...artifact, artifactId: 'pa-'.padEnd(97, 'a') },
+    { ...artifact, facts: [{ factId: 'not-hex' }] },
+    { ...artifact, facts: [{ factId: '../escaped' }] },
+  ]) {
     assert.throws(() => buildProofArtifactZip(bad), { code: 'PROOF_EXPORT_INVALID_ARTIFACT' });
-    await assert.rejects(exportAndStageProofArtifact({ artifact: bad, dataDir: os.tmpdir() }), { code: 'PROOF_EXPORT_INVALID_ARTIFACT' });
-  }
-  await assert.rejects(
-    exportAndStageProofArtifact({ artifact: { artifactId: 'pa-0123456789ab' }, dataDir: os.tmpdir() }),
-    { code: 'PROOF_EXPORT_INVALID_ARTIFACT' },
-  );
-  const escapeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-export-escape-'));
-  try {
-    await assert.rejects(
-      exportAndStageProofArtifact({
-        artifact: { artifactId: '../escaped-outside-exports', projectId: 'project-1', facts: [] },
-        dataDir: escapeDir,
-        format: 'directory',
-      }),
-      { code: 'PROOF_EXPORT_INVALID_ARTIFACT' },
-    );
-    for (const badTs of [null, '', 12345, NaN, 'not-a-date', '../../escaped', '2026:..:01']) {
-      for (const fmt of ['zip', 'directory']) {
-        await assert.rejects(
-          exportAndStageProofArtifact({
-            artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] },
-            dataDir: escapeDir,
-            format: fmt,
-            exportedAt: badTs,
-          }),
-          { code: 'PROOF_EXPORT_INVALID_CONFIG' },
-          `${fmt} exportedAt=${String(badTs)}`,
-        );
-      }
-    }
-    await assert.rejects(
-      exportAndStageProofArtifact({
-        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [{ factId: 'not-hex' }] },
-        dataDir: escapeDir,
-        format: 'directory',
-      }),
-      { code: 'PROOF_EXPORT_INVALID_ARTIFACT' },
-    );
-    await assert.rejects(
-      exportAndStageProofArtifact({
-        artifact: {
-          artifactId: `pa-${'a'.repeat(93)}`,
-          projectId: `project-${'p'.repeat(88)}`,
-          displayVersion: 'v'.repeat(80),
-          facts: [],
-        },
-        dataDir: escapeDir,
-        format: 'zip',
-      }),
-      { code: 'PROOF_EXPORT_UNSAFE_PATH' },
-    );
-    await assert.rejects(
-      exportAndStageProofArtifact({
-        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] },
-        dataDir: escapeDir,
-        format: 'tar',
-      }),
-      { code: 'PROOF_EXPORT_INVALID_CONFIG' },
-    );
-    await assert.rejects(
-      exportAndStageProofArtifact({
-        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] },
-        dataDir: escapeDir,
-        format: 'directory',
-        stage: true,
-      }),
-      { code: 'PROOF_EXPORT_INVALID_CONFIG' },
-    );
-    assert.deepEqual(await fs.readdir(escapeDir), []);
-
-    // Valid ISO-8601 +08:00 / nanosecond 96-char ID, pa-a..b parity, 3-way concurrent exports, and symlink precheck (zero partial files).
-    const tzRes = await exportAndStageProofArtifact({
-      artifact: { artifactId: `pa-${'a'.repeat(93)}`, projectId: 'project-tz', facts: [] },
-      dataDir: escapeDir,
-      format: 'directory',
-      exportedAt: '2026-12-18T15:00:00.123456789+08:00',
-    });
-    assert.ok(tzRes.directory.includes('+08-00'));
-
-    for (const fmt of ['zip', 'directory']) {
-      const dotRes = await exportAndStageProofArtifact({
-        artifact: { artifactId: 'pa-a..b', projectId: 'project-dot', facts: [] },
-        dataDir: escapeDir,
-        format: fmt,
-      });
-      assert.ok(dotRes.zipPath || dotRes.directory);
-    }
-
-    const longId = `pa-${'a'.repeat(82)}`;
-    const longZip = buildProofArtifactZip({ artifactId: longId, projectId: 'project-long', facts: [] });
-    assert.equal(longZip.rootPrefix, `proof-artifact-${longId}`);
-
-    const concurrent = await Promise.all([1, 2, 3].map((n) => exportAndStageProofArtifact({
-      artifact: { artifactId: `pa-00000000000${n}`, projectId: 'project-race', facts: [] },
-      dataDir: escapeDir,
-      format: 'zip',
-    })));
-    assert.equal(concurrent.length, 3);
-
-    const symExports = path.join(escapeDir, 'proof-artifacts', 'project-sym', 'exports');
-    await fs.mkdir(symExports, { recursive: true });
-    const symTarget = path.join(escapeDir, 'outside.zip');
-    await fs.writeFile(symTarget, 'keep');
-    await fs.symlink(symTarget, path.join(symExports, 'project-sym-pa-0123456789ab-v1.zip'));
-    await assert.rejects(
-      exportAndStageProofArtifact({
-        artifact: { artifactId: 'pa-0123456789ab', projectId: 'project-sym', facts: [] },
-        dataDir: escapeDir,
-        format: 'zip',
-      }),
-      { code: 'PROOF_EXPORT_UNSAFE_PATH' },
-    );
-
-    const partialDir = path.join(escapeDir, 'partial-check');
-    await fs.mkdir(path.join(partialDir, 'verification'), { recursive: true });
-    await fs.symlink(symTarget, path.join(partialDir, 'verification', 'provenance.json'));
-    await assert.rejects(
-      writeProofArtifactBundleDirectory({ artifactId: 'pa-0123456789ab', projectId: 'project-sym', facts: [] }, partialDir, escapeDir),
-      { code: 'PROOF_EXPORT_UNSAFE_PATH' },
-    );
-    assert.deepEqual(await fs.readdir(partialDir), ['verification']);
-  } finally {
-    await fs.rm(escapeDir, { recursive: true, force: true });
   }
 
+  const long = { ...artifact, artifactId: 'pa-'.padEnd(96, 'a'), projectId: 'p'.repeat(96) };
+  const { filename, zipBytes } = buildProofArtifactZip({ ...long, displayVersion: 'v'.repeat(57) });
+  assert.equal(Buffer.byteLength(filename), 255);
+  assert.ok(readProofZip(zipBytes, long.artifactId)['MANIFEST.json']);
+  assert.throws(() => buildProofArtifactZip({ ...long, displayVersion: 'v'.repeat(58) }),
+    { code: 'PROOF_EXPORT_UNSAFE_PATH' });
+
+  const dotted = { ...artifact, artifactId: 'pa-a..b', projectId: 'project/path', displayVersion: 'v1"\r\nnext' };
+  const zip = buildProofArtifactZip(dotted);
+  assert.equal(zip.filename, 'project-path-pa-a..b-v1-next.zip');
+  assert.ok(readProofZip(zip.zipBytes, dotted.artifactId)['MANIFEST.json']);
+});
+
+test('publicArtifact preserves opaque coverage evidence and redacts verifier sessions in ZIP snapshots', () => {
   const strArtifact = { artifactId: 'pa-0123456789ab', validationSnapshot: { coverageEvidence: 'opaque-string' } };
   assert.equal(publicArtifact(strArtifact).validationSnapshot.coverageEvidence, 'opaque-string');
 
   const objArtifact = {
-    artifactId: 'pa-0123456789ab',
+    artifactId: 'pa-0123456789ab', projectId: 'project-1',
     validationSnapshot: { coverageEvidence: { basis: 'verifier', verifierSessionId: 'secret-sess' } },
   };
-  assert.deepEqual(publicArtifact(objArtifact).validationSnapshot.coverageEvidence, { basis: 'verifier' });
+  const expected = { basis: 'verifier' };
+  assert.deepEqual(publicArtifact(objArtifact).validationSnapshot.coverageEvidence, expected);
+  const files = readProofZip(buildProofArtifactZip(objArtifact).zipBytes, objArtifact.artifactId);
+  for (const name of ['MANIFEST.json', 'verification/provenance.json']) {
+    const snapshot = JSON.parse(files[name]);
+    assert.deepEqual(snapshot.validationSnapshot.coverageEvidence, expected);
+    assert.equal(snapshot.validityAtExport.checkedAt, snapshot.exportedAt);
+  }
 });

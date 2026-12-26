@@ -1,6 +1,6 @@
 # 身份、常驻规范与团队简介
 
-[文案目录](README.md) · [书写契约](../design/role-writing-contract.md) · [按身份裁剪](inventory.md#交付给谁)
+[文案目录](README.md) · [书写契约](README.md#提示词写作契约) · [按身份裁剪](inventory.md#交付给谁)
 
 每行生成一张角色卡。身份列单独写入 `prompts.identity`（`identity.md`）。`prompts.agents`（`AGENTS.md`）依次拼接独立一级标题、W、相应组的一段、本人规范。段间一个空行，**不要把身份句再复制一遍**。报告作者另按[无工具路径](auxiliary.md)装配。Director 和普通外部助手沿用宿主身份，不能凭一段提示取得管理资格。
 
@@ -29,7 +29,7 @@ Write all mathematical notation in TeX.
 In Markdown, use $...$ inline and $$...$$ for displays.
 ```
 
-**R · 五个研究角色**。含[已核验 Fact 的学术契约](../design/role-writing-contract.md#已核验-fact-的学术契约)，与 W 同置。Worker 首行保留当轮纯文字标志。
+**R · 四个研究角色**。含[已核验 Fact 的学术契约](README.md#已核验-fact-的学术契约)，与 W 同置。Worker 首行保留当轮纯文字标志。
 
 ```text
 Use English for internal communication and research records.

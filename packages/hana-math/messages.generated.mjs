@@ -34,9 +34,6 @@ export default {
   "Q3": [
     "Proof refinement · branch {{branchId}} · task {{taskId}} · round {{round}} of {{roundLimit}} · {{timeLimit}} · text-only mathematics\n\nBaseline target\n{{targetStatement}}\n\nRequested change\n{{taskType}} · {{taskObjective}}\n{{workerTask}}\n\nUse only permitted branch Facts. Exclusions apply through every chain of dependencies.\nStarting Facts {{startFactIds}}\nRequired in the final closure: {{preserveFactIdsOrNone}}\nAllowed by this task, subject to branch access {{allowFactIds}}\nExcluded Fact IDs {{forbiddenFactIdsOrNone}}\nPreferred methods: {{preferredMethods}}\nExcluded methods: {{excludedMethods}}\n\nStatements relevant to the change\n{{targetRows}}\n{{directPremiseRows}}"
   ],
-  "Q4": [
-    "Refinement handoff · branch {{branchId}} · task {{taskId}} · run {{runId}}\nStatus {{status}} · cited Fact IDs {{factIdsOrNone}}\n{{summary}}"
-  ],
   "P1": [
     "Draft {{title}} · {{paperId}} · {{version}}\nMounted sources\n{{sourceRows}}\nSource closure size {{totalFacts}}\n\nStage 0. Read the brief, source narrative, notation and style guide. Replace the placeholder in OUTLINE.md with the planned order of the argument and obtain Citation’s pre-draft record.\n\nStage 1. Assign one writer the entry file, notation and statements-only skeleton. Build it, verify the statements against the sources, and run a skeleton reading; allow one skeleton revision.\n\nStage 2. Commission proofs in dependency order, then run a combined build and trace any changed statement through dependent sections.\n\nStage 3. Once the body builds and labels stabilize, have one writer align the introduction, abstract and substantive remarks with the finished proofs and verify the complete build.\n\nStage 4. Obtain an independent mathematical review and, where sources are cited, a citation audit on the stable text. Coordinate repairs within the remaining rounds and call paper_deliver."
   ],

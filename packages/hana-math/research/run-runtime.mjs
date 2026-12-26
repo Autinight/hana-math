@@ -1,5 +1,6 @@
+import { view, objectiveSessionFailure } from './run-view.mjs';
 import { verifyWorkerSend } from './assignment.mjs';
-import { researcherStatus } from '../researcher-host.mjs';
+import { boundResearcherStatus, researcherStatus } from '../researcher-host.mjs';
 import { randomUUID } from 'node:crypto';
 import { formatWorkerSessionTitle, formatVerifierSessionTitle, shortProjectTag, sanitizeSessionTitle } from '../session-naming.mjs';
 import { workerExchangeOptions, scopedCallOptions, takeSettledCoreExchange } from '../runtime/research-runtime.mjs';
@@ -58,24 +59,10 @@ export function createResearchRuntime({
   sessions,
   bindings,
   sessionCleanup,
-  runStore,
+  runs, persist, ensure, assertRound,
+  unschedule, delivery, settleCoreTask,
+  notifyWorkerEvent, beginSharedWrite, notifyIfSettled, cleanGracefulStop,
 }) {
-  const {
-    runs,
-    nonces,
-    projectDashboardWrites,
-    persist,
-    ensure,
-    assertRound,
-    view,
-    releaseCoordinator,
-    unschedule,
-    delivery,
-    settleCoreTask,
-    reconcile,
-    cleanGracefulStop,
-  } = runStore;
-
   const modelFailures = new WeakMap();
   const entryScopes = new WeakMap();
 
@@ -139,12 +126,11 @@ export function createResearchRuntime({
     r.meta.state = state; r.meta.phase = 'finalizing'; r.meta.finalizing = true;
     delete r.refinementTask;
     if (cause) r.meta.error ||= errorInfo(cause);
-    r.controller.abort(); r.roundScope?.controller.abort(); r.wakeDelay?.(); clearTimeout(r.timer); nonces.delete(r.meta.runId); bindings.closeRun(r.meta.runId);
+    r.controller.abort(); r.roundScope?.controller.abort(); r.wakeDelay?.(); clearTimeout(r.timer); delete r.launchPermit; bindings.closeRun(r.meta.runId);
     r.finishing = (async () => {
       const errors = [];
       let coreSettledHere;
       try { await persist(r); } catch (e) { errors.push(errorInfo(e)); }
-      if (r.recovered) { await reconcile(r); if (r.meta.cleanupPending) errors.push(errorInfo(failure('RECOVERY_CLEANUP_PENDING'))); }
       await Promise.all(r.handles.map(async ({ handle, entry }) => {
         try {
           const snapshot = await bounded(Promise.resolve().then(() => handle.stop()));
@@ -177,7 +163,7 @@ export function createResearchRuntime({
         if (r.meta.taskId) {
           const task = rootTaskReceipt(await bounded(sdk.tasks.get(r.meta.taskId)), r.meta);
           let settledHere;
-          if (!['completed', 'failed', 'canceled', 'aborted'].includes(task.status)) {
+          if (!TASK_TERMINAL.has(task.status)) {
             const expected = state === 'finished' && !r.meta.cleanupPending
               ? 'completed'
               : state === 'stopped' && !r.meta.cleanupPending && typeof sdk.tasks.cancel === 'function'
@@ -186,8 +172,7 @@ export function createResearchRuntime({
             r.meta.taskTerminalExpected = expected; await persist(r);
             const receipt = rootTaskReceipt(await bounded(expected === 'completed'
               ? sdk.tasks.complete(r.meta.taskId, r.meta.privateAssignment
-                ? { state: 'finished', assignmentVersion: r.meta.assignmentVersion, handoffRecorded: !!r.meta.handoff,
-                  settlement: 'pending' } : view(r))
+                ? { state: 'finished', assignmentVersion: r.meta.assignmentVersion, settlement: 'pending' } : view(r))
               : expected === 'canceled'
                 ? sdk.tasks.cancel(r.meta.taskId, taskFailure(r.meta, 'STOPPED'))
                 : sdk.tasks.fail(r.meta.taskId, taskFailure(r.meta, state.toUpperCase()))), r.meta);
@@ -196,13 +181,14 @@ export function createResearchRuntime({
           } else {
             if (r.meta.taskTerminalExpected && !['canceled', 'aborted'].includes(task.status) && ['completed', 'failed'].includes(task.status)) check(task.status === r.meta.taskTerminalExpected, 'TASK_RECEIPT_MISMATCH');
             if (!r.meta.taskTerminalExpected) r.meta.taskTerminalExpected = task.status === 'aborted' ? 'canceled' : task.status;
-            settledHere = task.status;
           }
           r.meta.taskSettlementPending = false;
           await delivery(r);
           // The final write owns this receipt, not the earlier terminal intent.
           // The coordinator remains busy until both terminate and pipeline unwind.
-          const terminal = !r.recovered && settledHere && coreSettledHere && r.coreDisposed && !workerResourcesPending(r)
+          // Reconciled terminal tasks can settle the journal. Only receipts issued
+          // in this run can complete a live dashboard observation.
+          const terminal = !r.deferredHistory && r.coreDisposed && !workerResourcesPending(r)
             ? terminalWorkerMeta(r) : null;
           if (terminal && workerTerminalEvidence(terminal)) {
             const settledAt = Date.now();
@@ -218,7 +204,7 @@ export function createResearchRuntime({
               meta.workerSettledAt = settledAt;
             } });
           } else await persist(r);
-          if (settledHere === 'completed' && r.monitorStartedAt !== undefined) r.monitorEndedAt = r.meta.endedAt;
+          if (settledHere === 'completed' && coreSettledHere === 'completed' && r.monitorStartedAt !== undefined) r.monitorEndedAt = r.meta.endedAt;
           const rootStopSettled = r.meta.taskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(settledHere) : settledHere === 'failed';
           const coreStopSettled = r.meta.coreTaskTerminalExpected === 'canceled' ? ['canceled', 'aborted'].includes(coreSettledHere) : coreSettledHere === 'failed';
           if (graceful && r.gracefulRound === graceful && rootStopSettled && coreStopSettled
@@ -226,17 +212,16 @@ export function createResearchRuntime({
         }
       } catch (e) { r.meta.taskSettlementPending = true; r.meta.cleanupPending = true; r.meta.cleanupErrors.push(errorInfo(e)); r.meta.cleanupErrors = r.meta.cleanupErrors.slice(-32); r.meta.delivery = { state: 'failed', delivered: false, error: errorInfo(e) }; await persist(r).catch(() => { r.meta.cleanupPending = true; }); }
       sessionCleanup.retireEntries(r.meta.sessions);
-      releaseCoordinator(r);
     })();
     const finishing = r.finishing;
-    finishing.finally(() => { if (r.finishing === finishing) r.finishing = null; releaseCoordinator(r); }).catch(() => {});
+    finishing.finally(() => { if (r.finishing === finishing) r.finishing = null; notifyIfSettled(r); }).catch(() => {});
     return finishing;
   }
 
   async function phase(r, value) {
     ensure(r); r.meta.phase = value; await persist(r); ensure(r);
     // Record in the coordinator, not on the first viewer poll or from restored metadata.
-    if (value === 'working' && r.meta.mode === 'project-worker' && !r.recovered && r.pipelinePending
+    if (value === 'working' && r.meta.mode === 'project-worker' && !r.deferredHistory && r.pipelinePending
       && r.meta.stopRequested !== true && !r.meta.error) {
       r.monitorStartedAt ??= Date.now();
       if (r.roundScope) r.roundScope.monitorWorking = true;
@@ -245,28 +230,23 @@ export function createResearchRuntime({
 
   async function coreCall(r, binding, operation, args = {}, verification, { guard = () => {}, offerRetirement } = {}) {
     ensure(r); guard();
-    let writes, marker, value, caught, bridge, attempt, settledMutation = false;
+    let marker, value, caught, bridge, attempt, settledMutation = false;
     const context = coreBinding(binding);
     const enroll = r.meta.mode === 'project-worker' && context.role === 'worker' && !r.recoveryReadOnly
       && context.runId === r.meta.runId && context.projectId === r.meta.projectId && context.workerId === r.meta.workerId
       && (r.meta.privateAssignment ? context.author === r.meta.privateAssignment.romanName
         : context.author === r.meta.workerId || context.author === r.meta.selections?.worker?.agentId)
       && offerRetirement;
-    if (r.meta.mode === 'project-worker' && MUTATIONS.has(operation)) {
-      // Fence before the first await, including the durable intent write.
-      const projectId = r.meta.projectId;
-      writes = projectDashboardWrites.get(projectId);
-      if (!writes) projectDashboardWrites.set(projectId, writes = { pending: 0, endedAt: 0, unconfirmed: false });
-      writes.pending++;
-    }
+    const mutating = MUTATIONS.has(operation);
+    const endWrite = mutating && r.meta.mode === 'project-worker' ? beginSharedWrite(r.meta.projectId) : null;
     try {
-      if (MUTATIONS.has(operation)) {
+      if (mutating) {
         const callTag = `mutation-${randomUUID()}`;
         marker = { callTag, operation, requestFile: pathOf(r, `mutations/${callTag}/request.json`), receiptFile: pathOf(r, `mutations/${callTag}/receipt.json`), createdAt: Date.now() };
         r.meta.pendingMutations.push(marker);
         // Commit the new nonce with the existing intent, before a shared write
         // can be issued. Never undo it, even on rejection or failed readback.
-        if (writes) r.meta.dashboardSharedWriteNonce = callTag;
+        if (endWrite) r.meta.dashboardSharedWriteNonce = callTag;
         r.meta.mutationReceipts = pathOf(r, 'mutations');
         // Durable intent precedes every possible Core write, including trace-only rejection.
         await persist(r); guard();
@@ -347,11 +327,7 @@ export function createResearchRuntime({
       }
       throw e;
     } finally {
-      if (writes) {
-        writes.endedAt = Math.max(writes.endedAt, Date.now());
-        if (marker && r.meta.pendingMutations.some((m) => m.callTag === marker.callTag)) writes.unconfirmed = true;
-        writes.pending--;
-      }
+      endWrite?.(marker && r.meta.pendingMutations.some(m => m.callTag === marker.callTag));
     }
     ensure(r);
     // Only the successful branch above writes a success receipt and clears
@@ -460,8 +436,8 @@ export function createResearchRuntime({
     function reportLaunch(started) {
       if (!privateWorker?.objectiveId || r.meta.replacesRunId || launchReported) return;
       launchReported = true;
-      const cause = !started && runStore.objectiveSessionFailure(r.meta, entry);
-      runStore.notifyWorkerEvent({
+      const cause = !started && objectiveSessionFailure(r.meta, entry);
+      notifyWorkerEvent({
         kind: 'objective_launch', projectId: r.meta.projectId, objectiveId: privateWorker.objectiveId,
         runId: r.meta.runId, workerId: r.meta.workerId, assignmentVersion: entry.assignmentVersion,
         researcher: privateWorker.romanName, goalId: privateWorker.goalId, generation: privateWorker.generation, at: Date.now(),
@@ -475,7 +451,7 @@ export function createResearchRuntime({
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({
       role, selection: copy(selection), cwd: workspaceObj.cwd,
-      toolNames: researchToolNames(role, toolScope(r, r.meta.phase === 'planning')),
+      toolNames: researchToolNames(role, toolScope(r)),
       prompt,
       ...(privateWorker && { onTurnStarted: turn => {
         if (turn === 1) reportLaunch(true);
@@ -591,8 +567,8 @@ export function createResearchRuntime({
         // Host receipts may reorder and rename App tools. Only consider opaque
         // names when the explicit reader is absent; evidence also checks both envelopes.
         const tools = result.toolSelection;
-        if (tools?.requested?.includes('fact_get')) {
-          entry.reviewFactTools = tools.resolved.includes('fact_get') ? ['fact_get']
+        if (tools?.requested?.includes('verifier_fact_get')) {
+          entry.reviewFactTools = tools.resolved.includes('verifier_fact_get') ? ['verifier_fact_get']
             : tools.resolved.filter(name => !tools.requested.includes(name));
         } else if (tools?.resolved && !tools.resolved.includes(MATERIAL_READ)) {
           entry.reviewToolAliases = tools.resolved.filter(name => !tools.requested.includes(name));
@@ -625,8 +601,8 @@ export function createResearchRuntime({
     return { ...result, relative: expected };
   }
 
-  function toolScope(r, assign = true) {
-    return { assign, timed: r.meta.mode !== 'project-worker', refinement: !!r.meta.refinementScope,
+  function toolScope(r) {
+    return { refinement: !!r.meta.refinementScope,
       objective: !!r.meta.privateAssignment?.objectiveId, leader: !!r.leader };
   }
 
@@ -645,10 +621,13 @@ export function createResearchRuntime({
     return { ...status, disabledTools: status.disabledTools.filter(name => selected.includes(name)) };
   }
 
-  async function workerToolStillEnabled(r, name) {
-    const status = await bounded(roleToolStatus(r, 'worker'));
-    return status.appEnabled === true && status.resolvedMode === 'full' && Array.isArray(status.disabledTools)
-      && !status.disabledTools.includes(researchToolName(name, toolScope(r)));
+  async function workerToolStillEnabled(r, name, lookupBinding) {
+    const scope = toolScope(r);
+    const status = await bounded(lookupBinding && r.meta.privateAssignment
+      ? boundResearcherStatus(sdk, r.meta.selections.worker, lookupBinding, scope)
+      : roleToolStatus(r, 'worker'));
+    return status.appEnabled === true && status.resolvedMode === 'full'
+      && !status.disabledTools.includes(researchToolName(name, scope));
   }
 
   function assertInvocation(r, binding, entry) {

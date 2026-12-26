@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { constants } from 'node:fs';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
+import { fixture, initialCollaboration, origin, defer } from './helpers/project-service-fixture.mjs';
 import { reportReadoutTool } from './helpers/report-readout-tool-fixture.mjs';
 import { copyResearchRuntimeModules } from './helpers/research-runtime-package-fixture.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -549,7 +549,9 @@ test('live tool, document handshake and original Overview route reach settled Pr
   const response=await request('/api/overview');assert.equal(response.ok,true);
   const {updated_at,...overview}=await response.json();
   assert.ok(updated_at>=earliest&&updated_at<=Date.now()/1000);
-  assert.deepEqual(overview,{project:g.p.projectId,researchMode:'default',collaboration:{objectives:[],projectNotes:''},facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
+  assert.deepEqual(overview,{project:g.p.projectId,researchMode:'default',
+    collaboration:await initialCollaboration(g.f,g.p.projectId),team:{capacity:null,members:[],remaining:null},
+    facts:1,facts_with_predecessors:0,facts_by_author:{作者:1},
     channel_counts:Object.fromEntries(liveChannels.map(kind=>[kind,kind==='direction'?1:0])),verdicts:{}});
   assert.deepEqual(fetches.at(-1),{pathname:`${LIVE_ROUTE}/api/overview`,headers});
   assert.equal(g.starts.length,1);assert.equal(g.reads.length,1);
@@ -616,13 +618,13 @@ test('managed owner: eight validated reads retain one budgeted slot, normal writ
   assert.equal(new Set(g.reads.map(x=>x.request.requestId)).size,9);
   assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   const slotSnapshot=await fingerprint(s);
-  const entry = await g.f.service.invokeObjective('objective_fact_prune',
+  const entry = await g.f.service.invokeObjective('fact_prune',
     {action:'archive',factIds:[id],reason:'Fixture write using a one-shot exchange.'},context);
   assert.deepEqual(entry,{archivedFactIds:[id]});
   const write=g.starts.at(-1);assert.equal(write.request.operation,'objective_fact_prune');assert.equal(write.isFrame,false);
   await assert.rejects(fs.lstat(write.input.cwd), { code:'ENOENT' });
   assert.deepEqual((await g.record(write)).outcome.result,entry);
-  assert.deepEqual(await g.f.service.invokeObjective('objective_fact_prune',
+  assert.deepEqual(await g.f.service.invokeObjective('fact_prune',
     {action:'restore',factIds:[id]},context),{restoredFactIds:[id]});
   assert.deepEqual(await fingerprint(s),slotSnapshot);
   const count = g.starts.length;
@@ -709,12 +711,18 @@ test('managed owner: preflight denial closes original handles without deleting a
       if(typeof args[0]==='string'&&args[0].startsWith(g.ipc+path.sep)&&typeof args[1]==='number'&&(args[1]&constants.O_CREAT)) opens.push(handle);
       return handle;
     });
+    const start = g.f.sdk.runtime.start;
     g.f.sdk.runtime.start=async()=>{throw Object.assign(new Error('Synthetic explicit pre-spawn refusal'),{code:'APP_CAPABILITY_DENIED',operation:'runtime.start',capability:'app/runtime.execute'});};
     await assert.rejects(g.get({factId:FID}),{code:'RESEARCH_RUNTIME_DENIED'});
     assert.equal(opens.length,3);assert.ok(opens.every(fd=>fd.fd===-1));
     const extra=(await fs.readdir(g.ipc)).find(x=>!x.startsWith('old-'));
     assert.deepEqual((await fs.readdir(path.join(g.ipc,extra))).sort(),files);
-    await assert.rejects(g.get({factId:FID}),{code:'RESEARCH_RUNTIME_READ_SLOT_FENCED'});
+    const refused = path.join(g.ipc, extra);
+    const before = await fingerprint(refused);
+    g.f.sdk.runtime.start = start;
+    assert.deepEqual((await g.get({factId:FID})).fact, fact);
+    assert.notEqual(g.reads.at(-1).input.cwd, refused);
+    assert.deepEqual(await fingerprint(refused), before);
     assert.deepEqual(await g.beforeHistory(),g.beforeOld);
   }finally{hook?.mock.restore();}
 });

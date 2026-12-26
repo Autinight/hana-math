@@ -13,9 +13,9 @@ for (const [, group, key, body] of read('objective').matchAll(/^## (role|tool|ev
   assert.ok(!Object.hasOwn(objective[group], key), `Duplicate Objective ${group}: ${key}`);
   if (group === 'tool') {
     const fields = objective.tool[key] = {};
-    for (const line of body.split('\n')) {
-      const [, field, text] = line.match(/^([\w.]+) — (.+)$/) ?? [];
-      assert.ok(field && !Object.hasOwn(fields, field), `Invalid Objective ${key}: ${line}`);
+    for (const entry of body.split(/\n(?=[\w.]+ — )/)) {
+      const [, field, text] = entry.match(/^([\w.]+) — (.+(?:\n\n.+)*)$/) ?? [];
+      assert.ok(field && !Object.hasOwn(fields, field), `Invalid Objective ${key}: ${entry}`);
       fields[field] = text;
     }
   } else if (group === 'role' && !['common', 'leader'].includes(key)) {
@@ -104,7 +104,7 @@ select('auxiliary', {
 });
 select('refinement', {
   privateFactRun: 'Aim for one Fact,',
-  branchExit: 'Refinement run {{runId}}', branchPartial: 'The handoff for task', branchContinue: 'Continue task {{taskId}} on branch {{branchId}} of {{projectId}}.',
+  branchExit: 'Refinement run {{runId}}', branchContinue: 'Continue task {{taskId}} on branch {{branchId}} of {{projectId}}.',
   branchResume: 'Continue task {{taskId}} on branch {{branchId}} of {{projectId}} under',
   branchCoverage: 'The conclusion did not establish', branchRepair: 'Available repair guidance follows.',
   branchInterrupted: 'The coverage check ended',
@@ -189,6 +189,8 @@ select('tools/knowledge', {
   submissionPending: 'Submitted for independent review.', timedSubmissionPending: 'Submitted for review, not yet registered.',
 });
 select('recovery', {
+  mainGoalInactive: 'The Goal is inactive. Check goal(',
+  externalGoalInactive: 'The Goal is inactive. Check math_goal(',
   reviewUnavailable: 'Full reviews are available only', reviewIntegrity: 'The saved review could not be verified.',
   noReferences: 'No reference projects are mounted', referenceMissing: 'The requested source is unavailable',
   mountLimit: 'A project can have up to eight read-only mounts',

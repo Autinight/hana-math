@@ -259,13 +259,12 @@ async function workerHistoryFixture(t, [run1, run2, run3]) {
     const sessions = { start() { throw new Error('unexpected session start'); }, async dispose() {} };
     const research = await createResearchService(sdk, {
       contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
-      sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
+      sessions, literature: { search: async () => ({ results: [] }) },
     });
     const projects = await createProjectService(sdk, {
       contexts, profiles, research,
       createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       literature: { search: async () => ({ results: [] }) },
-      deferHistoricalWork: true,
     });
     return { sdk, research, projects };
   };
@@ -362,7 +361,7 @@ test('Objective Worker sessions retired by the App do not require a manual repai
   const fail = t.mock.method(sdk.tasks, 'fail');
   try {
     const ctx = { callToken: 'main-token', sessionPath: mainSession.path };
-    await assert.rejects(projects.invokeObjective('goal', { action: 'resume' }, ctx), { code: 'MAIN_CONTROL_FORBIDDEN' });
+    await assert.rejects(projects.invokeObjective('goal', { action: 'resume' }, ctx), { code: 'PROJECT_TOOL_DENIED' });
     assert.equal((await projects.goal('resume', { projectId }, origin)).state, 'active');
     assert.equal(abort.mock.callCount(), 0);
     assert.equal(fail.mock.callCount(), 0);
@@ -458,11 +457,24 @@ test('an authorized repair can close a failed pre-review submission without regi
   }
 });
 
-test('A stopped Objective with a pending submission, damaged candidate receipt, or sendingInput stays blocked on auto-resume but settles cleanly on authorized reconcile_runs(apply)', async t => {
+test('A stopped Objective with a pre-Core pending submission auto-heals on creator resume, while damaged candidate receipt or sendingInput stays blocked until reconcile_runs(apply)', async t => {
   const { projectId, runIds, boot, readHistory, before, dataDir } = await settledHistory(t);
   const runId = runIds[1], file = path.join(dataDir, 'research/runs', runId, 'run.json');
+  // Pre-Core unverified draft submission auto-heals on creator resume (marks not-recorded, never Fact)
+  await fs.writeFile(file, JSON.stringify({ ...JSON.parse(before[1]), submissions: [{ submissionId: 'sub-pending', state: 'pending' }] }));
+  {
+    const { projects, research } = await boot();
+    try {
+      const inspected = await projects.reconcileRuns({ projectId, runIds: [runId], mode: 'inspect' }, origin);
+      assert.equal(inspected.allSettled, false);
+      assert.ok(inspected.runs[0].blockers.some(b => b.code === 'SUBMISSION_UNSETTLED'));
+      assert.equal((await projects.goal('resume', { projectId }, origin)).state, 'active');
+      const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+      assert.equal(saved.submissions[0].state, 'not-recorded');
+      assert.deepEqual(saved.verifiedFactIds, []);
+    } finally { await projects.dispose(); await research.dispose(); }
+  }
   for (const patch of [
-    { submissions: [{ submissionId: 'sub-pending', state: 'pending' }] },
     { candidateSettlement: { submissionId: 'sub-pending', stage: 'canonical-readback' } },
     { candidateSettlement: {} },
     { sendingInput: { count: 1 } },
@@ -476,8 +488,7 @@ test('A stopped Objective with a pending submission, damaged candidate receipt, 
       assert.deepEqual(await readHistory(), initial);
       const inspected = await projects.reconcileRuns({ projectId, runIds: [runId], mode: 'inspect' }, origin);
       assert.equal(inspected.allSettled, false);
-      if (patch.submissions) assert.ok(inspected.runs[0].blockers.some(b => b.code === 'SUBMISSION_UNSETTLED'));
-      // Explicit operator apply verifies Host idleness, marks unsettled submissions not-recorded (never Fact), and unlocks resume.
+      // Explicit operator apply verifies Host idleness, clears blockers, and unlocks resume.
       const { runs: [row] } = await projects.reconcileRuns({ projectId, runIds: [runId], mode: 'apply' }, origin);
       assert.equal(row.status, 'settled', JSON.stringify(row));
       assert.equal(row.settled, true);
@@ -485,7 +496,6 @@ test('A stopped Objective with a pending submission, damaged candidate receipt, 
       assert.equal(saved.candidateSettlement, null);
       assert.equal(saved.sendingInput, undefined);
       assert.deepEqual(saved.verifiedFactIds, []);
-      if (patch.submissions) assert.equal(saved.submissions[0].state, 'not-recorded');
       assert.equal((await projects.goal('resume', { projectId }, origin)).state, 'active');
     } finally { await projects.dispose(); await research.dispose(); }
   }
@@ -566,7 +576,8 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
     assert.ok(i1Codes.has(expected), `expected blocker ${expected} in ${JSON.stringify(i1.blockers)}`);
   }
 
-  // 4a. Active listed Core task whose fail() rejects still reports insufficient-evidence (HOST_CORE_TASK_UNCONFIRMED)
+  // 4a. Active listed Core task whose fail() rejects reports insufficient-evidence (even on explicit apply)
+  //     because Host positively confirmed the Core task is still running; once evicted/missing, apply settles cleanly.
   hostTasks.set('app:hana-math:ct3', { taskId: 'app:hana-math:ct3', pluginId: 'hana-math', scope: 'app', delivery: 'none', handlerKey: null, parentSessionId: null, parentSessionPath: null, status: 'running', metadata: { researchRunId: run3, researchTaskKind: 'core-execution' } });
   const failTaskOrig = app.sdk.tasks.fail;
   app.sdk.tasks.fail = async (taskId, reason) => {
@@ -620,7 +631,7 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
   await app.projects.dispose();
   await app.research.dispose();
 
-  // Reopen fresh process with deferHistoricalWork: true
+  // After restart, doctor loads the settled runs on demand.
   app = await boot();
   const docAfter = await app.projects.doctor({ projectId }, mainCtx);
   assert.deepEqual(docAfter.issues, [], JSON.stringify(docAfter.issues));
@@ -641,7 +652,7 @@ test('reconcile_runs inspects blockers, settles dirty stopped runs and failed AP
   await app.projects.dispose();
   await app.research.dispose();
 
-  // Restart again to verify parked Goal resumes cleanly via math_goal resume under deferHistoricalWork: true
+  // After another restart, explicitly resume the parked Goal via math_goal.
   let resolveResumeSend;
   const resumeSent = new Promise(resolve => { resolveResumeSend = resolve; });
   app = await boot({ onSend: ref => resolveResumeSend(ref) });
@@ -807,13 +818,12 @@ test('reconcile_runs handles Host-unlisted tasks, pruned settled tasks, pruned u
     const sessions = { start() { throw new Error('unexpected session start'); }, async dispose() {} };
     const research = await createResearchService(sdk, {
       contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
-      sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
+      sessions, literature: { search: async () => ({ results: [] }) },
     });
     const projects = await createProjectService(sdk, {
       contexts, profiles, research,
       createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       literature: { search: async () => ({ results: [] }) },
-      deferHistoricalWork: true,
     });
     return { sdk, research, projects };
   };
@@ -1037,13 +1047,12 @@ test('reconcile_runs settles deferred runs including pending verification and un
     const sessions = { start() { throw new Error('unexpected session start'); }, async dispose() {} };
     const research = await createResearchService(sdk, {
       contexts, profiles, createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
-      sessions, literature: { search: async () => ({ results: [] }) }, deferHistoricalWork: true,
+      sessions, literature: { search: async () => ({ results: [] }) },
     });
     const projects = await createProjectService(sdk, {
       contexts, profiles, research,
       createCore: () => ({ call: async () => ({}), dispose: async () => ({ confirmed: true }) }),
       literature: { search: async () => ({ results: [] }) },
-      deferHistoricalWork: true,
     });
     return { sdk, research, projects };
   };

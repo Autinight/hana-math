@@ -24,7 +24,8 @@ class TestProofFactEvidence(unittest.TestCase):
         self.left = self.add('Left', [self.leaf])
         self.right = self.add('Right', [self.leaf])
         self.preds = sorted([self.left, self.right], reverse=True)
-        self.root = self.add('结论\nSecond line.', self.preds)
+        self.statement = '结论\nSecond line.'
+        self.root = self.add(self.statement, self.preds)
         self.add('Unrelated')
 
     def add(self, statement, preds=None):
@@ -41,9 +42,9 @@ class TestProofFactEvidence(unittest.TestCase):
     def evidence(self, fid, **kwargs):
         return self.call('proof_fact_evidence', {'factId': fid}, **kwargs)
 
-    def extract(self):
+    def extract(self, target):
         return self.call('proof_artifact_extract', {
-            'rootFactIds': [self.root], 'artifactKind': 'goal_proof', 'targetStatement': None,
+            'rootFactIds': [self.root], 'artifactKind': 'goal_proof', 'targetStatement': target,
         })
 
     def rejected(self, response, code):
@@ -65,13 +66,15 @@ class TestProofFactEvidence(unittest.TestCase):
             'predecessors': self.preds, 'sha256': digests[self.root], 'pruned': False,
             'proofManifest': {'closureFactIds': order, 'factDigests': digests},
         }
-        artifact = self.extract()['result']
+        extracted = self.extract(self.statement)
+        self.assertTrue(extracted['ok'], extracted)
+        artifact = extracted['result']
         self.assertEqual(artifact['targetStatement'], expected['statement'])
         self.assertEqual(artifact['proofManifest']['closureFactIds'], order)
         for pruned in (False, True):
             if pruned:
                 self.graph.prune([self.root, self.left], 'Archive suffix')
-                ext_pruned = self.extract()
+                ext_pruned = self.extract(self.statement)
                 self.rejected(ext_pruned, 'fact_pruned')
                 self.assertEqual(ext_pruned['error'].get('details', {}).get('prunedFactIds'), [self.left, self.root])
             before = self.snapshot()
@@ -86,14 +89,15 @@ class TestProofFactEvidence(unittest.TestCase):
         # A mixed graph must not mark an active root as pruned, nor allow extraction.
         (self.graph.pruned_dir / f'{self.root}.md').rename(self.graph.facts_dir / f'{self.root}.md')
         self.assertIs(self.evidence(self.root)['result']['pruned'], False)
-        ext_mixed = self.extract()
+        ext_mixed = self.extract(self.statement)
         self.rejected(ext_mixed, 'fact_pruned')
         self.assertEqual(ext_mixed['error'].get('details', {}).get('prunedFactIds'), [self.left])
 
     def test_evidence_is_not_an_artifact_target(self):
         statement = '长' * 11000
         self.root = self.add(statement)
-        self.rejected(self.extract(), 'invalid_request')
+        self.rejected(self.extract(None), 'invalid_request')
+        self.assertEqual(self.extract(statement)['result']['targetStatement'], statement)
         self.assertEqual(self.evidence(self.root)['result']['statement'], statement)
 
     def test_main_only_strict_arguments_and_no_project_creation(self):

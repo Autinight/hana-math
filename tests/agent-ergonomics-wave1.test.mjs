@@ -47,7 +47,7 @@ async function setupMathWorkspace(t, projectId, specs, {
   const ids = seedFacts(sharedRoot, projectId, specs);
   const callCore = proofCoreCaller(dataDir, 'control-wave1', 'wave1-test');
   const completionFactIds = completionFactKeys ? completionFactKeys.map((k) => ids[k]) : [];
-  const projectState = { state, goalStatement, completionFactIds };
+  const projectState = { exists: true, state, problemText: goalStatement, completionFactIds };
   const resolveProjectState = async () => ({ ...projectState });
 
   const proofArtifacts = createProofArtifactService({

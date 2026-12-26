@@ -9,7 +9,7 @@ import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspac
 import { createProofRefinementController } from '../packages/hana-math/ui/dashboard/refinement-view.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { normalizeToolInput } from '../packages/hana-math/tool-normalizer.mjs';
-import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { proofCoreCaller, seedFacts, seedObjectiveFacts } from './helpers/proof-core-fixture.mjs';
 import { refinementWorkspace } from './helpers/proof-refinement-fixture.mjs';
 
 const PREFIX = '/workspace-monitor';
@@ -407,7 +407,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     { key: 'B', preds: ['A'], statement: 'Redundant lemma B.' },
     { key: 'G_old', preds: ['B'], statement: 'Every even integer >= 4 has a clean decomposition.' },
     { key: 'I_old', preds: ['B'], statement: 'Independent corollary I.' },
-  ], { completionFactKeys: ['G_old'] });
+  ], { completionFactKeys: ['G_old'], problemText: 'Every even integer >= 4 has a clean decomposition.' });
 
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot, dataDir } = env;
@@ -644,7 +644,7 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     { key: 'A', statement: 'Base lemma $A$.' },
     { key: 'B', preds: ['A'], statement: 'Heavy lemma $B$.' },
     { key: 'C_old', preds: ['B'], statement: 'Main theorem $\\theta$.' },
-  ]);
+  ], { seed: seedObjectiveFacts });
 
   const prevDoc = globalThis.document;
   try {
@@ -1033,7 +1033,7 @@ test('Phase 3C legacy compatibility: refinement merge accepts historical goal_pr
     { key: 'A', statement: 'Base Axiom A.' },
     { key: 'B', preds: ['A'], statement: 'Intermediate Lemma B.' },
     { key: 'R_old', preds: ['B'], statement: 'Main Goal Theorem.' },
-  ], { completionFactKeys: ['R_old'] });
+  ], { completionFactKeys: ['R_old'], problemText: 'Main Goal Theorem.' });
 
   try {
     const { dataDir, sharedRoot, ids, proofArtifacts, proofRefinement } = env;

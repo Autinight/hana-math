@@ -1,8 +1,8 @@
 # Objective · 普通持久研究
 
-[提示词库](README.md) · [设计与交付时机](../design/objective-tools.md) · [声明与裁剪](../../packages/hana-math/objective-tools.mjs)
+[提示词库](README.md) · [协作与交付](../architecture/objective.md) · [工具声明](../../packages/hana-math/objective-tools.mjs)
 
-以下是正式生成源稿，沿用设计书中的候选措辞。角色、工具和事件分别取用；工具按逻辑名索引，`description` 按身份选用，枚举逐项取文。项目和课题笔记续读沿用 Memory 的 `cursor`。参考项目的搜索及查阅沿用 Fact 参数。个人研究偏好、外部来信与宿主工具另行装配。
+本页是普通持久研究的正式生成源稿。角色、工具和事件分别取用；工具按逻辑名索引，字段以 `键 — ` 起行，段落间保留空行。[注册入口](catalog.md)按身份选取说明和枚举文案。项目和课题笔记续读沿用 Memory 的 `cursor`。参考项目的搜索及查阅沿用 Fact 参数。个人研究偏好与宿主工具另行装配。
 
 ## role common
 
@@ -99,25 +99,22 @@ individualGuidance — Optional mathematical guidance for individual researchers
 ## tool goal
 
 ```text
-description — Manage project research scheduling and record a solution to the original goal.
+description — Check research status or record a verified solution to the original goal. A Director or external assistant controls scheduling.
 action.status — View research scheduling status, resource limits and blockers.
-action.stop — Stop research scheduling and request withdrawal of all active researchers. Research history is retained.
-action.resume — Resume research scheduling under the existing resource limits. Previous researcher sessions are not restarted.
 action.complete — Record that verified results settle the original goal, end scheduling and request withdrawal of all active researchers.
 action — The operation to perform.
-force — For stop, terminate active researcher runs immediately instead of waiting for a research turn to end.
 factIds — Verified Fact IDs that together settle the original goal.
 narrative — Explain how the cited results together settle the original goal.
 ```
 
 | 位置 | 英文 |
 |---|---|
-| 绑定 Main 的 sessionPermission.description | The bound Main can inspect and update the authorized Goal and request Worker stops. Starting a new Goal is outside this permission. The host may request confirmation. |
+| 绑定 Main 的 sessionPermission.description | The bound Main can inspect the Goal and record a verified solution. Completing the Goal ends scheduling and requests withdrawal of active researchers. The host may request confirmation. |
 
 ## tool research_mode
 
 ```text
-description — Control whether your next research turn starts automatically.
+description — Control whether your next research turn starts automatically. When you enter standby, your reason is automatically saved in Objective Memory and sent to the other members of your objective, including the leader, but not to Main.
 action.standby — Pause autonomous research. You can still respond to messages and carry out your assigned duties.
 action.resume — Re-enable automatic scheduling of research turns.
 action — Choose standby or resume.
@@ -127,8 +124,10 @@ reason — For standby, explain why you are pausing your research.
 ## tool project_notes
 
 ```text
-description.main — Maintain the project's shared notes on your current understanding of the original problem, the state of the research and your overall strategy.
-description.worker — Read Main's current understanding of the original problem, the state of the research and the overall strategy.
+description.main — Read and revise your research notes on the original mathematical problem, shared with the team.
+
+Write for your future self. Distill your current understanding of the problem as a whole into a concise, coherent account. Draw together what you and your colleagues have established, the insights that have emerged across different lines of inquiry, and the mathematical reasons behind ideas that remain unproved.
+description.worker — Read the project lead’s research notes.
 action.read — Read the project notes.
 action.write — Replace the entire project notes.
 action.edit — Replace a uniquely matching passage.
@@ -202,7 +201,6 @@ cursor — Continue reading the previous search results.
 
 ```text
 description — Read a verified Fact by ID. Returns its statement by default.
-description.verifier — Read the verified statement of a Fact by ID. Verifiers can only read verified statements, not proofs or intuition.
 section.statement — Read the mathematical statement.
 section.proof — Read the proof and its direct dependencies.
 section.intuition — Read the author's mathematical intuition, if available.
@@ -211,6 +209,14 @@ section.full — Read the complete Fact with the selected proof.
 factId — The ID of the Fact.
 section — The section to read. Defaults to statement.
 proofId — The proof to read. Defaults to the active proof.
+cursor — Continue reading from the previous result.
+```
+
+## tool verifier_fact_get
+
+```text
+description — Read the verified statement of a Fact by ID. Verifiers inspect verified statements only.
+factId — The ID of the Fact.
 cursor — Continue reading from the previous result.
 ```
 
@@ -357,14 +363,22 @@ Carry out the next concrete mathematical step toward your objective. If the obje
 ## event standby
 
 ```text
-{{researcher}} entered standby · {{objectiveId}} · {{title}}
+{{researcher}} entered standby.
 {{reason}}
 ```
 
 ## event wake
 
 ```text
-You are on standby. Your assigned responsibilities remain in effect.
+You are on standby. Consider whether this development opens a promising avenue of research. If so, resume autonomous research.
+```
+
+## event objectiveStandby
+
+```text
+Objective {{objectiveId}} · {{title}}
+All researchers are on standby.
+{{members}} · Capacity occupied: {{occupied}}
 ```
 
 ## event memory
@@ -388,7 +402,7 @@ Report from {{leader}} · Objective {{objectiveId}}
 
 ```text
 Independent proof review
-Does the submitted proof establish the statement as written? Read the candidate and every listed premise. Check each inference and the applicability of each result used. Verify nonstandard external results against reliable sources. Accept standard notation and unambiguous local definitions.
+Does the submitted proof establish the statement as written? Read the candidate and use verifier_fact_get to inspect the verified statement of every listed premise. Check each inference and the applicability of each result used. Verify nonstandard external results against reliable sources. Accept standard notation and unambiguous local definitions.
 
 Direct premises
 {{factIds}}
@@ -511,7 +525,7 @@ Review the team's progress, revise existing objectives or create new ones as nee
 ```text
 Research review
 Where has work stalled or begun to overlap? Decide whether the current allocation still makes sense.
-{{objectiveAndTeamChanges}}
+{{teamOverview}}
 ```
 
 ## event strategicReview
@@ -519,7 +533,7 @@ Where has work stalled or begun to overlap? Decide whether the current allocatio
 ```text
 Strategic review
 What has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.
-{{objectiveAndTeamChanges}}
+{{teamOverview}}
 ```
 
 ## event mainRestored
@@ -528,10 +542,10 @@ What has changed in the argument for the original goal? Identify the decisive ga
 Main · restored context
 Read the current project state on demand via tools before acting; project notes, objectives and research history are not preloaded:
 - Problem, operator instructions and skills: math_material_read (PROBLEM.md, OPERATOR.md, skills)
-- Project Notes: project_notes (action: "read")
-- Objectives, notes and team history: objective (action: "list" / "get"), objective_notes (action: "read"), objective_memory (action: "read" / "search")
+- Project Notes: main_project_notes (action: "read")
+- Objectives, notes and team history: main_objective (action: "list" / "get"), main_objective_notes (action: "read"), main_objective_memory (action: "read" / "search")
 - Team roster, active assignments and outstanding events: team (action: "status"), goal (action: "status")
-- Verified Facts and proof graph: fact_graph (action: "map" / "frontier"), fact_search, fact_get
+- Verified Facts and proof graph: main_fact_graph (action: "map" / "frontier"), fact_search, fact_get
 ```
 
 ## event workerRestored

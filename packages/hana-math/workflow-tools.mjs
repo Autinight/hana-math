@@ -6,7 +6,7 @@ import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchema
 import { classifyToolError, sanitizeReason } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
 import { SPOOF_KEYS } from './tool-normalizer.mjs';
-import { ARTIFACT_ID_RE } from './proof-artifact-service.mjs';
+import { ARTIFACT_ID_RE } from './proof/records.mjs';
 import { publicProofResult } from './refinement/public-view.mjs';
 import { BRANCH_ID_RE, TASK_ID_RE } from './refinement/primitives.mjs';
 

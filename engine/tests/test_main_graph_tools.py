@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import uuid
 
+from legacy_subgoals import goal, write_subgoals
 from hana_math_engine.core.factgraph import FactGraph
 from hana_math_engine.research import dispatch
 
@@ -183,15 +184,9 @@ class TestMainGraphTools(unittest.TestCase):
         c = _add_fact(self.fg, self.project_id, 'Lifetime bound C.', 'Proof C.', [b])
         x = _add_fact(self.fg, self.project_id, 'Symmetry X.', 'Proof X.')
 
-        sg = dispatch(self.data_dir, _req('subgoal_create', self.project_id, {
-            'title': 'Lifetime milestone',
-            'description': 'Prove lifetime bound.',
-        }))
-        sg_id = sg['result']['subgoal']['subgoalId']
-        dispatch(self.data_dir, _req('subgoal_solve', self.project_id, {
-            'subgoalId': sg_id,
-            'factIds': [c],
-        }))
+        sg_id = 'sg-lifetime'
+        write_subgoals(self.shared, goal(sg_id, 'Lifetime milestone', description='Prove lifetime bound.',
+                                          status='solved', solvedFactIds=[c]))
 
         resp = dispatch(self.data_dir, _req('fact_frontier', self.project_id, {}))
         self.assertTrue(resp['ok'], resp)

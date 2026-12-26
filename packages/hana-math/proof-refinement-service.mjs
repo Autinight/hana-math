@@ -6,7 +6,7 @@
 //   - Enforces full Task state machine, V1 concurrency cap (1 active task/project), pre-start scope conflict detection,
 //     explicit transitive fact import from original project, isolated branch local memory, and L0-L4 layered context.
 import path from 'node:path';
-import { createProjectCoreAccess, PROJECT_CORE_STATE_PERSISTED } from './project-core-access.mjs';
+import { createProjectCorePool } from './project-core-access.mjs';
 import { createIdempotencyStore } from './idempotency-store.mjs';
 import {
   REFINEMENT_SCHEMA_VERSION,
@@ -86,8 +86,7 @@ export function createProofRefinementService({
   const projectLocks = new Map();
   const coverageTickets = new Map();
   const ticketKey = (projectId, branchId, taskId) => JSON.stringify([projectId, branchId, taskId]);
-  const corePool = new Map();
-  const coreQueues = new Map();
+  const corePool = createProjectCorePool(sdk, { author, createCore, assertOpen });
   let disposed = false;
   const runWithFactLock = typeof withFactMutationLock === 'function'
     ? (projectId, fn) => withFactMutationLock(projectId, fn)
@@ -98,26 +97,7 @@ export function createProofRefinementService({
       return await callCore(projectId, operation, args);
     }
     check(sdk && typeof createCore === 'function', 'REFINEMENT_CORE_UNAVAILABLE', 'Python Core adapter is unavailable');
-    const prev = coreQueues.get(projectId) || Promise.resolve();
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    coreQueues.set(projectId, prev.catch(() => {}).then(() => gate));
-    await prev.catch(() => {});
-    try {
-      let access = corePool.get(projectId);
-      if (!access) {
-        access = createProjectCoreAccess(sdk, {
-          projectId,
-          author,
-          createCore,
-          onState: () => PROJECT_CORE_STATE_PERSISTED,
-        });
-        corePool.set(projectId, access);
-      }
-      return await access.call(operation, args);
-    } finally {
-      release();
-    }
+    return corePool.call(projectId, operation, args);
   }
 
   function hasCoreAdapter() {
@@ -215,10 +195,7 @@ export function createProofRefinementService({
   async function dispose() {
     disposed = true;
     coverageTickets.clear();
-    const accesses = [...corePool.values()];
-    corePool.clear();
-    coreQueues.clear();
-    await Promise.allSettled(accesses.map((a) => a.dispose()));
+    await corePool.dispose();
   }
 
   return Object.freeze({
@@ -239,7 +216,6 @@ export function createProofRefinementService({
     getTask: store.getTask,
     readContextLayer: scope.readContextLayer,
     attachWorkerRun: store.attachWorkerRun,
-    recordTaskHandoff: store.recordTaskHandoff,
     recordWorkerExit: store.recordWorkerExit,
     reportOriginalProofError: decisions.reportOriginalProofError,
     resolveOriginalProofError: decisions.resolveOriginalProofError,

@@ -86,7 +86,6 @@ test('production index and project dependencies import and register through the 
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
-  assert.equal(projectResearchTools.length, 57);
   assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', ...projectResearchTools,
     'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_writer_file', 'paper_review_file', 'paper_citation_file', 'paper_reader_file',
     'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
@@ -198,7 +197,7 @@ for (const failRegistration of [false, true]) test(`D04 production entry defers 
     await setup;
     await awaitBusinessReady(tools.get('math_context'));
   }
-  // Production entry sets deferHistoricalWork=true and never auto-resumes prior Goals on load.
+  // Loading the App must not contact Main or auto-resume a prior Goal.
   assert.equal(reads.length, 0);
   assert.equal(JSON.parse(await fs.readFile(goalFile)).state, 'active');
   assert.ok(tools.has('math_project'));
@@ -211,7 +210,7 @@ test('actual ProjectService result projects canonical Core facts into project id
   const ctx = { sessionPath: '/fixture/owner.jsonl', callToken: 'opaque-owner-token' };
   const fact = { fact_id: factId, predecessors: [], markdown: `---\nfact_id: ${factId}\npredecessors: []\n---\nOpaque fixture proof bytes.\r\n` };
   const directory = path.join(dataDir, 'research/projects', projectId);
-  await fs.mkdir(directory, { recursive: true });
+  await fs.mkdir(path.join(directory, 'objectives'), { recursive: true });
   // Persisted, purely opaque fixture state. No real App state or session is read.
   const main = { state: 'ready', identityConfirmed: true, namespace: 'home', visibility: 'public', ownerPluginId: 'hana-math',
     cwd: path.join(dataDir, 'context/projects', projectId, 'main'), kind: `math-project:${projectId}:main`,
@@ -286,7 +285,7 @@ test('actual ProjectService result projects canonical Core facts into project id
         }
       }
       await assert.rejects(service.invokeObjective('team', { action: 'assign', objectiveId: 'obj-1', researchers: ['Iris'] }, caller), { code: 'PROJECT_MAIN_DENIED' });
-      await assert.rejects(service.invokeObjective('objective_fact_search', { query: 'fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
+      await assert.rejects(service.invokeObjective('fact_search', { query: 'fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
       await assert.rejects(service.invoke('search_arxiv_theorems', { query: 'fixture' }, caller), { code: 'PROJECT_MAIN_DENIED' });
     }
     assert.equal(tasks.size, 0);

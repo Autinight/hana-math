@@ -90,7 +90,7 @@ export function assertCoreCheck(result) {
 export async function registerMathContext(sdk, services = {}) {
   const contexts = services.contexts || createContextService(sdk);
   const core = services.core || createCoreRuntime(sdk);
-  const probes = services.probes || createContextProbe(sdk, contexts);
+  const probes = services.probes || await createContextProbe(sdk, contexts);
   const profiles = services.profiles || profileService(sdk);
   const registration = await sdk.tools.register({
     ...toolDeclaration('math_context', {

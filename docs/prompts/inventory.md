@@ -17,7 +17,7 @@
 | T33 | 同一注册器，[分支编排](../../packages/hana-math/project/refinement-orchestration.mjs) | [精炼](tools/refinement.md) |
 | T34–T42 | [论文](../../packages/hana-math/paper-studio/paper-tools.mjs)、[角色和文件范围](../../packages/hana-math/paper-studio/paper-roles.mjs) | [来源与稿件](tools/manuscript.md) · [审查与交付](tools/review.md) |
 | T43–T48 | [工作流](../../packages/hana-math/workflow-tools.mjs) | [版本、派生与决定](tools/proof.md) |
-| T49–T54 | [研究视野](../../packages/hana-math/horizons/tools.mjs) | [档案、证据、对话和立项](tools/horizons.md) |
+| T49–T54 | [研究视野](../../packages/hana-math/horizons/tools.mjs) | [档案、证据与立项](tools/horizons.md) |
 | T55–T57 | [诊断](../../packages/hana-math/math-context-tool.mjs)、[设置](../../packages/hana-math/settings-tools.mjs)、[按宿主能力注册的预览](../../packages/hana-math/dashboard-view.mjs) | [环境与设置](tools/settings.md) |
 | T58 | [材料读取](../../packages/hana-math/material-read.mjs)、[人员与授权](../../packages/hana-math/team-tools.mjs) | [私有池与授权](roster.md) |
 | T59 与共用路径 | [动作表](../../packages/hana-math/action-registry.mjs)、[结果与后续操作](../../packages/hana-math/id-resolver.mjs)、[归一化与示例](../../packages/hana-math/tool-normalizer.mjs)、[错误分类](../../packages/hana-math/error-catalog.mjs)、[入口未就绪](../../packages/hana-math/bootstrap.mjs) | [共用回执和输入修正](receipts.md) · [工具名和实际交付](checks.md#t59-工具名和实际交付)。核对注册时追加的说明、调用示例和错误里的操作建议 |
@@ -56,30 +56,31 @@
 
 ## 交付给谁
 
-首版私有池由 App 管理，按真实的 App 私有会话裁剪；保留原生接口边界，不接原生线程，不用展示模拟派工。表中列出各阶段可选择的最大范围。每个角色只得本人的规范、获准工具及这一次的输入。工具被发现、项目可读、动作获准须分别成立。旧绑定、历史消息、公开名称和宿主工具名均不授予权限。 下列工具范围是不同阶段的并集，不等于整套常驻。按[逐角色交接检查](checks.md#逐角色交接检查)再裁剪到当前任务。
+下表是各阶段的工具并集，不是会话常驻清单。按[逐角色交接检查](checks.md#逐角色交接检查)分别确认工具可见、项目可读和动作获准。既往绑定、历史消息、公开工具名或宿主别名都不能授予权限。
 
 | 收件人 | App 入口范围及裁剪 |
 |---|---|
-| 普通外部助手、经核实的 Director | T01、T03 的管理子集，T06、T33 的管理子集、T34、T43、T45–T57 按身份与授权提供。两者署名分别核实。普通助手保留原管理权，不增权。只有经核实的 Director 可用 `math_researcher` 创建、核对、更新或退役私有研究员。只有 Austin 本人通过可信管理入口或经核实的 Director 经 `math_staffing` 可扩大[新模式项目名单](roster.md)。限时运行受原发起会话约束 |
+| 普通外部助手、经核实的 Director | T01、T03 的管理子集，T06、T33 的管理子集、T34、T43、T45–T57 按身份与授权提供。两者署名分别核实。普通助手保留原管理权，不增权。只有经核实的 Director 可用 `math_researcher` 创建、核对、更新或退役私有研究员。只有 Austin 本人通过可信管理入口或经核实的 Director 经 `math_staffing` 可扩大[项目名单](roster.md)。限时运行受原发起会话约束 |
 | 普通持久 Main、Worker、Leader 与 Verifier | 按下方 [T60 角色映射](#普通持久研究的工具)取用。Main 调度已授权人员；Worker 不传课题号，待机仍在组内。核验独立冷启动 |
 | 限时 Main / Worker | 规划答复作为实际委托。两者共用查证和材料读取，Worker 可送审。 |
 | 候选 Verifier / 覆盖 Verifier | 普通候选见下表，限时和精炼核验读本次授权材料。覆盖核验独立提交 `math_coverage_report`。 |
-| Refiner / 分支 Worker | Refiner 使用 `math_team_refinement`、`submit_refinement_review` 和获准的查阅入口。分支 Worker 的候选受分支任务约束。 |
+| Refiner / 分支 Worker | Refiner 使用 `math_team_refinement`、`submit_refinement_review` 和 `refiner_fact_graph` 等只读查阅入口。分支 Worker 的候选受分支任务约束。 |
 | Editor / Writer | Editor 用 T15、T35–T38、T41、T42。Writer 离线用 T35–T38。两者在 T37 写入范围不同 |
 | Referee / Citation / Reader | Referee 只用 T37 的盲审读视图与 T39。Citation 用 T15、T35–T37、T40 和获准联网，书目变更经 T40，不编译。Reader 只用 T37 的盲读视图，写本次指定诊断。两位盲读角色都不看源项目或网络，原生读取也须隔离 |
 | 报告作者 / 探针 | 报告作者无工具。探针只有宿主 `read`，仅处理隔离的合成材料 |
 
 ### 普通持久研究的工具
 
-[普通研究的 16 个工具](objective.md)各有一个注册名。角色选择见 [objectiveToolNames](../../packages/hana-math/objective-tools.mjs)，其余入口见[实际目录](catalog.md)。
+[源稿](objective.md)按逻辑名组织。[声明层](../../packages/hana-math/objective-tools.mjs)根据[注册名](catalog.md)选取对应说明、动作和参数，不另加身份标签。
 
 | 适用范围 | 工具或职责 |
 |---|---|
-| Main 和组内成员 | `objective`、`project_notes`、`objective_notes`、`objective_memory`、`fact_search`、`fact_graph`、`math_material_read`、`math_reference_read`。Main 管课题、写项目笔记、读课题笔记和讨论，成员在本题交流。 |
-| Main | `team`、`goal`、`fact_prune`、`fact_revoke`。切换证明是 `fact_graph` 的 Main 动作。 |
-| 组内成员 | `research_mode`、`fact_submit`。Leader 可写课题笔记，另有 `objective_report`。 |
-| Main、组内成员、Verifier | 共用 `fact_get`，另有 `search_arxiv_theorems`。 |
-| Verifier | `math_verification_report`。首条请求提供候选原文，列出的直接前件须逐一核查。 |
+| Main | `main_objective`、`team`、`goal`、`main_project_notes`、`main_objective_notes`、`main_objective_memory`、`main_fact_graph`、`fact_prune`、`fact_revoke`。Main 维护全项目共享的[原题笔记](objective.md#tool-project_notes)，按 `objectiveId` 读课题笔记和交流记录。只有 Main 可切换证明。 |
+| Worker | `worker_objective`、`worker_project_notes`、`worker_objective_notes`、`worker_objective_memory`、`worker_fact_graph`、`research_mode`、`fact_submit`。课题取自当前委派。 |
+| 兼任 Leader | 在 Worker 工具中用 `leader_objective_notes` 替代 `worker_objective_notes`，增加 `objective_report`。 |
+| Main、组内成员 | `fact_search`、`fact_get`、`math_material_read`、`math_reference_read`。 |
+| Main、组内成员、Verifier | `search_arxiv_theorems`。 |
+| Verifier | `verifier_fact_get`、`math_verification_report`。首条请求提供候选原文，列出的直接前件须逐一核查。 |
 
 **工作区读取。** T60 只给 Main、Worker 提供材料入口。Verifier 的候选命题与证明随请求全文提供。其他研究会话使用 [T58 受限材料读取](roster.md#受限材料读取)，论文会话使用 T37。宿主的文件读取不提供逐角色的路径保证。
 

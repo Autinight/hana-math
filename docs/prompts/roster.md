@@ -1,8 +1,8 @@
 # T58 · 人员、项目授权和材料读取
 
-[文案目录](README.md) · [私有研究员池](../design/private-worker-pool.md) · [身份与权限](../design/context-delivery.md#项目授权) · [人员与派工回归](../design/worker-validation.md#派工和停止)
+[文案目录](README.md) · [私有研究员池](../../packages/hana-math/private-pool.mjs) · [身份与权限](../architecture/projects.md#谁可以启动和派工) · [人员与派工回归](../checklist.md#派工和停止)
 
-源码采用 **App 层逻辑私有池**，运行依赖宿主授予的 App 私有会话和任务能力，验证方法见[隔离验证](../checklist.md#隔离验证)，历史实测见[历史资料](../roadmap.md#查阅历史资料)。保留[原生接口边界](../design/context-delivery.md#原生子代理边界)，不接原生线程，也不用展示模拟运行。
+App 管理人员档案、授权与预占，宿主管理私有会话和任务。档案存在不等于项目已获授权。见[派工与恢复](../architecture/projects.md)和[隔离验证](../checklist.md#隔离验证)。
 
 Austin 可在设置页 `/settings/researchers` 管理人员与项目授权。经核实的 Director 可用 [math_researcher](#t58-math_researcher) 创建、核对、更新或退役私有研究员，通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
@@ -176,4 +176,4 @@ Main 用 `team` 指导、调动和撤回成员，Worker 用 `research_mode` 待�
 | `cursor` | To continue a long file, copy nextCursor and keep the path unchanged. |
 | 拒绝 | This file is outside the assigned materials. |
 
-限时 Main 在规划轮可读 `TASK.md` 初始建议，实际委托以规划答复为准。分支 Worker 在接题时收到分支任务。Refiner 限 `REFINEMENT_BRIEF.md`。限时、精炼的候选核验和覆盖核验仅可读各自材料。普通持久研究的 Verifier 不使用材料路径，凭 `fact_get` 查已验陈述。
+限时 Main 在规划轮可读 `TASK.md` 初始建议，实际委托以规划答复为准。分支 Worker 在接题时收到分支任务。Refiner 限 `REFINEMENT_BRIEF.md`。限时、精炼的候选核验和覆盖核验仅可读各自材料。普通持久研究的 Verifier 不使用材料路径，凭专用工具 `verifier_fact_get` 查已验陈述。

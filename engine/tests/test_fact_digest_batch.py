@@ -55,7 +55,7 @@ class FactDigestBatchTests(unittest.TestCase):
         self.assertTrue(response['ok'], response)
         self.assertEqual(response['result'], {'factDigests': expected})
         self.assertEqual(seen, selected)
-        inventory.assert_called_once_with(self.project / 'shared', _shared=True)
+        inventory.assert_called_once_with(self.project / 'shared', _shared=True, _directories=None)
         self.assertLess(len(r.encoded(response)), 6000)
         for fid in [self.ids[0], self.ids[-1]]:
             detail = self.call({'fact_id': fid}, op='fact_get')['result']

@@ -1,3 +1,4 @@
+import { PROJECT_ID, ARTIFACT_ID, CONTENT_HASH, FACT_ID, BODY_LIMIT, CLAIM_LIMIT, PROOF_LIMIT } from './validation.mjs';
 import { toolDeclaration } from '../tool-text.mjs';
 import { readCursorSchema, readPages } from '../read-pages.mjs';
 import { defineActionTool } from '../action-registry.mjs';
@@ -7,20 +8,20 @@ import { isOperator } from './actors.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const oneOf = (...values) => ({ type: 'string', enum: values });
-const id = text(96), body = text(65536), reason = text(2048), version = { type: 'integer', minimum: 1 };
+const id = text(96), body = text(BODY_LIMIT), reason = text(2048), version = { type: 'integer', minimum: 1 };
 const ids = { type: 'array', items: id, maxItems: 64 };
 const objectIds = { inspirationId: id, aspirationId: id };
 const lookup = { ...objectIds, nominationId: id, candidateGoalId: id };
-const projectId = { ...id, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
+const projectId = { ...id, pattern: PROJECT_ID.source };
 const reviewId = { ...id, pattern: '^dr-[a-f0-9]{12}$' };
-const artifactId = { ...id, pattern: '^pa-[a-f0-9]{12}$' };
-const contentHash = { type: 'string', pattern: '^[0-9a-f]{64}$' };
-const factId = { type: 'string', pattern: '^[0-9a-f]{16}$' };
+const artifactId = { ...id, pattern: ARTIFACT_ID.source };
+const contentHash = { type: 'string', pattern: CONTENT_HASH.source };
+const factId = { type: 'string', pattern: FACT_ID.source };
 const proof = { type: 'object', additionalProperties: false, required: ['projectId', 'factId'],
   properties: { projectId, artifactId, contentHash, factId } };
-const claims = { type: 'array', maxItems: 8,
+const claims = { type: 'array', maxItems: CLAIM_LIMIT,
   items: { type: 'object', additionalProperties: false, required: ['statement', 'proofs'],
-    properties: { statement: body, proofs: { type: 'array', maxItems: 4, items: proof } } } };
+    properties: { statement: body, proofs: { type: 'array', maxItems: PROOF_LIMIT, items: proof } } } };
 const page = { offset: { type: 'integer', minimum: 0, maximum: 1000000 }, limit: { type: 'integer', minimum: 1, maximum: 100 } };
 const idempotencyKey = { ...text(128) };
 const readonly = (required, optional = []) => ({ required, optional, sideEffects: false });
@@ -41,7 +42,7 @@ const editor = defineActionTool({
   properties: { ...objectIds, kind: oneOf('inspiration', 'aspiration'), body, source: text(4096), shared: { type: 'boolean' }, claims,
     originProjectId: projectId, reviewId, expectedVersion: version, reason, note: text(4096), idempotencyKey,
     candidateGoalId: id, type: oneOf('reasoning', 'assessment', 'investigation'), scope: text(2048),
-    claimIndexes: { type: 'array', maxItems: 8, items: { type: 'integer', minimum: 0, maximum: 7 } } },
+    claimIndexes: { type: 'array', maxItems: CLAIM_LIMIT, items: { type: 'integer', minimum: 0, maximum: CLAIM_LIMIT - 1 } } },
   actions: {
     create: change(['kind', 'body'], ['source', 'shared', 'originProjectId', 'reviewId', 'claims']),
     revise: change(['body', 'expectedVersion', 'reason'], ['inspirationId', 'aspirationId', 'source', 'shared', 'claims']),

@@ -1,9 +1,9 @@
 // Research authority comes from host session metadata and a backend-owned binding.
 // Model arguments never select a role, author, project, or filesystem root.
-import { readResearchSessionInfo, readFastSessionInfo } from './research-session-info.mjs';
+import { readFastSessionInfo } from './research-session-info.mjs';
 import { NATIVE_WEB_TOOLS } from './native-literature.mjs';
 import { MATERIAL_READ } from './material-read.mjs';
-import { objectiveToolNames } from './objective-tools.mjs';
+import { objectiveToolNames, objectiveWorkerTools } from './objective-tools.mjs';
 
 const reads = ['fact_search', 'fact_get', 'search_arxiv_theorems', MATERIAL_READ];
 const timedOperations = {
@@ -40,7 +40,7 @@ export function researchToolName(operation, { coverage } = {}) {
 
 export function researchAppToolNames(role, options = {}) {
   if (options.objective) return objectiveToolNames(role, options);
-  if (!Object.hasOwn(timedOperations, role)) fail('ROLE_INVALID', 'Unknown research role.');
+  if (typeof role !== 'string' || !Object.hasOwn(timedOperations, role)) fail('ROLE_INVALID', 'Unknown research role.');
   return [...timedOperations[role]];
 }
 export function researchToolNames(role, options) {
@@ -53,7 +53,7 @@ function invocation(context) {
   }
   return context.sessionPath;
 }
-function ownedRole(agent, role) {
+export function isOwnedRole(agent, role) {
   return agent?.state === 'active' && agent.deletedAt == null && agent.ownerPluginId === APP_ID
     && ['plugin_private', 'private'].includes(agent.visibility) && agent.plugin?.ownerPluginId === APP_ID
     && ['plugin_private', 'private'].includes(agent.plugin.visibility) && agent.plugin.kind === 'role' && agent.plugin.roleId === role;
@@ -70,13 +70,13 @@ async function bounded(operation) {
 export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = async () => {} } = {}) {
   if (typeof isRunActive !== 'function') throw new TypeError('isRunActive is required');
   const sessions = new Map();
-  let agentsInflight = null;
+  let pendingAgents;
   function listAgents() {
-    if (agentsInflight) return agentsInflight;
-    const promise = bounded(() => sdk.agents.list({ lifecycle: 'all' }));
-    agentsInflight = promise;
-    promise.finally(() => { if (agentsInflight === promise) agentsInflight = null; }).catch(() => {});
-    return promise;
+    // Share only until dispatch: a later authority check needs a new Host snapshot.
+    return pendingAgents ??= bounded(() => {
+      pendingAgents = undefined;
+      return sdk.agents.list({ lifecycle: 'all' });
+    });
   }
   function hasActivePath(sessionPath, { objective } = {}) {
     if (typeof sessionPath !== 'string' || !sessionPath) return false;
@@ -115,7 +115,7 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
   function close(sessionId) { const binding = sessions.get(sessionId); if (binding) binding.active = false; }
   function closeRun(runId) { for (const binding of sessions.values()) if (binding.runId === runId) binding.active = false; }
   function snapshot(runId) { return [...sessions.values()].filter((binding) => runId === undefined || binding.runId === runId).map(copy); }
-  async function authorize(toolName, context, { confirmLifecycle = false } = {}) {
+  async function authorize(toolName, context) {
     const sessionPath = invocation(context);
     const activeBindings = [...sessions.values()].filter((binding) => binding.active && isRunActive(binding.runId) === true);
     if (activeBindings.length === 0) {
@@ -124,15 +124,8 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
     const matchedLocator = activeBindings.some((binding) => binding.sessionPath === sessionPath);
     let session;
     try {
-      // session:get may omit lifecycle. Fact delivery must also check session:list
-      // even if the locator did not change while Core was reading.
-      const fast = matchedLocator && !confirmLifecycle;
-      session = fast
-        ? await readFastSessionInfo(sdk, { sessionPath })
-        : await readResearchSessionInfo(sdk, { sessionPath });
-      if (fast && session.path !== sessionPath) {
-        session = await readResearchSessionInfo(sdk, { sessionPath });
-      }
+      // A full session:list response can exceed Hana's 32 MiB App RPC limit.
+      session = await readFastSessionInfo(sdk, { sessionPath });
     }
     catch (error) {
       if (error?.code === 'SESSION_INFO_INVALID') fail('CALLER_UNBOUND', error.message);
@@ -142,19 +135,18 @@ export function createResearchBindings(sdk, { isRunActive, onLocatorChanged = as
       }
       throw error;
     }
-    if (session.lifecycle !== 'active') fail('CALLER_UNBOUND', 'Caller is not an active Math research session.');
     const binding = sessions.get(session.sessionId);
     if (!binding || !binding.active || isRunActive(binding.runId) !== true || binding.agentId !== session.agentId || binding.cwd !== session.cwd) {
       fail('CALLER_UNBOUND', 'Caller does not match a live backend research binding.');
     }
     // A Leader's writes are checked against the current lease at commit time.
-    const allowed = binding.objectiveId ? objectiveToolNames(binding.role, { leader: true })
-      : researchAppToolNames(binding.role, binding);
+    const allowed = binding.objectiveId && binding.role === 'worker' ? objectiveWorkerTools
+      : researchAppToolNames(binding.role, { objective: !!binding.objectiveId });
     if (!allowed.includes(toolName)) fail('ROLE_DENIED', `The ${binding.role} role cannot call ${toolName}.`);
     const listed = await listAgents();
-    if (listed?.ok === false || !Array.isArray(listed?.agents)) fail('AUTHORITY_UNAVAILABLE', 'Agent ownership could not be checked.');
+    if (listed?.ok === false || listed?.error || !Array.isArray(listed?.agents)) fail('AUTHORITY_UNAVAILABLE', 'Agent ownership could not be checked.');
     const matches = listed.agents.filter((agent) => agent?.id === binding.agentId);
-    if (matches.length !== 1 || !ownedRole(matches[0], binding.role)) fail('ROLE_DENIED', 'The configured role is no longer an active owned role.');
+    if (matches.length !== 1 || !isOwnedRole(matches[0], binding.role)) fail('ROLE_DENIED', 'The configured role is no longer an active owned role.');
     // Re-check after every asynchronous authority lookup; stop may have happened meanwhile.
     if (!binding.active || isRunActive(binding.runId) !== true) fail('RUN_INACTIVE', 'The research run is no longer active.');
     if (typeof session.path !== 'string' || !session.path) fail('AUTHORITY_UNAVAILABLE', 'Host did not return a current session locator.');

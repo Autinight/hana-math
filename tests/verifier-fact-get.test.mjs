@@ -2,233 +2,79 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { strictifyJsonSchema } from '../packages/hana-math/action-registry.mjs';
-import { objectiveTools, verifierToolRequest, workerToolRequest } from '../packages/hana-math/objective-tools.mjs';
-import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
-import { createResearchRunExecution } from '../packages/hana-math/research/run-execution.mjs';
+import { objectiveTools, objectiveToolNames } from '../packages/hana-math/objective-tools.mjs';
+import { createResearchBindings } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
+import { createResearchInvocation } from '../packages/hana-math/research/run-invocation.mjs';
 
-const FID = 'a1b2c3d4e5f60718';
-const PID = '0123456789abcdef';
-const MODEL = { provider: 'fixture-provider', id: 'fixture-model' };
+const FID = '0123456789abcdef';
 
-const turn = () => new Promise(setImmediate);
-async function until(predicate) {
-  for (let i = 0; i < 5000; i += 1) {
-    if (predicate()) return;
-    await turn();
+test('Verifier gets dedicated verifier_fact_get (factId + cursor only) and does NOT receive shared fact_get', () => {
+  const verifierTools = objectiveToolNames('verifier');
+  assert.ok(verifierTools.includes('verifier_fact_get'));
+  assert.ok(verifierTools.includes('math_verification_report'));
+  assert.ok(verifierTools.includes('search_arxiv_theorems'));
+  assert.equal(verifierTools.includes('fact_get'), false, 'fact_get must NOT be exposed to Verifier');
+
+  for (const role of ['main', 'worker']) {
+    const tools = objectiveToolNames(role);
+    assert.ok(tools.includes('fact_get'), `${role} must keep fact_get`);
+    assert.equal(tools.includes('verifier_fact_get'), false, `${role} must NOT receive verifier_fact_get`);
   }
-  assert.fail('Fixture condition did not settle');
-}
 
-function makeFactGetDecl(name = 'fact_get', { strict = true, schemaKey = 'parameters' } = {}) {
-  const base = structuredClone(objectiveTools.fact_get);
-  const schema = strict ? strictifyJsonSchema(base.parameters) : base.parameters;
-  return { name, description: base.description, [schemaKey]: schema };
-}
-
-test('verifierToolRequest removes section and proofId from fact_get across provider formats and Host aliases', () => {
-  const otherTool = {
-    name: 'math_verification_report',
-    description: 'Submit independent review.',
-    parameters: { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'], additionalProperties: false },
-  };
-  const selection = {
-    requested: ['web_search', 'web_fetch', 'fact_get', 'search_arxiv_theorems', 'math_verification_report'],
-    resolved: ['web_search', 'web_fetch', 'opaque-fact-get-1', 'search_arxiv_theorems', 'math_verification_report'],
-    effective: 'current',
-    pendingToolNames: null,
-  };
-
-  // OpenAI Chat Completions (tools[].function.parameters, strict required)
-  const chatPayload = {
-    tools: [
-      { type: 'function', function: { ...makeFactGetDecl('opaque-fact-get-1', { strict: true }), strict: true } },
-      { type: 'function', function: otherTool },
-    ],
-  };
-  const chatOut = verifierToolRequest(chatPayload, selection);
-  assert.ok(chatOut);
-  const chatFn = chatOut.payload.tools[0].function;
-  assert.deepEqual(Object.keys(chatFn.parameters.properties).sort(), ['cursor', 'factId']);
-  assert.deepEqual(chatFn.parameters.required, ['factId', 'cursor']);
-  assert.equal(chatFn.parameters.additionalProperties, false);
-  assert.equal(chatFn.strict, true);
-  assert.match(chatFn.description, /only read verified statements/i);
-  assert.equal(chatOut.payload.tools[1].function, otherTool);
-  // Original payload is not mutated.
-  assert.ok(Object.hasOwn(chatPayload.tools[0].function.parameters.properties, 'section'));
-
-  // OpenAI Responses (input[].tools[] + messages untouched)
-  const msg = { type: 'message', role: 'user', content: 'fact_get section full' };
-  const responsesPayload = {
-    input: [
-      msg,
-      { type: 'additional_tools', tools: [{ type: 'function', ...makeFactGetDecl('opaque-fact-get-1', { strict: true }) }] },
-    ],
-  };
-  const responsesOut = verifierToolRequest(responsesPayload, selection);
-  assert.ok(responsesOut);
-  assert.equal(responsesOut.payload.input[0], msg);
-  assert.deepEqual(Object.keys(responsesOut.payload.input[1].tools[0].parameters.properties).sort(), ['cursor', 'factId']);
-  assert.deepEqual(responsesOut.payload.input[1].tools[0].parameters.required, ['factId', 'cursor']);
-
-  // Anthropic (input_schema, non-strict required)
-  const anthropicPayload = {
-    tools: [makeFactGetDecl('opaque-fact-get-1', { strict: false, schemaKey: 'input_schema' })],
-  };
-  const anthropicOut = verifierToolRequest(anthropicPayload, selection);
-  assert.ok(anthropicOut);
-  assert.deepEqual(Object.keys(anthropicOut.payload.tools[0].input_schema.properties).sort(), ['cursor', 'factId']);
-  assert.deepEqual(anthropicOut.payload.tools[0].input_schema.required, ['factId']);
-
-  // Gemini (config.tools[].functionDeclarations[].parametersJsonSchema)
-  const geminiPayload = {
-    config: {
-      tools: [{ functionDeclarations: [makeFactGetDecl('opaque-fact-get-1', { strict: false, schemaKey: 'parametersJsonSchema' })] }],
-    },
-  };
-  const geminiOut = verifierToolRequest(geminiPayload, selection);
-  assert.ok(geminiOut);
-  const geminiDecl = geminiOut.payload.config.tools[0].functionDeclarations[0];
-  assert.deepEqual(Object.keys(geminiDecl.parametersJsonSchema.properties).sort(), ['cursor', 'factId']);
-  assert.deepEqual(geminiDecl.parametersJsonSchema.required, ['factId']);
-
-  // Tool name outside confirmed selection is ignored (returns undefined)
-  assert.equal(verifierToolRequest({ tools: [makeFactGetDecl('unlisted-fact-get')] }, selection), undefined);
-
-  // pendingToolNames takes precedence over resolved
-  const deferredSelection = { ...selection, pendingToolNames: ['pending-fact-get-2'] };
-  const deferredOut = verifierToolRequest({ tools: [makeFactGetDecl('pending-fact-get-2')] }, deferredSelection);
-  assert.ok(deferredOut);
-  assert.deepEqual(Object.keys(deferredOut.payload.tools[0].parameters.properties).sort(), ['cursor', 'factId']);
-
-  // Shared helper still projects Worker scoped records cleanly
-  const workerSelection = { requested: ['objective'], resolved: ['opaque-objective'], effective: 'current', pendingToolNames: null };
-  const workerPayload = {
-    tools: [{ name: 'opaque-objective', description: objectiveTools.objective.description, parameters: strictifyJsonSchema(objectiveTools.objective.parameters) }],
-  };
-  const workerOut = workerToolRequest(workerPayload, workerSelection);
-  assert.ok(workerOut);
-  assert.equal(Object.hasOwn(workerOut.payload.tools[0].parameters.properties, 'objectiveId'), false);
-  assert.deepEqual(workerOut.payload.tools[0].parameters.properties.action.enum, ['get']);
+  const decl = objectiveTools.verifier_fact_get;
+  assert.ok(decl);
+  assert.deepEqual(Object.keys(decl.parameters.properties).sort(), ['cursor', 'factId']);
+  assert.deepEqual(decl.parameters.required, ['factId']);
+  assert.equal(decl.parameters.additionalProperties, false);
+  assert.equal(Object.hasOwn(decl.parameters.properties, 'section'), false);
+  assert.equal(Object.hasOwn(decl.parameters.properties, 'proofId'), false);
 });
 
-test('createResearchSessions.beforeProviderRequest projects fact_get for active bound Verifier runs only', async t => {
-  const known = new Map();
-  const selections = new Map();
-  const callbacks = new Map();
-  let count = 0;
-
-  const appTools = ['fact_get', 'search_arxiv_theorems', 'math_verification_report', 'math_material_read']
-    .map(name => ({ name, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));
-  const aliases = new Map([['fact_get', 'opaque-fact-get-9']]);
-  const sdk = {
-    models: { async listAvailable() { return { models: [{ ...MODEL }] }; } },
-    tools: { async list() { return structuredClone(appTools); } },
-    sessions: {
-      async create(input) {
-        count += 1;
-        const sessionId = `verifier-s-${count}`;
-        const sessionPath = `/fixture/sessions/${sessionId}.jsonl`;
-        const session = {
-          ok: true, namespace: 'app', sessionId, sessionPath, path: sessionPath,
-          agentId: input.agentId, cwd: input.cwd, modelProvider: input.model.provider, modelId: input.model.id,
-          ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: input.kind ?? null,
-          sessionRef: { sessionId, sessionPath },
-        };
-        known.set(sessionId, { ...session, lifecycle: 'active' });
-        return structuredClone(session);
-      },
-      async get({ sessionId }) {
-        const { kind, lifecycle, ...value } = structuredClone(known.get(sessionId));
-        return { session: { ...value, sessionKind: kind } };
-      },
-      async list() { return { sessions: [...known.values()].map(s => structuredClone(s)) }; },
-      async context({ sessionId }) { return { sessionId, isStreaming: false, isCompacting: false, pendingMessageCount: 0, systemPrompt: 'fixture', model: MODEL }; },
-      async setActiveTools(input) {
-        const toolNames = input.toolNames.map(n => aliases.get(n) ?? n);
-        const sel = { sessionId: input.sessionId, toolNames, effective: 'current', pendingToolNames: null };
-        selections.set(input.sessionId, sel);
-        return structuredClone(sel);
-      },
-      async getToolSelection(input) { return structuredClone(selections.get(input.sessionId)); },
-      async send(input) {
-        const s = known.get(input.sessionId);
-        return { accepted: true, sessionId: s.sessionId, sessionPath: s.sessionPath, sessionRef: { ...s.sessionRef } };
-      },
-      async abort(input) {
-        const s = known.get(input.sessionId);
-        return { aborted: true, sessionId: s.sessionId, sessionRef: { ...s.sessionRef } };
-      },
-    },
-    bus: {
-      async subscribe(listener, filter) {
-        callbacks.set(filter.sessionPath, listener);
-        const dispose = async () => { callbacks.delete(filter.sessionPath); };
-        return Object.assign(dispose, { ready: Promise.resolve(), disposeAsync: dispose });
-      },
-    },
-  };
-
-  const sessions = createResearchSessions(sdk);
-  t.after(() => sessions.dispose());
-
-  // Objective Verifier run (has fact_get)
-  const objectiveRun = sessions.start({
-    role: 'verifier',
-    selection: { agentId: 'hana-math-verifier-saved', model: { ...MODEL } },
-    cwd: '/fixture/research/run/verifier-1',
-    toolNames: ['web_search', 'web_fetch', 'fact_get', 'search_arxiv_theorems', 'math_verification_report'],
-    prompt: 'Review candidate.',
-    deadlineAt: Date.now() + 60000,
-    onBound: async () => {},
-  });
-  await until(() => objectiveRun.snapshot().sendState === 'accepted');
-  const snap = objectiveRun.snapshot();
-
-  const payload = { tools: [makeFactGetDecl('opaque-fact-get-9', { strict: true })] };
-  const projectedById = sessions.beforeProviderRequest({ session: { sessionId: snap.sessionId, sessionPath: snap.sessionPath }, payload });
-  assert.ok(projectedById);
-  assert.deepEqual(Object.keys(projectedById.payload.tools[0].parameters.properties).sort(), ['cursor', 'factId']);
-  assert.deepEqual(projectedById.payload.tools[0].parameters.required, ['factId', 'cursor']);
-
-  const projectedByPath = sessions.beforeProviderRequest({ session: { sessionPath: snap.sessionPath }, payload });
-  assert.ok(projectedByPath);
-  assert.deepEqual(Object.keys(projectedByPath.payload.tools[0].parameters.properties).sort(), ['cursor', 'factId']);
-
-  // Unrelated session is ignored
-  assert.equal(sessions.beforeProviderRequest({ session: { sessionId: 'other-session' }, payload }), undefined);
-
-  // Timed Verifier run (no fact_get in requested tools) is ignored
-  const timedRun = sessions.start({
-    role: 'verifier',
-    selection: { agentId: 'hana-math-verifier-saved', model: { ...MODEL } },
-    cwd: '/fixture/research/run/verifier-2',
-    toolNames: ['web_search', 'web_fetch', 'search_arxiv_theorems', 'math_material_read', 'math_verification_report'],
-    prompt: 'Review timed candidate.',
-    deadlineAt: Date.now() + 60000,
-    onBound: async () => {},
-  });
-  await until(() => timedRun.snapshot().sendState === 'accepted');
-  const timedSnap = timedRun.snapshot();
-  assert.equal(sessions.beforeProviderRequest({ session: { sessionId: timedSnap.sessionId }, payload }), undefined);
-
-  // Once the Objective Verifier completes, beforeProviderRequest stops projecting
-  callbacks.get(snap.sessionPath)({
-    type: 'agent_end',
-    messages: [{ role: 'assistant', content: 'Review complete.', stopReason: 'stop' }],
-  }, snap.sessionPath);
-  await objectiveRun.done;
-  assert.equal(sessions.beforeProviderRequest({ session: { sessionId: snap.sessionId }, payload }), undefined);
-});
-
-test('Verifier fact_get returns clear invalid_input on non-statement/proofId/bad factId and preserves statement-only and ROLE_DENIED boundaries', async t => {
+test('verifier_fact_get succeeds with O(1) session:get even when session:list explodes (APP_RPC_MESSAGE_TOO_LARGE), rejects fact_get for Verifier, and blocks other roles', async t => {
   const registered = new Map();
   const readCalls = [];
-  const sessionPath = '/fixture/sessions/verifier-e2e.jsonl';
+  let sessionGetCalls = 0;
+  let sessionListCalls = 0;
+  const sessionPath = '/fixture/verifier-e2e.jsonl';
   const entry = { sessionId: 'verifier-e2e', submissionId: 'sub-1' };
-  const binding = {
+  const agent = {
+    id: 'saved-verifier',
+    state: 'active',
+    deletedAt: null,
+    ownerPluginId: 'hana-math',
+    visibility: 'plugin_private',
+    plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId: 'verifier' },
+  };
+  const bindingSdk = {
+    agents: {
+      async list() { return { ok: true, agents: [agent] }; },
+    },
+    sessions: {
+      async get(ref) {
+        sessionGetCalls += 1;
+        assert.equal(ref.sessionPath, sessionPath);
+        return {
+          session: {
+            sessionId: 'verifier-e2e',
+            path: sessionPath,
+            ownerPluginId: 'hana-math',
+            visibility: 'plugin_private',
+            namespace: 'app',
+            agentId: 'saved-verifier',
+            cwd: '/fixture/research/run-1/verifier',
+            sessionKind: 'math-research:run-1:1',
+          },
+        };
+      },
+      async list() {
+        sessionListCalls += 1;
+        throw Object.assign(new Error('App RPC message exceeds the 32 MiB limit'), { code: 'APP_RPC_MESSAGE_TOO_LARGE' });
+      },
+    },
+  };
+  const bindings = createResearchBindings(bindingSdk, { isRunActive: (id) => id === 'run-1' });
+  bindings.register({
     runId: 'run-1',
     projectId: 'proj-1',
     role: 'verifier',
@@ -239,7 +85,8 @@ test('Verifier fact_get returns clear invalid_input on non-statement/proofId/bad
     cwd: '/fixture/research/run-1/verifier',
     submissionId: 'sub-1',
     objectiveId: 'obj-1',
-  };
+  });
+
   let allowReadStatement = true;
   const reviewHandle = {
     entry,
@@ -265,66 +112,12 @@ test('Verifier fact_get returns clear invalid_input on non-statement/proofId/bad
     operations: new Set(),
   };
   const runs = new Map([['run-1', runRecord]]);
-  const bindings = {
-    hasActivePath: (p) => p === sessionPath,
-    authorize: async (_name, ctx) => {
-      assert.equal(ctx.sessionPath, sessionPath);
-      return binding;
-    },
-  };
-  const runExecution = createResearchRunExecution({
-    sdk: { dataDir: '/fixture/data' },
-    store: {},
-    contexts: {},
-    profiles: {},
-    createCore: () => { throw new Error('unexpected core call'); },
-    literature: {},
-    bindings,
-    referenceReader: {},
-    sessionCleanup: {},
-    deferHistoricalWork: true,
-    isDisposed: () => false,
-    runStore: {
-      runs,
-      nonces: new Map(),
-      recoveryErrors: [],
-      unconfirmedWorkers: new Set(),
-      admittedProjects: new Set(['proj-1']),
-      isDataRootFailed: () => false,
-      getActive: () => null,
-      setActive: () => {},
-      persist: async () => {},
-      ensure: () => {},
-      assertRound: () => {},
-      view: () => ({}),
-      releaseCoordinator: () => {},
-      unschedule: async () => {},
-      confirmGlobalResearchIdle: async () => {},
-      owned: async () => runRecord,
-      projectWorker: () => null,
-      objectiveSessionFailure: () => {},
-      inGracefulRound: () => false,
-      recoveryCheck: async () => ({}),
-    },
-    runRuntime: {
-      step: async (_r, fn) => fn(),
-      createCoreTask: async () => {},
-      terminate: async () => {},
-      phase: async () => {},
-      coreCall: async () => { throw new Error('unexpected core call'); },
-      round: async () => {},
-      workspace: async () => ({}),
-      toolScope: () => ({ objective: true }),
-      assertInvocation: () => entry,
-    },
-    verification: {
-      tryHandleCoverageReport: () => ({ handled: false }),
-      handleVerificationReport: async () => ({}),
-      handleFactSubmit: async () => ({}),
-      readReview: async () => ({}),
-      handleSubmissionAttemptError: async ({ error }) => { throw error; },
-      recordSubmissionInputRejection: async () => {},
-    },
+  const invoke = createResearchInvocation({
+    runs, bindings,
+    toolScope: () => ({ objective: true }),
+    assertInvocation: () => entry,
+    tryHandleCoverageReport: () => ({ handled: false }),
+    coreCall: async () => { throw new Error('unexpected core call'); },
   });
 
   const researchService = {
@@ -335,7 +128,7 @@ test('Verifier fact_get returns clear invalid_input on non-statement/proofId/bad
     setToolMode: async () => ({}),
     result: async () => ({}),
     stop: async () => ({}),
-    invoke: runExecution.invoke,
+    invoke,
     recordSubmissionInputRejection: async () => {},
   };
   const toolSdk = {
@@ -352,54 +145,119 @@ test('Verifier fact_get returns clear invalid_input on non-statement/proofId/bad
   t.after(() => reg.dispose());
 
   const context = Object.freeze({ callToken: 'tok-verifier-1', sessionPath });
-  const callFactGet = (args) => registered.get('fact_get').execute({ ...args, context });
+  const callVerifierGet = (args) => registered.get('verifier_fact_get').execute({ ...args, context });
 
-  // 1. Valid statement reads succeed (default, explicit section='statement', and strict null padding)
-  for (const args of [
-    { factId: FID },
-    { factId: FID, section: 'statement' },
-    { factId: FID, section: null, proofId: null, cursor: null },
-  ]) {
-    const res = await callFactGet(args);
+  // 1. Valid verifier_fact_get calls succeed with 1 session:get and ZERO session:list calls
+  for (const args of [{ factId: FID }, { factId: FID, cursor: null }]) {
+    const res = await callVerifierGet(args);
     assert.equal(res.isError, false, JSON.stringify(res.details));
     assert.equal(res.details.factId, FID);
     assert.equal(res.details.statement, 'Every bounded monotone sequence converges.');
     assert.equal(Object.hasOwn(res.details, 'proof'), false);
-    assert.equal(Object.hasOwn(res.details, 'intuition'), false);
   }
-  assert.equal(readCalls.length, 3);
+  assert.equal(readCalls.length, 2);
+  assert.equal(sessionListCalls, 0, 'verifier_fact_get must never call session:list');
+  assert.equal(sessionGetCalls, 4, 'O(1) session:get at entry + post-lookup delivery reauth per call, zero session:list');
 
-  // 2. Non-statement sections and proofId return clear invalid_input (never opaque ROLE_DENIED)
-  for (const args of [
-    { factId: FID, section: 'full' },
-    { factId: FID, section: 'proof' },
-    { factId: FID, section: 'intuition' },
-    { factId: FID, section: 'proofs' },
-    { factId: FID, section: 'proof', proofId: PID },
-  ]) {
-    const res = await callFactGet(args);
+  // 2. Extra fields (section / proofId) are rejected at schema validation
+  for (const args of [{ factId: FID, section: 'full' }, { factId: FID, proofId: 'fedcba9876543210' }]) {
+    const res = await callVerifierGet(args);
     assert.equal(res.isError, true);
-    assert.equal(res.details.error.code, 'VERIFIER_STATEMENT_ONLY');
+    assert.equal(res.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
     assert.equal(res.details.error.category, 'invalid_input');
-    assert.equal(res.details.error.retryable, false);
-    assert.match(res.details.error.message, /only read verified Fact statements/i);
-    assert.match(res.details.error.message, /factId only/i);
   }
-  assert.equal(readCalls.length, 3);
+  assert.equal(readCalls.length, 2);
 
-  // 3. Malformed factId returns actionable VERIFIER_FACT_ID_INVALID (never ROLE_DENIED)
-  const badId = await callFactGet({ factId: 'not-a-valid-fact-id' });
+  // 3. Verifier calling shared fact_get is refused with ROLE_DENIED
+  const oldToolDenied = await registered.get('fact_get').execute({ factId: FID, context });
+  assert.equal(oldToolDenied.isError, true);
+  assert.equal(oldToolDenied.details.error.code, 'ROLE_DENIED');
+  assert.equal(sessionListCalls, 0);
+
+  // 4. Malformed factId returns VERIFIER_FACT_ID_INVALID
+  const badId = await callVerifierGet({ factId: 'not-a-valid-fact-id' });
   assert.equal(badId.isError, true);
   assert.equal(badId.details.error.code, 'VERIFIER_FACT_ID_INVALID');
   assert.equal(badId.details.error.category, 'invalid_input');
-  assert.equal(badId.details.error.retryable, false);
-  assert.match(badId.details.error.message, /16-character lowercase hexadecimal/i);
-  assert.equal(readCalls.length, 3);
 
-  // 4. Unauthorized Verifier (no active readStatement grant) still fails with ROLE_DENIED
+  // 5. Post-lookup delivery reauthorization blocks statement delivery if Verifier role is retired mid-read
+  const origRead = reviewHandle.readStatement;
+  Object.defineProperty(reviewHandle, 'readStatement', {
+    configurable: true,
+    get() {
+      if (!allowReadStatement) return undefined;
+      return async (factId) => {
+        agent.state = 'retired';
+        return origRead(factId);
+      };
+    },
+  });
+  const revokedMidRead = await callVerifierGet({ factId: FID });
+  assert.equal(revokedMidRead.isError, true);
+  assert.equal(revokedMidRead.details.error.code, 'ROLE_DENIED');
+  agent.state = 'active';
+  assert.equal(sessionListCalls, 0);
+
+  // 6. Unauthorized Verifier without active readStatement grant fails with ROLE_DENIED
   allowReadStatement = false;
-  const denied = await callFactGet({ factId: FID, section: 'full' });
+  const denied = await callVerifierGet({ factId: FID });
   assert.equal(denied.isError, true);
   assert.equal(denied.details.error.code, 'ROLE_DENIED');
-  assert.equal(denied.details.error.category, 'permission_denied');
+  assert.equal(sessionListCalls, 0);
+});
+
+test('relocated Verifier calling verifier_fact_get routes to researchService.invoke instead of projects.invokeObjective', async t => {
+  const registered = new Map();
+  const oldPath = '/fixture/verifier-old.jsonl';
+  const relocatedPath = '/fixture/verifier-relocated.jsonl';
+  const invoked = [];
+  let invokeObjectiveCalls = 0;
+  const toolSdk = {
+    dataDir: path.join(os.tmpdir(), 'hana-math-verifier-relocate-test'),
+    tools: {
+      async register(def) {
+        registered.set(def.name, def);
+        return () => registered.delete(def.name);
+      },
+    },
+    resources: { stageFile: async () => ({}) },
+  };
+  const researchService = {
+    handlesSession: (p) => p === oldPath,
+    run: async () => ({}),
+    status: async () => ({}),
+    setupStatus: async () => ({}),
+    setToolMode: async () => ({}),
+    result: async () => ({}),
+    stop: async () => ({}),
+    invoke: async (name, args, ctx) => {
+      invoked.push({ name, args, sessionPath: ctx.sessionPath });
+      return { factId: args.factId, statement: 'Relocated read succeeded.' };
+    },
+    recordSubmissionInputRejection: async () => {},
+  };
+  const projects = {
+    create: async () => ({}),
+    list: async () => ({}),
+    status: async () => ({}),
+    stop: async () => ({}),
+    result: async () => ({}),
+    invoke: async () => ({}),
+    handles: () => false,
+    goal: async () => ({}),
+    handlesRefiner: async () => false,
+    invokeRefiner: async () => { throw new Error('unexpected refiner call'); },
+    invokeObjective: async () => { invokeObjectiveCalls++; throw Object.assign(new Error('ROLE_DENIED'), { code: 'ROLE_DENIED' }); },
+  };
+  const reg = await registerMathResearch(toolSdk, researchService, projects);
+  t.after(() => reg.dispose());
+
+  const res = await registered.get('verifier_fact_get').execute({
+    factId: FID,
+    context: Object.freeze({ callToken: 'tok-relocated', sessionPath: relocatedPath }),
+  });
+  assert.equal(res.isError, false, JSON.stringify(res.details));
+  assert.equal(res.details.statement, 'Relocated read succeeded.');
+  assert.equal(invokeObjectiveCalls, 0, 'must never route verifier_fact_get to projects.invokeObjective');
+  assert.deepEqual(invoked, [{ name: 'verifier_fact_get', args: { factId: FID }, sessionPath: relocatedPath }]);
 });

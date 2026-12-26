@@ -229,10 +229,11 @@ async function run() {
     return;
   }
   phase = 'settings layout, images and collapsed stack';
-  await waitFor(() => document.querySelectorAll('.role-group .avatar-button img').length === 4
+  await waitFor(() => document.querySelectorAll('.role-group .avatar-button img').length === 3
+    && document.querySelector('.worker-legacy')?.checkVisibility()
     && document.querySelectorAll('.worker-pool .worker-member img').length === 2
     && [...document.querySelectorAll('.role-group .avatar-button img, .worker-member img')].every((image) => image.complete && image.naturalWidth > 0)
-    && document.querySelector('.tex-group:not([hidden])'), 'four role portraits, two private Workers and TeX settings');
+    && document.querySelector('.tex-group:not([hidden])'), 'three fixed roles, timed Worker preset, two private Workers and TeX settings');
   const panelLayout = await evaluate(() => {
     const [title, roles] = document.querySelector('.math-panel').children;
     const tex = document.querySelector('.tex-group');
@@ -242,7 +243,8 @@ async function run() {
   });
   check('Math groups separate fixed roles and private Workers before LaTeX settings', panelLayout.title === 'Math' && panelLayout.labels.join(',') === '子代理 Agent,研究员 Worker,LaTeX 编译' && panelLayout.roleGap <= 24 && panelLayout.texControls.join(',') === '保存路径,测试编译', panelLayout);
   const images = await evaluate(() => [...document.querySelectorAll('.role-group .avatar-button img')].map((image) => ({ src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight })));
-  check('four role raster portraits load without fallback', images.length === 4 && images.every((image) => image.width > 0 && image.src.startsWith('./assets/avatars/') && image.src.endsWith('.png')), images);
+  check('fixed role portraits load without fallback', ['main', 'refiner', 'verifier'].every((role, i) =>
+    images[i].width > 0 && images[i].src === `./assets/avatars/role-${role}.png`), images);
   const stackMetrics = await evaluate(() => {
     const group = document.querySelector('.role-group');
     return { widths: [...group.querySelectorAll('.avatar-button')].map((button) => button.getBoundingClientRect().width), step: group.querySelectorAll('.stack-member')[1].getBoundingClientRect().x - group.querySelectorAll('.stack-member')[0].getBoundingClientRect().x };
@@ -260,7 +262,7 @@ async function run() {
   const rolePoint = await point('.role-group .avatar-stage');
   window.webContents.sendInputEvent({ type: 'mouseMove', x: rolePoint.x, y: rolePoint.y });
   await waitFor(() => parseFloat(getComputedStyle(document.querySelectorAll('.role-group .stack-member')[1]).marginInlineStart) > 17.5, 'hover expands role stack');
-  check('hover expands the four-member role stack with visible labels', await evaluate(() => [...document.querySelectorAll('.role-group .member-name')].every((element) => getComputedStyle(element).visibility === 'visible')));
+  check('hover expands the three-member role stack with visible labels', await evaluate(() => [...document.querySelectorAll('.role-group .member-name')].every((element) => getComputedStyle(element).visibility === 'visible')));
   await screenshot('expanded');
   await click('.role-group [data-member-id="refiner"]');
   await waitFor(() => document.querySelector('.role-group [data-member-id="refiner"]')?.getAttribute('aria-pressed') === 'true', 'role selection');

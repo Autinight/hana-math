@@ -1,9 +1,11 @@
+import { proofCoreCaller } from './helpers/proof-core-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
+import { objectiveInput } from '../packages/hana-math/objective-tools.mjs';
 import { createObjectiveRecords } from '../packages/hana-math/project/objective-records.mjs';
 
 async function fixture(t) {
@@ -18,7 +20,8 @@ async function fixture(t) {
   const pool = { transaction: async fn => fn({ index }) };
   const records = createObjectiveRecords({ store, pool });
   await records.initialize(projectId);
-  const main = (name, args, guard) => records.main(projectId, name, args, guard);
+  const observe = proofCoreCaller(dir, 'control-records').bind(null, projectId);
+  const main = (name, args, guard) => records.main(projectId, name, args, guard, observe);
   const worker = (lease, name, args, guard) => records.worker(lease, name, args, guard);
   const create = async title => (await main('objective', { action: 'create', title, statement: `Question ${title}` })).result.objectiveId;
   const a = await create('A'), b = await create('B');
@@ -54,7 +57,8 @@ test('Objective revisions preserve notes and exchanges. Only current teammates r
   assert.equal(entry.content, text);
   assert.equal(entry.author, 'Rose');
   await assert.rejects(worker(sage, 'objective_memory', { action: 'read', id: entry.id }), { code: 'OBJECTIVE_MEMORY_NOT_FOUND' });
-  await assert.rejects(worker(sage, 'objective', { action: 'get', objectiveId: a }), { code: 'ROLE_DENIED' });
+  assert.throws(() => objectiveInput('worker_objective', { action: 'get', objectiveId: a }), { code: 'RESEARCH_TOOL_INVALID_INPUT' });
+  assert.equal((await worker(sage, 'objective', { action: 'get' })).result.objectiveId, sage.objectiveId);
   await assert.rejects(main('objective_notes', { action: 'write', objectiveId: a, content: 'Overwrite' }), { code: 'ROLE_DENIED' });
   await assert.rejects(worker(rose, 'project_notes', { action: 'write', content: 'Overwrite' }), { code: 'ROLE_DENIED' });
   assert.equal((await restored.snapshot(projectId)).objectives.find(o => o.objectiveId === a).memory[0].content, text);

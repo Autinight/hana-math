@@ -316,6 +316,39 @@ function bounded(promise, ms, code = 'PROJECT_CORE_TIMEOUT') {
 // pending includes unacknowledged resource/persistence work. No restart recovery.
 // pending=false does not establish mutation/mathematical certainty; retain outcome.failure.runtime.indeterminate.
 // Calls get 25s total for preparation/execution, then at most 5s for cleanup.
+// A service owns one queue per source project. The main project queue has its
+// own durable journal and admission rules, and never uses this in-memory pool.
+export function createProjectCorePool(sdk, { author, createCore, assertOpen }) {
+  const sources = new Map();
+  function call(projectId, operation, args, authorize) {
+    let source = sources.get(projectId);
+    if (!source) {
+      assertOpen();
+      const access = createProjectCoreAccess(sdk, {
+        projectId, author, createCore, onState: () => PROJECT_CORE_STATE_PERSISTED,
+      });
+      source = { access, tail: Promise.resolve() };
+      sources.set(projectId, source);
+    }
+    const job = source.tail.then(async () => {
+      assertOpen();
+      if (authorize) await authorize();
+      return source.access.call(operation, args);
+    });
+    source.tail = job.then(() => {}, () => {});
+    return job;
+  }
+
+  async function dispose() {
+    const results = await Promise.allSettled([...sources.values()].map(({ access }) => access.dispose()));
+    sources.clear();
+    const rejected = results.find(result => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+  }
+
+  return { call, dispose };
+}
+
 export function createProjectCoreAccess(sdk, { projectId, author, createCore, onState } = {}) {
   check(typeof projectId === 'string' && ID.test(projectId) && typeof author === 'string' && AUTHOR.test(author), 'PROJECT_CORE_INVALID_BINDING');
   check(typeof createCore === 'function' && typeof onState === 'function'
@@ -384,7 +417,8 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
     check(receipt && receipt.ok !== false && typeof receipt.taskId === 'string' && TASK_ID.test(receipt.taskId)
       && (!s.meta.taskId || receipt.taskId === s.meta.taskId) && receipt.pluginId === APP && receipt.scope === 'app' && receipt.delivery === 'none'
       && receipt.parentSessionId === null && receipt.parentSessionPath === null
-      && TASK_STATES.has(receipt.status) && receipt.metadata?.controlId === s.meta.operationId && receipt.metadata.projectId === projectId && receipt.metadata.operation === s.meta.operation,
+      && TASK_STATES.has(receipt.status) && receipt.metadata?.controlId === s.meta.operationId && receipt.metadata.projectId === projectId && receipt.metadata.operation === s.meta.operation
+      && (!s.recoveredFromList || receipt.metadata.externalId === s.meta.operationId),
     'PROJECT_CORE_TASK_RECEIPT_INVALID');
     // Narrower than launch authority: a missing or incompatible DTO field
     // preserves the task, without changing existing task/accounting semantics.
@@ -393,6 +427,15 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
         && receipt.handlerKey === null && receipt.retryable === false && receipt.metadata.externalId === s.meta.operationId;
     }
     return receipt;
+  }
+  function bindTask(s, receipt) {
+    const created = task(s, receipt);
+    s.meta.taskId = created.taskId;
+    s.meta.taskCreation = 'confirmed';
+    s.meta.taskStatus = created.status;
+    s.meta.settlement = { state: 'not-started', confirmed: false, expected: null, failure: null };
+    touch(s);
+    return created;
   }
   function refreshFailure(s) {
     if (s.coreError) s.meta.outcome.failure = diagnostic(s.coreError, 'PROJECT_CORE_CALL_FAILED');
@@ -439,6 +482,16 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
         if (creating) await wait(() => creating.catch(() => {}));
         if (factory) await wait(() => factory.catch(() => {}));
         if (!s.createAttempted) s.meta.taskCreation = 'not-attempted';
+        // A lost create reply never authorizes a launch. A unique matching Host record
+        // can still be settled after its identity is verified again by tasks.get.
+        if (s.meta.taskCreation === 'unconfirmed' && typeof sdk.tasks.list === 'function') {
+          const tasks = await wait(() => sdk.tasks.list());
+          const matches = tasks.filter(row => row.metadata?.externalId === s.meta.operationId);
+          if (matches.length === 1) {
+            s.recoveredFromList = true;
+            bindTask(s, matches[0]);
+          }
+        }
         if (s.core && !s.meta.cleanup.confirmed) {
           update(s, 'disposing');
           try { await wait(() => publish(s)); } catch {} // Still attempt release if persistence itself failed.
@@ -575,18 +628,9 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           live(s); viewGuard?.(); s.createAttempted = true;
           return sdk.tasks.create({ scope: 'app', delivery: 'none', label: 'Math project Core operation', externalId: operationId,
             metadata: { controlId: operationId, projectId, operation } });
-        }).then((receipt) => {
-          s.createResolved = true;
-          const created = task(s, receipt); s.meta.taskId = created.taskId; s.meta.taskCreation = 'confirmed'; s.meta.taskStatus = created.status;
-          s.meta.settlement = { state: 'not-started', confirmed: false, expected: null, failure: null }; touch(s); return created;
-        }).catch((cause) => {
-          const code = typeof cause?.code === 'string' ? cause.code : '';
-          const uncertain = s.createResolved || !code || cause?.name === 'AbortError' || cause?.retryable === true
-            || ['PROJECT_CORE_TASK_RECEIPT_INVALID', 'PROJECT_CORE_TIMEOUT', 'PROJECT_CORE_CANCELLED',
-              'PROJECT_CORE_DISPOSED', 'RPC_TIMEOUT', 'CONTROL_TIMEOUT', 'BUS_REQUEST_ABORTED', 'ABORT_ERR',
-              'ERR_IPC_CHANNEL_CLOSED', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE']
-              .includes(code);
-          s.meta.taskCreation = !s.createAttempted ? 'not-attempted' : (uncertain ? 'unconfirmed' : 'failed');
+        }).then(receipt => bindTask(s, receipt)).catch((cause) => {
+          const refused = ['APP_CAPABILITY_DENIED', 'CAPABILITY_DENIED', 'APP_SDK_HOST_UNSUPPORTED'].includes(cause?.code);
+          s.meta.taskCreation = !s.createAttempted ? 'not-attempted' : (refused ? 'failed' : 'unconfirmed');
           s.meta.error ||= diagnostic(cause, 'PROJECT_CORE_TASK_CREATE_FAILED'); touch(s); throw cause;
         }));
         s.creating = promise;

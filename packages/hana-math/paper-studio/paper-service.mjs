@@ -3,7 +3,6 @@
 // (Pipeline A Drafting -> v1 READY, Pipeline B Polishing -> v2+ READY),
 // and shared delivery checks for Editor and external requests.
 import * as fs from 'node:fs/promises';
-import path from 'node:path';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createProjectReadQuery } from './project-read-query.mjs';
@@ -1345,10 +1344,12 @@ export function createPaperService(sdk, {
   });
 
   async function dispose() {
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       dispatchService?.dispose?.(),
       query?.dispose?.(),
     ]);
+    const rejected = results.find(result => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
   }
 
   return Object.freeze({

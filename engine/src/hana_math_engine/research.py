@@ -42,6 +42,10 @@ from . import proof_artifact as _proof_artifact
 from . import subgoal as _subgoal
 from . import subproject as _subproject
 from .project_lock import ProjectLockBusy, lock_project
+from .research_contract import (
+    FID, MAX_ITEMS, MAX_JSON, MAX_SMALL_TEXT, MAX_TEXT, MAX_TREE_BYTES, MAX_TREE_FILES,
+    Rejected, encoded, fields, matches, report, require, text,
+)
 from hana_math_engine.core.factgraph import FactGraph, parse_frontmatter, statement_of
 from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine.core.local_memory import LocalMemory
@@ -56,15 +60,9 @@ if sys.platform == 'win32':
 else:
     _win = None
 
-MAX_JSON = 1 << 20
-MAX_TEXT = 256 << 10
-MAX_SMALL_TEXT = 4096
-MAX_ITEMS = 128
 MAX_GLOSSARY_ITEMS = 4096
 MAX_DEPTH = 6
-MAX_TREE_FILES = 4096
 MAX_TREE_ENTRIES = 2 * MAX_TREE_FILES
-MAX_TREE_BYTES = 64 << 20
 # Refusal-only control storage cap (journals + crash-left snapshots). No GC.
 MAX_CONTROL_BYTES = 512 << 20
 MAX_CONTROL_ENTRIES = 16384
@@ -75,39 +73,17 @@ CONTROL_SNAPSHOT_RESERVE_BYTES = (MAX_TREE_BYTES + 8 * MAX_JSON
 CONTROL_SNAPSHOT_RESERVE_ENTRIES = MAX_TREE_ENTRIES + 32
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 PRIVATE_RESEARCHER = re.compile(r'person-[0-9a-f]{32}')
-FID = re.compile(r'[0-9a-f]{16}')
 SHA = re.compile(r'[0-9a-f]{64}')
-SUBGOAL_MUTATIONS = frozenset((
-    'subgoal_create', 'subgoal_update', 'subgoal_solve',
-    'subgoal_abandon', 'subgoal_reopen',
-    'subgoal_delegate', 'subgoal_undelegate',
-))
 SUBGOAL_READS = frozenset(('subgoal_list', 'subgoal_get'))
 GRAPH_NAV_READS = frozenset(('fact_graph_map', 'graph_neighbors'))
 MAIN_GRAPH_READS = frozenset(('fact_closure', 'fact_diff', 'fact_prune_preview', 'fact_frontier', 'fact_pruned_search'))
-SUBPROJECT_MUTATIONS = frozenset(('subproject_mount_seeds', 'subproject_import_bundle'))
-SUBPROJECT_READS = frozenset(('subproject_prepare_seeds', 'subproject_export_bundle', 'subproject_provenance'))
 SEED_MUTATIONS = frozenset(('seed_mount_closure', 'seed_invalidate'))
 SEED_READS = frozenset(('seed_status',))
 PROOF_ARTIFACT_READS = frozenset(('proof_artifact_extract', 'proof_artifact_check_validity', 'proof_fact_evidence'))
 REFINEMENT_GM_OPS = frozenset(('gm_add', 'gm_recent', 'gm_search', 'gm_get'))
-REFINEMENT_SUBGOAL_OPS = SUBGOAL_MUTATIONS | SUBGOAL_READS
-MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'local_memory_append', *SUBGOAL_MUTATIONS, *SUBPROJECT_MUTATIONS, *SEED_MUTATIONS}
+MUTATIONS = {'gm_add', 'fact_submit', 'fact_revoke', 'fact_prune', 'fact_unprune', 'local_memory_append', *SEED_MUTATIONS}
 CANDIDATE_FIELDS = {'statement', 'proof', 'predecessors', 'glossary_introduces',
                     'intuition', 'source_id', 'external_refs'}
-
-
-class Rejected(Exception):
-    def __init__(self, code, message, diagnostic=None, details=None):
-        super().__init__(message)
-        self.code = code
-        self.diagnostic = diagnostic
-        self.details = details
-
-
-def require(ok, code='invalid_request', message='invalid request', *, diagnostic=None):
-    if not ok:
-        raise Rejected(code, message, diagnostic)
 
 
 def refusal_diagnostic(reason, observed=None, lower=None, limit=None, reserve=None):
@@ -130,11 +106,6 @@ def shared_file_reason(relative):
     if len(parts) == 4 and parts[0] == 'refinement_audit' and parts[2:] == ('global_memory', 'verification.jsonl'):
         return 'shared-verification-bytes'
     return 'shared-other-file-bytes'
-
-
-def encoded(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True,
-                      separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
 def bounded(value, depth=0, *, allow_large_glossary=False, max_list_items=MAX_ITEMS, max_dict_items=MAX_ITEMS):
@@ -189,12 +160,6 @@ def bounded_request(request):
                 bounded(ref_scope[key], depth=2, max_list_items=_proof_artifact.MAX_CLOSURE_FACTS)
     op = req_copy.get('operation')
     args = req_copy.get('arguments')
-    if op == 'subproject_mount_seeds' and isinstance(args, dict) and isinstance(args.get('glossary'), dict):
-        args_copy = {k: v for k, v in args.items() if k != 'glossary'}
-        req_copy['arguments'] = args_copy
-        bounded(req_copy)
-        bounded(args['glossary'], depth=2, allow_large_glossary=True)
-        return
     if op == 'seed_mount_closure' and isinstance(args, dict):
         args_copy = {k: v for k, v in args.items() if k not in ('facts', 'glossary')}
         req_copy['arguments'] = args_copy
@@ -273,21 +238,6 @@ def _check_refinement_predecessors(root, predecessors, scope, *, _inventory=None
                     )
                 if anc not in visited:
                     stack.append(anc)
-
-
-def text(value, maximum=MAX_TEXT, nonempty=False):
-    require(isinstance(value, str) and len(value.encode('utf-8')) <= maximum
-            and '\x00' not in value and (not nonempty or bool(value.strip())),
-            message='invalid text')
-
-
-def matches(pattern, value):
-    return isinstance(value, str) and pattern.fullmatch(value) is not None
-
-
-def fields(value, allowed, required=()):
-    require(isinstance(value, dict) and set(required) <= value.keys()
-            and value.keys() <= set(allowed), message='missing or unexpected fields')
 
 
 def safe_path(path, *, directory=False, create=False):
@@ -796,30 +746,6 @@ def snapshot(root, args, observed=None):
     return result
 
 
-VERIFICATION_REASONS = ('incorrect', 'incomplete', 'unresolved')
-
-
-def report(value):
-    fields(value, {'verification_report', 'verdict', 'repair_hints'},
-           {'verification_report', 'verdict', 'repair_hints'})
-    body = value['verification_report']
-    fields(body, {'summary', 'critical_errors', 'gaps'}, {'summary', 'critical_errors', 'gaps'})
-    text(body['summary'])
-    for key in ('critical_errors', 'gaps'):
-        require(isinstance(body[key], list), message='report issues must be lists')
-        for issue in body[key]:
-            fields(issue, {'location', 'issue', 'reason'}, {'location', 'issue'})
-            text(issue['location'], MAX_SMALL_TEXT, True)
-            text(issue['issue'], nonempty=True)
-            require('reason' not in issue or issue['reason'] in VERIFICATION_REASONS,
-                    'invalid_report', 'invalid verification issue reason')
-    text(value['repair_hints'])
-    issues = bool(body['critical_errors'] or body['gaps'])
-    require((value['verdict'] == 'correct' and not issues and not value['repair_hints'].strip())
-            or (value['verdict'] == 'wrong' and issues and bool(value['repair_hints'].strip())),
-            'invalid_report', 'verdict/report contradiction')
-
-
 def _objective_arguments(op, args, role, project_worker):
     require(role == 'main' or role == 'worker' and project_worker, 'forbidden', 'bound project role required')
     if op in ('objective_fact_prune', 'objective_fact_revoke') or args.get('action') == 'switch_proof':
@@ -891,11 +817,6 @@ def validate_operation(op, args, role, *, project_worker=False):
     if op in ('fact_graph_map', 'fact_closure') and args.get('mode') is not None:
         require(args['mode'] in ('structure', 'full'), message='mode must be structure or full')
 
-    if op == 'worker_context':
-        require(role == 'worker', 'forbidden', 'worker-only operation')
-        from .worker_context import validate_selection
-        validate_selection(args)
-        return
     if op == 'fact_digest_batch':
         require(role == 'main' and _win is None, 'forbidden', 'project-main digest operation unavailable')
         fields(args, {'fact_ids'}, {'fact_ids'})
@@ -935,7 +856,7 @@ def validate_operation(op, args, role, *, project_worker=False):
         require(role == 'worker', 'forbidden', 'worker-only operation')
     elif op in ('fact_closure', 'fact_diff') and role == 'worker':
         require(project_worker, 'forbidden', 'bound project Worker required')
-    elif op in SUBGOAL_MUTATIONS or op in SUBPROJECT_MUTATIONS or op in SUBPROJECT_READS or op in SEED_MUTATIONS or op in PROOF_ARTIFACT_READS or op in MAIN_GRAPH_READS:
+    elif op in SEED_MUTATIONS or op in PROOF_ARTIFACT_READS or op in MAIN_GRAPH_READS:
         require(role == 'main', 'forbidden', 'project-main-only operation')
     elif op in ('gm_recent', 'gm_get', *SUBGOAL_READS, *GRAPH_NAV_READS, *SEED_READS):
         require(role in ('main', 'worker'), 'forbidden', 'operation not allowed for role')
@@ -949,7 +870,7 @@ def validate_operation(op, args, role, *, project_worker=False):
     elif op == 'gm_add':
         fields(args, {'kind', 'claim', 'evidence', 'verifiable', 'glossary', 'links'}, {'kind', 'claim'})
         require(args['kind'] in _memory.MODEL_GLOBAL_KIND_SET,
-                message='plan channel is retired; use direction for route proposals or math_subgoal for formal subgoals'
+                message='plan channel is retired; use direction for route proposals'
                 if args['kind'] == 'plan' else 'invalid request')
         text(args['claim'], nonempty=True)
         text(args.get('evidence') or '')
@@ -1047,98 +968,6 @@ def validate_operation(op, args, role, *, project_worker=False):
     elif op == 'subgoal_get':
         fields(args, {'subgoalId'}, {'subgoalId'})
         require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-    elif op == 'subgoal_create':
-        fields(args, {'subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'}, {'title'})
-        text(args['title'], _subgoal.MAX_SUBGOAL_TITLE_BYTES, nonempty=True)
-        if 'subgoalId' in args and args['subgoalId'] is not None:
-            require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        if 'description' in args and args['description'] is not None:
-            text(args['description'], _subgoal.MAX_SUBGOAL_DESCRIPTION_BYTES)
-        if 'dependsOnFactIds' in args and args['dependsOnFactIds'] is not None:
-            dep_facts = args['dependsOnFactIds']
-            require(isinstance(dep_facts, list) and len(dep_facts) <= MAX_ITEMS
-                    and all(matches(FID, f) for f in dep_facts) and len(dep_facts) == len(set(dep_facts)),
-                    message='dependsOnFactIds must be unique 16hex IDs')
-        if 'dependsOnSubgoalIds' in args and args['dependsOnSubgoalIds'] is not None:
-            dep_sgs = args['dependsOnSubgoalIds']
-            require(isinstance(dep_sgs, list) and len(dep_sgs) <= MAX_ITEMS
-                    and all(_subgoal.is_valid_subgoal_id(s) for s in dep_sgs) and len(dep_sgs) == len(set(dep_sgs)),
-                    message='dependsOnSubgoalIds must be unique sg-* IDs')
-    elif op == 'subgoal_update':
-        fields(args, {'subgoalId', 'title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds'}, {'subgoalId'})
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        updatable = ('title', 'description', 'dependsOnFactIds', 'dependsOnSubgoalIds')
-        require(any(k in args for k in updatable), message='at least one field to update is required')
-        if 'title' in args:
-            text(args['title'], _subgoal.MAX_SUBGOAL_TITLE_BYTES, nonempty=True)
-        if 'description' in args:
-            text(args['description'], _subgoal.MAX_SUBGOAL_DESCRIPTION_BYTES)
-        if 'dependsOnFactIds' in args:
-            dep_facts = args['dependsOnFactIds']
-            require(isinstance(dep_facts, list) and len(dep_facts) <= MAX_ITEMS
-                    and all(matches(FID, f) for f in dep_facts) and len(dep_facts) == len(set(dep_facts)),
-                    message='dependsOnFactIds must be unique 16hex IDs')
-        if 'dependsOnSubgoalIds' in args:
-            dep_sgs = args['dependsOnSubgoalIds']
-            require(isinstance(dep_sgs, list) and len(dep_sgs) <= MAX_ITEMS
-                    and all(_subgoal.is_valid_subgoal_id(s) for s in dep_sgs) and len(dep_sgs) == len(set(dep_sgs)),
-                    message='dependsOnSubgoalIds must be unique sg-* IDs')
-    elif op == 'subgoal_solve':
-        fields(args, {'subgoalId', 'factIds'}, {'subgoalId', 'factIds'})
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        fids = args['factIds']
-        require(isinstance(fids, list) and 1 <= len(fids) <= _subgoal.MAX_SOLVED_FACTS
-                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
-                message='factIds must be non-empty unique 16hex IDs')
-    elif op == 'subgoal_abandon':
-        fields(args, {'subgoalId', 'reason'}, {'subgoalId', 'reason'})
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        text(args['reason'], _subgoal.MAX_ABANDONED_REASON_BYTES, nonempty=True)
-    elif op == 'subgoal_reopen':
-        fields(args, {'subgoalId', 'reason'}, {'subgoalId', 'reason'})
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        text(args['reason'], _subgoal.MAX_REOPEN_REASON_BYTES, nonempty=True)
-    elif op == 'subgoal_delegate':
-        fields(args, {'subgoalId', 'delegatedProjectId', 'objective'}, {'subgoalId', 'delegatedProjectId'})
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        require(matches(ID, args['delegatedProjectId']), message='invalid delegatedProjectId')
-    elif op == 'subgoal_undelegate':
-        fields(args, {'subgoalId', 'targetStatus', 'reason'}, {'subgoalId', 'targetStatus', 'reason'})
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        require(args['targetStatus'] in ('active', 'abandoned'), message='targetStatus must be active or abandoned')
-        text(args['reason'], _subgoal.MAX_REOPEN_REASON_BYTES, nonempty=True)
-    elif op == 'subproject_prepare_seeds':
-        fields(args, {'factIds'}, {'factIds'})
-        fids = args['factIds']
-        require(isinstance(fids, list) and len(fids) <= _subproject.MAX_SEEDS
-                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
-                message='factIds must be unique 16hex IDs')
-    elif op == 'subproject_mount_seeds':
-        fields(args, {'parentProjectId', 'seeds', 'glossary'}, {'parentProjectId', 'seeds'})
-        require(matches(ID, args['parentProjectId']), message='invalid parentProjectId')
-        require(isinstance(args['seeds'], list) and len(args['seeds']) <= _subproject.MAX_SEEDS,
-                message='invalid seeds list')
-        if 'glossary' in args and args['glossary'] is not None:
-            inherited_glossary(args['glossary'])
-    elif op == 'subproject_export_bundle':
-        fields(args, {'factIds'}, {'factIds'})
-        fids = args['factIds']
-        require(isinstance(fids, list) and 1 <= len(fids) <= _subproject.MAX_SELECTED_FACTS
-                and all(matches(FID, f) for f in fids) and len(fids) == len(set(fids)),
-                message='factIds must be 1..64 unique 16hex IDs')
-    elif op == 'subproject_import_bundle':
-        fields(
-            args,
-            {'subgoalId', 'mode', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256'},
-            {'subgoalId', 'childProjectId', 'selectedFactIds', 'reachedSeeds', 'closureFacts', 'bundleSha256'},
-        )
-        require(_subgoal.is_valid_subgoal_id(args['subgoalId']), message='invalid subgoalId')
-        if 'mode' in args and args['mode'] is not None:
-            require(args['mode'] in ('encapsulated', 'closure'), message='mode must be encapsulated or closure')
-        require(matches(ID, args['childProjectId']), message='invalid childProjectId')
-        require(matches(SHA, args['bundleSha256']), message='invalid bundleSha256')
-    elif op == 'subproject_provenance':
-        fields(args, set())
     elif op == 'seed_mount_closure':
         fields(
             args,
@@ -1177,8 +1006,7 @@ def validate_operation(op, args, role, *, project_worker=False):
                 message='rootFactIds must be 1..64 unique 16hex IDs')
         require(args['artifactKind'] in _proof_artifact.ARTIFACT_KINDS,
                 message='artifactKind must be goal_proof or independent_result')
-        if not (args['targetStatement'] is None and args['artifactKind'] == 'goal_proof' and len(fids) == 1):
-            text(args['targetStatement'], _proof_artifact.MAX_TARGET_STATEMENT_BYTES, nonempty=True)
+        text(args['targetStatement'], _proof_artifact.MAX_TARGET_STATEMENT_BYTES, nonempty=True)
     elif op == 'proof_artifact_check_validity':
         fields(args, {'closureFactIds', 'factDigests'}, {'closureFactIds'})
         fids = args['closureFactIds']
@@ -1320,7 +1148,7 @@ def check_control_capacity(control, operation, *, objective_write=False):
 
     reserve_bytes = reserve_entries = 0
     if operation in MUTATIONS or objective_write:
-        if objective_write or operation.startswith('local_memory_') or operation in SUBGOAL_MUTATIONS:
+        if objective_write or operation.startswith('local_memory_'):
             reserve_bytes, reserve_entries = 2 * MAX_JSON, 4
         else:
             reserve_bytes = CONTROL_SNAPSHOT_RESERVE_BYTES
@@ -1503,21 +1331,9 @@ def _precheck(statement, proof, digest, predecessors):
                          'detail': check[1] if check else None}}
 
 
-def execute(root, private, request, *, _inventory=None):
+def execute(root, private, request, *, scope, _inventory=None):
     op, args, ctx = request['operation'], request['arguments'], request['context']
     verification = request.get('verification')
-    scope = validate_refinement_scope(request.get('refinementScope'))
-    if scope is not None:
-        if op in REFINEMENT_GM_OPS:
-            raise Rejected(
-                'refinement_memory_isolated',
-                'original project global memory is isolated during proof refinement; use branch memory or explicit L4 read-only search',
-            )
-        if op in REFINEMENT_SUBGOAL_OPS:
-            raise Rejected(
-                'refinement_subgoal_isolated',
-                'original project subgoals are isolated during proof refinement',
-            )
     provider = None
     if op in ('prepare_submission', 'fact_submit'):
         if scope is not None:
@@ -1776,65 +1592,6 @@ def execute(root, private, request, *, _inventory=None):
             )
         except _graph_nav.GraphNavError as error:
             raise Rejected(error.code, str(error)) from None
-    if op == 'subproject_prepare_seeds':
-        try:
-            return _subproject.prepare_seeds(
-                root,
-                parent_project_id=ctx['projectId'],
-                fact_ids=args['factIds'],
-                inventory=_inventory,
-                read_file_bytes=read_bytes,
-            )
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
-    if op == 'subproject_mount_seeds':
-        try:
-            return _subproject.mount_seeds(
-                root,
-                child_project_id=ctx['projectId'],
-                parent_project_id=args['parentProjectId'],
-                seeds=args['seeds'],
-                glossary=args.get('glossary'),
-                read_file_bytes=read_bytes,
-            )
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
-    if op == 'subproject_export_bundle':
-        try:
-            return _subproject.export_bundle(
-                root,
-                child_project_id=ctx['projectId'],
-                fact_ids=args['factIds'],
-                inventory=_inventory,
-                read_file_bytes=read_bytes,
-            )
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
-    if op == 'subproject_import_bundle':
-        try:
-            return _subproject.import_bundle(
-                root,
-                parent_project_id=ctx['projectId'],
-                subgoal_id=args['subgoalId'],
-                mode=args.get('mode') or 'encapsulated',
-                child_project_id=args['childProjectId'],
-                selected_fact_ids=args['selectedFactIds'],
-                reached_seeds=args['reachedSeeds'],
-                closure_facts=args['closureFacts'],
-                bundle_sha256=args['bundleSha256'],
-                read_file_bytes=read_bytes,
-            )
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
-    if op == 'subproject_provenance':
-        try:
-            return _subproject.read_provenance(
-                root,
-                inventory=_inventory,
-                read_file_bytes=read_bytes,
-            )
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
     if op == 'seed_mount_closure':
         try:
             return _subproject.mount_closure_seeds(
@@ -1900,23 +1657,16 @@ def execute(root, private, request, *, _inventory=None):
             )
         except _proof_artifact.ProofArtifactError as error:
             raise Rejected(error.code, str(error), details=error.details) from None
-    if op == 'fact_revoke':
+    if op in ('fact_revoke', 'fact_prune'):
         try:
-            if _subproject.is_seed_fact(root, args['fact_id'], read_file_bytes=read_bytes):
-                raise Rejected('seed_readonly', 'cannot revoke read-only mounted seed fact')
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
-    if op == 'fact_prune':
-        try:
-            for fid in args['fact_ids']:
-                if _subproject.is_seed_fact(root, fid, read_file_bytes=read_bytes):
-                    raise Rejected('seed_readonly', f'cannot prune read-only mounted seed fact: {fid}')
-        except _subproject.SubprojectError as error:
-            raise Rejected(error.code, str(error)) from None
-    if op in ('fact_revoke', 'fact_prune') and (root / _subgoal.SUBGOALS_RELPATH).exists():
-        try:
-            _subgoal.load_store(root, read_file_bytes=read_bytes)
-        except _subgoal.SubgoalError as error:
+            seeds = _subproject.load_seed_fact_ids(root, read_file_bytes=read_bytes)
+            if op == 'fact_revoke':
+                require(args['fact_id'] not in seeds, 'seed_readonly', 'cannot revoke read-only mounted seed fact')
+            else:
+                for fid in args['fact_ids']:
+                    require(fid not in seeds, 'seed_readonly', f'cannot prune read-only mounted seed fact: {fid}')
+            subgoals = _subgoal.load_store(root, read_file_bytes=read_bytes)
+        except (_subproject.SubprojectError, _subgoal.SubgoalError) as error:
             raise Rejected(error.code, str(error)) from None
     audit_dir = (root / 'refinement_audit' / scope['branchId']) if (scope is not None and op == 'fact_submit') else None
     service = CoreService(root, author=ctx['author'], role=ctx['role'],
@@ -1935,34 +1685,17 @@ def execute(root, private, request, *, _inventory=None):
             raise Rejected(code, msg) from None
     else:
         result = service.call(op, args)
-    if op == 'fact_revoke':
-        try:
-            reopened = _subgoal.reopen_for_revoked_facts(
-                root,
-                result.get('revoked') or (),
-                reason=args['reason'],
-                author=ctx['author'],
-                read_file_bytes=read_bytes,
+    try:
+        if op == 'fact_revoke':
+            result['reopenedSubgoals'] = _subgoal.reopen_for_revoked_facts(
+                root, subgoals, result['revoked'], reason=args['reason'], author=ctx['author'],
             )
-        except _subgoal.SubgoalError as error:
-            raise Rejected(error.code, str(error)) from None
-        result = dict(result)
-        result['reopenedSubgoals'] = reopened
-    if op == 'fact_prune':
-        try:
-            sg_res = _subgoal.reconcile_for_pruned_facts(
-                root,
-                result.get('pruned') or (),
-                replaced_by=result.get('replaced_by') or (),
-                reason=args['reason'],
-                author=ctx['author'],
-                read_file_bytes=read_bytes,
-            )
-        except _subgoal.SubgoalError as error:
-            raise Rejected(error.code, str(error)) from None
-        result = dict(result)
-        result['migratedSubgoals'] = sg_res['migratedSubgoals']
-        result['foldedSubgoals'] = sg_res['foldedSubgoals']
+        elif op == 'fact_prune':
+            result.update(_subgoal.reconcile_for_pruned_facts(
+                root, subgoals, result['pruned'], replaced_by=result['replaced_by'], reason=args['reason'],
+            ))
+    except _subgoal.SubgoalError as error:
+        raise Rejected(error.code, str(error)) from None
     if (scope is None and op == 'fact_submit' and result.get('accepted') is True
             and isinstance(result.get('fact_id'), str) and not result.get('write_error')):
         source_id = args.get('source_id')
@@ -2126,7 +1859,7 @@ def dispatch(data_dir, request):
                     'refinement_memory_isolated',
                     'original project global memory is isolated during proof refinement; use branch memory or explicit L4 read-only search',
                 )
-            if op in REFINEMENT_SUBGOAL_OPS:
+            if op in SUBGOAL_READS:
                 raise Rejected(
                     'refinement_subgoal_isolated',
                     'original project subgoals are isolated during proof refinement',
@@ -2140,7 +1873,6 @@ def dispatch(data_dir, request):
             require(refinement_scope is None, 'forbidden', 'Objective operation outside refinement scope')
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
         digest_batch = op == 'fact_digest_batch'
-        worker_context = op == 'worker_context'
         terminal = dashboard and request['arguments'].get('terminal') is True
         if dashboard or digest_batch:
             require(re.fullmatch(r'control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', ctx['runId']),
@@ -2159,7 +1891,7 @@ def dispatch(data_dir, request):
         # Team exchanges are App records, independent of the shared Fact inventory and lock.
         if op == 'objective_memory_search':
             return {**base, 'ok': True, 'result': _objective_memory_search(data_dir, request)}
-        create_project = not (dashboard or worker_context or op == 'proof_fact_evidence')
+        create_project = not (dashboard or op == 'proof_fact_evidence')
         project = safe_path(data_dir / 'context' / 'projects' / ctx['projectId'], directory=True, create=create_project)
         if op == 'proof_fact_evidence':
             safe_path(project / 'shared', directory=True)
@@ -2197,89 +1929,40 @@ def dispatch(data_dir, request):
                 require(previous['fingerprint'] == fingerprint, 'request_conflict', 'request ID already used')
                 require(previous['state'] == 'ended', 'indeterminate', 'unsettled request; reconcile before retry')
                 return previous['response']
-        if not worker_context:
-            if op in MUTATIONS or objective_write:
-                check_control_capacity(control, op, objective_write=objective_write)
+        if op in MUTATIONS or objective_write:
+            check_control_capacity(control, op, objective_write=objective_write)
+        directories = set() if objective_write else None
+        shared_files = inventory(root, _shared=True, _directories=directories)
+        if op in ('fact_get', 'fact_list', 'fact_list_page', 'fact_revoke', 'fact_prune', 'fact_unprune'):
+            proof_facts = {path.parent.name for path in shared_files if path.parent.parent == _objective.PROOFS}
+            proof_facts.update(path.stem for path, raw in shared_files.items()
+                               if path.parent == _objective.ROOT / 'facts' and _objective.is_projection(raw))
+            if proof_facts:
+                require(op in ('fact_get', 'fact_list', 'fact_list_page'), 'forbidden', 'use proof-aware Objective operations')
+                require(ctx['role'] != 'verifier', 'forbidden', 'Verifier cannot read Objective proofs')
+            if op == 'fact_get' and refinement_scope is None:
+                objective = 'proof_id' in args or args['fact_id'] in proof_facts
+                if objective:
+                    require(ctx['role'] == 'main' or 'workerId' in ctx, 'forbidden', 'bound project role required')
+        if objective:
+            graph = _objective.ObjectiveGraph(shared_files, ctx['projectId'], _objective_seeds(root, shared_files))
+            result = _objective_result(graph, request)
             if objective_write:
-                directories = set()
-                shared_files = inventory(root, _shared=True, _directories=directories)
-            else:
-                shared_files = inventory(root, _shared=True)
-            if op in ('fact_get', 'fact_list', 'fact_list_page', 'fact_revoke', 'fact_prune', 'fact_unprune'):
-                proof_facts = {path.parent.name for path in shared_files if path.parent.parent == _objective.PROOFS}
-                proof_facts.update(path.stem for path, raw in shared_files.items()
-                                   if path.parent == _objective.ROOT / 'facts' and _objective.is_projection(raw))
-                if proof_facts:
-                    require(op in ('fact_get', 'fact_list', 'fact_list_page'), 'forbidden', 'use proof-aware Objective operations')
-                    require(ctx['role'] != 'verifier', 'forbidden', 'Verifier cannot read Objective proofs')
-                if op == 'fact_get' and refinement_scope is None:
-                    objective = 'proof_id' in args or args['fact_id'] in proof_facts
-                    if objective:
-                        require(ctx['role'] == 'main' or 'workerId' in ctx, 'forbidden', 'bound project role required')
-            if objective:
-                graph = _objective.ObjectiveGraph(shared_files, ctx['projectId'], _objective_seeds(root, shared_files))
-                result = _objective_result(graph, request)
-                if objective_write:
-                    _check_objective_capacity(graph.files, directories)
-                    require(len(encoded({'state': 'ended', 'fingerprint': fingerprint, 'response': {
-                        **base, 'ok': True, 'result': result}})) <= MAX_JSON, 'size_limit', 'result exceeds journal limit')
+                _check_objective_capacity(graph.files, directories)
+                require(len(encoded({'state': 'ended', 'fingerprint': fingerprint, 'response': {
+                    **base, 'ok': True, 'result': result}})) <= MAX_JSON, 'size_limit', 'result exceeds journal limit')
         if op.startswith('local_memory_'):
             safe_path(private, directory=True, create=True)
             if _win:
                 pins.enter_context(_win.pinned_directory(private))
             inventory(private)
             check_local_files(private, local_record(request) if op == 'local_memory_append' else None)
-        subgoal_payload = None
-        if op in SUBGOAL_MUTATIONS:
-            if op == 'subgoal_solve':
-                try:
-                    inv_info = _subproject.invalidated_seed_closure(root, inventory=shared_files)
-                except _subproject.SubprojectError as error:
-                    raise Rejected(error.code, str(error)) from None
-                if inv_info['affectedFactIds']:
-                    for fid in request['arguments'].get('factIds') or ():
-                        if fid in inv_info['affectedFactIds']:
-                            raise Rejected('seed_invalidated',
-                                           f'fact {fid} is or depends on a locally invalidated seed fact')
-            def _verify_active_fact(fid):
-                revoked_rel = Path('fact_graph') / '_revoked' / (fid + '.md')
-                require(revoked_rel not in shared_files, 'revoked', 'fact is revoked')
-                fact_rel = Path('fact_graph') / 'facts' / (fid + '.md')
-                require(fact_rel in shared_files, 'not_found', 'fact not found')
-                fact(root, fid, _inventory=shared_files)
-            try:
-                next_bytes, subgoal_result = _subgoal.prepare_mutation(
-                    op,
-                    root,
-                    author=ctx['author'],
-                    args=request['arguments'],
-                    inventory=shared_files,
-                    verify_active_fact=_verify_active_fact,
-                    read_file_bytes=read_bytes,
-                )
-            except _subgoal.SubgoalError as error:
-                raise Rejected(error.code, str(error)) from None
-            require(len(next_bytes) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
-                    diagnostic=refusal_diagnostic('shared-other-file-bytes', len(next_bytes), False, MAX_JSON, 0))
-            old_bytes = shared_files.get(_subgoal.SUBGOALS_RELPATH)
-            new_files = len(shared_files) + (0 if old_bytes is not None else 1)
-            require(new_files <= MAX_TREE_FILES, 'size_limit', 'project storage limit',
-                    diagnostic=refusal_diagnostic('shared-tree-files', new_files, False, MAX_TREE_FILES, 0))
-            new_total = (sum(len(v) for v in shared_files.values())
-                         - (len(old_bytes) if old_bytes is not None else 0)
-                         + len(next_bytes))
-            require(new_total <= MAX_TREE_BYTES, 'size_limit', 'project storage limit',
-                    diagnostic=refusal_diagnostic('shared-tree-bytes', new_total, False, MAX_TREE_BYTES, 0))
-            subgoal_payload = (next_bytes, subgoal_result)
         if journal is not None:
             atomic_write(journal, encoded({'state': 'started', 'fingerprint': fingerprint}))
             started = True
         if objective:
             if objective_write:
                 _publish_objective(root, shared_files, graph.files)
-        elif subgoal_payload is not None:
-            atomic_write(root / _subgoal.SUBGOALS_RELPATH, subgoal_payload[0], _reason='shared-other-file-bytes')
-            result = subgoal_payload[1]
         elif op in MUTATIONS and not op.startswith('local_memory_'):
             before = shared_files
             core_returned = False
@@ -2291,7 +1974,7 @@ def dispatch(data_dir, request):
                     _stage_snapshot_file(working, relative, data, created_dirs, _reason=shared_file_reason(relative))
                 try:
                     with _win.pinned_directory(working) if _win else nullcontext():
-                        result = execute(working, private, request)
+                        result = execute(working, private, request, scope=refinement_scope)
                     core_returned = True
                 finally:
                     # Core errors still publish valid partial writes. Only this
@@ -2340,11 +2023,8 @@ def dispatch(data_dir, request):
                 selection = {key: value for key, value in selection.items() if key != 'terminal'}
             result = {'projectId': ctx['projectId'], 'data': build_dashboard_memory(
                 ctx['projectId'], shared_files, selection, updated_at=time.time())}
-        elif worker_context:
-            from .worker_context import read_worker_context
-            result = read_worker_context(root, request['arguments'])
         else:
-            result = execute(root, private, request, _inventory=shared_files)
+            result = execute(root, private, request, scope=refinement_scope, _inventory=shared_files)
         if op in _pages.GROUPS:
             result = _pages.paginate(request, result, shared_files)
         if terminal:
@@ -2368,22 +2048,19 @@ def dispatch(data_dir, request):
             atomic_write(journal, encoded({'state': 'ended', 'fingerprint': fingerprint, 'response': response}))
         return response
     except Exception as error:
-        context_read = isinstance(request, dict) and request.get('operation') == 'worker_context'
         if isinstance(error, _objective.GraphError):
             error = Rejected(error.code, str(error), details=error.details)
         if isinstance(error, _pages.InvalidPosition):
             error = Rejected('invalid_cursor', str(error))
         if _win and isinstance(error, _win.UnsafePath):
-            error = Rejected('unsafe_path', 'unsafe worker context path' if context_read else str(error))
+            error = Rejected('unsafe_path', str(error))
         code = error.code if isinstance(error, Rejected) else 'io_error' if isinstance(error, OSError) else 'invalid_request' if isinstance(error, (ValueError, TypeError)) else 'internal_error'
         # A failed precondition cannot have mutated Core, but an exception after
         # start is conservatively unsettled (including publication/trace errors).
         # Do not carry OS paths or malformed file details into read DTOs.
         message = str(error)[:4096]
         if not isinstance(error, Rejected):
-            if context_read:
-                message = 'worker context read failed'
-            elif isinstance(request, dict) and request.get('operation') == 'proof_fact_evidence':
+            if isinstance(request, dict) and request.get('operation') == 'proof_fact_evidence':
                 message = 'fact evidence read failed'
             elif isinstance(request, dict) and request.get('operation') == 'dashboard_memory':
                 message = 'shared dashboard observation failed'

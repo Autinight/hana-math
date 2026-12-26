@@ -5,8 +5,7 @@ import { operatorFields, updateOperatorAnswers, renderOperatorProfile } from '..
 import { operatorKey } from '../operator-identity.mjs';
 import {
   APP, HANDLER, mainIdentity, sameMain,
-  object, copy, failure, check, fields, json,
-  assertNotSuperseded, invocation,
+  object, copy, failure, check, fields, json, invocation,
 } from './primitives.mjs';
 
 // One queue per App data directory, shared by profile updates and creation snapshots.
@@ -23,7 +22,6 @@ export function createProjectAccess({
   projects,
   get,
   live,
-  ready,
   openForBusiness,
   isDisposeComplete,
   ensureProjectDetails,

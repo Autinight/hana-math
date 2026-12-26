@@ -16,7 +16,7 @@ import { createAppResearchCore, createResearchRuntime } from '../packages/hana-m
 import { decodeSnapshot } from '../packages/hana-math/ui/dashboard/snapshot.mjs';
 import { liveChannels, livePaths } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { directorAccess, authorizeTeam } from './helpers/dashboard-objective.mjs';
-import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { fixture, origin, initialCollaboration } from './helpers/project-service-fixture.mjs';
 
 const run = promisify(execFile);
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -125,6 +125,7 @@ test('active successor can open its inherited graph, then overview and memory on
 
 test('Phase 2E end-to-end: live dashboard views (Objective overview, factgraph, merged _status) & .hanamathgraph compat with real Python Core', posixOnly, async (t) => {
   const { f, p, seeded } = await seededDashboard(t);
+  const initial = await initialCollaboration(f, p.projectId);
 
   const { objectiveId } = await f.service.invokeObjective('objective', {
     action: 'create', title: 'Base step', statement: 'Prove the base lemma.',
@@ -132,9 +133,11 @@ test('Phase 2E end-to-end: live dashboard views (Objective overview, factgraph, 
   const reader = await f.service.authorizeDashboardView({ projectId: p.projectId }, origin);
 
   const ov1 = await reader({ view: 'overview' }, () => true);
-  assert.deepEqual(ov1.collaboration.objectives.map(o => o.objectiveId), [objectiveId]);
+  const [free] = initial.objectives;
+  assert.deepEqual(ov1.collaboration.objectives.map(o => o.objectiveId).sort(), [free.objectiveId, objectiveId].sort());
+  assert.deepEqual(ov1.collaboration.objectives.find(o => o.objectiveId === free.objectiveId), free);
   assert.equal(ov1.workers, undefined);
-  assert.equal(ov1.team, undefined);
+  assert.deepEqual(ov1.team, { capacity: 1, remaining: 1, members: [] });
   assert.equal(ov1.researchMode, 'default');
   await f.service.setResearchMode({ projectId: p.projectId, researchMode: 'focused' }, origin);
   const switched = await reader({ view: 'overview' }, () => true);

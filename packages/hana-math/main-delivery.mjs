@@ -11,10 +11,24 @@ const due = m => m.due.control || m.due.audit;
 const reviewPoints = m => ({ control: m.due.control?.at ?? null, audit: m.due.audit?.at ?? null });
 const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
 
-function reviewFor(points) {
-  return points.audit != null
-    ? 'Strategic review\nWhat has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.'
-    : 'Research review\nWhere has work stalled or begun to overlap? Decide whether the current allocation still makes sense.';
+const assignedGroups = researchers => Map.groupBy(researchers.filter(r => r.objectiveId), r => r.objectiveId);
+const names = members => members.map(r => r.romanName).join(', ');
+const occupied = members => members.reduce((sum, r) => sum + r.reserved, 0);
+
+function overview({ researchers, remaining, capacity }) {
+  if (!researchers) return 'Team overview unavailable. Check team.status.';
+  const lines = ['Team overview'];
+  for (const [id, members] of assignedGroups(researchers)) {
+    const groups = Map.groupBy(members, r => r.status);
+    const states = Array.from(groups, ([status, group]) => {
+      const label = status === 'started' ? 'Researching' : status === 'accepted' ? 'Starting' : status[0].toUpperCase() + status.slice(1);
+      return `${label}: ${names(group)}`;
+    });
+    lines.push(`${id} · ${states.join(' · ')}`);
+  }
+  const waiting = researchers.filter(r => r.status === 'standby');
+  lines.push(`Standby: ${waiting.length} · Capacity occupied: ${occupied(waiting)}`, `Available capacity: ${remaining} / ${capacity}`);
+  return lines.join('\n');
 }
 
 export function createMainDelivery({ sdk, store, now, active, save, bounded, track, block, check,
@@ -26,26 +40,50 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   function outstanding(p) {
     return results(p).outstanding(checkOutstanding);
   }
-  async function resumeText(p) {
-    const { projectId } = p.meta;
-    if (p.startupPrefix) return p.startupPrefix;
-    return join(strategyText(currentMode(projectId)), restoredContext());
-  }
   function wanted(p) {
     return active(p) && !p.setupPending && (p.startupPrefix || due(p.meta) || p.wake || p.checkIdle || p.pendingEvents.length > 0);
   }
   // A continuation's own agent_end is not a new idle period.
-  function researchChanged(p, working) {
-    if (working) { p.idleKey = null; return; }
+  function researchChanged(p, activeObjectiveId) {
+    if (activeObjectiveId) {
+      p.standbyNotified?.delete(activeObjectiveId);
+      p.idleKey = null;
+      return;
+    }
     if (!teamStatus) return;
     p.checkIdle = true;
     kick(p);
   }
-  async function idleKey(p) {
+  async function reviewFor(projectId, points) {
+    let teamOverview = '';
+    if (teamStatus) {
+      try { teamOverview = overview(await bounded(teamStatus(projectId))); }
+      catch { teamOverview = 'Team overview unavailable. Check team.status.'; }
+    }
+    return objectiveEvent(points.audit != null ? 'strategicReview' : 'researchReview', { teamOverview });
+  }
+  function announceStandby(p, researchers) {
+    const announced = p.standbyNotified ??= new Set();
+    let queued = false;
+    for (const [objectiveId, group] of assignedGroups(researchers)) {
+      // Answering mail delays the first notice but does not begin another standby interval.
+      if (announced.has(objectiveId) || !group.every(r => r.status === 'standby' && !r.inFlight)) continue;
+      const text = objectiveEvent('objectiveStandby', { objectiveId, title: group[0].assignment,
+        members: names(group), occupied: occupied(group) });
+      notify(p, { kind: 'objective_message', projectId: p.meta.projectId, objectiveId, eventId: randomUUID(), text });
+      announced.add(objectiveId);
+      queued = true;
+    }
+    return queued;
+  }
+  async function idleKey(p, announce = false) {
+    const generation = p.meta.generation;
     let team;
     try { team = await bounded(teamStatus(p.meta.projectId)); }
     catch { return null; }
     const { capacity, remaining, researchers, inFlight } = team;
+    if (!active(p, generation)) return null;
+    if (announce && researchers && announceStandby(p, researchers)) return null;
     if (!researchers || inFlight) {
       p.idleKey = null;
       return null;
@@ -119,18 +157,16 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     const review = !wake && !startupPrefix && !input && due(m);
     let idle;
     if (!wake && !startupPrefix && !input && !review) {
-      idle = await idleKey(p);
-      if (!idle) { p.checkIdle = false; return; }
+      p.checkIdle = false;
+      idle = await idleKey(p, true);
+      if (!idle) return;
     }
     if (!await confirm(p, main, input, generation)) {
       if (current() && input && p.pendingEvents[0] === input) p.pendingEvents.shift();
-      if (current() && idle) p.checkIdle = false;
       return;
     }
-    const resume = wake && await bounded(resumeText(p));
     if (!current()) return;
     if (input && p.pendingEvents[0] === input) p.pendingEvents.shift();
-    if (idle) p.checkIdle = false;
     const { projectId } = m;
     const points = review ? reviewPoints(m) : { control: null, audit: null };
     const sending = { id: 'send-' + randomUUID(), generation, state: 'pending', invoked: false,
@@ -184,11 +220,13 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
         m.send = previous;
         return save(p);
       }
+      const reviewText = review && await reviewFor(projectId, points);
       if (!current()) return;
       const modeChange = input?.change === 'changedMode';
-      const text = join(wake && wake !== 'handedOver' && line(wake), resume || startupPrefix,
+      const opening = startupPrefix || (wake && join(strategyText(currentMode(projectId)), restoredContext()));
+      const text = join(wake && wake !== 'handedOver' && line(wake), opening,
         modeChange && line('changedMode'), modeChange && strategyText(currentMode(projectId)),
-        body, review && reviewFor(points), idle && objectiveEvent('mainContinue'));
+        body, reviewText, idle && objectiveEvent('mainContinue'));
       check(text && fits(text), 'MAIN_CONTROL_MESSAGE_TOO_LARGE');
       sending.invoked = true;
       raw = sendToMain(main, text).catch(() => 'unknown');
@@ -268,5 +306,5 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       } else if (wanted(p)) kick(p);
     }).catch(() => {});
   }
-  return { notify, signal, kick, cancelRetry, outstanding, resumeText, researchChanged };
+  return { notify, signal, kick, cancelRetry, outstanding, researchChanged };
 }

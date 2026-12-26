@@ -194,7 +194,7 @@ const researcherInputs = {
 const goalRecovery = Object.freeze({
   MAIN_CONTROL_WORKER_STOP_UNCONFIRMED: 'Check math_goal status and the original workerStopReconciliation targets. External operators can use math_project reconcile_runs in inspect mode on those runIds. Do not create a replacement Main to retry recovery.',
   PROJECT_MAIN_HANDOFF_PENDING: 'Project already committed a new Main. Check math_goal status and use resume without newMain to finish that handoff.',
-  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status and mainDelivery. If acceptance is unknown, do not replay or replace Main. Use plain resume for a committed handoff.',
+  MAIN_CONTROL_SEND_UNSETTLED: 'Check math_goal status and mainDelivery. Do not replay an unconfirmed delivery. Use plain resume for a committed handoff if its wake was not sent or was rejected. Retire an unsettled Main before requesting a replacement.',
   MAIN_CONTROL_SEND_COMPLETION_FAILED: 'A Main session reported an execution error. Check math_goal status. Do not replay the message.',
   MAIN_CONTROL_MAIN_NOT_IDLE: 'Main is busy, compacting, or has queued messages. Wait for the session to settle and check math_goal status before resuming.',
   MAIN_CONTROL_MAIN_IDLE_UNCONFIRMED: 'The Host did not confirm Main activity and queue depth. Check the old session and math_goal status; missing evidence cannot authorize a replacement.',
@@ -352,10 +352,10 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return {
         category: 'recoverable_state',
         retryable: false,
-        message: `The Goal is inactive. Check ${mainGoal}({action:"status"}). If it can resume, use ${mainGoal}({action:"resume"}) before continuing.`,
+        message: team ? lines.mainGoalInactive : lines.externalGoalInactive,
         recovery: {
           tool: mainGoal,
-          action: 'resume',
+          action: team ? 'status' : 'resume',
           arguments: { ...(projectId ? { projectId } : {}) },
           requiresUserApproval: false,
         },
@@ -887,12 +887,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       };
     case 'RESEARCH_TOOL_INPUT_LIMIT':
       return { category: 'invalid_input', retryable: false, message: 'Shorten the input, reduce nesting or send fewer items in one request.' };
-    case 'VERIFIER_STATEMENT_ONLY':
-      return {
-        category: 'invalid_input',
-        retryable: false,
-        message: 'Verifiers can only read verified Fact statements. Call fact_get with factId only (or section="statement") and omit proofId.',
-      };
     case 'VERIFIER_FACT_ID_INVALID':
       return {
         category: 'invalid_input',
@@ -929,7 +923,6 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
     case 'IDEMPOTENCY_INVALID_KEY':
     case 'IDEMPOTENCY_KEY_CONFLICT':
     case 'REPORT_CONTRADICTION':
-    case 'HANDOFF_UNVERIFIED_FACTS':
       return {
         category: 'invalid_input',
         retryable: false,

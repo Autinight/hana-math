@@ -5,6 +5,7 @@ import {
   restoreSetupTools, verifyRecoveredSetupTools,
 } from '../project-setup-recovery.mjs';
 import { readResearchSessionInfo } from '../research-session-info.mjs';
+import { isSessionGoneError } from '../research-sessions.mjs';
 import { formatMainSessionTitle } from '../session-naming.mjs';
 import {
   APP, BASE, HANDLER, mainIdentity, sameMain,
@@ -20,12 +21,11 @@ export function createProjectMainHandoff({
   research,
   createMainSession,
   bounded,
-  deferHistoricalWork,
   projects,
   freshProjects,
-  setupAbortOwners,
+  hasSetupAbortOwner,
   followConsent,
-  workspaceDashboardGrants,
+  revokeWorkspaceGrant,
   get,
   live,
   ready,
@@ -39,6 +39,7 @@ export function createProjectMainHandoff({
   externalCaller,
   ensureProjectDetails,
   taskReceipt,
+  reconcileSetupTask,
   jobStatus,
   historicalRunRefs,
   reconcileCleanupOnlyRuns,
@@ -55,7 +56,7 @@ export function createProjectMainHandoff({
     const ids = { previousSessionId: previous.sessionId, sessionId: main?.sessionId ?? null };
     const mismatch = reason => ({ state: 'mismatch', ...ids, reason });
     if (attempt && attempt.state !== 'bound' && !(attempt.state === 'failed'
-      && (!attempt.candidate?.sessionId || attempt.candidate?.createState === 'not-attempted'))) {
+      && (!attempt.candidate || attempt.candidate.createState === 'not-attempted'))) {
       const candidate = attempt.candidate?.sessionId;
       return { state: 'unconfirmed', ...ids, candidateSessionId: typeof candidate === 'string' ? candidate : null };
     }
@@ -92,13 +93,11 @@ export function createProjectMainHandoff({
 
   async function requireIdleWorkers(p, unchanged, { reportRun = false } = {}) {
     const { projectId } = p.meta;
-    if (deferHistoricalWork && typeof research.prepareProjectHistory === 'function') {
-      const checkScope = () => { unchanged(); return true; };
-      const settled = await bounded(research.prepareProjectHistory(projectId, historicalRunRefs(p), checkScope,
-        { fresh: freshProjects.has(p), verifyTerminal: true }));
-      unchanged();
-      check(settled === true, 'PROJECT_WORKER_UNSETTLED');
-    }
+    const checkScope = () => { unchanged(); return true; };
+    const settled = await bounded(research.prepareProjectHistory(projectId, historicalRunRefs(p), checkScope,
+      { fresh: freshProjects.has(p), verifyTerminal: true }));
+    unchanged();
+    check(settled === true, 'PROJECT_WORKER_UNSETTLED');
     for (const worker of workersOf(p.meta)) {
       check(['idle', 'started', 'settled'].includes(worker.start.state) && ['unassigned', 'assigned'].includes(worker.assignment.state)
         && (worker.start.state !== 'started' || typeof worker.start.runId === 'string'), 'PROJECT_WORKER_UNSETTLED');
@@ -116,17 +115,30 @@ export function createProjectMainHandoff({
     }
   }
 
-  function isSessionMissing(error) {
-    return ['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)
-      || (error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing');
-  }
-
   function isSessionContextIdle(context, sessionId) {
     if (!object(context) || context.ok === false || context.error || context.sessionId !== sessionId) return false;
     const unloaded = context.pendingMessageCount === null && context.systemPrompt == null && context.model == null;
-    if (typeof context.isStreaming !== 'boolean' || typeof context.isCompacting !== 'boolean') return false;
-    if (!Number.isSafeInteger(context.pendingMessageCount) && !unloaded) return false;
-    return !context.isStreaming && !context.isCompacting && (context.pendingMessageCount === 0 || unloaded);
+    return context.isStreaming === false && context.isCompacting === false
+      && (context.pendingMessageCount === 0 || unloaded);
+  }
+
+  async function retireCandidate(candidate, old) {
+    // onState persists the returned locator before identity confirmation. It may
+    // refer to an unrelated session, even one owned by this App.
+    const sessionId = candidate?.sessionId;
+    const unconfirmed = 'PROJECT_MAIN_REBIND_UNCONFIRMED';
+    check(typeof sessionId === 'string' && sessionId && sessionId !== old.sessionId, unconfirmed);
+    try {
+      const info = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' }));
+      check(info.agentId === old.agentId && info.cwd === old.cwd && info.kind === old.kind, unconfirmed);
+      if (info.lifecycle !== 'active') return;
+      const context = await bounded(sdk.sessions.context({ sessionId }));
+      check(isSessionContextIdle(context, sessionId), unconfirmed);
+    } catch (error) {
+      if (isSessionGoneError(error, sessionId)) return;
+      throw failure(unconfirmed);
+    }
+    if (sdk.sessions.archive) await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId }))).catch(() => {});
   }
 
   async function terminateRetiredMain(main, guard) {
@@ -136,7 +148,7 @@ export function createProjectMainHandoff({
       info = await bounded(readResearchSessionInfo(sdk, { sessionId }, { namespace: 'home' }));
     } catch (error) {
       guard();
-      if (isSessionMissing(error)) return;
+      if (isSessionGoneError(error, sessionId)) return;
       throw error;
     }
     guard();
@@ -152,7 +164,7 @@ export function createProjectMainHandoff({
         return ctx;
       } catch (err) {
         guard();
-        if (isSessionMissing(err)) return { missing: true };
+        if (isSessionGoneError(err, sessionId)) return { missing: true };
         return null;
       }
     };
@@ -179,7 +191,7 @@ export function createProjectMainHandoff({
         if (['archived', 'deleted'].includes(after.lifecycle)) return;
       } catch (err) {
         guard();
-        if (isSessionMissing(err)) return;
+        if (isSessionGoneError(err, sessionId)) return;
       }
     }
 
@@ -214,8 +226,9 @@ export function createProjectMainHandoff({
     fields(args, ['projectId']);
     const p = get(args.projectId), requestedMain = p.meta.main, alreadySwitching = p.rebindingMain;
     check(await authorize(p, ctx) === 'creator', 'PROJECT_OWNER_DENIED');
-    check(!alreadySwitching && p.meta.main === requestedMain, 'PROJECT_CONTROL_BUSY');
     assertNotSuperseded(p);
+    if (!setupTaskSettled(p.meta)) await reconcileSetupTask(p, ctx, 'PROJECT_MAIN_REBIND_UNAVAILABLE');
+    check(!alreadySwitching && p.meta.main === requestedMain, 'PROJECT_CONTROL_BUSY');
     let owned = false;
     try {
       const rebindJob = control(p, async () => {
@@ -224,40 +237,9 @@ export function createProjectMainHandoff({
         check(!p.rebindingMain && !p.goalMutationCount && !p.coreBusy, 'PROJECT_CONTROL_BUSY');
         p.rebindingMain = owned = true;
         let goal = await goals.status({ projectId }, ctx);
-        // Creator explicitly invoking resumeWithNewMain can recover a crashed/failed prior mainRebind
-        // once any orphan candidate session is confirmed non-streaming (and archived best-effort).
         if (goal.mainHandoff?.state === 'unconfirmed') {
-          const orphanId = p.meta.mainRebind?.candidate?.sessionId;
-          if (typeof orphanId === 'string' && orphanId && orphanId !== old.sessionId) {
-            let orphanGone = false;
-            try {
-              const info = await readResearchSessionInfo(sdk, { sessionId: orphanId }, { namespace: 'home' });
-              if (['archived', 'deleted'].includes(info.lifecycle)) orphanGone = true;
-            } catch (infoErr) {
-              if (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(infoErr?.code)
-                || (infoErr?.code === 'SESSION_INFO_INVALID' && infoErr?.sessionInfoReason === 'get.missing')) {
-                orphanGone = true;
-              }
-            }
-            if (!orphanGone) {
-              let ctxInfo = null;
-              try { ctxInfo = await bounded(Promise.resolve().then(() => sdk.sessions.context({ sessionId: orphanId }))); }
-              catch (ctxErr) {
-                if (!['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(ctxErr?.code)) {
-                  throw failure('PROJECT_MAIN_REBIND_UNCONFIRMED');
-                }
-              }
-              const orphanUnloaded = ctxInfo && ctxInfo.pendingMessageCount === null && ctxInfo.systemPrompt == null && ctxInfo.model == null;
-              check(!ctxInfo || (ctxInfo.ok !== false && !ctxInfo.error && ctxInfo.sessionId === orphanId
-                && ctxInfo.isStreaming === false && ctxInfo.isCompacting === false
-                && (ctxInfo.pendingMessageCount === 0 || orphanUnloaded)), 'PROJECT_MAIN_REBIND_UNCONFIRMED');
-              if (ctxInfo && typeof sdk.sessions?.archive === 'function') {
-                await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId: orphanId }))).catch(() => {});
-              }
-            }
-          }
-          delete p.meta.mainRebind;
-          await save(p);
+          await retireCandidate(p.meta.mainRebind?.candidate, old);
+          await save(p, meta => { delete meta.mainRebind; });
           goal = await goals.status({ projectId }, ctx);
         }
         check(goal.mainHandoff?.state !== 'unconfirmed', 'PROJECT_MAIN_REBIND_UNCONFIRMED');
@@ -267,13 +249,13 @@ export function createProjectMainHandoff({
         // Pause scheduler input first so no new beats/events target the old Main during retirement.
         if (goal.state === 'active') goal = await goals.pause({ projectId }, ctx);
         check(goal.managed && ['paused', 'stopped', 'blocked'].includes(goal.state), 'PROJECT_MAIN_REBIND_GOAL_UNAVAILABLE');
-        const retirement = goal.managed ? await goals.prepareMainHandoff(projectId, { forceUnsettled: true }) : null;
+        const retirement = await goals.prepareMainHandoff(projectId);
         let checkRetirement;
         const checkRebindScope = () => {
           ready(p); assertNotSuperseded(p);
           check(get(projectId) === p && p.meta.main === old && p.rebindingMain && p.meta.mainHandoff === priorHandoff, 'PROJECT_CONTROL_BUSY');
         };
-        if (goal.historicalDeferred && !freshProjects.has(p) && !goals.isActive(projectId)) {
+        if (goal.historicalDeferred && !retirement?.stopScope && !freshProjects.has(p) && !goals.isActive(projectId)) {
           await recoverObjectives?.(p, undefined, { requireAll: false, allowRebinding: true });
           checkRebindScope();
         }
@@ -281,7 +263,7 @@ export function createProjectMainHandoff({
           check(goal.main.sessionId === old.sessionId
             && (!retirement.retiredReview || goal.main.sessionPath === old.sessionPath), 'MAIN_CONTROL_BINDING_MISMATCH');
           await reconcileCleanupOnlyRuns?.(p, {
-            allowJob: rebindJob,
+            allowJob: rebindJob, stopScope: retirement.stopScope,
             guard: () => { checkRebindScope(); retirement.guard(false); },
           });
           checkRetirement = await checkRetiredMain({ projectId, main: goal.main, guard: retirement.guard }, rebindJob);
@@ -325,7 +307,7 @@ export function createProjectMainHandoff({
           'PROJECT_MAIN_UNCONFIRMED');
         } catch (error) {
           // The pre-create checkpoint may have lost admission after writing 'pending'.
-          if (error.state?.createState === 'not-attempted') attempt.candidate = copy(error.state);
+          if (error.state?.createState) attempt.candidate = copy(error.state);
           attempt.state = 'failed'; attempt.error = code(error);
           await save(p); guard();
           throw error;
@@ -356,7 +338,7 @@ export function createProjectMainHandoff({
           }
           throw error;
         }
-        workspaceDashboardGrants.delete(p);
+        revokeWorkspaceGrant(p);
         invalidateDashboardProjectAvailability(projectId);
       });
       await track(p, rebindJob);
@@ -379,7 +361,7 @@ export function createProjectMainHandoff({
       && ctx.document == null && ctx.principal?.kind !== 'app' && ctx.appId == null
       && !meta.creatorRejected, 'PROJECT_OWNER_DENIED');
     caller();
-    check(!p.control && p.jobs.size === 0 && !p.setupPermit && !p.nonce && !setupAbortOwners.has(taskId), 'PROJECT_CONTROL_BUSY');
+    check(!p.control && p.jobs.size === 0 && !p.setupPermit && !p.nonce && !hasSetupAbortOwner(taskId), 'PROJECT_CONTROL_BUSY');
     const id = meta.projectId, lease = {}, fence = location(p, 'setup-recovery.once');
     p.control = true; p.recoveringSetup = lease; // Synchronous admission, not queued replay.
     return track(p, Promise.resolve().then(async () => {
@@ -518,7 +500,7 @@ export function createProjectMainHandoff({
     return null;
   }
 
-  async function recoveryReadiness({ projectId, main, allowBusyMain = false }) {
+  async function recoveryReadiness({ projectId, main }) {
     const p = get(projectId), identity = mainIdentity(p.meta.main);
     const runs = () => workersOf(p.meta).map(w => [w.workerId, w.runs, w.lastRun, w.start.state, w.start.runId, w.assignment.state]);
     const history = copy(runs());
@@ -545,7 +527,7 @@ export function createProjectMainHandoff({
       && agents[0].plugin?.roleId === 'main', 'PROJECT_MAIN_DENIED');
     await requireIdleWorkers(p, unchanged, { reportRun: Boolean(p.meta.mainHandoff) }); unchanged();
     const binding = copy(p.meta.main);
-    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding, allowBusyMain })); unchanged();
+    await bounded(projectMainSession.readProjectMainRecoveryReadiness(sdk, { profiles, binding })); unchanged();
     check(isDeepStrictEqual(history, runs()) && isDeepStrictEqual(binding.toolSelection, p.meta.main.toolSelection),
       'PROJECT_RECOVERY_CHANGED');
     return { ready: true };

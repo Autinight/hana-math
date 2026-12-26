@@ -208,7 +208,6 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
       if (!f) throw Object.assign(new Error('not found'), { code: 'FACT_NOT_FOUND' });
       return f;
     }
-    if (op === 'gm_recent') return { entries: [] };
     throw new Error(`unexpected op ${op}`);
   };
 

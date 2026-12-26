@@ -62,9 +62,6 @@ export default defineApp(async sdk => {
     await boot.own(() => view.dispose());
     const sessions = createResearchSessions(sdk);
     const sessionOwner = await boot.own(() => sessions.dispose());
-    const requestHook = await sdk.hooks.onDecision('provider/before-request', sessions.beforeProviderRequest)
-      .catch(async error => { await sdk.logger.warn(`Worker tool projection unavailable: ${error.code}`); });
-    if (requestHook) await boot.own(() => requestHook.disposeAsync());
     const services = await registerMathContext(boot.guardedSdk, { projects: bridge.projects, probes: delegate(() => probes), readReadiness: boot.readReadiness, toolMetrics });
     await boot.registerHandlers();
     await registerPanel(boot.guardedSdk, view, delegate(() => projects.workspaceDashboard), texCompiler, delegate(() => papers), toolMetrics, horizons);
@@ -101,25 +98,24 @@ export default defineApp(async sdk => {
       const runtimeSdk = { ...sdk, tasks: { ...sdk.tasks, registerHandler: boot.attachHandler } };
       // A new App instance owns new work. Never make a project wait for an
       // inventory/cleanup of every previous run (including in the background).
-      const deferHistoricalWork = true;
-      probes = createContextProbe(runtimeSdk, services.contexts, { deferHistoricalWork });
+      probes = await createContextProbe(runtimeSdk, services.contexts);
       await boot.own(() => probes.dispose());
-      await probes.recoveryReady; assertPreparing();
+      assertPreparing();
       const literature = createLiteratureService(runtimeSdk);
       assertPreparing();
       research = await createResearchService(runtimeSdk, { contexts: services.contexts, profiles: services.profiles,
-        createCore: instance.createCore, sessions, literature, onRecoveryProgress: boot.onRecoveryProgress, deferHistoricalWork });
+        createCore: instance.createCore, sessions, literature });
       sessionOwner.transfer(); await boot.own(() => research.dispose());
       assertPreparing();
       const summaryWriter = createSummaryWriter({ sdk: runtimeSdk, sessions: createResearchSessions(runtimeSdk), profiles: services.profiles });
       const writerOwner = await boot.own(() => summaryWriter.dispose());
       assertPreparing();
       projects = await createProjectService(runtimeSdk, { pool, directorAccess: access, contexts: services.contexts, profiles: services.profiles,
-        research, createCore: instance.createCore, literature, createMainSession: createProjectMainSession, summaryWriter, deferHistoricalWork });
+        research, createCore: instance.createCore, literature, createMainSession: createProjectMainSession, summaryWriter });
       writerOwner.transfer(); await boot.own(() => projects.dispose());
       assertPreparing();
       const paperSessions = createResearchSessions(runtimeSdk);
-      const paperSessionOwner = await boot.own(() => paperSessions.dispose());
+      await boot.own(() => paperSessions.dispose());
       papers = createPaperService(runtimeSdk, {
         profiles: services.profiles,
         sessions: paperSessions,
@@ -133,8 +129,7 @@ export default defineApp(async sdk => {
       });
       projects.setPaperRevocationNotifier?.((payload) => papers?.scanRevocationImpact?.(payload));
       projects.setHorizonRevocationNotifier(alerts.revoked);
-      paperSessionOwner.transfer();
-      await boot.own(async () => { await papers.dispose(); await paperSessions.dispose(); });
+      await boot.own(() => papers.dispose());
       enableGoalAlarms();
       // One recovery pass after readiness; neither a scheduler nor a project startup dependency.
       setImmediate(() => void reviews.reconcile(() => boot.readReadiness().ready).catch(() => {}));

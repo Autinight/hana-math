@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { evaluateUpstreamSeedProvenance } from '../packages/hana-math/seed-provenance.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { buildProofArtifactZip } from '../packages/hana-math/proof-artifact-export.mjs';
@@ -19,6 +20,7 @@ import { classifyToolError } from '../packages/hana-math/error-catalog.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { PYTHON_VERSION } from '../packages/hana-math/runtime/python-launch.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { readProofZip } from './helpers/proof-core-fixture.mjs';
 import { branchRefiner, forkMain, startGoal } from './helpers/objective-proof-project.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -76,7 +78,7 @@ print(json.dumps(dispatch(data_dir, req), ensure_ascii=False))
   return env.result;
 }
 
-async function submitVerifiedFact(dataDir, projectId, { statement, proof, predecessors = [], objectiveId }) {
+async function submitProof(dataDir, projectId, { statement, proof, predecessors = [], objectiveId }) {
   const args = {
     statement,
     proof,
@@ -113,7 +115,11 @@ async function submitVerifiedFact(dataDir, projectId, { statement, proof, predec
   });
   assert.equal(sub.accepted, true);
   if (objectiveId) assert.ok(sub.proof_id);
-  return sub.fact_id;
+  return sub;
+}
+
+async function submitVerifiedFact(dataDir, projectId, args) {
+  return (await submitProof(dataDir, projectId, args)).fact_id;
 }
 
 function realCoreAdapter(dataDir) {
@@ -237,6 +243,8 @@ async function setupSeededProject(f, svc, { objectiveFacts = false, title = 'Pha
     fidA,
     fidB,
     fidC,
+    objectiveId,
+    pinned: extracted.artifact.facts.find(fact => fact.factId === fidC),
     artifactId: extracted.artifact.artifactId,
     contentHash: extracted.artifact.contentHash,
   };
@@ -244,7 +252,7 @@ async function setupSeededProject(f, svc, { objectiveFacts = false, title = 'Pha
 
 async function expectPruningReadOnly(svc, gen) {
   for (const args of [{ action: 'archive', reason: 'Archived generation' }, { action: 'restore' }]) {
-    await assert.rejects(svc.invokeObjective('objective_fact_prune', { ...args, factIds: [gen.evidenceId] }, gen.mainCtx),
+    await assert.rejects(svc.invokeObjective('fact_prune', { ...args, factIds: [gen.evidenceId] }, gen.mainCtx),
       { code: 'PROJECT_SUPERSEDED_READONLY' }, args.action);
   }
 }
@@ -342,7 +350,6 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     await expectSuperseded('goal(pause)', () => svc.goal('pause', { projectId: gen1.projectId }, origin));
     await expectSuperseded('goal(stop)', () => svc.goal('stop', { projectId: gen1.projectId }, origin));
     const main = (tool, args) => svc.invokeObjective(tool, args, gen1.mainCtx);
-    for (const action of ['resume', 'stop']) await expectSuperseded(action, () => main('goal', { action }));
     await expectSuperseded('complete', () => main('goal', { action: 'complete', factIds: [gen1.fidC] }));
     await expectSuperseded('team.assign', () => main('team', { action: 'assign', objectiveId, researchers: ['Iris'] }));
     await expectSuperseded('authorize', () => svc.privateProjectSettings('authorize', {
@@ -409,15 +416,16 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     const gSt = await svc.goal('status', { projectId: gen1.projectId }, origin);
     assert.equal(gSt.projectId, gen1.projectId);
     assert.deepEqual(await main('goal', { action: 'status' }), gSt);
-    const factRead = await main('objective_fact_get', { factId: gen1.evidenceId });
+    const factRead = await main('fact_get', { factId: gen1.evidenceId });
     assert.equal(factRead.factId, gen1.evidenceId);
-    const factSearch = await main('objective_fact_search', { query: 'convex' });
+    const factSearch = await main('fact_search', { query: 'convex' });
     assert.ok(factSearch.results.some(row => row.factId === gen1.evidenceId));
     assert.equal((await main('project_notes', { action: 'read' })).content, 'Verified convexity.');
     const graph = await main('fact_graph', { action: 'map' });
     assert.deepEqual(new Set(graph.nodes.map(n => n.factId)), new Set([gen1.evidenceId]));
     const { objectives } = await main('objective', { action: 'list' });
-    assert.deepEqual(objectives.map(o => o.objectiveId), [objectiveId]);
+    assert.deepEqual(objectives.map(o => o.title).sort(), ['Convexity', 'Free Exploration']);
+    assert.equal(objectives.find(o => o.title === 'Convexity').objectiveId, objectiveId);
     const brList = await svc.refinement({ action: 'branch_list', projectId: gen1.projectId }, origin);
     assert.equal(brList.branches.length, 0);
 
@@ -428,8 +436,12 @@ test('3A: superseded project enforces exact read-only permission matrix with zer
     const fetchedArt = await svc.proofArtifacts.get({ projectId: gen1.projectId, artifactId: gen1.artifactId, refreshValidity: true });
     const exported = buildProofArtifactZip(fetchedArt.artifact);
     assert.equal(fetchedArt.artifact.contentHash, gen1.contentHash);
-    assert.ok(Buffer.isBuffer(exported.zipBytes) && exported.zipBytes.length > 100);
-    assert.ok(exported.fileCount >= 5 && exported.entries.includes('MANIFEST.json'));
+    const files = readProofZip(exported.zipBytes, gen1.artifactId);
+    const manifest = JSON.parse(files['MANIFEST.json']);
+    assert.equal(manifest.projectId, gen1.projectId);
+    assert.equal(manifest.contentHash, gen1.contentHash);
+    assert.deepEqual(Object.keys(files).filter(name => name.startsWith('facts/')).sort(),
+      [gen1.fidA, gen1.fidB, gen1.fidC].map(id => `facts/${id}.md`).sort());
 
     // 3. Maintain existing Paper Studio manuscript bound to Gen 1
     const existingStatus = await paperSvc.status({ paperId: existingPaper.paperId });
@@ -618,6 +630,53 @@ test('3B Reverse: local seed_invalidate refreshes local artifact validity, block
   }
 });
 
+test('a derived project keeps the mounted proof across selection changes until that proof is revoked', async t => {
+  const f = await createFixtureWithRealCore(t);
+  const svc = f.service;
+  t.after(() => svc.dispose());
+  const src = await setupSeededProject(f, svc, { objectiveFacts: true });
+  const { projectId } = await svc.forkFromProof({
+    sourceProjectId: src.projectId, sourceArtifactId: src.artifactId,
+    mode: 'derive_new_goal', title: 'Derived', newProblem: 'Apply uniqueness.',
+    startGoal: false, idempotencyKey: 'derive-proof-version',
+  }, origin);
+  const factId = src.fidC;
+  const strict = () => evaluateUpstreamSeedProvenance(f.dataDir, projectId, [factId], { requireProvenance: true });
+  assert.equal((await strict()).status, 'valid');
+  const alt = await submitProof(f.dataDir, src.projectId, {
+    objectiveId: src.objectiveId, statement: src.pinned.statement,
+    proof: 'Two distinct minimizers contradict strict convexity.', predecessors: [src.fidB],
+  });
+  assert.equal(alt.fact_id, factId);
+  assert.notEqual(alt.proof_id, src.pinned.proofId);
+  await svc.invokeObjective('fact_graph', { action: 'switch_proof', factId, proofId: alt.proof_id }, src.mainCtx);
+  assert.equal((await svc.seedStatus(projectId, origin)).upstreamStatus, 'valid');
+  assert.equal((await strict()).status, 'valid');
+
+  const original = path.join(f.dataDir, 'context', 'projects', src.projectId, 'shared',
+    'fact_graph', 'proofs', factId, `${src.pinned.proofId}.md`);
+  const bytes = await fs.readFile(original);
+  await fs.appendFile(original, 'altered');
+  assert.deepEqual((await strict()).upstreamTamperedFactIds, [factId]);
+  await fs.writeFile(original, bytes);
+
+  svc.setPaperRevocationNotifier(async () => { throw new Error('Private paper storage error'); });
+  let notified;
+  svc.setHorizonRevocationNotifier(async input => { notified = input.projectId; });
+  const correction = await svc.invokeObjective('fact_revoke', {
+    action: 'revoke_proof', factId, proofId: src.pinned.proofId, reason: 'Flaw confined to the first proof.',
+  }, src.mainCtx);
+  assert.deepEqual(correction.impactUnconfirmed, ['papers']);
+  assert.equal(notified, src.projectId);
+  assert.doesNotMatch(JSON.stringify(correction), /Private paper storage error/);
+  const status = await svc.seedStatus(projectId, origin);
+  assert.equal(status.upstreamStatus, 'invalid');
+  assert.equal(status.sourceAvailable, true);
+  assert.deepEqual(status.upstreamRevokedFactIds, []);
+  assert.deepEqual(status.upstreamInvalidatedFactIds, [factId]);
+  assert.deepEqual((await strict()).upstreamInvalidatedFactIds, [factId]);
+});
+
 test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived projects, blocks completion & forking, resolves review alert, and reports source_unavailable accurately', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
@@ -699,11 +758,12 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
     assert.equal(alertsBefore.pendingCount, 1);
 
     // Source researcher reviews alert and executes formal fact_revoke on superseded Gen 1!
-    const revokeRes = await svc.invokeObjective('objective_fact_revoke', {
+    const revokeRes = await svc.invokeObjective('fact_revoke', {
       action: 'revoke_fact', factId: gen1.fidB,
       reason: 'Confirmed flaw after reviewing Gen 2 alert',
     }, gen1.mainCtx);
-    assert.ok(Array.isArray(revokeRes.revokedFactIds) && revokeRes.revokedFactIds.includes(gen1.fidB));
+    assert.deepEqual(revokeRes.revokedFactIds, [gen1.fidB]);
+    assert.deepEqual(revokeRes.unprovedFactIds, [gen1.fidC]);
 
     // Review alert on Gen 1 automatically reflects resolved_revoked
     const alertsAfter = await svc.listSeedReviewAlerts(gen1.projectId, origin);
@@ -714,8 +774,9 @@ test('3B Forward: formal source fact_revoke propagates to 1-hop & 2-hop derived 
     // 1-hop derived project: forward sync detects upstream revocation immediately!
     const d1SeedSt = await svc.seedStatus(d1Id, origin);
     assert.equal(d1SeedSt.upstreamStatus, 'invalid');
-    assert.ok(d1SeedSt.upstreamRevokedFactIds.includes(gen1.fidB));
-    assert.ok(d1SeedSt.upstreamRevokedFactIds.includes(gen1.fidC));
+    assert.equal(d1SeedSt.sourceAvailable, true);
+    assert.deepEqual(d1SeedSt.upstreamRevokedFactIds, [gen1.fidB]);
+    assert.deepEqual(d1SeedSt.upstreamInvalidatedFactIds, [gen1.fidC]);
     assert.ok(d1SeedSt.affectedLocalFactIds.includes(fidF));
     assert.match(d1SeedSt.upstreamRevocationReasons[gen1.fidB], /Confirmed flaw/);
 
@@ -901,6 +962,31 @@ test('3A/3B Persistence & Error Catalog: seed-review-alerts survive restart with
     assert.equal(alerts.alerts[0].sourceFactId, src.fidB);
     assert.equal(alerts.alerts[1].reporterProjectId, d2.projectId);
     assert.equal(alerts.alerts[1].sourceFactId, src.fidC);
+
+    await fs.rename(alertFile, `${alertFile}.saved`);
+    assert.equal((await restarted.listSeedReviewAlerts(src.projectId, origin)).count, 0);
+    // Core has already committed by the time the index is read and the alert is appended.
+    await fs.mkdir(path.join(f.dataDir, 'proof-artifacts', d1.projectId, 'index.json'), { recursive: true });
+    const open = fs.open;
+    const write = t.mock.method(fs, 'open', async (file, ...args) => {
+      if (file === alertFile) throw Object.assign(new Error('storage unavailable'), { code: 'EIO' });
+      return open(file, ...args);
+    });
+    const partial = await restarted.invalidateProjectSeed({
+      projectId: d1.projectId, factId: src.fidA, reason: 'Gap in base lemma',
+    }, origin);
+    write.mock.restore();
+    assert.equal(partial.invalidatedFactId, src.fidA);
+    assert.equal(partial.affectedArtifacts, null);
+    assert.deepEqual(partial.impactUnconfirmed, ['artifacts']);
+    assert.partialDeepStrictEqual(partial.sourceAlert, { delivered: false, reason: 'ALERT_DELIVERY_UNCONFIRMED', error: 'EIO' });
+    assert.ok((await restarted.seedStatus(d1.projectId, origin)).invalidatedSeedFactIds.includes(src.fidA));
+
+    await fs.writeFile(alertFile, '{"truncated":');
+    await assert.rejects(restarted.listSeedReviewAlerts(src.projectId, origin), { code: 'INVALID_FILE' });
+    await fs.unlink(alertFile);
+    await fs.mkdir(alertFile);
+    await assert.rejects(restarted.listSeedReviewAlerts(src.projectId, origin), { code: 'INVALID_FILE' });
   } finally {
     if (restarted) await restarted.dispose();
     else await svc.dispose();
@@ -1011,7 +1097,7 @@ test('3A/3B Adversarial Edge Cases: pre-existing refinement branch frozen after 
     });
 
     // Now formally revoke fidB on superseded Gen 1
-    await svc.invokeObjective('objective_fact_revoke', { action: 'revoke_fact', factId: gen1.fidB, reason: 'Revoked upstream' }, gen1.mainCtx);
+    await svc.invokeObjective('fact_revoke', { action: 'revoke_fact', factId: gen1.fidB, reason: 'Revoked upstream' }, gen1.mainCtx);
 
     // Fresh Proof Artifact extraction on dClean citing upstream-revoked fidB MUST be blocked!
     await assert.rejects(
@@ -1324,7 +1410,7 @@ test('P3-2 Regression: superseded project blocks rollbackEmptyBranch, markDiscov
     assert.equal(openBrAfterRestart.branch.errorFreeze, null);
 
     // Formal fact_revoke on superseded Gen 1 STILL legally runs internal revocation broadcast and freezes affected branches!
-    await reopened.invokeObjective('objective_fact_revoke', {
+    await reopened.invokeObjective('fact_revoke', {
       action: 'revoke_fact', factId: gen1.fidB,
       reason: 'Formal confirmed error on superseded source project',
     }, gen1.mainCtx);

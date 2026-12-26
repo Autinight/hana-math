@@ -36,9 +36,15 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
     problemText: '# Refinement 2B Problem\n',
   });
 
-  // Seed original project Global Memory and Subgoal
-  await bridge.call(mainBinding, 'gm_add', { kind: 'direction', claim: 'Original secret direction.' });
-  await bridge.call(mainBinding, 'subgoal_create', { title: 'Original SG', description: 'Must stay isolated.' });
+  // A historical memory linked to a permitted fact is visible to Main outside the branch.
+  const memory = { id: '1234567890abcdef', kind: 'direction', status: 'open', author: 'Iris',
+    timestamp_utc: '2026-01-01T00:00:00Z', claim: 'Original direction.', evidence: 'Synthetic evidence.',
+    verifiable: false, fact_id: null, links: { fact_ids: [ids.mid] }, glossary: {} };
+  await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
+  await fs.writeFile(path.join(sharedRoot, 'global_memory/direction.jsonl'), JSON.stringify(memory) + '\n');
+  const neighbors = { anchorId: ids.mid, depth: 1 };
+  const outside = await bridge.call(mainBinding, 'graph_neighbors', neighbors);
+  assert.equal(outside.memories.length, 1);
 
   const proofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
   const refinement = createProofRefinementService({ dataDir, proofArtifacts, callCore, resolveProjectState });
@@ -88,14 +94,13 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
   const searchOut = await bridge.call(workerBinding, 'fact_search', { query: 'EPSILON_OUTSIDE', limit: 10 }, undefined, scopedCallOptions(undefined, coreScopeInitial));
   assert.equal(searchOut.results.length, 0);
 
-  const gmap = await bridge.call(workerBinding, 'fact_graph_map', { include_solved_subgoals: true }, undefined, scopedCallOptions(undefined, coreScopeInitial));
-  assert.deepEqual(new Set(gmap.facts.map((f) => f.fact_id)), new Set([ids.base, ids.mid, ids.root]));
-  assert.equal(gmap.activeSubgoals.length, 0);
-
-  await assert.rejects(
-    () => bridge.call(workerBinding, 'gm_recent', { limit: 5 }, undefined, scopedCallOptions(undefined, coreScopeInitial)),
-    (err) => err?.coreError?.code === 'refinement_memory_isolated',
-  );
+  const nearby = args => bridge.call(workerBinding, 'graph_neighbors', args, undefined, scopedCallOptions(undefined, coreScopeInitial));
+  const gmap = await nearby(neighbors);
+  assert.deepEqual(new Set([gmap.anchor.id, ...gmap.facts.map(f => f.fact_id)]), new Set([ids.base, ids.mid, ids.root]));
+  assert.deepEqual(gmap.subgoals, []);
+  assert.deepEqual(gmap.memories, []);
+  await assert.rejects(nearby({ anchorId: 'sg-hidden' }), err => err.coreError?.code === 'refinement_subgoal_isolated');
+  await assert.rejects(nearby({ anchorId: ids.ext1 }), err => err.coreError?.code === 'fact_out_of_refinement_scope');
 
   // 3. Scoped worker CANNOT submit proof citing ext1 (out-of-scope) or mid (direct forbid) or root (transitive forbid!)
   await assert.rejects(

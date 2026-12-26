@@ -736,8 +736,8 @@ test('Rework A1: pruned extract returns prunedFactIds, truly missing does not, a
   assert.equal(missingErr.prunedFactIds, undefined);
   assert.equal(missingErr.recoveryAction, undefined);
   const classifiedMissing = classifyToolError(missingErr.code, { cause: missingErr });
-  assert.notEqual(classifiedMissing.recovery?.tool, 'objective_fact_prune');
-  assert.doesNotMatch(classifiedMissing.message || '', /fact_unprune|objective_fact_prune/);
+  assert.notEqual(classifiedMissing.recovery?.tool, 'fact_prune');
+  assert.doesNotMatch(classifiedMissing.message || '', /fact_unprune|fact_prune/);
 
   // 3. Historical restore still works and reports prunedDependencyFactIds
   const restored = await f.service.proofArtifacts.restore({
@@ -771,7 +771,7 @@ test('Main can execute the Objective restore recovery verbatim and re-extract th
   const stmtB = 'Theorem B depending on A.';
   const factA = await addFactViaRealCore(f.dataDir, p0.projectId, { objectiveId, statement: 'Axiom A.' });
   const factB = await addFactViaRealCore(f.dataDir, p0.projectId, { objectiveId, statement: stmtB, predecessors: [factA] });
-  const archived = await f.service.invokeObjective('objective_fact_prune', {
+  const archived = await f.service.invokeObjective('fact_prune', {
     action: 'archive', factIds: [factA, factB], reason: 'Archive the complete branch.',
   }, p0.context);
   assert.deepEqual(archived.archivedFactIds, [factA, factB]);
@@ -828,7 +828,7 @@ test('Main can execute the Objective restore recovery verbatim and re-extract th
   assert.equal(failedExtract.isError, true);
   assert.equal(failedExtract.details.error.code, 'PROOF_FACT_PRUNED');
   const { recovery, message } = failedExtract.details.error;
-  assert.equal(recovery.tool, 'objective_fact_prune');
+  assert.equal(recovery.tool, 'fact_prune');
   assert.equal(recovery.actor, 'project_main');
   assert.equal(recovery.action, 'restore');
   assert.match(message, /project Main/i);

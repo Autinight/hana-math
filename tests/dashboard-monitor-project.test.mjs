@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { authorizeTeam, assignObjective, completeDashboardGoal, proofCore, seedDashboardHistory } from './helpers/dashboard-objective.mjs';
+import { authorizeTeam, assignObjective, completeDashboardGoal, proofCore, seedDashboardHistory, observeDashboardHistory } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { observeProjectLifecycle, observeProjectSnapshot, createWorkspaceMonitorSelection, createWorkspaceDashboardSelection } from '../packages/hana-math/dashboard-monitor-selection.mjs';
@@ -239,7 +239,7 @@ test('only exact graceful-round evidence keeps a paused Objective live, never fo
   assert.deepEqual(f.calls.core, []);
 });
 
-test('stopping a Goal while a researcher starts fences the live reader until the exact run settles', async t => {
+test('stopping during admission retires the live reader without certifying an incomplete snapshot', async t => {
   const f = await fixture(t), p = await f.create(idleProject), { projectId } = p;
   await activate(f, p);
   const { objectiveId } = await f.service.invokeObjective('objective', {
@@ -265,9 +265,13 @@ test('stopping a Goal while a researcher starts fences the live reader until the
   assert.equal(f.calls.starts.length, 1);
   assert.deepEqual(f.calls.stops.map(row => row.runId), [runId]);
   assert.equal(f.jobs.get(runId).state, 'stopped');
-  const terminal = await dashboard.current(guard);
-  assert.equal(terminal.state, 'snapshot');
-  assert.notEqual(terminal.generation, live.generation);
+  assert.deepEqual(stopped.workerStopReconciliation.reasons, ['WORKER_STOP_SCOPE_INCOMPLETE']);
+  const saved = await dashboard.current(guard);
+  assert.equal(saved.state, 'saved');
+  assert.equal(saved.projectId, projectId);
+  assert.equal(Object.hasOwn(saved, 'endedAt'), false);
+  assert.notEqual(saved.generation, live.generation);
+  assert.deepEqual(await dashboard.read(dashboardSelection('/api/overview'), live.generation, guard), { state: 'unavailable' });
 });
 
 test('a late Objective admission cannot restore an earlier terminal grant or outlive revocation', async t => {
@@ -302,7 +306,14 @@ test('a late Objective admission cannot restore an earlier terminal grant or out
   assert.deepEqual(await stale(second.generation), { state: 'unavailable' });
   assert.deepEqual(f.calls.core, []);
   await f.service.dispose(); await f.open();
+  const { prepared } = observeDashboardHistory(f);
+  assert.deepEqual(await f.service.workspaceDashboard.current(guard), { state: 'unavailable' });
+  assert.equal((await f.service.goal('status', id, origin)).state, 'stopped');
+  assert.equal(prepared.size, 0);
+  const refs = [firstRun, secondRun].map(({ runId }) => ({ runId, workerId: f.jobs.get(runId).workerId }));
+  await f.research.prepareProjectHistory(project.projectId, refs, guard);
   assert.deepEqual(await f.service.workspaceDashboard.current(guard), { state: 'idle' });
+  assert.deepEqual(await f.service.workspaceDashboard.read(dashboardSelection('/api/overview'), second.generation, guard), { state: 'unavailable' });
 });
 
 test('ProjectService carries a creator Goal grant across only its confirmed matching terminal generation', async t => {
@@ -364,8 +375,7 @@ test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persi
   // 5. Across App restart/reload, the auto-followed project stays mounted automatically.
   await f.service.dispose();
   await f.open();
-  f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
-  f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
+  const { prepared } = observeDashboardHistory(f);
   const restored = await f.service.workspaceDashboard.current(guard);
   assert.ok(['snapshot', 'saved'].includes(restored.state), `expected snapshot or saved after restart, got ${restored.state}`);
   assert.equal(restored.projectId, id);
@@ -374,8 +384,12 @@ test('Goal lifecycle auto-follows on active, keeps snapshot on pause/stop, persi
   await f.service.dashboardUnfollow({ projectId: id }, origin);
   assert.equal((await f.service.workspaceDashboard.current(guard)).state, 'idle');
   await f.service.dispose();
+  prepared.clear();
   await f.open();
-  assert.equal((await f.service.workspaceDashboard.current(guard)).state, 'idle');
+  assert.deepEqual(await f.service.workspaceDashboard.current(guard), { state: 'unavailable' });
+  assert.equal(prepared.size, 0);
+  assert.equal((await f.service.goal('status', { projectId: id }, origin)).state, 'stopped');
+  assert.deepEqual(await f.service.workspaceDashboard.current(guard), { state: 'idle' });
 });
 
 test('dashboard tracking survives pruned Host setup tasks, moved main session paths, and unrelated damaged project records', async t => {
@@ -400,14 +414,9 @@ test('dashboard tracking survives pruned Host setup tasks, moved main session pa
   f.sdk.tasks.get = async id => id === project.queued.taskId ? null : origGetTask(id);
   try {
     await f.open();
-    f.research.projectDashboardHistorySeal = () => 'a'.repeat(64);
-    f.research.projectDashboardWriteState = () => ({ pending: false, endedAt: 0 });
-    f.research.projectWorkerMonitor = (projectId, workerId, runId) => {
-      const job = f.jobs.get(runId);
-      if (job?.projectId === projectId && job?.workerId === workerId) return { state: job.state === 'running' ? 'active' : 'idle' };
-      return { state: 'idle' };
-    };
+    const { prepared } = observeDashboardHistory(f);
     const saved = await f.service.workspaceDashboard.current(guard);
+    assert.deepEqual([...prepared], [project.projectId]);
     assert.equal(saved.state, 'saved');
     assert.equal(saved.projectId, project.projectId);
 

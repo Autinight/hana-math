@@ -137,6 +137,19 @@ class ResearchTests(unittest.TestCase):
         denied = self.call('fact_pruned_search', {**args, 'cursor': start}, role='main')
         self.assertEqual(denied['error']['code'], 'not_found')
 
+    def test_private_authors_are_bound_to_person_ids(self):
+        for name in ('Iris', 'Carl Gauss', 'René', "O'Brien"):
+            with self.subTest(name=name):
+                request = self.request('fact_list', worker='person-' + '1' * 32)
+                request['context']['author'] = name
+                self.assertTrue(r.dispatch(self.data, request)['ok'])
+        for change in ({'role': 'main', 'author': 'Carl Gauss'}, {'workerId': 'worker-1', 'author': 'René'},
+                       {'workerId': "O'Brien"}, {'runId': 'Carl Gauss'}):
+            with self.subTest(change=change):
+                request = self.request('fact_list')
+                request['context'].update(change)
+                self.assertEqual(r.dispatch(self.data, request)['error']['code'], 'invalid_request')
+
     def test_prepare_does_not_write_fact(self):
         response = self.call('prepare_submission', CANDIDATE)
         self.assertTrue(response['result']['precheck']['passed'])

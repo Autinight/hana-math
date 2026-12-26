@@ -9,8 +9,8 @@ import { createPaperStore } from '../packages/hana-math/paper-studio/paper-store
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { computeProofDiff } from '../packages/hana-math/proof-refinement-diff.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
-import { buildProofArtifactBundleFiles } from '../packages/hana-math/proof-artifact-export.mjs';
-import { engineSource, proofCoreCaller, proofPython } from './helpers/proof-core-fixture.mjs';
+import { buildProofArtifactZip } from '../packages/hana-math/proof-artifact-export.mjs';
+import { engineSource, proofCoreCaller, proofPython, readProofZip } from './helpers/proof-core-fixture.mjs';
 
 const projectId = 'project-proof-pins';
 async function workspace(t) {
@@ -147,8 +147,9 @@ test('versioned artifacts restore and export the old closure; revoking its proof
   assert.equal(historical.currentValidity.status, 'invalid');
   assert.deepEqual(historical.currentValidity.revokedProofs, { [first.fact_id]: first.proof_id });
   assert.equal(historical.contentHash, artifact.contentHash);
-  const files = buildProofArtifactBundleFiles(historical);
-  assert.equal(files.find(f => f.path === `facts/${first.fact_id}.md`).data.toString(), before.rawMarkdown);
+  const files = readProofZip(buildProofArtifactZip(historical).zipBytes, pin.artifactId);
+  assert.equal(files[`facts/${first.fact_id}.md`], before.rawMarkdown);
+  assert.equal(JSON.parse(files['MANIFEST.json']).validityAtExport.status, 'invalid');
   await assert.rejects(proofArtifacts.restore(pin), { code: 'PROOF_ARTIFACT_RESTORE_BLOCKED_INVALID' });
   assert.equal((await proofArtifacts.get({ projectId, artifactId: next.artifactId })).artifact.currentValidity.status, 'valid');
   const file = path.join(env.dataDir, 'proof-artifacts', projectId, 'artifacts', `${pin.artifactId}.json`);

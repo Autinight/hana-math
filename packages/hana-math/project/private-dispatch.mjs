@@ -1,7 +1,7 @@
 // The pool index owns capacity. A lease and its receipt identify one launch,
 // even when the Host reply arrives after the caller's deadline.
 import { createHash, randomUUID } from 'node:crypto';
-import { balance, POOL_ROOT, launchConfig, memberState } from '../private-pool.mjs';
+import { balance, POOL_ROOT, launchConfig, memberState, publicResearcher } from '../private-pool.mjs';
 import { runSettlementState, workerStopDelivery } from '../worker-stop-reconciliation.mjs';
 import { workerDisplayTitle } from '../worker-selection.mjs';
 import { extractSnippet } from '../session-naming.mjs';
@@ -27,7 +27,7 @@ const forTask = (index, projectId, taskId) => Object.values(index.reservations)
 const timedOut = error => ['PROJECT_CONTROL_TIMEOUT', 'CONTROL_TIMEOUT'].includes(code(error));
 const points = (index, lease) => balance(index, lease.root);
 
-export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverResults, pool, store, workerControl, roster, contexts, research,
+export function createPrivateDispatch({ onSettled, onRefinementStopped, onObjectiveReserved, recoverResults, pool, store, workerControl, roster, contexts, research,
   getGoals, ready, track, save, bounded, authorize, coreGate, isClosing }) {
   const launching = new Map();
   function beginLaunch(lease) {
@@ -99,7 +99,7 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     const request = await readRequest(lease.projectId, lease.id);
     check(request?.attempt === lease.attempt && request.person === lease.person && sameTarget(request.snapshot, lease)
       && request.membership === lease.membership && request.snapshot.kind === lease.kind
-      && request.objectiveId === lease.objectiveId, 'POOL_LEDGER_INVALID');
+      && request.objectiveId === lease.objectiveId && (lease.kind !== 'refinement' || request.snapshot.taskId === lease.taskId), 'POOL_LEDGER_INVALID');
     return request;
   }
 
@@ -107,28 +107,43 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     if (receipt.snapshot.kind === 'goal') {
       // A rejected launch can also vacate a Leader role already published to the team.
       try { onSettled?.(receipt); } finally { notifySettlement(receipt); }
+    } else if (receipt.snapshot.kind === 'refinement' && receipt.result.state === 'settled' && receipt.result.outcome === 'stopped') {
+      // Explicit stops have no worker_exited event. Never wait for the task lock inside the pool transaction.
+      const { projectId, person: workerId, attempt: runId, settledAt, snapshot: { taskId } } = receipt;
+      onRefinementStopped?.({ projectId, taskId, workerId, runId, state: 'stopped', settledAt });
     }
   }
+  async function release(tx, receipt) {
+    const { reservations } = tx.index, lease = reservations[receipt.key];
+    delete reservations[receipt.key];
+    try { await tx.commit(); }
+    catch (error) {
+      // A later lease may still commit this index. It must not release this one.
+      reservations[receipt.key] = lease;
+      throw error;
+    }
+    released(receipt);
+  }
   async function finish(tx, lease, state, evidence) {
-    const { index, commit } = tx;
-    check(sameTarget(index.reservations[lease.id], lease), 'POOL_DECISION_STALE');
+    const { index } = tx, current = index.reservations[lease.id];
+    check(sameTarget(current, lease), 'POOL_DECISION_STALE');
     const request = await launchRequest(lease);
-    delete index.reservations[lease.id];
-    const result = { state, runId: lease.attempt, ...(lease.objectiveId && { objectiveId: lease.objectiveId }), ...points(index, lease), ...(evidence && { outcome: evidence.state }) };
+    const { capacity, remaining } = points(index, lease);
+    const result = { state, runId: lease.attempt, ...(lease.objectiveId && { objectiveId: lease.objectiveId }),
+      capacity, remaining: remaining + current.cost, ...(evidence && { outcome: evidence.state }) };
     // Persist the original receipt first. Reconciliation can safely finish an
     // interrupted release. While the lease exists, it always wins over a file.
     const receipt = { ...request, result, settledAt: Date.now(), version: lease.version };
     if (lease.kind === 'goal') assertObjectiveReceipt(receipt);
     await saveRequest(receipt);
-    await commit();
-    released(receipt);
+    await release(tx, receipt);
     return result;
   }
   async function reconcileLease(tx, lease) {
     if (launching.has(lease.id)) return;
     if (lease.state === 'reserved') return finish(tx, lease, 'not-started');
     let current = observed(lease);
-    if (!current && research.readProjectWorkerDiagnostic) {
+    if (!current) {
       const prior = await bounded(research.readProjectWorkerDiagnostic(lease.projectId, lease.attempt)).catch(() => null);
       if (matchesRun(lease, prior)) current = prior;
     }
@@ -137,10 +152,7 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
       if (receipt.result?.state === 'not-started' && receipt.settledAt && receipt.version === lease.version
         && receipt.result.runId === lease.attempt) {
         if (lease.kind === 'goal') assertObjectiveReceipt(receipt);
-        delete tx.index.reservations[lease.id];
-        await tx.commit();
-        released(receipt);
-        return;
+        return release(tx, receipt);
       }
     }
     if (!current && lease.state === 'unknown' && !lease.resumed) {
@@ -158,15 +170,22 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     }
     return finish(tx, lease, 'settled', current);
   }
+  const reconciling = new Map();
   async function reconcile(projectId, runIds) {
-    return pool.transaction(async tx => {
+    const pending = pool.transaction(async tx => {
+      let settled = true;
       for (const lease of Object.values(tx.index.reservations)) {
-        if (lease.projectId === projectId && (!runIds || runIds.has(lease.attempt))) {
-          try { await reconcileLease(tx, lease); }
-          catch { /* Isolate per-lease failure so other settled leases still release capacity. */ }
-        }
+        if (lease.projectId !== projectId || runIds && !runIds.has(lease.attempt)) continue;
+        try {
+          await reconcileLease(tx, lease);
+          if (tx.index.reservations[lease.id]) settled = false;
+        } catch { settled = false; } // Other leases can still release capacity.
       }
+      return settled;
     });
+    reconciling.set(projectId, pending);
+    try { return await pending; }
+    finally { if (reconciling.get(projectId) === pending) reconciling.delete(projectId); }
   }
 
   // Receiving or answering a message does not turn autonomous research back on.
@@ -195,7 +214,7 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     return { member, inFlight: !!member.reserved && !idle };
   }
 
-  async function liveTeam(pid, index, objectives, dashboard = false, p = workerControl.get(pid)) {
+  async function liveTeam(pid, index, objectives, dashboard = false, p = workerControl.get(pid), scheduling = false) {
     if (!index.grants[pid]) return { revision: 0, authorized: false, researchers: null, inFlight: false };
     const { grant, rows, capacity, remaining } = await pool.team(index, pid);
     // A revoked member is no longer assignable but can still hold points.
@@ -206,13 +225,14 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     }
     const states = rows.map(row => memberStatus(p, row, objectives, dashboard));
     const inFlight = states.some(s => s.inFlight) || [...transfers].some(lease => lease.projectId === pid);
-    return { revision: grant.revision, capacity, remaining, researchers: states.map(s => s.member), inFlight };
+    const researchers = states.map(({ member, inFlight }) => scheduling ? { ...member, inFlight } : member);
+    return { revision: grant.revision, capacity, remaining, researchers, inFlight };
   }
-  async function teamStatus(p, summaries) {
+  async function teamStatus(p, summaries, scheduling = false) {
     const pid = idOf(p);
     return pool.transaction(async ({ index }) => {
       const objectives = summaries ? await summaries(pid, index) : [];
-      return { ...roster.publicProject(p), ...await liveTeam(pid, index, objectives, false, p) };
+      return { ...roster.publicProject(p), ...await liveTeam(pid, index, objectives, false, p, scheduling) };
     });
   }
 
@@ -346,7 +366,6 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
   // they can pass the ordinary idle check. After resume the first bound Main
   // invocation supplies the fresh session capability; never persist that token.
   async function recoverObjectives(p, ctx, { requireAll = true, allowRebinding = false } = {}) {
-    if (!research.recoverObjective) return [];
     const projectId = idOf(p);
     const leases = await pool.transaction(({ index }) => Object.values(index.reservations)
       .filter(l => l.projectId === projectId && recoveryWorker(p, l)));
@@ -861,15 +880,36 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     });
   }
 
-  async function refinementActivity(projectId, taskId) {
+  function groupRefinement(index, projectId) {
+    const tasks = new Map(), members = index.grants[projectId]?.members ?? [];
+    const names = new Map(members.map(({ id }) => [id, index.people[id].romanName]));
+    for (const lease of Object.values(index.reservations)) {
+      if (lease.projectId !== projectId || lease.kind !== 'refinement') continue;
+      check(validText(lease.taskId) && validText(lease.attempt), 'POOL_LEDGER_INVALID');
+      if (!tasks.has(lease.taskId)) tasks.set(lease.taskId, { active: [], pending: [], names });
+      const { active, pending } = tasks.get(lease.taskId);
+      if (lease.state === 'reserved' || lease.state !== 'started' && !observed(lease)) pending.push(lease.person);
+      else active.push({ workerId: lease.person, runId: lease.attempt });
+    }
+    return taskId => tasks.get(taskId) ?? { active: [], pending: [], names };
+  }
+
+  async function refinementSnapshot(projectId) {
+    // A settlement notification can precede its commit. Join only this project's existing work.
+    const pending = reconciling.get(projectId);
+    if (pending) await bounded(pending);
+    return groupRefinement(await pool.snapshot(), projectId);
+  }
+
+  async function refinementActivity(projectId, taskId, includeRoster = false) {
     await reconcile(projectId);
     return pool.transaction(async ({ index }) => {
-      const active = [], pending = [];
-      for (const lease of forTask(index, projectId, taskId)) {
-        if (lease.state === 'reserved' || !observed(lease) && lease.state !== 'started') pending.push(lease.person);
-        else active.push({ workerId: lease.person, runId: lease.attempt });
+      const activity = groupRefinement(index, projectId)(taskId);
+      if (includeRoster) {
+        const { rows, remaining, capacity } = await pool.team(index, projectId);
+        activity.roster = { researchers: rows.map(publicResearcher), remaining, capacity };
       }
-      return { active, pending, settled: [] };
+      return activity;
     });
   }
 
@@ -886,5 +926,5 @@ export function createPrivateDispatch({ onSettled, onObjectiveReserved, recoverR
     return track(p, requestStops(p, leases, false).then(() => reconcile(pid)));
   });
   return { status, teamStatus, liveTeam, deliverObjective, operatorStop, reconcile, reconcileLease, recoverObjectives, assignObjective, withdrawObjective,
-    transferObjective, waitObjectiveSettlement, runRefinement, refinementActivity, refinementReceipt };
+    transferObjective, waitObjectiveSettlement, runRefinement, refinementActivity, refinementSnapshot, refinementReceipt };
 }

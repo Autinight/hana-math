@@ -34,7 +34,7 @@ async function prepareReview(t, decision, {
     state: goalProof ? 'completed' : 'paused',
     completionFactIds: goalProof ? [base] : [],
     title: 'Synthetic A2 Baseline Project',
-    problem: 'Prove the synthetic target theorem cleanly.',
+    exists: true, problemText: targetStatement,
   });
 
   // Only the first instance has fault injection. A restart reopens the same files.

@@ -2,24 +2,32 @@
 
 [文案目录](README.md) · [收件人](inventory.md) · [合成调用](calls.md) · [验收](checks.md)
 
-具备文档能力时注册 55 个入口，包含 204 个 `action` 分支、17 个无 `action` 的入口。共 252 个合成输入。研究注册器提供 26 个入口。各会话只选择其中一部分；原生检索不计入 App 工具。角色列为各阶段并集，具体动作取决于当前授权和职务。
+具备文档能力时注册 61 个入口，其中研究注册器提供 34 个。共 217 个 `action` 分支、18 个无 `action` 的入口、262 个合成输入。各会话只选择其中一部分；原生检索不计入 App 工具。角色列为各阶段并集，具体动作取决于当前授权和职务。
 
 ## 课题、团队与证明
 
 | 注册名与文案 | 会话 | 用途 | 样例数 |
 |---|---|---|---|
-| [`objective`](objective.md#tool-objective) | Main、Worker、Leader | Main 管理课题，成员读取本题 | [T60 · 5](calls.md#t60-objective) |
+| [`main_objective`](objective.md#tool-objective) | Main | 创建、修订、列出和读取课题 | [T60 · 4](calls.md#t60-main_objective) |
+| [`worker_objective`](objective.md#tool-objective) | Worker、Leader | 读取本题和团队 | [T60 · 1](calls.md#t60-worker_objective) |
 | [`team`](objective.md#tool-team) | Main | Main 调度成员、指定 Leader 和单独指导 | [T60 · 7](calls.md#t60-team) |
-| [`goal`](objective.md#tool-goal) | Main | Main 调度与结题，可合用多条已验结果 | [T60 · 4](calls.md#t60-goal) |
-| [`research_mode`](objective.md#tool-research_mode) | Worker、Leader | Worker 待机或恢复，待机不退点 | [T60 · 2](calls.md#t60-research_mode) |
-| [`project_notes`](objective.md#tool-project_notes) | Main、Worker、Leader | Main 维护项目笔记，成员只读 | [T60 · 3](calls.md#t60-project_notes) |
-| [`objective_notes`](objective.md#tool-objective_notes) | Main、Worker、Leader | Leader 维护课题笔记，Main 和组员查阅 | [T60 · 4](calls.md#t60-objective_notes) |
-| [`objective_memory`](objective.md#tool-objective_memory) | Main、Worker、Leader | 组员读写本题交流，Main 按题查阅 | [T60 · 5](calls.md#t60-objective_memory) |
+| [`goal`](objective.md#tool-goal) | Main | Main 查看状态与结题，可合用多条已验结果 | [T60 · 2](calls.md#t60-goal) |
+| [`research_mode`](objective.md#tool-research_mode) | Worker、Leader | 待机或恢复。待机不退点，原因自动写入 Objective Memory 并广播给同题其他成员 | [T60 · 2](calls.md#t60-research_mode) |
+| [`main_project_notes`](objective.md#tool-project_notes) | Main | 汇总团队对原题的整体理解，修订项目笔记 | [T60 · 3](calls.md#t60-main_project_notes) |
+| [`worker_project_notes`](objective.md#tool-project_notes) | Worker、Leader | 读取项目笔记 | [T60 · 1](calls.md#t60-worker_project_notes) |
+| [`main_objective_notes`](objective.md#tool-objective_notes) | Main | 按 `objectiveId` 读取课题笔记 | [T60 · 1](calls.md#t60-main_objective_notes) |
+| [`worker_objective_notes`](objective.md#tool-objective_notes) | Worker | 读取本题笔记 | [T60 · 1](calls.md#t60-worker_objective_notes) |
+| [`leader_objective_notes`](objective.md#tool-objective_notes) | Leader | 维护本题笔记，替代 `worker_objective_notes` | [T60 · 3](calls.md#t60-leader_objective_notes) |
+| [`main_objective_memory`](objective.md#tool-objective_memory) | Main | 按 `objectiveId` 读取和搜索交流记录 | [T60 · 2](calls.md#t60-main_objective_memory) |
+| [`worker_objective_memory`](objective.md#tool-objective_memory) | Worker、Leader | 读取、搜索和写入本题交流记录 | [T60 · 3](calls.md#t60-worker_objective_memory) |
 | [`objective_report`](objective.md#tool-objective_report) | Leader | Leader 向 Main 汇报 | [T60 · 1](calls.md#t60-objective_report) |
 | [`fact_submit`](objective.md#tool-fact_submit) | Worker、Leader、限时成员、精炼成员 | 新命题或另证独立送审，每次一份证明 | [T20 · 2](calls.md#t20-fact_submit) |
 | [`fact_search`](objective.md#tool-fact_search) | Main、Worker、Leader、限时主研、限时成员、精炼成员、Refiner | 按数学内容查找已验命题 | [T22 · 1](calls.md#t22-fact_search) |
-| [`fact_get`](objective.md#tool-fact_get) | Main、Worker、Leader、Verifier、限时主研、限时成员、精炼成员、Refiner | 按编号读取正式陈述，按权限取证明版本 | [T21 · 4](calls.md#t21-fact_get) |
-| [`fact_graph`](objective.md#tool-fact_graph) | Main、Worker、Leader、Refiner | 查询证明依赖；Main 可切换证明 | [T60 · 7](calls.md#t60-fact_graph) |
+| [`fact_get`](objective.md#tool-fact_get) | Main、Worker、Leader、限时主研、限时成员、精炼成员、Refiner | 按编号读取正式陈述，按权限取证明版本 | [T21 · 4](calls.md#t21-fact_get) |
+| [`verifier_fact_get`](objective.md#tool-verifier_fact_get) | Verifier | 按编号读取已验命题正式陈述（仅 `factId` 与 `cursor`） | [T60 · 1](calls.md#t60-verifier_fact_get) |
+| [`main_fact_graph`](objective.md#tool-fact_graph) | Main | 查询证明依赖、切换活跃证明 | [T60 · 7](calls.md#t60-main_fact_graph) |
+| [`worker_fact_graph`](objective.md#tool-fact_graph) | Worker、Leader | 只读查询证明依赖 | [T60 · 6](calls.md#t60-worker_fact_graph) |
+| [`refiner_fact_graph`](objective.md#tool-fact_graph) | Refiner | 只读查询精炼范围内的证明依赖 | [T60 · 6](calls.md#t60-refiner_fact_graph) |
 | [`fact_prune`](objective.md#tool-fact_prune) | Main | 预览、归档、恢复和搜索归档 | [T60 · 4](calls.md#t60-fact_prune) |
 | [`fact_revoke`](objective.md#tool-fact_revoke) | Main | 分开处理撤证和否定命题 | [T32 · 3](calls.md#t32-fact_revoke) |
 | [`math_material_read`](objective.md#tool-math_material_read) | Main、Worker、Leader、限时主研、限时成员、限时核验、精炼成员、精炼核验、Refiner、覆盖核验 | 读取分配的材料和方法 | [T58 · 2](calls.md#t58-math_material_read) |
@@ -35,7 +43,7 @@
 | [`search_arxiv_theorems`](tools/planning.md#t15-search_arxiv_theorems) | Main、Worker、Leader、Verifier、限时主研、限时成员、限时核验、精炼成员、精炼核验、Refiner、editor、citation | Matlas 按数学陈述语义检索 arXiv，引用前另核原文 | [T15 · 1](calls.md#t15-search_arxiv_theorems) |
 | [`math_verification_report`](tools/study.md#t10-math_verification_report) | Verifier、限时核验、精炼核验 | 提交候选证明的独立判定 | [T10 · 2](calls.md#t10-math_verification_report) |
 | [`math_project`](tools/project.md#t01-math_project) | 外部（按权限） | 外部项目管理、按名停止和复核，报告与定稿分开 | [T01 · 28](calls.md#t01-math_project) |
-| [`math_goal`](tools/control.md#t03-math_goal) | 外部（按权限） | 外部助手管理授权、首次启动及换任 | [T03 · 5](calls.md#t03-math_goal) |
+| [`math_goal`](tools/control.md#t03-math_goal) | 外部（按权限） | Director 和普通外部助手管理启动、暂停、停止、恢复及换任 | [T03 · 5](calls.md#t03-math_goal) |
 | [`math_proof_refinement`](tools/refinement.md#t33-math_proof_refinement) | 外部（按权限） | 外部计划、查阅、停止及疑误处理 | [T33 · 11](calls.md#t33-math_proof_refinement) |
 | [`math_team_refinement`](tools/refinement.md#t33-math_proof_refinement) | Refiner | 分支调度，指定获准研究员并核对共用额度 | [T33 · 14](calls.md#t33-math_team_refinement) |
 | [`math_coverage_report`](tools/study.md#t10-math_verification_report) | 覆盖核验 | 独立审查原目标覆盖情况 | [T10 · 2](calls.md#t10-math_coverage_report) |

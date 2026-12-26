@@ -14,7 +14,6 @@ import {
   loadPaperMeta,
   loadPaperProposals,
   normalizeProjectLineage,
-  loadProjectMeta,
 } from '../packages/hana-math/data-compat.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
@@ -252,7 +251,7 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
     state: 'ready',
   };
   const legacyPrimarySnapshot = JSON.stringify(legacyPrimaryRaw);
-  const legacyPrimary = loadProjectMeta(legacyPrimaryRaw, { projectId: 'project-legacy-main', goalState: 'paused' });
+  const legacyPrimary = normalizeProjectLineage(legacyPrimaryRaw, { projectId: 'project-legacy-main', goalState: 'paused' });
   assert.equal(legacyPrimary.projectKind, 'primary');
   assert.equal(legacyPrimary.goalLineageId, 'project-legacy-main');
   assert.equal(legacyPrimary.workspaceGeneration, 1);
@@ -263,12 +262,10 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   assert.equal(JSON.stringify(legacyPrimaryRaw), legacyPrimarySnapshot, 'Input raw object must never be mutated');
 
   const unversioned = { projectId: 'project-unversioned' };
-  assert.equal(loadProjectMeta(unversioned).schemaVersion, 1);
+  assert.equal(normalizeProjectLineage(unversioned).projectKind, 'primary');
   assert.deepEqual(unversioned, { projectId: 'project-unversioned' });
   const privateProject = { schemaVersion: 2, projectId: 'project-private', researchers: [] };
-  const view = loadProjectMeta(privateProject);
-  assert.equal(view.schemaVersion, 2);
-  assert.notEqual(view.researchers, privateProject.researchers);
+  assert.equal(normalizeProjectLineage(privateProject).projectKind, 'primary');
   assert.deepEqual(privateProject, { schemaVersion: 2, projectId: 'project-private', researchers: [] });
 
   // Legacy archived primary
@@ -280,7 +277,7 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   assert.equal(legacyArchived.lifecycle, 'archived');
 
   // 2) Legacy subprojects (with parentProjectId and/or depth >= 1) MUST classify as subproject, NEVER primary
-  const legacySubByParent = loadProjectMeta({
+  const legacySubByParent = normalizeProjectLineage({
     schemaVersion: 1,
     projectId: 'project-sub-001',
     parentProjectId: 'project-legacy-main',
@@ -304,7 +301,7 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   assert.equal(legacySubByDepth.workspaceGeneration, null);
 
   // 3) Valid Gen 2 succession project and superseded Gen 1 project
-  const gen1Superseded = loadProjectMeta({
+  const gen1Superseded = normalizeProjectLineage({
     schemaVersion: 1,
     projectId: 'project-lin-gen1',
     projectKind: 'primary',
@@ -319,7 +316,7 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   assert.equal(gen1Superseded.lifecycle, 'superseded');
   assert.equal(gen1Superseded.supersededByProjectId, 'project-lin-gen2');
 
-  const gen2Active = loadProjectMeta({
+  const gen2Active = normalizeProjectLineage({
     schemaVersion: 1,
     projectId: 'project-lin-gen2',
     projectKind: 'primary',
@@ -342,7 +339,7 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   assert.equal(gen2Active.derivedFrom.sourceContentHash, hash);
 
   // 4) Valid derived new-goal project
-  const derivedNewGoal = loadProjectMeta({
+  const derivedNewGoal = normalizeProjectLineage({
     schemaVersion: 1,
     projectId: 'project-theta-ext',
     projectKind: 'primary',
@@ -423,7 +420,7 @@ test('Succession Phase 1A: project classification & lineage compat protects lega
   ];
   for (const raw of invalidCases) {
     assert.throws(
-      () => loadProjectMeta({ schemaVersion: 1, ...raw }),
+      () => normalizeProjectLineage({ schemaVersion: 1, ...raw }),
       (err) => err.code === 'PROJECT_RECORD_INVALID',
       `Expected PROJECT_RECORD_INVALID for ${raw.projectId}`,
     );

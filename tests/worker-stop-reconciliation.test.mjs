@@ -20,10 +20,17 @@ async function bytes(root) {
 }
 const goalStatus = (f, p, ctx = origin) => f.service.goal('status', { projectId: p.projectId }, ctx);
 async function startGoal(f, p) {
-  const result = await f.service.goal('start', { projectId: p.projectId, authorized: true, maxAutomaticContinues: 1 }, origin);
+  const result = await f.service.goal('start', { projectId: p.projectId, authorized: true }, origin);
   for (let i = 0; i < 6; i++) await turn(); return result;
 }
-const scopeOf = async (f, p) => JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/main-controls', p.projectId + '.json'))).workerStopScope;
+const goalFile = (f, p) => path.join(f.dataDir, 'research/main-controls', p.projectId + '.json');
+const scopeOf = async (f, p) => JSON.parse(await fs.readFile(goalFile(f, p))).workerStopScope;
+async function settleRun(f, p, run) {
+  Object.assign(f.jobs.get(run.runId), clean());
+  // The software Worker has no settlement callback. Drain the lease before observing Goal.
+  const team = await f.service.invokeObjective('team', { action: 'status' }, p.context);
+  assert.equal(team.remaining, 2);
+}
 async function assigned(t, behavior = {}) {
   const f = await fixture(t, { recoveryIdle: true, ...behavior }), p = await f.create({ problem: 'opaque worker stop', startGoal: false });
   const pool = createPrivatePool(f.sdk), researchers = ['Iris', 'Rowan'], ids = {};
@@ -90,7 +97,7 @@ test('workerStop captures all stop targets including explicit no-run, and status
   const targets = [{ workerId: ids.Rowan, runId: null, complete: true }, { workerId: ids.Iris, runId: run.runId, complete: true }];
   assert.deepEqual(await scopeOf(f, p), { generation: stopped.workerStop.generation, targets });
   assert.equal(stopped.workerStop.cleanupPending, true); assert.equal(stopped.workerStopReconciliation.state, 'pending');
-  Object.assign(f.jobs.get(run.runId), clean());
+  await settleRun(f, p, run);
   const before = await bytes(f.dataDir), counts = Object.fromEntries(Object.entries(f.calls).map(([key, calls]) => [key, calls.length]));
   const originalStatus = f.research.projectWorkerStatus, originalStop = f.research.stopProjectWorker;
   f.research.projectWorkerStatus = () => assert.fail('No refresh/status in read-only evidence');
@@ -101,7 +108,7 @@ test('workerStop captures all stop targets including explicit no-run, and status
     const current = await goalStatus(f, p), report = await f.service.doctor({ projectId: p.projectId }, p.context);
     assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(current.workerStopReconciliation.source, 'loaded-memory');
     assert.deepEqual(current.workerStop, stopped.workerStop); assert.equal(Object.hasOwn(current, 'workerStopScope'), false);
-    assert.deepEqual(current.continuationBudget, stopped.continuationBudget);
+    assert.equal(current.generation, stopped.generation);
     assert.equal(report.goal.cleanupPending, false);
     assert.deepEqual(current.workerStopReconciliation.targets.map(({ runId, complete }) => ({ runId, complete })),
       targets.map(({ runId, complete }) => ({ runId, complete })));
@@ -124,7 +131,8 @@ test('workerStop bound-main complete verifies canonical facts through Project Co
   assert.deepEqual(completed.completion.factIds, [root]);
   const scope = await scopeOf(f, p);
   assert.deepEqual(scope.targets, [{ workerId: ids.Iris, runId: run.runId, complete: true }]);
-  assert.equal(completed.workerStopReconciliation.state, 'pending'); Object.assign(f.jobs.get(run.runId), clean());
+  assert.equal(completed.workerStopReconciliation.state, 'pending');
+  await settleRun(f, p, run);
   const before = await bytes(f.dataDir), current = await f.service.invokeObjective('goal', { action: 'status' }, p.context);
   assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(current.workerStopReconciliation.source, 'loaded-memory');
   assert.deepEqual(current.workerStop, completed.workerStop); assert.equal(current.workerStop.cleanupPending, true);
@@ -168,12 +176,13 @@ test('workerStop an unrelated pending Project Core job does not make a known wor
   const unrelated = f.service.result({ projectId: p.projectId, factId: 'b'.repeat(16) }, p.context); await entered.promise;
   try {
     assert.ok((await f.service.doctor({ projectId: p.projectId }, p.context)).issues.includes('PROJECT_CORE_UNSETTLED'));
-    const stopped = await f.service.invokeObjective('goal', { action: 'stop' }, p.context);
+    const stopped = await f.service.goal('stop', { projectId: p.projectId }, origin);
     assert.equal(stopped.workerStop.cleanupPending, true);
     assert.deepEqual((await scopeOf(f, p)).targets, [{ workerId: ids.Iris, runId: run.runId, complete: true }]);
     const job = f.jobs.get(run.runId); Object.assign(job, clean(), { coreTaskSettlementPending: true });
     assert.equal((await goalStatus(f, p)).workerStopReconciliation.state, 'pending', 'Known targets still require every run resource clear');
-    Object.assign(job, clean()); const before = await bytes(f.dataDir), current = await goalStatus(f, p);
+    await settleRun(f, p, run);
+    const before = await bytes(f.dataDir), current = await goalStatus(f, p);
     assert.equal(current.workerStopReconciliation.state, 'settled'); assert.equal(current.workerStopReconciliation.source, 'loaded-memory');
     assert.deepEqual(current.workerStop, stopped.workerStop); assert.equal(current.workerStop.cleanupPending, true);
     const report = await f.service.doctor({ projectId: p.projectId }, p.context);
@@ -198,6 +207,46 @@ test('workerStop old scope stays bound after resume and a new active run; a seco
   const stoppedAgain = await f.service.goal('stop', { projectId: p.projectId }, origin);
   assert.equal((await scopeOf(f, p)).generation, stoppedAgain.workerStop.generation);
   assert.equal((await scopeOf(f, p)).targets[0].runId, second.runId); assert.equal(stoppedAgain.workerStopReconciliation.state, 'pending');
+});
+
+test('workerStop force after a lost receipt cannot stop a later run of the same researcher', async t => {
+  const { f, p, start, ids } = await assigned(t);
+  const { projectId } = p, first = await start();
+  const stop = f.research.stopProjectWorker;
+  let intent;
+  f.research.stopProjectWorker = async (...args) => {
+    intent ??= await fs.readFile(goalFile(f, p));
+    return stop(...args);
+  };
+  await f.service.goal('stop', { projectId }, origin);
+  const { workerStop, workerStopScope } = JSON.parse(intent);
+  assert.equal(workerStop.state, 'pending');
+  assert.deepEqual(workerStopScope.targets, [{ workerId: ids.Iris, runId: first.runId, complete: true }]);
+  await settleRun(f, p, first);
+  await f.service.goal('resume', { projectId }, origin);
+  const second = await start();
+  assert.equal(second.state, 'started');
+  assert.notEqual(second.runId, first.runId);
+  await f.service.dispose();
+  // Replay only the early Goal write; Project now owns a newer run for Iris.
+  await fs.writeFile(goalFile(f, p), intent);
+  f.research.projectWorkerReconcile = async ({ projectId, targets }, { guard }) => {
+    guard();
+    assert.deepEqual(targets, [{ workerId: ids.Iris, runId: first.runId }]);
+    const view = f.research.projectWorkerDiagnostic(projectId, first.runId);
+    assert.equal(runSettlementState(view), 'settled');
+    return { runs: [{ ...targets[0], view, settled: true, status: 'already-settled', persisted: false }] };
+  };
+  await f.open();
+  assert.equal((await goalStatus(f, p)).remaining, 1);
+  assert.deepEqual(f.calls.stops.map(call => call.runId), [first.runId]);
+  await f.service.goal('pause', { projectId }, origin);
+  const forced = await f.service.goal('stop', { projectId, force: true }, origin);
+  assert.equal(forced.workerStopReconciliation.state, 'settled');
+  assert.deepEqual(await scopeOf(f, p), workerStopScope);
+  assert.equal(f.calls.stops.some(call => call.runId === second.runId), false);
+  assert.equal(f.jobs.get(second.runId).state, 'running');
+  assert.equal((await goalStatus(f, p)).remaining, 1);
 });
 
 for (const window of ['before-admission', 'after-admission']) test(`workerStop inflight start ${window} scope stays incomplete and never backfills the late run`, async t => {

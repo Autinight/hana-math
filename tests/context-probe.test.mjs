@@ -67,7 +67,7 @@ async function fixture(t) {
       async fail(taskId, error) { track('tasks.fail', { taskId }); failed.push({ taskId, error }); const record = { ...taskRecords.get(taskId), status: 'failed', error, updatedAt: Date.now(), completedAt: Date.now() }; taskRecords.set(taskId, record); return structuredClone(record); },
     },
   };
-  let service = createContextProbe(sdk, contexts);
+  let service = await createContextProbe(sdk, contexts);
   t.after(async () => { await service.dispose(); await fs.rm(dataDir, { recursive: true, force: true }); });
   const emit = (event, sourcePath = session.sessionPath) => { for (const { callback } of listeners) callback(event, sourcePath); };
   // Software-fixture waiting only. Production get is deliberately non-draining.
@@ -118,7 +118,7 @@ async function fixture(t) {
     taskRecords.set(taskId, { ...taskRecords.get(taskId), status, updatedAt: Date.now(), ...(['failed', 'canceled', 'aborted'].includes(status) ? { error: 'Fixture host task reason' } : {}) });
     for (const controller of taskStreams.get(taskId) || []) controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify(taskRecords.get(taskId))}\n\n`));
   };
-  return { sdk, contexts, controls, calls, listeners, taskRecords, taskStreams, taskEvent, completed, failed, dataDir, texts, emit, readOne, reads, end, start, enqueue, settled, waitReads, waitForProbe, get probe() { return probe; }, get session() { return session; }, get service() { return service; }, restart(options) { service = createContextProbe(sdk, contexts, options); return service; } };
+  return { sdk, contexts, controls, calls, listeners, taskRecords, taskStreams, taskEvent, completed, failed, dataDir, texts, emit, readOne, reads, end, start, enqueue, settled, waitReads, waitForProbe, get probe() { return probe; }, get session() { return session; }, get service() { return service; }, async restart() { service = await createContextProbe(sdk, contexts); } };
 }
 
 test('setup is inference-free; explicit start uses isolated role/session, selects read only, subscribes before send', async (t) => {
@@ -238,23 +238,44 @@ test('180-second deadline aborts exact recorded session and unsubscribes; late e
 test('explicit stop and dispose stop only owned probes and never purge Agent records', async (t) => {
   const f = await fixture(t); const a = await f.start();
   assert.equal((await f.service.stop(a.probeId)).state, 'stopped');
+  await assert.rejects(f.service.stop('missing'), { code: 'ENOENT' });
   const b = await f.start(); await f.service.dispose();
   assert.equal((await f.settled(b.probeId)).state, 'stopped'); assert.equal(f.listeners.size, 0);
   assert.equal(f.calls.filter((call) => call.name === 'sessions.abort').length, 2);
-  await assert.rejects(f.service.stop('missing'), { code: 'ENOENT' });
+  await assert.rejects(f.service.stop('missing'), { code: 'PROBE_DISPOSED' });
   await assert.rejects(f.start(), { code: 'PROBE_DISPOSED' });
 });
 
-test('recovery aborts recorded unfinished own sessions and marks interrupted without model replay', async (t) => {
-  const f = await fixture(t); const started = await f.start(); await f.service.dispose();
-  const filename = path.join(f.dataDir, `context/probe-runs/${started.probeId}.json`);
-  const record = JSON.parse(await fs.readFile(filename)); record.state = 'running'; await fs.writeFile(filename, JSON.stringify(record));
-  const before = f.calls.length; f.restart();
-  const result = await f.settled(started.probeId); assert.equal(result.state, 'interrupted');
-  assert.deepEqual(f.calls.slice(before).map((call) => call.name), ['sessions.abort', 'tasks.fail']);
+function historicalSessions(f, sessions) {
+  f.sdk.sessions.get = async ({ sessionId }) => { f.calls.push({ name: 'sessions.get', input: { sessionId } }); return { session: sessions.get(sessionId) }; };
+  f.sdk.sessions.list = async ({ agentId }) => { f.calls.push({ name: 'sessions.list', input: { agentId } }); return { sessions: [...sessions.values()].filter(s => s.agentId === agentId) }; };
+}
+
+async function restartWithProbe(f, patch = {}) {
+  const record = { ...await f.start(), ...patch };
+  const task = f.taskRecords.get(record.taskId);
+  // Release fixture listeners, then restore the pre-disposal journal and Host task.
+  await f.service.dispose();
+  f.taskRecords.set(record.taskId, task);
+  historicalSessions(f, new Map([[record.sessionId, { ...f.session, path: record.sessionPath,
+    ownerPluginId: 'hana-math', kind: null, lifecycle: 'active' }]]));
+  await fs.writeFile(path.join(f.dataDir, `context/probe-runs/${record.probeId}.json`), JSON.stringify(record));
+  f.calls.length = 0;
+  await f.restart();
+  return record;
+}
+
+test('an unfinished probe is readable after restart; only explicit stop aborts its session and settles its task', async t => {
+  const f = await fixture(t), record = await restartWithProbe(f);
+  assert.deepEqual(await f.service.get(record.probeId), record);
+  assert.deepEqual(f.calls, []);
+  const result = await f.service.stop(record.probeId);
+  assert.equal(result.state, 'stopped'); assert.equal(result.cleanupPending, false);
   assert.equal(result.abortOutcome, 'aborted'); assert.match(result.limitation, /unexpected App crash/);
-  assert.equal((await f.service.stop(started.probeId)).state, 'interrupted');
-  assert.equal(f.calls.findLast((call) => call.name === 'sessions.abort').input.sessionId, record.sessionId);
+  assert.deepEqual(await f.service.stop(record.probeId), result);
+  assert.deepEqual(f.calls.map(call => call.name), ['sessions.get', 'sessions.list', 'sessions.abort', 'tasks.get', 'tasks.fail']);
+  assert.equal(f.calls.find(call => call.name === 'sessions.abort').input.sessionId, record.sessionId);
+  assert.equal(f.failed.at(-1).taskId, record.taskId);
 });
 
 test('deferred probe startup leaves unrelated history untouched and verifies only the explicit stop target', async t => {
@@ -262,8 +283,7 @@ test('deferred probe startup leaves unrelated history untouched and verifies onl
     const f = await fixture(t);
     await f.service.dispose();
     const sdkSessions = new Map(), records = [];
-    f.sdk.sessions.get = async ({ sessionId }) => { f.calls.push({ name: 'sessions.get', input: { sessionId } }); return { session: sdkSessions.get(sessionId) }; };
-    f.sdk.sessions.list = async ({ agentId }) => { f.calls.push({ name: 'sessions.list', input: { agentId } }); return { sessions: [...sdkSessions.values()].filter(s => s.agentId === agentId) }; };
+    historicalSessions(f, sdkSessions);
     for (let i = 0; i < count; ++i) {
       const probeId = `probe-${randomUUID()}`, projectId = `fixture-${i}`, role = 'worker';
       const taskId = `historic-task-${i}`, sessionId = `historic-session-${i}`, agentId = `hana-math-probe-worker-${randomUUID()}`;
@@ -277,7 +297,10 @@ test('deferred probe startup leaves unrelated history untouched and verifies onl
       f.taskRecords.set(taskId, { taskId, scope: 'app', pluginId: 'hana-math', handlerKey: null, status: 'pending', metadata: { probeId, projectId, role } });
       await fs.writeFile(file, JSON.stringify(record)); records.push({ file, record });
     }
-    await f.restart({ deferHistoricalWork: true }).recoveryReady;
+    const invalidId = `probe-${randomUUID()}`;
+    if (count === 2) await fs.writeFile(path.join(f.dataDir, `context/probe-runs/${invalidId}.json`), '{}');
+    await f.restart();
+    if (count === 2) await assert.rejects(f.service.get(invalidId), { code: 'INVALID_PROBE_RECORD' });
     for (const { file, record } of records) {
       assert.deepEqual(await f.service.get(record.probeId), record);
       assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(record));
@@ -293,12 +316,19 @@ test('deferred probe startup leaves unrelated history untouched and verifies onl
       assert.equal(failed.abortError, 'STOP_SESSION_MISMATCH');
       assert.deepEqual(f.calls.splice(0).map(c => c.name), ['sessions.get', 'sessions.list']);
       row.cwd = record.cwd;
-      f.taskRecords.get(record.taskId).metadata.probeId = other.record.probeId;
+      const metadata = f.taskRecords.get(record.taskId).metadata;
+      metadata.probeId = other.record.probeId;
       const unbound = await f.service.stop(record.probeId);
       assert.equal(unbound.state, 'running');
       assert.equal(unbound.taskDeliveryError, 'TASK_RECEIPT_INVALID');
       assert.deepEqual(f.calls.splice(0).map(c => c.name), ['sessions.get', 'sessions.list', 'sessions.abort', 'tasks.get']);
-      f.taskRecords.get(record.taskId).metadata.probeId = record.probeId;
+      metadata.probeId = record.probeId;
+      metadata.role = 'verifier';
+      const wrongRole = await f.service.stop(record.probeId);
+      assert.equal(wrongRole.taskDeliveryError, 'TASK_RECEIPT_INVALID');
+      assert.equal(wrongRole.cleanupPending, true);
+      assert.deepEqual(f.calls.splice(0), [{ name: 'tasks.get', input: { taskId: record.taskId } }]);
+      metadata.role = record.role;
       const [stopped, sameStop] = await Promise.all([f.service.stop(record.probeId), f.service.stop(record.probeId)]);
       assert.deepEqual(stopped, sameStop);
       assert.equal(stopped.state, 'stopped');
@@ -312,8 +342,14 @@ test('deferred probe startup leaves unrelated history untouched and verifies onl
       await f.service.dispose(); f.calls.length = 0;
     } else await f.service.dispose();
     assert.deepEqual(f.calls, []);
-    await f.restart().recoveryReady;
-    assert.deepEqual(f.calls.map(c => c.name), count === 2 ? ['sessions.abort', 'tasks.fail'] : []);
+    await f.restart();
+    assert.deepEqual(f.calls, []);
+    if (count === 2) {
+      const [target, other] = records;
+      assert.equal((await f.service.get(target.record.probeId)).state, 'stopped');
+      assert.deepEqual(await f.service.get(other.record.probeId), other.record);
+      assert.equal(await fs.readFile(other.file, 'utf8'), JSON.stringify(other.record));
+    }
   });
 });
 
@@ -450,21 +486,29 @@ test('late event unsubscribe and reader-cancel failures remain visible after hos
 });
 
 test('recovery abort and task delivery errors survive explicit stop and remain in history after retry', async (t) => {
-  const f = await fixture(t); const started = await f.start(); await f.service.dispose();
-  const filename = path.join(f.dataDir, `context/probe-runs/${started.probeId}.json`);
-  const record = JSON.parse(await fs.readFile(filename)); record.state = 'running'; await fs.writeFile(filename, JSON.stringify(record));
+  const f = await fixture(t);
+  const started = await restartWithProbe(f, { state: 'interrupted', error: 'PROCESS_RESTARTED', cleanupPending: true });
+  assert.deepEqual(await f.service.get(started.probeId), started);
+  assert.deepEqual(f.calls, []);
   f.controls.errorAt = 'sessions.abort'; const originalFail = f.sdk.tasks.fail;
   f.sdk.tasks.fail = async () => { const error = new Error('private fixture message'); error.code = 'DELIVERY_DENIED'; throw error; };
-  f.restart(); const recovered = await f.settled(started.probeId);
-  assert.equal(recovered.state, 'interrupted'); assert.equal(recovered.abortOutcome, 'failed'); assert.equal(recovered.taskDelivery, 'failed');
+  const recovered = await f.service.stop(started.probeId);
+  assert.equal(recovered.state, 'interrupted'); assert.equal(recovered.abortOutcome, 'failed');
+  assert.equal(recovered.cleanupPending, true); assert.equal(recovered.taskDelivery, 'pending');
+  assert.equal(f.calls.some(call => call.name === 'tasks.get'), false);
+  f.controls.errorAt = null;
   const stopped = await f.service.stop(started.probeId);
   assert.equal(stopped.state, 'interrupted'); assert.equal(stopped.error, 'PROCESS_RESTARTED');
   assert.equal(stopped.abortError, 'FORBIDDEN'); assert.equal(stopped.taskDeliveryError, 'DELIVERY_DENIED');
   assert.doesNotMatch(JSON.stringify(stopped), /private fixture message/);
-  f.controls.errorAt = null; f.sdk.tasks.fail = originalFail;
+  assert.equal(stopped.cleanupPending, true); assert.equal(stopped.taskDelivery, 'failed');
+  f.sdk.tasks.fail = originalFail;
   const retried = await f.service.stop(started.probeId);
   assert.equal(retried.abortOutcome, 'aborted'); assert.equal(retried.taskDelivery, 'recorded');
+  assert.equal(retried.state, 'interrupted'); assert.equal(retried.cleanupPending, false);
+  assert.ok(retried.errors.some((entry) => entry.code === 'FORBIDDEN'));
   assert.ok(retried.errors.some((entry) => entry.code === 'DELIVERY_DENIED'));
+  assert.deepEqual(await f.service.get(started.probeId), retried);
 });
 
 for (const mode of ['stop', 'timeout']) test(`late accepted send after ${mode} triggers a second exact abort and leaves no successful probe`, async (t) => {

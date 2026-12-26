@@ -41,6 +41,7 @@ async function fixture(t, hooks = {}, realCore = false) {
         if (hooks.createError) throw hooks.createError;
         return hooks.createReceipt ? hooks.createReceipt(clone(record)) : clone(record);
       },
+      async list() { return hooks.listTasks?.(clone([...tasks.values()])) ?? []; },
       async get(id) { events.push('get'); return hooks.getReceipt ? hooks.getReceipt(clone(tasks.get(id))) : clone(tasks.get(id)); },
       async complete(id, result) {
         events.push('complete'); assert.ok(disposals.has(id), 'Core dispose must precede complete');
@@ -234,11 +235,11 @@ test('late genuine IPC refusal cannot replace the selected primary disposal erro
   assert.equal(f.events.includes('runtime.start'), false);
 });
 
-test('all seven internal main operations get distinct fresh control scopes and fixed immutable identity', async (t) => {
+test('internal Main reads and writes get distinct fresh control scopes and fixed immutable identity', async (t) => {
   const f = await fixture(t);
   f.options.projectId = 'other'; f.options.author = 'other';
-  for (const [operation, args] of [['gm_add', { kind: 'master_guidance', claim: 'opaque' }], ['gm_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }],
-    ['fact_revoke', { fact_id: '0123456789abcdef', reason: 'opaque' }], ['fact_list', {}], ['fact_list_page', { limit: 1 }], ['fact_get', { fact_id: '0123456789abcdef' }]]) await f.access.call(operation, args);
+  for (const [operation, args] of [['objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }], ['objective_fact_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }],
+    ['objective_fact_revoke', { action: 'revoke_fact', factId: '0123456789abcdef', reason: 'opaque' }], ['fact_list', {}], ['fact_list_page', { limit: 1 }], ['fact_get', { fact_id: '0123456789abcdef' }]]) await f.access.call(operation, args);
   assert.equal(new Set(f.calls.map((call) => call.binding.runId)).size, 7); assert.equal(f.tasks.size, 7);
   for (const call of f.calls) { assert.equal(call.binding.role, 'main'); assert.equal(call.binding.projectId, 'project-a'); assert.equal(call.binding.author, 'main-agent'); assert.equal(Object.hasOwn(call.binding, 'workerId'), false); }
   assert.equal(f.events.filter((event) => event === 'complete').length, 7);
@@ -246,15 +247,15 @@ test('all seven internal main operations get distinct fresh control scopes and f
 
 test('forbidden operations, identity/path selectors and exotic JSON are rejected before task creation', async (t) => {
   const f = await fixture(t);
-  for (const operation of ['fact_submit', 'prepare_submission', 'local_memory_read', 'local_memory_append', 'constructor', '__proto__']) await rejected(f.access.call(operation, {}), 'PROJECT_CORE_FORBIDDEN_OPERATION');
+  for (const operation of ['fact_submit', 'prepare_submission', 'local_memory_read', 'local_memory_append', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'subgoal_list', 'worker_context', 'fact_revoke', 'constructor', '__proto__']) await rejected(f.access.call(operation, {}), 'PROJECT_CORE_FORBIDDEN_OPERATION');
   for (const args of [{ context: { role: 'worker' } }, { workerId: 'worker-a' }, { projectId: 'other' }, { runId: 'existing' }, { taskId: 'old' }, { path: '/outside' }]) for (const operation of ['fact_list', 'fact_list_page']) await rejected(f.access.call(operation, args), 'PROJECT_CORE_INVALID_INPUT');
   let evaluated = false;
-  await rejected(f.access.call('gm_search', { get query() { evaluated = true; return 'opaque'; } }), 'PROJECT_CORE_INVALID_INPUT');
-  await rejected(f.access.call('gm_search', new Proxy({}, { ownKeys() { evaluated = true; return []; } })), 'PROJECT_CORE_INVALID_INPUT');
-  await rejected(f.access.call('gm_search', { query: 'x'.repeat((1 << 20) + 1) }), 'PROJECT_CORE_INVALID_INPUT');
+  await rejected(f.access.call('objective_fact_search', { get query() { evaluated = true; return 'opaque'; } }), 'PROJECT_CORE_INVALID_INPUT');
+  await rejected(f.access.call('objective_fact_search', new Proxy({}, { ownKeys() { evaluated = true; return []; } })), 'PROJECT_CORE_INVALID_INPUT');
+  await rejected(f.access.call('objective_fact_search', { query: 'x'.repeat((1 << 20) + 1) }), 'PROJECT_CORE_INVALID_INPUT');
   await rejected(f.access.call('fact_list', {}, { role: 'worker' }), 'PROJECT_CORE_INVALID_INPUT');
   class Exotic extends Array { toJSON() { evaluated = true; return []; } }
-  await rejected(f.access.call('gm_search', { query: 'opaque', kinds: new Exotic() }), 'PROJECT_CORE_INVALID_INPUT');
+  await rejected(f.access.call('objective_fact_prune', { action: 'preview', factIds: new Exotic() }), 'PROJECT_CORE_INVALID_INPUT');
   assert.equal(evaluated, false); assert.equal(f.tasks.size, 0);
   await f.access.call('fact_list', {});
 });
@@ -299,8 +300,8 @@ test('Host recycling requires final saved revision, exact result identity and th
     await recycleSettledProjectRead(f.access, await read());
   }
   assert.equal(f.recycleCalls.length, 4); assert.equal(new Set(f.recycleCalls).size, 4); assert.equal(f.tasks.size, 0);
-  for (const [operation, args] of [['gm_add', { kind: 'direction', claim: 'opaque' }], ['fact_revoke', { fact_id: readFactId, reason: 'opaque' }],
-    ['gm_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }], ['fact_list', {}]]) {
+  for (const [operation, args] of [['objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }], ['objective_fact_revoke', { action: 'revoke_fact', factId: readFactId, reason: 'opaque' }],
+    ['objective_fact_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }], ['fact_list', {}]]) {
     assert.equal(recycleSettledProjectRead(f.access, await f.access.call(operation, args)), undefined);
   }
   assert.equal(f.recycleCalls.length, 4); assert.equal(f.tasks.size, 5);
@@ -382,7 +383,7 @@ test('known Core rejection survives diagnostics and successful cleanup releases 
   const coreError = failure('RESEARCH_RUNTIME_REJECTED', { phase: 'core-envelope', indeterminate: false, startOutcome: 'acknowledged', processTerminalConfirmed: true,
     runtimeState: 'exited', exitCode: 0, enforcement: 'full', backend: 'seatbelt', cleanup: { confirmed: true } });
   const f = await fixture(t, { coreError });
-  const error = await rejected(f.access.call('gm_add', { kind: 'invalid', claim: 'opaque' }), 'RESEARCH_RUNTIME_REJECTED');
+  const error = await rejected(f.access.call('objective_fact_prune', { action: 'invalid' }), 'RESEARCH_RUNTIME_REJECTED');
   assert.equal(error.state.current.outcome.failure.runtime.indeterminate, false);
   assert.equal(error.state.current.outcome.failure.runtime.runtimeState, 'exited');
   assert.equal(error.state.current.outcome.failure.runtime.exitCode, 0);
@@ -397,7 +398,7 @@ test('confirmed resource cleanup and task settlement never erase mutation indete
     enforcement: 'full', backend: 'seatbelt', cleanup: { confirmed: true } });
   const records = new Map();
   const f = await fixture(t, { coreError, onState(record) { records.set(record.operationId, clone(record)); } });
-  const error = await rejected(f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }), 'RESEARCH_RUNTIME_REJECTED');
+  const error = await rejected(f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }), 'RESEARCH_RUNTIME_REJECTED');
   const operationId = error.state.current.operationId;
   assert.equal(error.state.pending, false);
   assert.equal(error.state.current.outcome.failure.runtime.indeterminate, true);
@@ -430,10 +431,41 @@ test('create error without authoritative receipt remains unresolved; no Core or 
   await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_BUSY');
 });
 
+test('a lost task receipt can settle only the matching task, without starting Core or replaying create', async t => {
+  const f = await fixture(t, { createError: failure('APP_HOST_ERROR'), listTasks: rows => rows });
+  const error = await rejected(f.access.call('fact_list', {}), 'APP_HOST_ERROR');
+  assert.equal(error.state.pending, false);
+  assert.equal(error.state.current.outcome.state, 'not-started');
+  assert.equal(error.state.current.taskStatus, 'failed');
+  assert.equal(f.events.filter(event => event === 'create').length, 1);
+  assert.equal(f.events.includes('factory'), false);
+  assert.equal(f.events.includes('fail'), true);
+  f.hooks.createError = null;
+  await f.access.call('fact_list', {});
+  assert.equal(f.calls.length, 1);
+});
+
+test('an unusable create response can be reconciled by a unique list and get match', async t => {
+  const f = await fixture(t, { createReceipt: () => null, listTasks: rows => rows });
+  const error = await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_TASK_RECEIPT_INVALID');
+  assert.equal(error.state.pending, false);
+  assert.deepEqual(f.events.filter(event => !event.startsWith('state:')), ['create', 'get', 'fail']);
+});
+
+test('lost create receipt with conflicting list and get identities remains unsettled', async t => {
+  const f = await fixture(t, {
+    createError: failure('APP_HOST_ERROR'), listTasks: rows => rows, expectUnsettled: true,
+    getReceipt: row => ({ ...row, metadata: { ...row.metadata, externalId: 'other' } }),
+  });
+  const error = await rejected(f.access.call('fact_list', {}), 'APP_HOST_ERROR');
+  assert.equal(error.state.pending, true);
+  assert.deepEqual(f.events.filter(event => !event.startsWith('state:')), ['create', 'get']);
+});
+
 test('unknown runtime and unconfirmed cleanup preserve known failure and leave authority task unsettled', async (t) => {
   const error = failure('RESEARCH_RUNTIME_TIMEOUT', { phase: 'runtime-start', startOutcome: 'unknown', indeterminate: true, cleanup: { confirmed: false } });
   const f = await fixture(t, { coreError: error, disposeError: failure('RESEARCH_RUNTIME_CLEANUP_FAILED'), expectUnsettled: true });
-  const rejectedCall = await rejected(f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }), 'RESEARCH_RUNTIME_TIMEOUT');
+  const rejectedCall = await rejected(f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }), 'RESEARCH_RUNTIME_TIMEOUT');
   assert.equal(rejectedCall.state.current.outcome.failure.runtime.startOutcome, 'unknown'); assert.equal(rejectedCall.state.pending, true);
   assert.equal([...f.tasks.values()][0].status, 'pending'); assert.equal(f.calls.length, 1);
   assert.equal(f.events.includes('complete'), false); assert.equal(f.events.includes('fail'), false);
@@ -442,19 +474,19 @@ test('unknown runtime and unconfirmed cleanup preserve known failure and leave a
 test('known successful result is retained when cleanup is rejected or explicitly unconfirmed', async (t) => {
   for (const hooks of [{ disposeError: failure('RESEARCH_RUNTIME_CLEANUP_FAILED') }, { disposeReceipt: { cleanupPending: true } }]) await t.test('cleanup receipt', async (t) => {
     const f = await fixture(t, hooks);
-    const error = await f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e);
+    const error = await f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e);
     assert.ok(error instanceof Error); assert.equal(error.state.pending, true);
-    assert.deepEqual(error.state.current.outcome.result, { opaque: 'gm_add' }); assert.equal(error.state.current.outcome.state, 'succeeded');
+    assert.deepEqual(error.state.current.outcome.result, { opaque: 'objective_fact_prune' }); assert.equal(error.state.current.outcome.state, 'succeeded');
     assert.equal(f.events.includes('complete'), false);
     hooks.disposeError = null; hooks.disposeReceipt = undefined;
     const state = await f.access.dispose(); assert.equal(state.pending, false); assert.equal(f.calls.length, 1);
-    assert.deepEqual(state.current.outcome.result, { opaque: 'gm_add' }); assert.equal([...f.tasks.values()][0].status, 'completed');
+    assert.deepEqual(state.current.outcome.result, { opaque: 'objective_fact_prune' }); assert.equal([...f.tasks.values()][0].status, 'completed');
   });
 });
 
 test('settlement rejection does not erase result; dispose reconciles only owned resource, never mutation', async (t) => {
   const f = await fixture(t, { completeError: failure('APP_HOST_ERROR') });
-  const error = await rejected(f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }), 'APP_HOST_ERROR');
+  const error = await rejected(f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }), 'APP_HOST_ERROR');
   assert.equal(error.state.current.cleanup.confirmed, true); assert.equal(error.state.current.settlement.confirmed, false); assert.equal(error.state.pending, true);
   assert.equal(error.state.current.outcome.state, 'succeeded'); assert.equal([...f.tasks.values()][0].status, 'pending');
   f.hooks.completeError = null; const state = await f.access.dispose(); assert.equal(state.pending, false); assert.equal(f.calls.length, 1);
@@ -468,7 +500,7 @@ for (const status of ['canceled', 'pruned']) test(`a ${status} Host task does no
     };
     return { saved: true };
   } });
-  assert.deepEqual(await f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }), { saved: true });
+  assert.deepEqual(await f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }), { saved: true });
   const state = await f.access.dispose();
   assert.partialDeepStrictEqual(state, { pending: false, current: { taskStatus: status, phase: 'finished',
     outcome: { state: 'succeeded', result: { saved: true } }, settlement: { confirmed: true, expected: 'completed' } } });
@@ -502,7 +534,7 @@ test('negative persistence receipts remain unconfirmed and prevent task/Core cre
     ['throw', () => { throw failure('EIO'); }],
   ]) await t.test(name, async (t) => {
     const f = await fixture(t, { onState, expectUnsettled: true });
-    const error = await rejected(f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }), 'PROJECT_CORE_PERSISTENCE_FAILED');
+    const error = await rejected(f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }), 'PROJECT_CORE_PERSISTENCE_FAILED');
     assert.equal(error.state.pending, true);
     assert.ok(error.state.persistenceError);
     assert.equal(error.state.current.taskCreation, 'not-attempted');
@@ -536,16 +568,16 @@ test('persistence failure after task receipt prevents Core execution but release
 
 test('concurrent operations are busy, never queued; input is copied before awaiting persistence', async (t) => {
   const gate = deferred(); const f = await fixture(t, { callGate: gate });
-  const args = { kind: 'master_guidance', claim: 'opaque original' };
-  const call = f.access.call('gm_add', args); args.claim = 'mutated caller input'; await f.coreEntered.promise;
-  await rejected(f.access.call('fact_revoke', { fact_id: '0123456789abcdef', reason: 'opaque' }), 'PROJECT_CORE_BUSY');
+  const args = { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque original' };
+  const call = f.access.call('objective_fact_prune', args); args.reason = 'mutated caller input'; await f.coreEntered.promise;
+  await rejected(f.access.call('objective_fact_revoke', { action: 'revoke_fact', factId: '0123456789abcdef', reason: 'opaque' }), 'PROJECT_CORE_BUSY');
   gate.resolve(); await call; await turn();
-  assert.equal(f.calls.length, 1); assert.equal(f.calls[0].args.claim, 'opaque original'); assert.equal(f.tasks.size, 1);
+  assert.equal(f.calls.length, 1); assert.equal(f.calls[0].args.reason, 'opaque original'); assert.equal(f.tasks.size, 1);
 });
 
 test('dispose interrupts an in-flight operation and waits for owned Core, retaining a late known result', async (t) => {
   const gate = deferred(); const f = await fixture(t, { callGate: gate });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.coreEntered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await f.coreEntered.promise;
   const disposal = f.access.dispose(); gate.resolve();
   const state = await disposal, error = await call;
   assert.equal(error.code, 'PROJECT_CORE_DISPOSED'); assert.equal(state.pending, false); assert.equal(state.current.outcome.state, 'succeeded');
@@ -555,7 +587,7 @@ test('dispose interrupts an in-flight operation and waits for owned Core, retain
 test('create timeout retains unknown ownership; a late receipt is released without ever executing Core', async (t) => {
   const gate = deferred(); const f = await fixture(t, { createGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.createEntered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await f.createEntered.promise;
   t.mock.timers.tick(15000); await turn(); t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   assert.equal(f.events.includes('complete'), false); assert.equal(f.calls.length, 0);
@@ -568,7 +600,7 @@ test('timed-out persistence cannot later dispatch a mutation', async (t) => {
   const gate = deferred(), entered = deferred(); let first = true;
   const f = await fixture(t, { onState() { if (first) { first = false; entered.resolve(); return gate.promise; } } });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await entered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await entered.promise;
   t.mock.timers.tick(15000); await turn(); t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   gate.resolve(); await turn(); t.mock.timers.reset(); await f.access.dispose(); assert.equal(f.tasks.size, 0); assert.equal(f.calls.length, 0);
@@ -577,7 +609,7 @@ test('timed-out persistence cannot later dispatch a mutation', async (t) => {
 test('late factory receipt is disposed without dispatching a timed-out mutation', async (t) => {
   const gate = deferred(); const f = await fixture(t, { factoryGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.factoryEntered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await f.factoryEntered.promise;
   t.mock.timers.tick(15000); await turn(); t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   gate.resolve(); await f.settled.promise; await turn();
@@ -588,7 +620,7 @@ test('late factory receipt is disposed without dispatching a timed-out mutation'
 test('late Core disposal acknowledgement preserves result and settles exactly once', async (t) => {
   const gate = deferred(); const f = await fixture(t, { disposeGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.disposeEntered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await f.disposeEntered.promise;
   t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.pending, true);
   assert.equal(error.state.current.outcome.state, 'succeeded'); assert.equal(f.events.includes('complete'), false);
@@ -601,7 +633,7 @@ test('late Core disposal acknowledgement preserves result and settles exactly on
 test('late settlement receipt is retained; no second completion or mutation is sent', async (t) => {
   const gate = deferred(); const f = await fixture(t, { completeGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.completeEntered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await f.completeEntered.promise;
   t.mock.timers.tick(15000); await turn();
   const error = await call; assert.equal(error.code, 'PROJECT_CORE_TIMEOUT'); assert.equal(error.state.current.settlement.confirmed, false);
   assert.equal(error.state.current.outcome.state, 'succeeded'); gate.resolve(); await f.settled.promise; await turn();
@@ -612,7 +644,7 @@ test('late settlement receipt is retained; no second completion or mutation is s
 test('dispose cannot settle a still unresolved Core call even when its disposal method returns', async (t) => {
   const gate = deferred(); const f = await fixture(t, { callGate: gate });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const call = f.access.call('gm_add', { kind: 'master_guidance', claim: 'opaque' }).catch((e) => e); await f.coreEntered.promise;
+  const call = f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e); await f.coreEntered.promise;
   const disposal = f.access.dispose().catch((e) => e); await f.disposeEntered.promise; await turn();
   t.mock.timers.tick(15000); await turn();
   const error = await disposal; assert.equal(error.code, 'PROJECT_CORE_CLEANUP_FAILED'); assert.equal(error.state.pending, true);

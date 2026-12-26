@@ -10,7 +10,7 @@ import { createPrivateDispatch } from '../packages/hana-math/project/private-dis
 import { createObjectiveRecords } from '../packages/hana-math/project/objective-records.mjs';
 import { HANDLER, submissionHistory } from '../packages/hana-math/research/primitives.mjs';
 
-async function interrupted(t, { deferred = true, unread = true, change = {} } = {}) {
+async function interrupted(t, { unread = true, change = {} } = {}) {
   const directorAccess = { withStaffingDirector: (ctx, run) => run({ agentId: 'director', revision: 1 }, async () => true) };
   const f = await fixture(t, { privatePool: true, recoveryIdle: true, directorAccess });
   const { sdk, contexts, tasks, schedules } = f;
@@ -18,7 +18,8 @@ async function interrupted(t, { deferred = true, unread = true, change = {} } = 
   const model = { provider: 'fixture-provider', id: 'fixture-model' };
   await pool.saveProfile({ expectedRevision: 0, changes: { romanName: 'Iris', displayName: 'Iris', model, cost: 1 } },
     { actor: 'operator', guard() {} });
-  const { projectId, context } = await f.create({ problem: 'Bounds', researchers: ['Iris'], capacity: 1 });
+  const { projectId, context, status } = await f.create({ problem: 'Bounds', researchers: ['Iris'], capacity: 1 });
+  assert.equal(status.startup.state, 'accepted', JSON.stringify(status));
   const { objectiveId } = await f.service.invokeObjective('objective', { action: 'create', title: 'Bounds', statement: 'Prove P.' }, context);
   let assignment;
   const start = f.research.startWorkerRun;
@@ -65,7 +66,7 @@ async function interrupted(t, { deferred = true, unread = true, change = {} } = 
       return row;
     } });
   const sends = [];
-  const research = await createResearchService(sdk, { contexts, deferHistoricalWork: deferred, literature: { search() {} },
+  const research = await createResearchService(sdk, { contexts, literature: { search() {} },
     createCore: () => ({ call() {}, async dispose() { return { confirmed: true }; } }),
     profiles: { getRoleModel: async role => ({ role, source: 'saved-role', agentId: 'verifier', model }),
       getRoleToolStatus: async role => ({ role, agentId: 'verifier', appEnabled: true, resolvedMode: 'full', disabledTools: [] }) },
@@ -96,8 +97,8 @@ async function interrupted(t, { deferred = true, unread = true, change = {} } = 
   return { f, sends, projectId, assignment, context, recover, research, dispatch, run, ledger, worker, store, path, pool };
 }
 
-for (const deferred of [true, false]) test(`Objective restart retains one lease, duty and standby; deferred=${deferred}`, async t => {
-  const h = await interrupted(t, { deferred, unread: deferred });
+for (const unread of [true, false]) test(`Objective restart retains one lease, duty and standby; unread=${unread}`, async t => {
+  const h = await interrupted(t, { unread });
   const { f, projectId, assignment, worker, research, dispatch, recover, sends } = h;
   try {
     await recover();
@@ -122,7 +123,7 @@ for (const deferred of [true, false]) test(`Objective restart retains one lease,
     assert.equal((await launch()).status, 'started');
     assert.equal((await launch()).status, 'ignored');
     const state = () => h.store.readJson(`research/runs/${lease.attempt}/run.json`);
-    if (!deferred) {
+    if (!unread) {
       await t.waitFor(async () => assert.equal((await state()).phase, 'standby'));
       assert.equal(sends.length, 0);
       assert.equal(await research.deliverObjective(projectId, lease.attempt, 'Use the new bound.'), true);
@@ -185,10 +186,13 @@ for (const [label, change] of Object.entries({ submitting: { submissions: [{ sta
       if (label === 'streaming') h.f.sdk.sessions.context = async ({ sessionId }) => ({ sessionId, isStreaming: true, isCompacting: false, pendingMessageCount: 0 });
       await assert.rejects(h.recover(h.context), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
       if (label !== 'active' && label !== 'streaming') {
-        const receipt = await h.research.projectWorkerReconcile({ projectId: h.projectId, mode: 'apply',
-          targets: [{ workerId: h.worker.workerId, runId: h.assignment.attempt }] }, { guard() {} });
-        assert.equal(receipt.runs[0].status, 'blocked');
-        assert.deepEqual(receipt.runs[0].missingEvidence, ['OBJECTIVE_SETTLEMENT_PENDING']);
+        const reconcile = async mode => (await h.research.projectWorkerReconcile({ projectId: h.projectId, mode,
+          targets: [{ workerId: h.worker.workerId, runId: h.assignment.attempt }] }, { guard() {} })).runs[0];
+        assert.ok((await reconcile('inspect')).blockers.some(b => b.code === 'OBJECTIVE_SETTLEMENT_PENDING'));
+        const result = await reconcile('apply');
+        assert.equal(result.status, 'insufficient-evidence');
+        assert.equal(result.settled, false);
+        assert.equal(result.persisted, false);
       }
       await h.dispatch.reconcile(h.projectId);
       assert.equal((await h.ledger()).reservations[h.assignment.id].attempt, h.assignment.attempt);

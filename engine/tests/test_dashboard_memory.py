@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from legacy_subgoals import goal, write_subgoals
 from hana_math_engine.core.factgraph import FactGraph
 from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import dashboard_memory as memory, research
@@ -38,6 +39,16 @@ def oracle(repo):
                  'Any': Any, 'Dict': Dict, 'List': List, 'Optional': Optional}
     exec(compile(ast.Module(body=selected, type_ignores=[]), PIN, 'exec'), namespace)
     return namespace
+
+
+def expected_overview(source, root, project):
+    row = source['build_overview'](root)
+    # Danus uses the shared directory basename and includes the retired plan channel.
+    assert row['project'] == 'shared'
+    row['project'] = project
+    retired = row['channel_counts'].pop('plan')
+    assert retired == 0
+    return row
 
 
 class DashboardMemoryTests(unittest.TestCase):
@@ -69,7 +80,7 @@ class DashboardMemoryTests(unittest.TestCase):
         self.assertEqual(reply['result']['projectId'], project)
         return reply['result']['data']
 
-    def test_real_core_projects_match_unmodified_danus_fields_and_order(self):
+    def test_current_channels_match_pinned_danus_fields_and_order_before_status_updates(self):
         # Never silently count this test as parity without the pinned oracle.
         repo = os.environ.get('HANA_TEST_DANUS_REPO')
         if not repo:
@@ -80,9 +91,9 @@ class DashboardMemoryTests(unittest.TestCase):
         fg.add(problem_id='project-alpha', author='合作者', statement='展开', proof='由平方非负。', predecessors=[a])
         with patch('hana_math_engine.core.global_memory.utc_now', side_effect=['2026-01-03T00:00:00Z', '2026-01-01T00:00:00Z',
                    '2026-01-03T00:00:00Z', *(['2026-01-02T00:00:00Z'] * 6)]):
-            first = gm.append('plan', '最新（同刻一）', '思路甲', '研究者', links={'predecessors': [a]})
-            gm.append('plan', '旧计划', '', '研究者')
-            gm.append('plan', '最新（同刻二）', '', '研究者')
+            first = gm.append('direction', '最新（同刻一）', '思路甲', '研究者', links={'predecessors': [a]})
+            gm.append('direction', '旧计划', '', '研究者')
+            gm.append('direction', '最新（同刻二）', '', '研究者')
             gm.append('verification', '通过', 'verdict: correct', '研究者', verdict='correct', fact_id=a,
                       write_error=None, verification_report={'summary': '成立', 'critical_errors': [], 'gaps': []})
             gm.append('verification', '拒绝', '证据不足', '研究者', verdict='wrong')
@@ -90,27 +101,31 @@ class DashboardMemoryTests(unittest.TestCase):
             gm.append('verification', '缺 verdict', '', '研究者')
             gm.append('verification', '显式 null', '', '研究者', verdict=None)
             gm.append('master_guidance', '方向', '完整正文', '合作者', cost_usd=0.125, input_tokens=17)
-        gm.set_status(first, 'verified', fact_id=a)  # Danus intentionally ignores this transition.
-        with (self.a / 'global_memory/plan.jsonl').open('ab') as stream:
+        with (self.a / 'global_memory/direction.jsonl').open('ab') as stream:
             stream.write(b'\nnot JSON\n[1]\n')
         GlobalMemory(self.b).append('conclusion', '乙项目独有', '乙证据', '乙')
         FactGraph(self.b).add(problem_id='project-beta', author='乙', statement='另一事实', proof='证明乙。')
-        # Danus labels by project directory basename. Hana's shared root is named
-        # 'shared'; the equivalent label on the wire is the bound project ID.
         for project, root in [('project-alpha', self.a), ('project-beta', self.b)]:
-            expected = source['build_overview'](root)
-            self.assertEqual(expected['project'], 'shared')
-            expected['project'] = project
+            expected = expected_overview(source, root, project)
             expected = json.loads(json.dumps(expected, ensure_ascii=False))
             self.assertEqual(self.read_model(project, 'overview'), expected)
-            self.assertEqual(self.read_model(project, 'channels'), source['build_channels'](root))
+            channels = source['build_channels'](root)
+            channels['channels'].remove({'kind': 'plan', 'role': 'judgment', 'count': 0})
+            self.assertEqual(self.read_model(project, 'channels'), channels)
             for kind, _ in memory.CHANNELS:
                 self.assertEqual(self.read_model(project, 'channel', kind), source['build_channel'](kind, root), kind)
-        self.assertEqual([r['claim'] for r in self.read_model('project-alpha', 'channel', 'plan')['entries']],
+        self.assertEqual([r['claim'] for r in self.read_model('project-alpha', 'channel', 'direction')['entries']],
                          ['最新（同刻一）', '最新（同刻二）', '旧计划'])
         self.assertEqual(self.read_model('project-alpha', 'overview')['verdicts'],
                          {'correct': 1, 'wrong': 1, 'error': 1, '?': 1, 'null': 1})
-        self.assertEqual(self.read_model('project-beta', 'channel', 'plan')['entries'], [])
+        self.assertEqual(self.read_model('project-beta', 'channel', 'direction')['entries'], [])
+
+        gm.set_status(first, 'verified', fact_id=a)
+        expected = source['build_channel']('direction', self.a)
+        self.assertEqual(expected['entries'][0]['id'], first)
+        self.assertEqual(expected['entries'][0]['status'], 'open')
+        expected['entries'][0].update(status='verified', fact_id=a)
+        self.assertEqual(self.read_model('project-alpha', 'channel', 'direction'), expected)
 
     def test_private_paths_and_status_are_not_projected_and_graph_contract_is_unchanged(self):
         marker = 'internal-path-marker'
@@ -164,7 +179,7 @@ class DashboardMemoryTests(unittest.TestCase):
 
         with patch.object(research, 'inventory', wraps=research.inventory) as observe:
             original = read(None)
-            observe.assert_called_once_with(self.a, _shared=True)
+            observe.assert_called_once_with(self.a, _shared=True, _directories=None)
         verify_all(original['inventoryRevision'])
         other_fact = self.b / 'fact_graph/facts' / (fid + '.md')
         other_fact.parent.mkdir(parents=True)
@@ -193,12 +208,7 @@ class DashboardMemoryTests(unittest.TestCase):
         self.assertNotEqual(after_status['inventoryRevision'], original['inventoryRevision'])
         verify_all(after_status['inventoryRevision'])
 
-        created = research.dispatch(self.data, {
-            'schemaVersion': 1, 'requestId': str(uuid.uuid4()), 'operation': 'subgoal_create',
-            'arguments': {'subgoalId': 'sg-witness', 'title': 'Witness subgoal', 'dependsOnFactIds': [fid]},
-            'context': {'projectId': project, 'runId': f'control-{uuid.uuid4()}', 'author': 'fixture', 'role': 'main'},
-        })
-        self.assertTrue(created['ok'], created)
+        write_subgoals(self.a, goal('sg-witness', 'Witness subgoal', dependsOnFactIds=[fid]))
         after_subgoal = read(None)
         self.assertEqual(after_subgoal['asOf'], original['asOf'])
         self.assertNotEqual(after_subgoal['inventoryRevision'], after_status['inventoryRevision'])

@@ -1,4 +1,4 @@
-import { readClosureFacts } from '../proof-artifact-service.mjs';
+import { readClosureFacts } from '../proof/records.mjs';
 import { factSections } from '../fact-sections.mjs';
 import { contextId } from '../context-service.mjs';
 import {

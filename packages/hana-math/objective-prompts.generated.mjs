@@ -47,26 +47,23 @@ export default {
       "individualGuidance": "Optional mathematical guidance for individual researchers, keyed by name."
     },
     "goal": {
-      "description": "Manage project research scheduling and record a solution to the original goal.",
+      "description": "Check research status or record a verified solution to the original goal. A Director or external assistant controls scheduling.",
       "action.status": "View research scheduling status, resource limits and blockers.",
-      "action.stop": "Stop research scheduling and request withdrawal of all active researchers. Research history is retained.",
-      "action.resume": "Resume research scheduling under the existing resource limits. Previous researcher sessions are not restarted.",
       "action.complete": "Record that verified results settle the original goal, end scheduling and request withdrawal of all active researchers.",
       "action": "The operation to perform.",
-      "force": "For stop, terminate active researcher runs immediately instead of waiting for a research turn to end.",
       "factIds": "Verified Fact IDs that together settle the original goal.",
       "narrative": "Explain how the cited results together settle the original goal."
     },
     "research_mode": {
-      "description": "Control whether your next research turn starts automatically.",
+      "description": "Control whether your next research turn starts automatically. When you enter standby, your reason is automatically saved in Objective Memory and sent to the other members of your objective, including the leader, but not to Main.",
       "action.standby": "Pause autonomous research. You can still respond to messages and carry out your assigned duties.",
       "action.resume": "Re-enable automatic scheduling of research turns.",
       "action": "Choose standby or resume.",
       "reason": "For standby, explain why you are pausing your research."
     },
     "project_notes": {
-      "description.main": "Maintain the project's shared notes on your current understanding of the original problem, the state of the research and your overall strategy.",
-      "description.worker": "Read Main's current understanding of the original problem, the state of the research and the overall strategy.",
+      "description.main": "Read and revise your research notes on the original mathematical problem, shared with the team.\n\nWrite for your future self. Distill your current understanding of the problem as a whole into a concise, coherent account. Draw together what you and your colleagues have established, the insights that have emerged across different lines of inquiry, and the mathematical reasons behind ideas that remain unproved.",
+      "description.worker": "Read the project lead’s research notes.",
       "action.read": "Read the project notes.",
       "action.write": "Replace the entire project notes.",
       "action.edit": "Replace a uniquely matching passage.",
@@ -122,7 +119,6 @@ export default {
     },
     "fact_get": {
       "description": "Read a verified Fact by ID. Returns its statement by default.",
-      "description.verifier": "Read the verified statement of a Fact by ID. Verifiers can only read verified statements, not proofs or intuition.",
       "section.statement": "Read the mathematical statement.",
       "section.proof": "Read the proof and its direct dependencies.",
       "section.intuition": "Read the author's mathematical intuition, if available.",
@@ -131,6 +127,11 @@ export default {
       "factId": "The ID of the Fact.",
       "section": "The section to read. Defaults to statement.",
       "proofId": "The proof to read. Defaults to the active proof.",
+      "cursor": "Continue reading from the previous result."
+    },
+    "verifier_fact_get": {
+      "description": "Read the verified statement of a Fact by ID. Verifiers inspect verified statements only.",
+      "factId": "The ID of the Fact.",
       "cursor": "Continue reading from the previous result."
     },
     "fact_graph": {
@@ -200,11 +201,12 @@ export default {
     "workerStart": "{{researcher}} · Objective {{objectiveId}} · {{title}}\n{{statement}}\n\nTeam: {{members}}\nLeader: {{leaderOrNone}}\n{{leaderDuty}}\n\n{{guidanceBlock}}\n{{objectiveNotesOrLocator}}\n{{materialAndReferenceLocators}}",
     "guidance": "Guidance from Main:\n{{guidance}}",
     "continue": "Carry out the next concrete mathematical step toward your objective. If the objective is complete or you see no promising next step, call `research_mode` with `action: \"standby\"` and explain why in `reason`.",
-    "standby": "{{researcher}} entered standby · {{objectiveId}} · {{title}}\n{{reason}}",
-    "wake": "You are on standby. Your assigned responsibilities remain in effect.",
+    "standby": "{{researcher}} entered standby.\n{{reason}}",
+    "wake": "You are on standby. Consider whether this development opens a promising avenue of research. If so, resume autonomous research.",
+    "objectiveStandby": "Objective {{objectiveId}} · {{title}}\nAll researchers are on standby.\n{{members}} · Capacity occupied: {{occupied}}",
     "memory": "From {{author}} · Objective Memory {{id}}\n\n{{content}}",
     "report": "Report from {{leader}} · Objective {{objectiveId}}\n{{title}}\n\n{{text}}",
-    "verification": "Independent proof review\nDoes the submitted proof establish the statement as written? Read the candidate and every listed premise. Check each inference and the applicability of each result used. Verify nonstandard external results against reliable sources. Accept standard notation and unambiguous local definitions.\n\nDirect premises\n{{factIds}}\n\nCandidate statement · {{statementBytes}} UTF-8 bytes\n{{statement}}\n\nCandidate proof · {{proofBytes}} UTF-8 bytes\n{{proof}}",
+    "verification": "Independent proof review\nDoes the submitted proof establish the statement as written? Read the candidate and use verifier_fact_get to inspect the verified statement of every listed premise. Check each inference and the applicability of each result used. Verify nonstandard external results against reliable sources. Accept standard notation and unambiguous local definitions.\n\nDirect premises\n{{factIds}}\n\nCandidate statement · {{statementBytes}} UTF-8 bytes\n{{statement}}\n\nCandidate proof · {{proofBytes}} UTF-8 bytes\n{{proof}}",
     "submitted": "Submitted for independent verification.",
     "registered": "Verified: {{title}}\nRegistered as Fact {{factId}} · Proof {{proofId}}.\n{{submissionId}}",
     "alternativeRegistered": "Verified: {{title}}\nAlternative proof {{proofId}} registered for Fact {{factId}}. The active proof is unchanged.\n{{submissionId}}",
@@ -221,9 +223,9 @@ export default {
     "vacancy": "Objective {{objectiveId}} currently has no leader. Remaining researchers: {{members}}",
     "freeExploration": "Pursue mathematical questions of your own choosing related to the original problem. Explore new perspectives, unexpected connections, and ideas beyond the team's current lines of research.",
     "mainContinue": "Review the team's progress, revise existing objectives or create new ones as needed, and assign researchers accordingly. If there is no objective worth pursuing, assign researchers to Free Exploration.",
-    "researchReview": "Research review\nWhere has work stalled or begun to overlap? Decide whether the current allocation still makes sense.\n{{objectiveAndTeamChanges}}",
-    "strategicReview": "Strategic review\nWhat has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.\n{{objectiveAndTeamChanges}}",
-    "mainRestored": "Main · restored context\nRead the current project state on demand via tools before acting; project notes, objectives and research history are not preloaded:\n- Problem, operator instructions and skills: math_material_read (PROBLEM.md, OPERATOR.md, skills)\n- Project Notes: project_notes (action: \"read\")\n- Objectives, notes and team history: objective (action: \"list\" / \"get\"), objective_notes (action: \"read\"), objective_memory (action: \"read\" / \"search\")\n- Team roster, active assignments and outstanding events: team (action: \"status\"), goal (action: \"status\")\n- Verified Facts and proof graph: fact_graph (action: \"map\" / \"frontier\"), fact_search, fact_get",
+    "researchReview": "Research review\nWhere has work stalled or begun to overlap? Decide whether the current allocation still makes sense.\n{{teamOverview}}",
+    "strategicReview": "Strategic review\nWhat has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.\n{{teamOverview}}",
+    "mainRestored": "Main · restored context\nRead the current project state on demand via tools before acting; project notes, objectives and research history are not preloaded:\n- Problem, operator instructions and skills: math_material_read (PROBLEM.md, OPERATOR.md, skills)\n- Project Notes: main_project_notes (action: \"read\")\n- Objectives, notes and team history: main_objective (action: \"list\" / \"get\"), main_objective_notes (action: \"read\"), main_objective_memory (action: \"read\" / \"search\")\n- Team roster, active assignments and outstanding events: team (action: \"status\"), goal (action: \"status\")\n- Verified Facts and proof graph: main_fact_graph (action: \"map\" / \"frontier\"), fact_search, fact_get",
     "workerRestored": "Worker · restored context\nAutonomous research: {{onOrOff}}\nObjective Notes: {{notesOrLocator}}\n{{pendingReviewOrNewMessages}}",
     "noAssignments": "No assignments started. {{reason}}",
     "assignment": "{{researcher}} · {{outcome}} · {{objectiveTitle}}",

@@ -116,7 +116,7 @@
 
 ## T35 paper_source_graph
 
-`skeleton` 读论文来源闭包。`get` 可用 `artifactId`、`factId` 和 `proofId` 指定来源，`batch_get` 可在固定成果内列出命题。查现图不能代替固定版本核对。按[跨模块验收](../../design/worker-validation.md#正式数学文本的跨模块验收)核对完整命题，长记录按同版声明和[续读回执](../receipts.md#续读回执)处理。
+`skeleton` 读论文来源闭包。`get` 可用 `artifactId`、`factId` 和 `proofId` 指定来源，`batch_get` 可在固定成果内列出命题。查现图不能代替固定版本核对。按[跨模块验收](../../checklist.md#数学原文)核对完整命题，长记录按同版声明和[续读回执](../receipts.md#续读回执)处理。
 
 固定稿件的结果按项目、固定版本、内容哈希与 Fact 对照。Editor、Writer、Citation 若只能查现图，不把同号、指针或骨架摘要当成固定证明正文；只在同版对应确有证据时使用该证明。无法核对则给下列缺证回执，向 Editor 报告或保留阻断，不虚构历史读取入口。
 
@@ -201,7 +201,7 @@
 
 ## T37 paper_file
 
-通用 Description 供作者，其他角色按下表换用。`list`、`read` 共用，Referee 与 Citation 去掉两种写动作及相应参数。Reader 只保留指定诊断的 `write`。不把程序路径通配符当作本人任务。按[独立记录的写入权限](../../design/paper-studio-2.0-methodology.md#独立记录的写入权限)限制 Editor 的 `write` 和 `patch`，两者都不能代作独立记录。 盲读的目录、文件读取与原生入口都按 [P3、P9](../paper.md#p3-单次派工头) 核对；任务书有内部信息时只给获准片段，不把原文件列作可读替代。文件写权还须与本次派工分工取交集。
+通用 Description 供作者，其他角色按下表换用。`list`、`read` 共用，Referee 与 Citation 去掉两种写动作及相应参数。Reader 只保留指定诊断的 `write`。不把程序路径通配符当作本人任务。按[独立记录的写入权限](../../architecture/paper-studio.md#独立记录的写入权限)限制 Editor 的 `write` 和 `patch`，两者都不能代作独立记录。 盲读的目录、文件读取与原生入口都按 [P3、P9](../paper.md#p3-单次派工头) 核对；任务书有内部信息时只给获准片段，不把原文件列作可读替代。文件写权还须与本次派工分工取交集。
 
 ### 按条件替换
 
@@ -262,7 +262,7 @@
 
 ## T38 paper_compile
 
-工作区与权限来自绑定。回执按实际摘要、日志及产物证据组装，不能倒推出审稿或交付状态。依据[未完成标记的交付检查](../../design/paper-studio-2.0-methodology.md#未完成标记的交付检查)，阶段 1 的骨架能编译，仍须阻止带占位的交付。
+工作区与权限来自绑定。回执按实际摘要、日志及产物证据组装，不能倒推出审稿或交付状态。依据[未完成标记的交付检查](../../architecture/paper-studio.md#未完成标记的交付检查)，阶段 1 的骨架能编译，仍须阻止带占位的交付。
 
 ### B 参数
 

@@ -39,8 +39,8 @@ class PrepublicationRefusalTests(unittest.TestCase):
 
     def overflowing(self, core_error=None):
         original = r.execute
-        def execute(root, private, req):
-            result = original(root, private, req)
+        def execute(root, private, req, *, scope):
+            result = original(root, private, req, scope=scope)
             (root / 'opaque-overflow.bin').write_bytes(b'x' * (r.MAX_JSON + 1))
             if core_error:
                 raise core_error
@@ -104,8 +104,8 @@ class PrepublicationRefusalTests(unittest.TestCase):
 
     def test_core_exception_preserves_original_partial_publication(self):
         original = r.execute
-        def execute(root, private, req):
-            original(root, private, req)
+        def execute(root, private, req, *, scope):
+            original(root, private, req, scope=scope)
             raise OSError(errno.EIO, 'opaque Core failure after write')
         with patch.object(r, 'execute', execute):
             self.assert_unknown(r.dispatch(self.data, self.req), 'io_error')
@@ -184,8 +184,8 @@ class PrepublicationRefusalTests(unittest.TestCase):
 
     def test_partial_publication_io_failure_remains_indeterminate(self):
         execute_original, write_original, published = r.execute, r.atomic_write, []
-        def execute(root, private, req):
-            result = execute_original(root, private, req)
+        def execute(root, private, req, *, scope):
+            result = execute_original(root, private, req, scope=scope)
             (root / 'opaque-extra.txt').write_text('opaque extra file')
             return result
         def write(path, data, **kwargs):
@@ -201,8 +201,8 @@ class PrepublicationRefusalTests(unittest.TestCase):
 
     def test_post_publication_response_limit_is_not_reclassified(self):
         original = r.execute
-        def execute(root, private, req):
-            original(root, private, req)
+        def execute(root, private, req, *, scope):
+            original(root, private, req, scope=scope)
             return {'opaque': 'x' * r.MAX_JSON}
         with patch.object(r, 'execute', execute):
             self.assert_unknown(r.dispatch(self.data, self.req), 'size_limit')
@@ -210,8 +210,8 @@ class PrepublicationRefusalTests(unittest.TestCase):
 
     def test_oversized_success_journal_is_not_a_prepublication_refusal(self):
         original = r.execute
-        def execute(root, private, req):
-            original(root, private, req)
+        def execute(root, private, req, *, scope):
+            original(root, private, req, scope=scope)
             base = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True, 'result': {'opaque': ''}}
             return {'opaque': 'x' * (r.MAX_JSON - len(r.encoded(base)) - 16)}
         with patch.object(r, 'execute', execute):

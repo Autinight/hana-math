@@ -1,21 +1,23 @@
-# Hana Math Engine (`hana-math-engine`)
+# Hana Math Engine
 
-Zero-dependency Python 3.10+ core package consumed by the Hana Math v2 App through its bundled runtime entrypoints (`runtime/core_entry.py` and `runtime/research_entry.py`).
+The Python package stores mathematical results and checks their structural consistency. The Hana App owns sessions, permissions, scheduling and independent review. Start with the [interface contracts](CONTRACTS.md) before adding or retiring an operation.
 
-## Package Structure
+| Task | Start here |
+|---|---|
+| Trace a request from the App | [Runtime bridge](../packages/hana-math/runtime/research-runtime.mjs) → [Python entry](../packages/hana-math/runtime/research_entry.py) → [dispatcher](src/hana_math_engine/research.py) |
+| Inspect a claim, a proof or a change of active proof | [Objective graph](src/hana_math_engine/objective_graph.py) and [identifiers](src/hana_math_engine/core/schema.py) |
+| Trace a fixed proof or an inherited result | [Proof artifacts](src/hana_math_engine/proof_artifact.py) and [seed closures](src/hana_math_engine/subproject.py) |
+| Debug a read | [Graph navigation](src/hana_math_engine/graph_nav.py), [memory search](src/hana_math_engine/memory.py), [pagination](src/hana_math_engine/read_pages.py) |
+| Investigate an interrupted write | [Project locking](src/hana_math_engine/project_lock.py) and the request journal in `dispatch` |
+| Test the standalone Python API | [CoreService](src/hana_math_engine/service.py) and [its role table](src/hana_math_engine/roles.py) |
 
-- `src/hana_math_engine/core/`: file-backed `FactGraph`, `GlobalMemory`, `LocalMemory`, `Glossary`, `glossary_global.json`, two-stage BM25 index (`bm25.py`), schema constants (`schema.py`), and atomic file helpers (`_util.py`).
-- `src/hana_math_engine/roles.py`: role permission table data (permission metadata only; runtime authorization is enforced by the App).
-- `src/hana_math_engine/research.py`, `service.py`, `subgoals.py`, `subproject_bridge.py`, `summary.py`: offline research facade, flat subgoal DAG & folding, subproject seed/merge provenance, and project locking.
-- `src/hana_math_engine/vendor/verify_prechecks.py`: rejects empty input and standalone placeholders in both `prepare_submission` and `fact_submit`. Mathematical sufficiency is for the independent verifier.
+## Local tests
 
-The engine never invokes models, shells, or network services directly. Upstream Apache-2.0 `LICENSE` is retained.
-
-## Local Tests
-
-Standard library only (Python 3.12, no external dependencies):
+From `engine/`, use Python 3.12 and the standard library. The separate [behavior replay](tests/research_behavior_gate.py) uses Python 3.12.14 to check verified publication, duplicate submissions and repeated requests on a synthetic project.
 
 ```sh
-cd engine
 PYTHONPATH=src python3.12 -B -m unittest discover -s tests -v
+python3.12 -I -S -B tests/research_behavior_gate.py
 ```
+
+Use synthetic projects. Python tests do not prove what a model received or which tools a Host session could call. See [App validation](../docs/checklist.md) and the [upstream license](LICENSE).

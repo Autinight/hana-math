@@ -11,25 +11,21 @@ import {
   validateCompletionNarrative,
   RESEARCH_NARRATIVE_FILENAME,
 } from '../packages/hana-math/paper-studio/project-read-query.mjs';
+import { fixture } from './helpers/project-service-fixture.mjs';
+import { proofCoreCaller, seedObjectiveFacts } from './helpers/proof-core-fixture.mjs';
 import { createMainControlService } from '../packages/hana-math/main-control-service.mjs';
 
 const F1 = '1111111111111111';
 const F2 = '2222222222222222';
-const GM1 = 'bbbbbbbbbbbbbbbb';
 
-function makeFact(id, statement, predecessors = []) {
-  return {
-    fact_id: id,
-    predecessors,
-    markdown: `---\nfact_id: ${id}\npredecessors: [${predecessors.join(', ')}]\n---\n\n## Statement\n${statement}\n\n## Proof\nProof of ${id}.\n`,
-  };
-}
-
-async function setupSyntheticDataDir() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-1a-'));
+async function setupSyntheticDataDir(dir) {
+  const { lemma, theorem } = seedObjectiveFacts(path.join(dir, 'context/projects/project-alpha/shared'), 'project-alpha', [
+    { key: 'lemma', statement: 'Base lemma' },
+    { key: 'theorem', statement: 'Main theorem', preds: ['lemma'] },
+  ]);
   await fs.mkdir(path.join(dir, 'context/projects/project-alpha/main'), { recursive: true });
-  await fs.mkdir(path.join(dir, 'context/projects/project-alpha/shared/fact_graph'), { recursive: true });
-  await fs.mkdir(path.join(dir, 'research/projects/project-alpha'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'research/projects/project-alpha/objectives'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'research/projects/project-alpha/objectives/project.md'), 'A possible approach.');
   await fs.mkdir(path.join(dir, 'research/main-controls'), { recursive: true });
 
   await fs.writeFile(path.join(dir, 'context/projects/project-alpha/main/PROBLEM.md'), '# Problem Alpha\nProve X.\n');
@@ -37,81 +33,51 @@ async function setupSyntheticDataDir() {
   await fs.writeFile(path.join(dir, 'context/projects/project-alpha/shared/fact_graph/glossary.json'),
     JSON.stringify({ '\\Sigma': 'Minimal surface', '\\lambda_1': 'First Steklov eigenvalue' }));
   await fs.writeFile(path.join(dir, 'research/projects/project-alpha', RESEARCH_NARRATIVE_FILENAME),
-    formatResearchNarrative({ projectId: 'project-alpha', goalId: 'goal-1', factIds: [F2], narrative: 'We reduced the bound to a sharp spectral gap.' }));
+    formatResearchNarrative({ projectId: 'project-alpha', goalId: 'goal-1', factIds: [theorem], narrative: 'We reduced the bound to a sharp spectral gap.' }));
   await fs.writeFile(path.join(dir, 'research/main-controls/project-alpha.json'),
-    JSON.stringify({ state: 'completed', completion: { at: 1700000000000, factIds: [F2] } }));
-  return dir;
+    JSON.stringify({ state: 'completed', completion: { at: 1700000000000, factIds: [theorem] } }));
+  return { lemma, theorem };
 }
 
 test('project-read-query supports single-project default, multi-project isolation, and truth authority tags', async () => {
-  const dataDir = await setupSyntheticDataDir();
-  const coreCalls = [];
-  const factsByProject = {
-    'project-alpha': { [F1]: makeFact(F1, 'Base lemma'), [F2]: makeFact(F2, 'Main theorem', [F1]) },
-  };
-  const readCore = async (projectId, op, args) => {
-    coreCalls.push({ projectId, op, args });
-    if (op === 'fact_graph_map') return { nodes: [{ id: F1 }, { id: F2 }], subgoals: [] };
-    if (op === 'fact_get') {
-      const f = factsByProject[projectId]?.[args.fact_id];
-      if (!f) throw Object.assign(new Error('not_found'), { code: 'FACT_NOT_FOUND' });
-      return f;
-    }
-    if (op === 'gm_recent') {
-      return { entries: [{ id: GM1, kind: 'obstacle', claim_preview: 'Obstacle note' }] };
-    }
-    if (op === 'gm_get') {
-      return { id: GM1, kind: 'obstacle', claim: 'Obstacle note', evidence: 'Failed naive approach' };
-    }
-    if (op === 'gm_search') {
-      return { query: args.query, results: [{ id: GM1, kind: 'obstacle' }] };
-    }
-    if (op === 'subgoal_list') {
-      return { subgoals: [{ id: 'sg-helper', status: 'solved', title: 'Helper lemma' }] };
-    }
-    throw new Error(`unexpected op ${op}`);
-  };
-
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-1a-'));
   try {
+    const { lemma, theorem } = await setupSyntheticDataDir(dataDir);
+    const missing = 'bbbbbbbbbbbbbbbb';
+    const core = proofCoreCaller(dataDir, 'control-fixture');
+    const readCore = (projectId, op, args) => {
+      assert.equal(projectId, 'project-alpha');
+      return core(projectId, op, args);
+    };
     const query = createProjectReadQuery({ dataDir, readCore, allowedProjectIds: ['project-alpha'] });
 
     // Single-project scope lets caller omit projectId
     const map = await query.factGraphMap();
     assert.equal(map.authority, CANONICAL_GRAPH_AUTHORITY);
     assert.equal(map.projectId, 'project-alpha');
-    assert.equal(map.nodes.length, 2);
+    assert.deepEqual(map.nodes.map(n => n.factId).sort(), [lemma, theorem].sort());
+    assert.deepEqual(map.nodes.find(n => n.factId === theorem).proofs[0].predecessors, [lemma]);
 
     const scoped = query.scope({ projectIds: ['project-alpha'] });
-    const result = await scoped.factGet({ factId: F2 });
+    const result = await scoped.factGet({ factId: theorem });
     assert.equal(result.authority, CANONICAL_GRAPH_AUTHORITY);
-    assert.deepEqual(result.fact.predecessors, [F1]);
-    const batch = await scoped.factBatchGet({ factIds: [F2, F1, GM1] });
-    assert.deepEqual(batch.facts.map(f => f.fact_id), [F2, F1]);
-    assert.deepEqual(batch.missing, [{ factId: GM1, code: 'FACT_NOT_FOUND' }]);
-    await assert.rejects(scoped.factGet({ projectId: 'project-beta', factId: F2 }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
+    assert.deepEqual(result.fact.predecessors, [lemma]);
+    const batch = await scoped.factBatchGet({ factIds: [theorem, lemma, missing] });
+    assert.deepEqual(batch.facts.map(f => f.fact_id), [theorem, lemma]);
+    assert.deepEqual(batch.missing, [{ factId: missing, code: 'not_found' }]);
+    await assert.rejects(scoped.factGet({ projectId: 'project-beta', factId: theorem }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
     assert.throws(() => scoped.scope({ projectIds: ['project-beta'] }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
-    assert.ok(coreCalls.every(call => call.projectId === 'project-alpha'));
-
-    // Global memory explicitly marked non-canonical-memory
-    const recent = await query.gmRecent({ kinds: ['obstacle'] });
-    assert.equal(recent.authority, NON_CANONICAL_MEMORY_AUTHORITY);
-    const fullGm = await query.gmGet({ id: GM1 });
-    assert.equal(fullGm.authority, NON_CANONICAL_MEMORY_AUTHORITY);
-    assert.equal(fullGm.entry.evidence, 'Failed naive approach');
-    const searched = await query.gmSearch({ query: 'obstacle' });
-    assert.equal(searched.authority, NON_CANONICAL_MEMORY_AUTHORITY);
-
-    // Glossary, subgoals, project docs (including RESEARCH_NARRATIVE.md)
+    // Project docs carry the current Objective notes separately from canonical facts.
+    await assert.rejects(scoped.projectDocs({ projectId: 'project-beta' }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
     const gl = await query.glossary();
     assert.equal(gl.count, 2);
     assert.equal(gl.glossary['\\Sigma'], 'Minimal surface');
-    const sgs = await query.subgoals();
-    assert.equal(sgs.subgoals[0].id, 'sg-helper');
     const docs = await query.projectDocs();
     assert.equal(docs.authority, NON_CANONICAL_MEMORY_AUTHORITY);
     assert.match(docs.problem, /Problem Alpha/);
+    assert.equal(docs.projectNotes, 'A possible approach.');
     assert.match(docs.researchNarrative, /sharp spectral gap/);
-    assert.deepEqual(docs.completionFactIds, [F2]);
+    assert.deepEqual(docs.completionFactIds, [theorem]);
 
     // Refuses querying unlisted project directly
     await assert.rejects(() => query.factGraphMap({ projectId: 'project-beta' }), { code: 'PAPER_QUERY_PROJECT_FORBIDDEN' });
@@ -124,6 +90,14 @@ test('project-read-query supports single-project default, multi-project isolatio
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test('closing a paper query before a queued read starts creates no Host task', async t => {
+  const { sdk, calls } = await fixture(t);
+  const query = createProjectReadQuery({ sdk, createCore: () => assert.fail('queued Core started') });
+  const pending = query.factGraphMap({ projectId: 'project-alpha' });
+  await Promise.all([query.dispose(), assert.rejects(pending, { code: 'PAPER_QUERY_DISPOSED' })]);
+  assert.equal(calls.tasks.length, 0);
 });
 
 test('source listing requires a ready Objective record and propagates storage failures', async () => {

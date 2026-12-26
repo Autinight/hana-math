@@ -40,7 +40,7 @@ Registered Fact IDs for this work — {{factIdsOrNone}}.
 | 恢复证据 | 只取适用状态 |
 |---|---|
 | 压缩后题版不清，T07 可用 | If the assignment is unclear, recover the current assignment through {{contextTool}} before reporting a result. |
-| 确认仍待审 | Independent review is still pending. End this turn without a new submission or handoff. |
+| 确认仍待审 | Independent review is still pending. Do not make a new submission. |
 | 已收到停止要求 | A stop has been requested for this assignment. Do not start new work. |
 
 `feedback` 仅装一次 V3。既有编号按本题已核实的登记结果列出，不能把未知写成 `none`；已在 V3 说明的新编号不重列；若无其他编号，删去列表行而非写 `none`。跨会话只有判定、没有原证明时，追加 `The earlier submission text is not included. Do not infer the argument from the verdict.` 停止与待审同时存在时只发 `A stop has been requested. Review of the earlier submission is pending. End this turn without further work.`，不让模型等待后自行复工。
@@ -73,11 +73,11 @@ Candidate proof · {{proofBytes}} UTF-8 bytes
 {{proof}}
 ```
 
-不把 `intuition`、`source_id`、`glossary_introduces`、`external_refs`、原项目问题、派工、操作者偏好或作者私记交给 Verifier。必要定义与引文由作者写进正文。前件按[学术契约](../design/role-writing-contract.md#已核验-fact-的学术契约)使用。非标准外部结果须核对可靠文献中实际使用的版本。确实无法取得外部依据与工具本身运行异常在 V3、T10 分开处理。
+不把 `intuition`、`source_id`、`glossary_introduces`、`external_refs`、原项目问题、派工、操作者偏好或作者私记交给 Verifier。必要定义与引文由作者写进正文。前件按[学术契约](README.md#已核验-fact-的学术契约)使用。非标准外部结果须核对可靠文献中实际使用的版本。确实无法取得外部依据与工具本身运行异常在 V3、T10 分开处理。
 
 ## V2 目标覆盖核验
 
-只有原流程确需另查覆盖时使用。不会因交卷或新 Fact 自动生成。保留原开头锚点。工具只有 [T58 的受限材料读取](roster.md#受限材料读取)和 [T10](tools/study.md)。不拼 V1、项目挂载、查源建议或一般研究工作区指引。
+只有原流程确需另查覆盖时使用。登记新 Fact 不会自动触发覆盖核验。保留原开头锚点。工具只有 [T58 的受限材料读取](roster.md#受限材料读取)和 [T10](tools/study.md)。不拼 V1、项目挂载、查源建议或一般研究工作区指引。
 
 ```text
 Independent Goal coverage check.

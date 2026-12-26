@@ -57,7 +57,7 @@ test('a clean rejected verifier is enough; no acceptance gate, persistence, Core
   assert.equal(dto.coverage, 'complete'); assert.equal(dto.verifierSessionId, 'verifier-sid'); assert.equal(dto.predecessors[0].exactMatchCount, 1);
   assert.equal(dto.verdictTiming, 'not-established'); assert.equal(dto.currentGraphValidity, 'not-queried'); assert.equal(dto.hostMaterializationBounded, false);
   assert.equal(f.calls.filter(c => c[0] === 'entries').length, 1); assert.equal(f.calls.filter(c => c[0] === 'get').length, 2);
-  assert.equal(f.calls.filter(c => c[0] === 'list').length, 2); assert.equal(JSON.stringify({ meta: f.meta, candidate: f.candidate, host: f.host }), before);
+  assert.equal(f.calls.filter(c => c[0] === 'list').length, 0); assert.equal(JSON.stringify({ meta: f.meta, candidate: f.candidate, host: f.host }), before);
 });
 test('private review evidence uses the author and assignment bound to that submission', async () => {
   const f = fixture();
@@ -94,9 +94,18 @@ for (const phase of ['before', 'after']) for (const [key, value] of [['sessionId
 test('entries response must name the exact independently confirmed SID', async () => {
   const f = fixture(); f.response.sessionId = 'foreign'; const dto = await f.run(); assert.deepEqual(dto.reasons, ['ENTRIES_SESSION_MISMATCH']); assert.equal(dto.predecessors.length, 0); privateFree(dto);
 });
-for (const boundary of ['read', 'get', 'list', 'entries']) test('record linkage changed during ' + boundary + ' cannot disclose old evidence', async () => {
+for (const boundary of ['read', 'get', 'entries']) test('record linkage changed during ' + boundary + ' cannot disclose old evidence', async () => {
   const f = fixture(); f.hooks[boundary] = () => { f.verifier.binding.author = 'other'; };
   const dto = await f.run(); assert.equal(dto.coverage, 'unavailable'); assert.equal(dto.predecessors.length, 0); privateFree(dto);
+});
+test('verification read audit works even when sessions.list explodes with APP_RPC_MESSAGE_TOO_LARGE', async () => {
+  const f = fixture();
+  delete f.host.kind;
+  f.host.sessionKind = f.verifier.kind;
+  f.sdk.sessions.list = async () => { throw Object.assign(new Error('App RPC message exceeds the 32 MiB limit'), { code: 'APP_RPC_MESSAGE_TOO_LARGE' }); };
+  const dto = await f.run();
+  assert.equal(dto.coverage, 'complete');
+  assert.equal(dto.predecessors[0].exactMatchCount, 1);
 });
 test('candidate changes after entries discard observed matches without current graph reads', async () => {
   const f = fixture(); f.hooks.entries = () => { f.candidate.arguments.proof += 'changed'; };

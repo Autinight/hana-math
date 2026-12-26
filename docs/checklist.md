@@ -1,86 +1,76 @@
-# 新版交付验收
+# 交付验收
 
-[实施路线](roadmap.md) · [环境与命令](development.md) · [合成场景](design/worker-validation.md) · [已知故障](confirmed-fixes.md)
+[开发索引](README.md) · [环境与命令](development.md) · [整改进度](roadmap.md) · [合成项目](#合成项目)
 
-**完成标准**：让一个新项目从授权走到结题，能固定、读回并交给论文流程。下列实测记录只覆盖注明的环境；其余各项是验收要求。
-
-## 2.0.3 回信与并发派工 · 2026-12-20
-
-- **Main 回信。** 冻结忙时工具集，用宿主不透明别名模拟收信。旧版在当轮没有回信入口；新版从启动起固定选择。忙时缺少实际工具或旧项目仅取得延后生效回执，均不发信。2.0.2 的旧集合在恢复和重启唤醒前补齐，换任及重复请求不增加权限。使用匹配版本的离线 Pi、合成宿主和脚本答复，四封来信逆序回信，原会话逐封读回正文，工具集未切换。
-- **Worker 首次发送。** 模拟按 ID 可查、列表暂缺的不同步状态。修复前出现 `SESSION_NOT_COMPLETED`，未发送。五人共 10 点并发，分别延迟 0、1、3、5 人的首次列表结果，修复后四组均每人发送一次、组长唯一、收队退回全部点数。持续缺行或 ID 重复不发送，拒绝或发送未明不重发。创建者可从 `doctor` 查验有证据的失败阶段和发送状态，兼容 2.0.2 的合成旧记录。
-- **验证范围。** Node 26 全量 3,514 项、Hana Server 1.6.74-beta 配套 SDK 定向 684 项均通过；Python 261 项通过、7 项跳过。316 组正反参数、双人回放、官方安装包隔离装载、六页 SDK 握手通过。清单只变版本，包内 999 项清单校验及 467 份源码比对通过。未安装或调用真实模型；尚不能据此认定 2.0.2 实机四次派工失败均由列表延迟引起。
-
-## 2.0.2 研究运行回归 · 2026-12-20
-
-- 提前触发 Worker 调度，再返回同一调度回执。只取消一次，提交能进入核验并结清。首次清理无法确认时不启动模型。用 2.0.1 合成故障记录验证升级：仅在宿主确认空闲、无写入疑点且候选尚未送审时允许显式结算，原文逐字节不变，重复执行不重复退点，原 Goal 可恢复。
-- 临时启用和撤下回信工具时，核对当前和下一轮的可信工具集合。合法交接不阻断通知，意外变化仍阻断。主调度阻断时，原已跟踪项目的活跃 Worker 仍可读，撤销跟踪立即收回读取权限。
-- 核验按请求统计。用同一命题的两份通过证明、另一条未通过提交验证总览、频道和终态修订。仅追加替代证明也刷新实时总览。归档验证使用实际的非空核验频道。
-- Node 全量回归 3,499 项通过，1 项跳过。匹配 Hana Server 1.6.74-beta 的隔离 SDK 定向场景 670 项通过。Python 261 项通过，7 项按环境跳过。官方安装包隔离装载、六页 SDK 握手、316 组正反参数及双人回放通过。双人回放按委派和会话编号辨认研究员，不依赖到达顺序。
-
-## 2.0.1 退役验收 · 2026-12-20
-
-对比 2.0.0 和 2.0.1 的解包目录，逐项调用注册器核实名单。App 从 102 个入口减至 86 个，研究入口从 73 个减至 57 个，角色从 10 个减至 9 个。旧派工、主线子目标与下钻、旧 Main 和 Refiner 入口、独立图操作均不再注册。专职 Explorer 的角色卡、服务和头像不进包。限时与精炼保留各自的合同，不能用编号派工。
-
-**关键反例。** 核验中强停，无未明写入时允许结清，直接续研和重启后续研均已验证。登记结果未明确时保留写入凭证和占点。继任种子核实固定命题、证明、前件和原文摘要；已继任项目保留证据读取与正式纠错，不得派工、改笔记或切换证明。已归档 Main 不能接着读下一页。迟到回执写入后，终态看板得到通知；已删除 Main 不再从缓存目录重现。
-
-**匹配版本校验。** Node 26.13.1 全量回归 169 个文件，3,488 项通过，无失败、取消或跳过。在 macOS arm64 上使用 Hana Server 和隔离 SDK 1.6.74-beta，定向测试 660 项通过。按[复查脚本](prompts/checks.md#从工作树复查)校验 86 个入口、244 个动作、316 组正反样本、9 张角色卡和 11 个 Skill。Python 267 项中 260 项通过，另跳过 Windows/NTFS 6 项和外部 Danus 仓库 1 项。
-
-**成品。** 安装包内 1,000 个文件的清单与摘要通过校验。隔离 AppHost 加载成功，六页均返回 200 并通过 SDK 握手。静态检查有一条 `DYNAMIC_DEPENDENCIES_NOT_PROVEN`，未穷尽动态资源。随包 Python 3.12.14 的离线诊断和明暗主题宽窄屏布局测试通过。
-
-**证据边界。** 使用下文双人实测的模型答复，重绑合成课题与命题编号后在 2.0.1 回放。Iris 与 Rose 分别获 3 次和 2 次请求，待机占点、唤醒、固定证明、退回 2 点和论文原文读回均符合预期。本次没有重新调用在线模型，也没有在用户安装中启动研究或更改人员授权。正式宿主的自主调度和原生模型唤醒仍未验。
-
-## 2.0.0 候选实测 · 2026-12-20
-
-基于 `4e6f546` 的本地工作树，未部署。macOS arm64，Node 26.13.1、Python 3.12.14、Hana Server 和隔离 SDK 1.6.74-beta、Electron 45.2.1。只用合成资料。普通项目只认 Objective；旧项目及相关研究视野记录不参与读取、派工、选题和新建论文，不作迁移或删除。
-
-**双人研究：直径为 1 的有界连通平面 Lipschitz 区域是否有一致正的 Neumann 谱隙？**
-
-1. 按[设计示例](design/objective-tools.md#一次课题协作)派 Iris、Rose，各 1 点。只有 Rose 收到窄颈建议。Iris 兼任 Leader 并进入待机，余额仍为 0/2。
-2. Rose 分享构造。Iris 在原会话醒来写笔记。Rose 送审后，独立 Verifier 接受证明，Core 登记 `7ea8bcc758d89b27`。Iris 再次收到已验陈述，修改笔记并向 Main 汇报。Main 未收到逐条 Fact 广播。两人分别收到 3 次和 2 次请求，结清后余额恢复为 2/2。
-3. Main 根据已验结论给出否定答案。原题为问句，反例为陈述，故结题固定为 `independent_result`，不冒充正式目标证明。论文工作室以此创建稿件，读回的证明编号 `f10732588d4d8612` 和原文均一致。未启动写稿或 TeX 编译。
-
-**对照**：另一个单人项目从建题、派工到独立核验、汇报、结题均使用模型给出的工具参数。区间能量不等式及其等号条件与原题一致，固定为 `goal_proof`，原文读回一致，退回 1 点。另以故意写错端点极限的证明和正确证明对照，独立模型分别给出 `wrong`、`correct`，再由软件夹具回放两次裁决。
-
-**证据边界**：以上数学推理与判断来自真实模型，工具由候选 App 执行，登记使用真实 Python Core。角色输入、模型输出在隔离的测试程序中转接，双人案例按脚本安排派工和待机，未由正式 Hana 的私有会话自动调度。模型判定不是形式化证明。
-
-官方 `validate-app.mjs --json --smoke` 后端装载成功，六页 SDK 握手通过。无错误，唯一静态警告 `DYNAMIC_DEPENDENCIES_NOT_PROVEN`。独立 Electron 宽窄屏、明暗主题布局通过。工具样本经 Host 参数校验器检查：102 个工具，388 组有效输入通过，388 组额外字段被拒。Python 259 项通过；跳过 6 项 Windows/NTFS 和 1 项需另备 Danus 仓库的测试。
-
-**仍需实机验证**：正式 Host 的真实首请求、在途消息、空闲唤醒、换任后的实际工具清单、跨重启及批量读取时的授权与结算。现有隔离 AppHost 不提供带模型与原生运行授权的端到端会话；没有使用正式配置或凭据替代。六页握手不等同于全功能操作验收。
-
-## 日常实测
-
-遇到问题只记录版本、时间、合成项目标识、预期、实况和原始错误码。模型读到什么以实际请求为准，研究成果看核验与回读，退点看运行结清。把新发现的故障与旧版观察分开。
+本页是交付时按改动选用的验收标准，不记录待办。当前整改项只在[路线图](roadmap.md)维护。改一个模块，先验证成功路径和最接近的失败路径；交付完整版本前，再串起授权、研究、核验、结题、论文读回与停止结算。
 
 ## 软件回归
 
-从仓库根目录运行。用 [Node 26 选择器](../scripts/test.mjs) 执行定向测试。
+从仓库根目录选择与改动相关的组。使用 [Node 26 选择器](../scripts/test.mjs)；用例未执行、超时和断言失败分别报告。全量命令与 Python 环境见[开发说明](development.md#按改动选择验证)。
 
 ```sh
 NODE26=$(node --input-type=module -e 'import {selectNode} from "./scripts/test.mjs"; console.log(selectNode())')
-"$NODE26" --test tests/research-sessions.test.mjs tests/research-bindings.test.mjs tests/main-goal-worker-integration.test.mjs tests/verification-read-evidence.test.mjs
-"$NODE26" --test tests/objective-*.test.mjs tests/dashboard-objective.test.mjs tests/horizons-archive.test.mjs
-"$NODE26" --test tests/proof-artifact*.test.mjs tests/proof-refinement-e2e-integration.test.mjs tests/dashboard-snapshot.test.mjs tests/fact-sections.test.mjs
-(cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)
-npm test
-node scripts/sync-prompt-library.mjs --check
-node scripts/check-docs.mjs
-git diff --check
+# Goal、Main 交接与恢复
+"$NODE26" --test tests/main-control-service.test.mjs tests/project-main-session.test.mjs tests/stuck-main-handoff-and-dialogue-removal.test.mjs
+# 人员、收件、权限与核验
+"$NODE26" --test tests/objective-*.test.mjs tests/main-goal-worker-integration.test.mjs tests/research-bindings.test.mjs tests/research-sessions.test.mjs tests/verifier-fact-get.test.mjs tests/verification-read-audit.test.mjs
+# 成果与下游
+"$NODE26" --test tests/fact-sections.test.mjs tests/proof-artifact*.test.mjs tests/proof-refinement-e2e-integration.test.mjs tests/dashboard-objective.test.mjs tests/dashboard-snapshot.test.mjs tests/horizons-archive.test.mjs
 ```
 
-[主线集成](../tests/main-goal-worker-integration.test.mjs)以同一会话四次送审、退稿后继续、换证、多条结题及论文读回接替“首条 Fact 自动结清”。待机、调动、撤回和迟到回执另验。新旧项目隔离由[生产入口](../tests/project-entry.test.mjs)和[研究视野档案](../tests/horizons-archive.test.mjs)复核，不要求重放旧项目提名收据。见[测试取舍](development.md#重构与测试取舍)。
+- 复用[双人课题](#派工和停止)、[双证明](#证明版本)和[含内部标题的原文](#数学原文)。确认收件人、最终写入与点数，而不只看函数返回值。
+- 改工具或文案时运行[声明与样本检查](prompts/checks.md#从工作树复查)。公开注册、会话选择、后端授权和实际收件分别取证。
+- 改项目读取时，验证暂停且已结清的项目仍可查阅，批量查询中单个错误不影响其他结果，失权后不返回正文。读取失败不能伪装成空列表。
+
+## 合成项目
+
+### 派工和停止
+
+用[双人集成夹具](../tests/main-goal-worker-integration.test.mjs)，容量 4，Iris、Rowan、Sage 每人 1 点，Talent 3 点。先测未授权与超额批次，再走正常流程。各步骤均核对会话、收件人与余额。
+
+| 操作 | 预期结果 |
+|---|---|
+| 建题 A、B，派 Iris 和 Rowan 到 A，Iris 兼任 Leader | 陈述相同，个人指导只到本人，余额 2。此时不能再派 Talent |
+| Iris 待机，Rowan 写组内记录、连续送审，中间一次退稿 | Iris 收到消息并可响应、维护笔记和汇报，仍占点。Rowan 在原会话收到反馈并修订；Main 不收个人待机原因和逐条 Fact |
+| Iris 恢复，改任 Rowan 为 Leader，再修题 | 旧 Leader 写入失败且笔记不变；新 Leader 可编辑和汇报。修题保留编号与历史，组员收到同版陈述 |
+| Iris 从 A 调到 B 再回 A；撤回 Rowan，解散 A | 调动使用新委派。旧指导、核验和停止不作用于新委派。结清后余额依次回到 3、4；重复回执不重复退点 |
+
+另起一组，派 Sage 到 B。A 全员待机、B 仍在工作时，等 A 的在途消息和核验处理完，Main 只收一次 A 的名单与占点。另测部分启动失败、待机 Leader 离开、换 Main、核验中撤回和登记未明时重启。
+
+### 证明版本
+
+构造 `{B, C} → D → E` 和 `C → F`，另给 D 一份只用 A 的证明。按[图与固定闭包](architecture/proofs.md#活跃图与固定闭包)验证：
+
+1. 搜索 D，按编号读陈述和指定证明。Verifier 能读前件陈述，不能读其证明。重放同一次登记请求不重复写入。
+2. 先固定稿件来源，再切换 D 的证明。E 的活跃闭包改经 A，F 仍依赖 C；旧稿与快照不变。尝试让 D 依赖 E，拒绝成环且保持原图。
+3. B 只被备选证明引用时可归档，C 仍被 F 使用时不可单独归档。按号读归档不恢复节点，恢复归档不复活已撤销的证明。撤掉旧稿使用的证明后，历史仍可追溯，当前有效性反映失效。
+4. 比较前件相同、正文不同的两份证明，精炼差异应识别改证。分别用完整目标结论和两个分支结论结题，分开核对结题、目标覆盖、固定版本和论文来源。
+
+### 数学原文
+
+直接使用[原文夹具](../tests/fact-sections.test.mjs)中带内部标题的陈述和证明。逐字节核对检索、图查询、核验、广播、结题叙述、精炼和论文来源。保留标题后的假设及证明末句，不混入直觉段。另测长文、TeX、续读中换证和权限收回。
 
 ## 隔离验证
 
-使用匹配版本 SDK 与隔离 Hana Host，只用合成材料。每项至少有一个可复核的正常结果和一个相邻失败或竞态结果。
+- **Host 与 SDK。** 使用匹配版本的官方校验器和隔离 AppHost 验证最终交付物。后端成功装载，研究看板、论文工作室、研究视野、快照预览、实时预览和设置六页正常渲染并完成 SDK 握手。再操作本次变更涉及的页面。
+- **文档预览。** 给 `--smoke` 追加 `--document`，分别打开合成 `.hanamathgraph` 和 [`.hanamathboard` 示例](../examples/live-dashboard.hanamathboard)。检查 `smoke.document.bindingStatus` 是否报错、撤权后是否拒绝读取。`initial-load-passed` 只确认完成握手与状态上报。若隔离宿主缺少 `hana.document.read`，单独用 Electron 和合成文档响应验证内容渲染，列明真实读取仍未验。
+- **真实请求。** 获授权后，在隔离项目用真实模型走一条研究主线。按[角色交接场景](prompts/checks.md#逐角色交接检查)核对实际收件、停止及恢复。离线参数校验不能代替实际收件，Host 受理不能代替执行完成。
+- **数学与论文。** 确认独立核验、Core 登记、证明闭包、固定稿件来源分别可查。改论文流程时按[工作室验收](architecture/paper-studio.md#定向验证)核对审稿、引文与 TeX 编译各自的证据。
 
-| 验收对象 | 必须拿到的证据 |
-|---|---|
-| 角色和实际收件 | Main、Worker、兼任与卸任 Leader、Verifier 的首条与增量请求；工具、参数、职责、可见材料和实际权限一致。核对 Focused 与续研选择句的审定原文。 |
-| 待机与唤醒 | 执行[四点派工](design/worker-validation.md#派工和停止)，再在生成、同批工具末尾、核验、待机、撤回时投递。每个事件最多产生一次有效响应，核验结果不丢，旧委派不会复活。 |
-| 故障与重启 | [送审中断](confirmed-fixes.md#待排查送审后运行失败提交仍在核验中)、[批量读取](confirmed-fixes.md#worker-批量读取-fact-与错误追踪)、换任、延迟收件和断线恢复。确认事件来源、实际结果、退点次数。 |
-| 证明与固定版本 | 跑[双证明样本](design/worker-validation.md#研究工具)，核验前件交付内容、换证、撤销、归档、精炼差异、论文来源、快照回读。 |
-| App 与界面 | 官方校验与隔离装载；研究看板、论文工作室、研究视野、快照预览、实时预览、设置六页的 SDK 握手和实际操作。至少一条主线运行由真实模型完成。 |
+## macOS 离线包
 
-## 交给下一位与发布
+获准打包后，核对 `package.json`、锁文件和 [App 清单](../packages/hana-math/manifest.json)版本一致。在[匹配 SDK 的副本](development.md#首次准备开发环境)中补齐头像，准备已核验的 Apple Silicon Python 3.12.14 源目录 `PYTHON_SOURCE` 和对应的原始构建清单 `PYTHON_INVENTORY`。选用新的 `BUILD_ID`，避免覆盖旧包。
 
-交付记录区分源代码与安装版本，列出提交、Node/Python 与 Host/SDK 版本、命令、实测证据、未验平台和阻塞问题。布局测试与离线文件不能代替实机。若已获准打包，按[开发说明](development.md#按改动选择验证)核对源码和包。发布、推送、替换用户安装另行授权。
+```sh
+stage="dist/staging/$BUILD_ID/hana-math"
+out="dist/$BUILD_ID"
+mkdir -p dist && mkdir "$out" &&
+  "$NODE26" scripts/build-cp2a.mjs --python-source "$PYTHON_SOURCE" --python-inventory "$PYTHON_INVENTORY" --out "$stage" &&
+  "$NODE26" "$HANA_SERVER/scripts/extension-pack.mjs" --kind app --dir "$stage" --publisher Autinight --out "$out"
+```
+
+将 `RELEASE_ZIP` 指向新包，运行 `python3.12 -B scripts/check-package.py "$RELEASE_ZIP"`。核对 `.entry.json` 的发布者、权限、字节数和 SHA-256。在输出目录生成并复核 `SHA256SUMS.txt`，用[隔离宿主](development.md#按改动选择验证)验证最终 ZIP。解压后用包内 Python 和[固定诊断入口](../packages/hana-math/runtime/core_entry.py)核对导入、词表、记忆读写与核验要求。运行时来源限制见包内 `dependencies/runtime.json`。安装、发布和推送按当次授权执行。
+
+## 日常实测
+
+每次交付记录：**源码与安装版本／平台和运行环境／合成输入与命令／预期与实况／失败码与对应对象／未验项**。有故障时附时间和最短复现步骤。关闭问题要说明哪项检查能发现复发；不在本文累积逐版本流水。

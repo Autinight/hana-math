@@ -5,11 +5,12 @@ import path from 'node:path';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
+import { createProjectRefinementOrchestration } from '../packages/hana-math/project/refinement-orchestration.mjs';
 import { scopedCallOptions } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { formatToolUiSummary } from '../packages/hana-math/tool-ui-summary.mjs';
 import { normalizeToolInput } from '../packages/hana-math/tool-normalizer.mjs';
 import { createPackagedRuntime } from './helpers/proof-runtime-fixture.mjs';
-import { seedFacts } from './helpers/proof-core-fixture.mjs';
+import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 test('Phase 2C: math_proof_refinement strict schema, normalizer, UI summary, and Main merge block', async (t) => {
   const calls = [];
@@ -147,12 +148,13 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   const projectId = 'project-ref2c-iso';
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
   await fs.mkdir(sharedRoot, { recursive: true });
-  await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), '# Original Completed Problem\nProve Target Theorem cleanly.\n', 'utf8');
+  const problemText = 'Target Theorem.';
+  await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), problemText, 'utf8');
 
   const ids = seedFacts(sharedRoot, projectId, [
     { key: 'base', statement: 'Base Geometric Axiom.' },
     { key: 'heavy', preds: ['base'], statement: 'Heavy Spectral Lemma to bypass.' },
-    { key: 'root', preds: ['heavy'], statement: 'Target Theorem (original proof via Heavy Spectral Lemma).' },
+    { key: 'root', preds: ['heavy'], statement: problemText, proof: 'Apply the Heavy Spectral Lemma.' },
     { key: 'ext', statement: 'Unrelated sibling result.' },
   ]);
 
@@ -160,12 +162,14 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   const workerBinding = { projectId, runId: 'run-ref2c-w1', role: 'worker', author: 'Iris', workerId: 'person-' + 'a'.repeat(32) };
   const callCore = async (pid, op, args) => bridge.call({ ...mainBinding, projectId: pid }, op, args);
 
-  // Seed original project Global Memory (must remain 100% untouched throughout refinement!)
-  const origGm = await bridge.call(mainBinding, 'gm_add', {
+  // Legacy Global Memory is only available through the Python fixture, not the App bridge.
+  const legacyMemory = proofCoreCaller(dataDir, mainBinding.runId, mainBinding.author);
+  const origGm = await legacyMemory(projectId, 'gm_add', {
     kind: 'direction',
     claim: 'Original Goal global memory note.',
   });
-  const gmBefore = await bridge.call(mainBinding, 'gm_recent', { limit: 20 });
+  const gmBefore = await legacyMemory(projectId, 'gm_recent', { include_verified: true });
+  assert.deepEqual(gmBefore.entries.map(entry => entry.id), [origGm.id]);
 
   // Original Goal state is 'completed' with goal.json persisted on disk
   const goalRecord = {
@@ -181,15 +185,18 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   await fs.writeFile(goalPath, JSON.stringify(goalRecord, null, 2), 'utf8');
   const goalBytesBefore = await fs.readFile(goalPath, 'utf8');
 
-  const resolveProjectState = async () => ({
-    exists: true,
-    state: goalRecord.state,
-    goalId: goalRecord.goalId,
-    completionFactIds: [...goalRecord.completion.factIds],
-    completionAt: goalRecord.completion.at,
-    title: 'Original Completed Project',
-    problemText: '# Original Completed Problem\nProve Target Theorem cleanly.\n',
-  });
+  const resolveProjectState = async () => {
+    const goal = JSON.parse(await fs.readFile(goalPath, 'utf8'));
+    return {
+      exists: true,
+      state: goal.state,
+      goalId: goal.goalId,
+      completionFactIds: goal.completion.factIds,
+      completionAt: goal.completion.at,
+      title: 'Original Completed Project',
+      problemText,
+    };
+  };
 
   const proofArtifacts = createProofArtifactService({ dataDir, callCore, resolveProjectState });
   const refinement = createProofRefinementService({ dataDir, proofArtifacts, callCore, resolveProjectState });
@@ -199,7 +206,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
     projectId,
     rootFactIds: [ids.root],
     artifactKind: 'goal_proof',
-    targetStatement: 'Target Theorem (original proof via Heavy Spectral Lemma).',
+    targetStatement: problemText,
     title: 'Original Proof v1.0',
     setCanonical: true,
   });
@@ -211,36 +218,15 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   const canonicalHashBefore = canonicalBefore.artifact.contentHash;
   const canonicalClosureBefore = [...canonicalBefore.artifact.proofManifest.closureFactIds];
 
-  // Track original Goal beat/event wakeups — MUST stay 0!
-  const originalGoalEvents = [];
-  const dispatchWorkerEvent = async (event) => {
-    if (event.refinementBranchId) {
-      if (event.kind === 'fact_accepted' && event.factId) {
-        await refinement.recordBranchFact({
-          projectId: event.projectId,
-          branchId: event.refinementBranchId,
-          taskId: event.refinementTaskId,
-          factId: event.factId,
-        });
-      } else if (event.kind === 'worker_handoff' && event.refinementTaskId) {
-        await refinement.recordTaskHandoff({
-          projectId: event.projectId,
-          taskId: event.refinementTaskId,
-          handoff: event,
-        });
-      } else if (event.kind === 'worker_exited' && event.refinementTaskId) {
-        await refinement.recordWorkerExit({
-          projectId: event.projectId,
-          taskId: event.refinementTaskId,
-          state: event.state,
-          runId: event.runId,
-          workerId: event.workerId,
-        });
-      }
-      return;
-    }
-    originalGoalEvents.push(event);
-  };
+  const { workerId, runId } = workerBinding;
+  const { handleRefinementWorkerEvent } = createProjectRefinementOrchestration({
+    proofRefinement: refinement,
+    get: id => {
+      assert.equal(id, projectId);
+      return { meta: { projectId, researchers: [{ workerId }] } };
+    },
+    dispatch: { refinementReceipt: async () => null }, // No private-pool lease for this attached run.
+  });
 
   // 1. Create Refinement Branch & Bypass Task forbidding heavy spectral lemma
   const { branch } = await refinement.createBranch({
@@ -263,7 +249,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   });
 
   // 2. Write isolated branch memory (must NEVER enter original Goal Global Memory)
-  await refinement.appendBranchMemory({
+  const { entry: branchMemo } = await refinement.appendBranchMemory({
     projectId,
     branchId: branch.branchId,
     taskId: task.taskId,
@@ -271,19 +257,16 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
     claim: 'REFINEMENT_ONLY_SECRET_MEMO: direct geometric integration works.',
   });
 
-  // 3. Start task -> attach worker run -> scoped Worker submits bypass proof through Verifier
+  // 3. The task's own handoff must survive both Worker events.
+  const handoff = 'Check the bypass closure before presenting it for review.';
   const started = await refinement.transitionTask({
     projectId,
     taskId: task.taskId,
     toStatus: 'running',
     reason: 'Start bypass worker',
+    handoff,
   });
-  await refinement.attachWorkerRun({
-    projectId,
-    taskId: task.taskId,
-    workerId: workerBinding.workerId,
-    runId: 'run-ref2c-w1',
-  });
+  await refinement.attachWorkerRun({ projectId, taskId: task.taskId, workerId, runId });
 
   const workerScope = {
     branchId: branch.branchId,
@@ -292,7 +275,7 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   };
 
   const candBypass = {
-    statement: 'Target Theorem (direct pure-geometry proof bypassing spectral lemma).',
+    statement: problemText,
     proof: 'Direct geometric argument using only Base Geometric Axiom.',
     predecessors: [ids.base],
     source_id: origGm.id, // Must NOT mutate original GM status!
@@ -321,67 +304,53 @@ test('Phase 2C: end-to-end refinement branch run & original Goal Worker lifecycl
   assert.equal(submitted.accepted, true);
   const newFactId = submitted.fact_id;
 
-  // Simulate Worker events emitted by research-service.mjs
-  await dispatchWorkerEvent({
-    kind: 'fact_accepted',
-    projectId,
-    workerId: workerBinding.workerId,
-    runId: 'run-ref2c-w1',
+  assert.ok(newFactId, submitted.write_error);
+  const event = {
+    projectId, workerId, runId,
     refinementBranchId: branch.branchId,
     refinementTaskId: task.taskId,
-    factId: newFactId,
-  });
-  await dispatchWorkerEvent({
-    kind: 'worker_handoff',
-    projectId,
-    workerId: workerBinding.workerId,
-    runId: 'run-ref2c-w1',
-    refinementBranchId: branch.branchId,
-    refinementTaskId: task.taskId,
-    status: 'completed',
-    factIds: [newFactId],
-    summary: 'Proved direct bypass theorem from base axiom.',
-  });
-  await dispatchWorkerEvent({
-    kind: 'worker_exited',
-    projectId,
-    workerId: workerBinding.workerId,
-    runId: 'run-ref2c-w1',
-    refinementBranchId: branch.branchId,
-    refinementTaskId: task.taskId,
-    state: 'failed', // even a worker failure/stop must NEVER affect original Goal!
-  });
+  };
+  await handleRefinementWorkerEvent({ ...event, kind: 'fact_accepted', factId: newFactId });
+  const { task: active } = await refinement.getTask({ projectId, taskId: task.taskId });
+  assert.equal(active.metrics.newFactsAdded, 1);
+  assert.equal(active.metrics.verificationsRun, 1);
+  assert.deepEqual(active.activeWorkerRuns.map(run => run.runId), [runId]);
 
-  // Transition task through validating -> review_ready (testing metrics + handoff + failure isolation)
-  await refinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'validating', reason: 'Closure validation' });
-  const reviewReady = await refinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'review_ready', reason: 'Ready for user review' });
+  await handleRefinementWorkerEvent({ ...event, kind: 'worker_exited', state: 'failed', at: Date.now() });
+  const { task: exited } = await refinement.getTask({ projectId, taskId: task.taskId });
+  assert.equal(exited.lastWorkerExit.state, 'failed');
+  assert.equal(exited.lastWorkerExit.runId, runId);
+  assert.deepEqual(exited.activeWorkerRuns, []);
+  assert.equal(exited.activeWorkerRun, null);
+  assert.equal(exited.handoff, handoff);
+  assert.equal(exited.status, 'running');
+
+  // Review the accepted Fact through closure and Goal coverage checks, not the Worker exit.
+  const reviewReady = await refinement.prepareCandidateReview({
+    projectId, branchId: branch.branchId, taskId: task.taskId, candidateRootFactIds: [newFactId],
+  });
+  assert.equal(reviewReady.task.status, 'review_ready');
   assert.equal(reviewReady.task.metrics.newFactsAdded, 1);
   assert.equal(reviewReady.task.metrics.verificationsRun, 1);
-  assert.equal(reviewReady.task.lastWorkerHandoff.status, 'completed');
-  assert.equal(reviewReady.task.lastWorkerExit.state, 'failed');
 
   const branchAfter = await refinement.getBranch({ projectId, branchId: branch.branchId });
-  assert.ok(branchAfter.branch.newFactIds.includes(newFactId));
+  assert.deepEqual(branchAfter.branch.newFactIds, [newFactId]);
+  assert.deepEqual(branchAfter.branch.localMemory, [branchMemo]);
 
-  // === ASSERT ALL 4 ORIGINAL GOAL LIFECYCLE ISOLATION INVARIANTS ===
-  // (1) Original Goal NEVER received a beat/event wakeup from refinement Worker
-  assert.equal(originalGoalEvents.length, 0, 'Refinement worker events must NEVER wake original Goal');
-
-  // (2) Original Goal Global Memory NEVER received refinement branch memory OR status mutation
-  const gmAfter = await bridge.call(mainBinding, 'gm_recent', { limit: 20 });
-  assert.equal(gmAfter.entries.length, gmBefore.entries.length);
-  const gmSearchLeak = await bridge.call(mainBinding, 'gm_search', { query: 'REFINEMENT_ONLY_SECRET_MEMO' });
-  const leakHits = Object.values(gmSearchLeak.results || {}).reduce((n, arr) => n + (Array.isArray(arr) ? arr.length : 0), 0);
-  assert.equal(leakHits, 0);
-  const origGmCheck = await bridge.call(mainBinding, 'gm_get', { id: origGm.id });
+  // Main wakeups are checked at the session boundary in proof-refinement-e2e-integration.
+  const gmAfter = await legacyMemory(projectId, 'gm_recent', { include_verified: true });
+  assert.deepEqual(gmAfter, gmBefore);
+  const gmSearchLeak = await legacyMemory(projectId, 'gm_search', { query: 'REFINEMENT_ONLY_SECRET_MEMO', include_verified: true });
+  for (const channel of Object.values(gmSearchLeak.results_by_kind)) assert.deepEqual(channel.results, []);
+  const origGmCheck = await legacyMemory(projectId, 'gm_get', { id: origGm.id });
   assert.notEqual(origGmCheck.entry.status, 'verified');
 
-  // (3) Original Goal state & persisted goal.json remain byte-identical ('completed')
+  // Original Goal file remains byte-identical and completed.
   const goalBytesAfter = await fs.readFile(goalPath, 'utf8');
   assert.equal(goalBytesAfter, goalBytesBefore);
   assert.equal((await resolveProjectState()).state, 'completed');
 
-  // (4) Original Canonical Proof closure & contentHash were NEVER implicitly modified by new branch fact!
+  // The new branch Fact must not modify the Canonical Proof or its closure.
   const canonicalAfter = await proofArtifacts.get({
     projectId,
     artifactId: extracted.artifact.artifactId,

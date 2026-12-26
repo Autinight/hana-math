@@ -17,8 +17,8 @@ export function matchesWorkerTools(sessionId, selection, confirmed, nextInput = 
   const target = confirmed.pendingToolNames ?? confirmed.resolved;
   const current = sameToolNames(selection.toolNames, target);
   if (selection.effective === 'current') return current && selection.pendingToolNames === null;
-  return selection.effective === 'next-turn' && sameToolNames(selection.pendingToolNames, target)
-    && (current || nextInput && sameToolNames(selection.toolNames, confirmed.resolved));
+  return nextInput && selection.effective === 'next-turn' && sameToolNames(selection.pendingToolNames, target)
+    && (current || sameToolNames(selection.toolNames, confirmed.resolved));
 }
 
 export function workerContextToolEnabled(name, sessionId, capabilities, selection, bound) {
@@ -36,7 +36,7 @@ export function workerContextToolEnabled(name, sessionId, capabilities, selectio
 
 // Follow only the active binding's canonical workspace. Its existing receipt
 // confirms identity and the observed file; it never supplies assignment prose.
-export async function readWorkerAssignment(store, binding, live) {
+export async function readWorkerAssignment(store, binding, live = () => {}) {
   const logical = Object.hasOwn(binding, 'workerId');
   const base = `context/projects/${binding.projectId}/${logical ? `workers/${binding.workerId}` : `research/${binding.runId}/worker`}`;
   const receiptName = `${base}/${logical ? 'project-workspace.json' : 'research-workspace.json'}`;

@@ -28,8 +28,6 @@
 | `math_goal` | `projectId` | 字符串 | 是 | Full project ID, including the project- prefix. |
 | `math_goal` | `authorized` | 布尔 | 否 | For start, use true only with explicit permission to start the project’s Goal. |
 | `math_goal` | `newMain` | 布尔 | 否 | For an explicitly requested change of Main on the original project, set true on resume. Omit to retain the current Main. |
-| `math_goal` | `restartAuthorization` | 对象 | 否 | Optional restart permission for this Goal at first start. |
-| `math_goal` | `restartAuthorization.resume` | 字符串 | 是 | Use none to grant no restart permission or preserve-budget to permit eligible recovery. |
 | `math_goal` | `force` | 布尔 | 否 | For stop, request immediate Worker termination. Cleanup is checked separately. |
 
 ### C 情境回执

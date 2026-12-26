@@ -10,7 +10,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .core.factgraph import fact_sections
-from .research import MAX_ITEMS, MAX_JSON, MAX_TREE_BYTES, MAX_TREE_FILES, encoded
+from .research_contract import MAX_ITEMS, MAX_JSON, MAX_TREE_BYTES, MAX_TREE_FILES, encoded
 
 
 _FM = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)

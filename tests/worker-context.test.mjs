@@ -7,15 +7,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { confirmResearcherAdmission, recordResearcherRun } from './helpers/researcher-admission.mjs';
 import { branchLease } from './helpers/branch-lease.mjs';
-import { createContextService } from '../packages/hana-math/context-service.mjs';
+import { createContextService, createContextStore } from '../packages/hana-math/context-service.mjs';
 import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { createAppResearchCore, createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 
-const APP = 'hana-math', TOOL = 'math_worker_context', alias = 'opaque-host-registered-worker-tool';
+const APP = 'hana-math', TOOL = 'fact_get', alias = 'opaque-host-registered-worker-tool';
+const factId = 'a'.repeat(16), fact = { factId, section: 'proof' };
+const taskFile = { path: 'TASK.md' };
 const repo = fileURLToPath(new URL('../', import.meta.url)), source = path.join(repo, 'packages/hana-math');
 const exec = promisify(execFile), clone = structuredClone;
 const managedExchange = process.platform === 'darwin' && process.arch === 'arm64';
@@ -42,7 +45,6 @@ function refused(value, code) {
 }
 
 async function fixture(t, { branch = false } = {}) {
-  const toolName = branch ? 'math_branch_context' : TOOL;
   const listeners = new Set();
   let timedAssignment;
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-context-')));
@@ -90,7 +92,8 @@ async function fixture(t, { branch = false } = {}) {
         sessions.set(sessionId, row); return clone(row);
       },
       async get({ sessionId, sessionPath }) {
-        return { session: clone(sessionId ? sessions.get(sessionId) : [...sessions.values()].find(row => row.path === sessionPath)) };
+        const row = sessionId ? sessions.get(sessionId) : [...sessions.values()].find(row => row.path === sessionPath);
+        return { session: row?.lifecycle === 'active' ? clone(row) : null };
       },
       async list(input) { return { sessions: clone([...sessions.values()].filter(row => !input?.agentId || row.agentId === input.agentId)) }; },
       async context({ sessionId }) { return { sessionId, model, isStreaming: false, isCompacting: false, pendingMessageCount: 0 }; },
@@ -98,23 +101,23 @@ async function fixture(t, { branch = false } = {}) {
         calls.set.push({ sessionId, toolNames: [...toolNames] });
         const native = ['read', 'web_search', 'web_fetch'];
         assert.ok(toolNames.every(name => available.has(name) || native.includes(name)));
-        const receipt = { sessionId, toolNames: toolNames.map(name => name === toolName ? alias : name), pendingToolNames: null, effective: 'current' };
+        const receipt = { sessionId, toolNames: toolNames.map(name => name === TOOL ? alias : name), pendingToolNames: null, effective: 'current' };
         selections.set(sessionId, receipt); return clone(receipt);
       },
       async getToolSelection({ sessionId }) {
         calls.get.push(sessionId);
-        const receipt = selections.get(sessionId);
-        return clone(hooks.selection?.(receipt) ?? receipt);
+        return clone(selections.get(sessionId));
+      },
+      async tools({ sessionId }) {
+        const selection = selections.get(sessionId);
+        return clone(hooks.selection?.(selection) ?? selection);
       },
       async send({ sessionId }) {
         const row = sessions.get(sessionId);
         if (row.agentId === 'saved-main') {
-          const reply = await available.get('math_timed_assign').execute({ task: timedAssignment,
-            context: { sessionPath: row.path, callToken: 'synthetic-main-token' } });
-          good(reply);
           setImmediate(() => {
             for (const notify of listeners) notify({ type: 'agent_end', sessionId,
-              messages: [{ role: 'assistant', content: 'Assigned.', stopReason: 'stop' }] }, row.path);
+              messages: [{ role: 'assistant', content: timedAssignment, stopReason: 'stop' }] }, row.path);
           });
         } else sent.resolve(row);
         return { accepted: true, sessionId, sessionPath: row.path, sessionRef: row.sessionRef };
@@ -149,7 +152,7 @@ async function fixture(t, { branch = false } = {}) {
         assert.equal(input.profile, 'scoped'); assert.equal(input.network, 'none');
         assert.equal(tasks.get(input.taskId).metadata.researchTaskKind, 'core-execution');
         const request = JSON.parse(await fs.readFile(input.args.at(-2), 'utf8'));
-        assert.ok(['worker_context', 'fact_get'].includes(request.operation));
+        assert.equal(request.operation, 'fact_get');
         calls.core.push({ input, request });
         await exec(process.env.PYTHON312 || 'python3.12', input.args, { cwd: input.cwd, timeout: 7000 });
         await hooks.afterCore?.();
@@ -170,7 +173,7 @@ async function fixture(t, { branch = false } = {}) {
   const profiles = {
     async getRoleModel(role) { return { source: 'saved-role', role, agentId: `saved-${role}`, model }; },
     async getRoleToolStatus(role) {
-      return { role, agentId: `saved-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: hooks.disabled ? [toolName] : [] };
+      return { role, agentId: `saved-${role}`, appEnabled: true, resolvedMode: 'full', disabledTools: hooks.disabled ? [TOOL] : [] };
     },
   };
   if (managedExchange) owner = createAppResearchCore(port, { packageRoot });
@@ -187,7 +190,10 @@ async function fixture(t, { branch = false } = {}) {
       const { projectId } = await contexts.prepare({ projectId: 'synthetic-own', ...input });
       const lease = await branchLease({ sdk: port, agents, model, contexts, service, projectId, actor: 'creator', assignment: task,
         refinementScope: { branchId: 'branch-a', taskId: 'task-a', allowedFactIds: ['a'.repeat(16)] } });
+      const f = { store: createContextStore(dataDir), service };
+      await confirmResearcherAdmission(f, projectId);
       job = await service.startWorkerRun({ projectId, workerId: lease.workerId, workerPolicy: { maxRounds: 1, roundDelaySeconds: 0 } }, origin, lease.options);
+      await recordResearcherRun(f, job);
     } else job = await service.run(input, origin);
     const kickoff = await handler.run({ kind: 'schedule', scheduleId: schedule.scheduleId, input: clone(schedule.payload) });
     assert.equal(kickoff.runId, job.runId);
@@ -198,149 +204,124 @@ async function fixture(t, { branch = false } = {}) {
     const { projectId } = await status();
     return { projectId, job, session, workspace: { cwd: session.cwd }, context: Object.freeze({ sessionPath: session.path, callToken: 'synthetic-worker-token' }) };
   }
-  const tool = (args, context) => available.get(toolName).execute({ ...args, context });
+  const tool = (args, context) => available.get(TOOL).execute({ ...args, context });
+  const material = (args, context) => available.get('math_material_read').execute({ ...args, context });
   const write = (project, relative, bytes) => fs.writeFile(path.join(dataDir, 'context/projects', project, 'shared', relative), bytes);
-  return { start, tool, write, hooks, calls, available, selections, tasks, dataDir, service, contexts };
+  return { start, tool, material, write, hooks, calls, available, selections, tasks, dataDir, service, contexts };
 }
 
-test('registered handler reads confirmed TASK.md, appended guidance, and one glossary symbol using the existing task', options, async t => {
-  const f = await fixture(t), { projectId, job, session, context } = await f.start();
-  const def = f.available.get(TOOL);
+test('registered material read returns the confirmed task and rejects legacy context fields', options, async t => {
+  const f = await fixture(t), { context, session, workspace } = await f.start();
+  const def = f.available.get('math_material_read');
   assert.deepEqual(def.sessionPermission, { readOnly: true });
   assert.equal(def.parameters.additionalProperties, false);
-  assert.deepEqual(def.parameters.properties.section.enum, ['assignment', 'guidance', 'glossary', 'review']);
-  assert.deepEqual(def.parameters.required, ['section']);
-  assert.equal(def.parameters.properties.symbol.maxLength, 128);
-  assert.match(def.parameters.properties.submissionId.description, /rejection notice on the current assignment/i);
-  assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes(TOOL)));
-  assert.ok(f.selections.get(session.sessionId).toolNames.includes(alias));
+  assert.deepEqual(def.parameters.required, ['path']);
+  assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes('math_material_read')));
   assert.ok(f.calls.get.includes(session.sessionId));
-  for (const role of ['main', 'verifier']) assert.ok(!researchToolNames(role).includes(TOOL));
-  const before = f.tasks.size;
-  assert.equal(before, 2);
-  for (const symbol of ['R', ' ', '/']) refused(await f.tool({ section: 'assignment', symbol }, context), 'RESEARCH_TOOL_INVALID_INPUT');
-  for (const symbol of ['', null]) {
-    assert.deepEqual(good(await f.tool({ section: 'assignment', symbol }, context)), { section: 'assignment', task: assignment });
-  }
-  assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
-  const missing = await f.tool({ section: 'review', submissionId: 'submission-00000000-0000-0000-0000-000000000001' }, context);
-  refused(missing, 'WORKER_REVIEW_UNAVAILABLE');
-  assert.equal(missing.details.error.category, 'recoverable_state');
-  assert.match(missing.details.error.message, /wait for feedback.*registered Fact/i);
-  assert.equal(f.calls.core.length, 0);
-  const expected = { id: 'a'.repeat(16), kind: 'master_guidance', author: 'main-fixture', timestamp_utc: '2030-01-01T00:00:00Z', claim: 'canonical guidance fixture', evidence: 'verbatim\ndetails' };
-  await f.write(projectId, 'global_memory/master_guidance.jsonl', [JSON.stringify({ ...expected, timestamp_utc: '2040-01-01T00:00:00Z', claim: 'obsolete' }),
-    JSON.stringify({ ...expected, path: f.dataDir, links: { projectId: 'forbidden-project' } }), ''].join('\n'));
-  await f.write(projectId, 'fact_graph/glossary.json', JSON.stringify({ R: 'The local symbol R', S: 'Not requested' }));
-  assert.deepEqual(good(await f.tool({ section: 'guidance' }, context)), { section: 'guidance', entry: expected });
-  assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: 'R' }, context)),
-    { section: 'glossary', symbol: 'R', project: 'The local symbol R', global: 'The field of real numbers.' });
-  assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: '𝑥'.repeat(128) }, context)),
-    { section: 'glossary', symbol: '𝑥'.repeat(128), project: null, global: null });
-  assert.equal(f.calls.core.length, 3);
-  const coreTask = [...f.tasks.values()].find(row => row.metadata.researchTaskKind === 'core-execution');
-  for (const { input, request } of f.calls.core) {
-    assert.equal(input.taskId, coreTask.taskId);
-    assert.deepEqual(request.context, { projectId, runId: job.runId, role: 'worker', author: 'saved-worker' });
-    await fs.stat(input.cwd);
-  }
-  await f.write(projectId, 'fact_graph/glossary.json', '{"R":null}');
-  refused(await f.tool({ section: 'glossary', symbol: 'not-present' }, context), 'RESEARCH_RUNTIME_REJECTED');
-  assert.equal(f.tasks.size, before); assert.equal(f.calls.stage, 0);
-});
-
-test('long Worker guidance and assignments continue at the same verified scope and version', options, async t => {
-  const task = 'Start\n' + '中\\\n'.repeat(15000) + 'last condition\n';
-  const f = await fixture(t), { projectId, context } = await f.start(task);
-  const claim = '图\\"'.repeat(6000);
-  assert.ok(Buffer.byteLength(claim) < 32768 && Buffer.byteLength(JSON.stringify(claim)) > 32768);
-  const row = { id: 'b'.repeat(16), kind: 'master_guidance', author: 'fixture', timestamp_utc: '2030-01-01T00:00:00Z', claim, evidence: '' };
-  await f.write(projectId, 'global_memory/master_guidance.jsonl', JSON.stringify(row) + '\n');
-  for (const [section, expected] of [['guidance', claim], ['assignment', task]]) {
-    let cursor, version, body = '', first;
-    do {
-      const response = await f.tool({ section, ...(cursor ? { cursor } : {}) }, context);
-      const page = good(response);
-      assert.ok(Buffer.byteLength(response.content[0].text) <= 32768);
-      assert.equal(page.complete, false);
-      if (!body) { first = page.nextCursor; version = page.readVersion; }
-      assert.equal(page.readVersion, version);
-      assert.equal(page.fragment.start, [...body].length);
-      body += page.fragment.text;
-      cursor = page.nextCursor;
-    } while (cursor);
-    assert.equal(body, expected);
-    if (section === 'guidance') {
-      await f.write(projectId, 'global_memory/master_guidance.jsonl', JSON.stringify({ ...row, claim: 'new' }) + '\n');
-      refused(await f.tool({ section, cursor: first }, context), 'READ_POSITION_INVALID');
+  for (const role of ['worker', 'main', 'verifier']) {
+    const names = researchToolNames(role);
+    for (const name of ['math_worker_context', 'math_branch_context']) {
+      assert.ok(!names.includes(name)); assert.ok(!f.available.has(name));
     }
   }
+  for (const extra of [{ symbol: 'R' }, { section: 'guidance' }, { submissionId: 'forged' }]) {
+    refused(await f.material({ ...taskFile, ...extra }, context), 'RESEARCH_TOOL_INVALID_INPUT');
+  }
+  assert.deepEqual(good(await f.material(taskFile, context)), { path: 'TASK.md', content: assignment });
+  for (const path of ['glossary.json', 'global_memory/master_guidance.jsonl', '../main/TASK.md']) {
+    refused(await f.material({ path }, context), 'ROLE_DENIED');
+  }
+  const missing = await f.material({ path: 'reviews/submission-00000000-0000-0000-0000-000000000001.md' }, context);
+  refused(missing, 'WORKER_REVIEW_UNAVAILABLE');
+  assert.equal(missing.details.error.category, 'recoverable_state');
+  await fs.writeFile(path.join(workspace.cwd, 'TASK.md'), 'Unconfirmed alternative assignment');
+  refused(await f.material(taskFile, context), 'WORKER_ASSIGNMENT_INVALID');
+  assert.equal(f.calls.core.length, 0); assert.equal(f.tasks.size, 2); assert.equal(f.calls.stage, 0);
+});
+
+test('long Worker assignments continue only under the original file and session', options, async t => {
+  const task = 'Start\n' + '中\\\n'.repeat(15000) + 'last condition\n';
+  const f = await fixture(t), { context, workspace, session } = await f.start(task);
+  let cursor, version, body = '', first;
+  do {
+    const response = await f.material({ ...taskFile, ...(cursor && { cursor }) }, context);
+    const page = good(response);
+    assert.ok(Buffer.byteLength(response.content[0].text) <= 32768);
+    assert.equal(page.complete, false);
+    if (!body) { first = page.nextCursor; version = page.readVersion; }
+    assert.equal(page.readVersion, version);
+    assert.equal(page.fragment.start, [...body].length);
+    body += page.fragment.text;
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.equal(body, task);
+  const next = { ...taskFile, cursor: first };
+  refused(await f.material({ path: 'PROBLEM.md', cursor: first }, context), 'READ_POSITION_INVALID');
+  session.lifecycle = 'archived';
+  refused(await f.material(next, context), 'CALLER_UNBOUND');
+  session.lifecycle = 'active';
+  await fs.writeFile(path.join(workspace.cwd, 'TASK.md'), 'Changed.');
+  refused(await f.material(next, context), 'WORKER_ASSIGNMENT_INVALID');
 });
 
 test('strict schema, inactive identities, selection, exposure and task mismatch are refused before reads', options, async t => {
   const f = await fixture(t), { context, session, workspace } = await f.start();
-  for (const input of [{}, { section: 'assignment', path: 'TASK.md' }, { section: 'guidance', path: 'other' }, { section: 'glossary' },
-    ...['', ' ', null, '\nX', '𝑥'.repeat(129)].map(symbol => ({ section: 'glossary', symbol })),
-    ...['projectId', 'workerId', 'role', 'runId'].map(key => ({ section: 'assignment', [key]: 'override' }))]) {
+  assert.ok(f.selections.get(session.sessionId).toolNames.includes(alias));
+  for (const input of [{}, { fact_id: factId }, { ...fact, section: 'glossary' },
+    ...['projectId', 'workerId', 'role', 'runId'].map(key => ({ ...fact, [key]: 'override' }))]) {
     refused(await f.tool(input, context), 'RESEARCH_TOOL_INVALID_INPUT');
   }
-  refused(await f.tool({ section: 'guidance' }, origin), 'CALLER_UNBOUND');
+  refused(await f.tool(fact, origin), 'CALLER_UNBOUND');
   session.lifecycle = 'archived';
-  refused(await f.tool({ section: 'guidance' }, context), 'CALLER_UNBOUND');
+  refused(await f.tool(fact, context), 'CALLER_UNBOUND');
   session.lifecycle = 'active';
   session.cwd = path.dirname(session.cwd);
-  refused(await f.tool({ section: 'guidance' }, context), 'CALLER_UNBOUND');
+  refused(await f.tool(fact, context), 'CALLER_UNBOUND');
   session.cwd = workspace.cwd;
-  const expected = { section: 'guidance' };
-  f.hooks.exposure = 'denied'; refused(await f.tool(expected, context), 'ROLE_DENIED');
-  f.hooks.exposure = 'always'; f.hooks.disabled = true; refused(await f.tool(expected, context), 'ROLE_DENIED');
+  f.hooks.exposure = 'denied'; refused(await f.tool(fact, context), 'ROLE_DENIED');
+  f.hooks.exposure = 'always'; f.hooks.disabled = true; refused(await f.tool(fact, context), 'ROLE_DENIED');
   f.hooks.disabled = false;
-  f.hooks.selection = row => ({ ...row, pendingToolNames: [], effective: 'next-turn' });
-  refused(await f.tool(expected, context), 'ROLE_DENIED');
+  f.hooks.selection = row => ({ ...row, toolNames: [], pendingToolNames: row.toolNames, effective: 'next-turn' });
+  refused(await f.tool(fact, context), 'ROLE_DENIED');
   f.hooks.selection = row => ({ ...row, toolNames: row.toolNames.filter(name => name !== alias) });
-  refused(await f.tool(expected, context), 'ROLE_DENIED');
+  refused(await f.tool(fact, context), 'ROLE_DENIED');
   delete f.hooks.selection;
   const task = [...f.tasks.values()].find(row => row.metadata.researchTaskKind === 'core-execution');
   const originalRun = task.metadata.researchRunId;
-  task.metadata.researchRunId = 'different-run'; refused(await f.tool(expected, context), 'CORE_TASK_RECEIPT_MISMATCH');
+  task.metadata.researchRunId = 'different-run'; refused(await f.tool(fact, context), 'CORE_TASK_RECEIPT_MISMATCH');
   task.metadata.researchRunId = originalRun;
   assert.equal(f.calls.core.length, 0);
-  await fs.writeFile(path.join(workspace.cwd, 'TASK.md'), 'Unconfirmed alternative assignment');
-  refused(await f.tool({ section: 'assignment' }, context), 'WORKER_ASSIGNMENT_INVALID');
   assert.equal(f.tasks.size, 2);
 });
 
 test('graceful branch stop leaves the round running but denies new private reads', options, async t => {
   const f = await fixture(t, { branch: true }), { projectId, job, context } = await f.start();
-  assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
+  assert.ok(good(await f.material({ path: 'PROBLEM.md' }, context)).content.includes('Synthetic mathematics'));
+  refused(await f.material(taskFile, context), 'ROLE_DENIED');
   const graceful = await f.service.stopProjectWorker(projectId, job.runId);
   assert.equal(graceful.stopRequested, true);
   assert.equal(graceful.state, 'running');
-  refused(await f.tool({ section: 'assignment' }, context), 'POOL_STOP_REQUESTED');
-  refused(await f.tool({ section: 'glossary', symbol: 'R' }, context), 'POOL_STOP_REQUESTED');
-  refused(await f.available.get('fact_get').execute({ fact_id: 'a'.repeat(16), context }), 'POOL_STOP_REQUESTED');
+  refused(await f.material({ path: 'PROBLEM.md' }, context), 'POOL_STOP_REQUESTED');
+  refused(await f.tool(fact, context), 'POOL_STOP_REQUESTED');
   assert.equal(f.calls.core.length, 0);
   assert.equal(f.tasks.size, 2);
 });
 
 test('force stop and authority revocation withhold settled branch reads', options, async t => {
   const f = await fixture(t, { branch: true }), { projectId, job, context } = await f.start();
-  const fid = 'a'.repeat(16);
-  const factMarkdown = `---\nfact_id: ${fid}\nproblem_id: ${projectId}\nauthor: saved-worker\npredecessors: []\nglossary_introduces: {}\nexternal_refs: []\n---\n\n## statement\nFixture statement.\n\n## proof\nFixture proof.\n`;
+  const factMarkdown = `---\nfact_id: ${factId}\nproblem_id: ${projectId}\nauthor: saved-worker\npredecessors: []\nglossary_introduces: {}\nexternal_refs: []\n---\n\n## statement\nFixture statement.\n\n## proof\nFixture proof.\n`;
   await fs.mkdir(path.join(f.dataDir, 'context/projects', projectId, 'shared/fact_graph/facts'), { recursive: true });
-  await f.write(projectId, `fact_graph/facts/${fid}.md`, factMarkdown);
+  await f.write(projectId, `fact_graph/facts/${factId}.md`, factMarkdown);
 
-  assert.deepEqual(good(await f.tool({ section: 'assignment' }, context)), { section: 'assignment', task: assignment });
-  assert.deepEqual(good(await f.tool({ section: 'glossary', symbol: 'R' }, context)), { section: 'glossary', symbol: 'R', project: null, global: 'The field of real numbers.' });
-  const factReply = good(await f.available.get('fact_get').execute({ fact_id: fid, context }));
-  assert.equal(factReply.fact_id, fid);
-  assert.equal(factReply.markdown, factMarkdown);
+  assert.deepEqual(good(await f.tool(fact, context)), { factId, proof: 'Fixture proof.', predecessors: [] });
+  assert.equal(f.calls.core[0].request.context.runId, job.runId);
+  assert.equal(f.calls.core[0].request.context.projectId, projectId);
 
   // Authority revocation and force stop still withhold any settled Python read immediately
   for (const kind of ['selection', 'exposure', 'force-stop']) {
     const entered = deferred(), resume = deferred();
     f.hooks.afterCore = async () => { entered.resolve(); await resume.promise; };
-    const pending = f.tool({ section: 'glossary', symbol: 'R' }, context);
+    const pending = f.tool(fact, context);
     try {
       await within(entered.promise);
       if (kind === 'selection') f.hooks.selection = row => ({ ...row, toolNames: row.toolNames.filter(name => name !== alias) });
@@ -359,7 +340,7 @@ test('force stop and authority revocation withhold settled branch reads', option
     await fs.stat(f.calls.core.at(-1).input.cwd); // No verified delivery, so no retirement.
     delete f.hooks.selection; delete f.hooks.exposure;
   }
-  const afterForce = await f.tool({ section: 'assignment' }, context);
+  const afterForce = await f.tool(fact, context);
   assert.equal(afterForce.isError, true);
   assert.ok(['RUN_INACTIVE', 'CALLER_UNBOUND'].includes(afterForce.details.error.code), JSON.stringify(afterForce.details));
   assert.equal(f.tasks.size, 2);

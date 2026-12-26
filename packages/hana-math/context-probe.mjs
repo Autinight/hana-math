@@ -9,7 +9,7 @@ const ACTIVE = new Set(['preparing', 'running']);
 const EVENTS = ['tool_execution_start', 'tool_execution_end', 'message_end', 'agent_end'];
 const READ_POLICY = Object.freeze({ maxFileBytes: 256 * 1024, maxTotalBytes: 1024 * 1024, maxLines: 10000, maxLineBytes: 24 * 1024, maxOutputBytes: 32 * 1024, pageLines: 100, lineCounting: "source.split('\\n') including trailing empty line; CR characters preserved" });
 const TASK_STATUSES = new Set(['pending', 'running', 'paused', 'blocked', 'recovering', 'completed', 'failed', 'canceled', 'aborted']);
-const LIMITATION = 'Checks only that original text was returned, not understanding, mathematical verification or OS isolation. Exact raw requested pages preserve CRLF and trailing empty lines; an optional remaining-lines footer must match the unique count and next offset calculated from the source. Automatic truncation, middle clipping and unverifiable output cannot pass. Host unload does not imply dispose(); an unexpected App crash can leave a session running before recovery. An unresolved send receipt means an earlier idle-session abort is not final confirmation.';
+const LIMITATION = 'Checks only that original text was returned, not understanding, mathematical verification or OS isolation. Exact raw requested pages preserve CRLF and trailing empty lines; an optional remaining-lines footer must match the unique count and next offset calculated from the source. Automatic truncation, middle clipping and unverifiable output cannot pass. Host unload does not imply dispose(); an unexpected App crash can leave a session running. After restart, use probe_stop to request cleanup. An unresolved send receipt means an earlier idle-session abort is not final confirmation.';
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const copy = (value) => JSON.parse(JSON.stringify(value));
 function fail(code) { throw new ContextError(code, code); }
@@ -98,8 +98,9 @@ function pagesOf(lines) {
   return pages;
 }
 
-export function createContextProbe(sdk, contexts, { deferHistoricalWork = false } = {}) {
+export async function createContextProbe(sdk, contexts) {
   const store = createContextStore(sdk.dataDir);
+  await store.mkdir('context/probe-runs');
   const owned = new Map(), stopping = new Map();
   let disposed = false;
   const writes = new Map();
@@ -109,28 +110,6 @@ export function createContextProbe(sdk, contexts, { deferHistoricalWork = false 
     writes.set(record.probeId, next); return next;
   };
   const publicRecord = (record) => copy(record);
-  const ready = (async () => {
-    await store.mkdir('context/probe-runs');
-    if (deferHistoricalWork === true) return;
-    for (const file of await store.list('context/probe-runs')) {
-      if (!/^probe-[a-z0-9-]+\.json$/.test(file)) continue;
-      const record = await store.readJson(`context/probe-runs/${file}`);
-      if (record.schemaVersion !== 1 || `${contextId(record.probeId)}.json` !== file) fail('INVALID_PROBE_RECORD');
-      if (ACTIVE.has(record.state) || record.sendPending || record.cleanupPending || record.setupPending || record.finalizing) {
-        record.state = 'interrupted'; record.error = 'PROCESS_RESTARTED'; record.endedAt = Date.now();
-        record.finalizing = true; record.setupPending = false; record.setupState = 'interrupted';
-        record.limitation = LIMITATION;
-        recordError(record, 'recovery', 'PROCESS_RESTARTED');
-        await save(record);
-        await abort({ record });
-        await deliver({ record });
-        record.finalizing = false;
-        await save(record);
-      }
-    }
-  })();
-  // Recovery aborts only persisted own-session IDs; it never creates/replays inference.
-  ready.catch(() => {});
 
   async function deliver(run) {
     const record = run.record;
@@ -338,7 +317,6 @@ export function createContextProbe(sdk, contexts, { deferHistoricalWork = false 
     }
   }
   async function start({ projectId, role, model, modelSelection } = {}, context = {}) {
-    await ready;
     if (disposed) fail('PROBE_DISPOSED');
     contextId(projectId);
     if (!['main', 'worker', 'verifier'].includes(role)) fail('INVALID_ROLE');
@@ -567,7 +545,7 @@ ${record.requiredReadPlan.map((plan) => JSON.stringify(plan)).join('\n')}`;
     return publicRecord(record);
   }
   async function stop(probeId) {
-    await ready; contextId(probeId);
+    contextId(probeId);
     const run = owned.get(probeId);
     if (run) {
       if (ACTIVE.has(run.record.state)) await finish(run, 'stopped', 'EXPLICIT_STOP', true);
@@ -578,25 +556,15 @@ ${record.requiredReadPlan.map((plan) => JSON.stringify(plan)).join('\n')}`;
       }
       return publicRecord(run.record);
     }
-    if (deferHistoricalWork === true) {
-      if (disposed) fail('PROBE_DISPOSED');
-      if (!stopping.has(probeId)) {
-        const job = stopHistorical(probeId).finally(() => stopping.delete(probeId));
-        stopping.set(probeId, job);
-      }
-      return stopping.get(probeId);
+    if (disposed) fail('PROBE_DISPOSED');
+    if (!stopping.has(probeId)) {
+      const job = stopHistorical(probeId).finally(() => stopping.delete(probeId));
+      stopping.set(probeId, job);
     }
-    const record = await get(probeId);
-    if (record.state === 'interrupted') {
-      await abort({ record }); record.stopReason = 'EXPLICIT_STOP';
-      // Keep interrupted/error history rather than laundering a failed recovery into success.
-      if (record.taskDelivery !== 'recorded') await deliver({ record });
-      await save(record);
-    }
-    return publicRecord(record);
+    return stopping.get(probeId);
   }
   async function dispose() {
-    disposed = true; await ready;
+    disposed = true;
     await Promise.all([...owned.values()].map((run) => ACTIVE.has(run.record.state) ? finish(run, 'stopped', 'PROBE_DISPOSED', true) : run.finishing));
     for (const run of owned.values()) {
       try { await controlCall(() => Promise.allSettled([...run.setup, ...(run.taskWatch ? [run.taskWatch] : []), ...(run.background ? [run.background] : [])])); }
@@ -605,5 +573,5 @@ ${record.requiredReadPlan.map((plan) => JSON.stringify(plan)).join('\n')}`;
     await Promise.allSettled([...stopping.values()]);
     await Promise.allSettled([...writes.values()]);
   }
-  return { start, get, stop, dispose, recoveryReady: ready };
+  return { start, get, stop, dispose };
 }

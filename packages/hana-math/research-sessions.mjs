@@ -8,7 +8,6 @@ import { APP_GRANTABLE_CAPABILITIES } from './sdk/app-grantable-capabilities.js'
 import { validateWorkerSelection } from './worker-selection.mjs';
 import { isPreparedToolSelectionError, recoverFreshToolSelection, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate } from './session-naming.mjs';
-import { verifierToolRequest, workerToolRequest } from './objective-tools.mjs';
 import { matchesWorkerTools, sameToolNames } from './worker-context.mjs';
 
 const APP = 'hana-math';
@@ -84,22 +83,34 @@ async function bounded(promise) {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure('CONTROL_TIMEOUT')), CONTROL_MS); })]); }
   finally { clearTimeout(timer); }
 }
+const SESSION_GONE_CODES = new Set([
+  'SESSION_NOT_FOUND', 'NOT_FOUND',
+  'session_not_found', 'session_manifest_not_found', 'ENOENT',
+]);
 function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-function isSessionGoneError(error, sessionId = null) {
-  if (['SESSION_NOT_FOUND', 'NOT_FOUND'].includes(error?.code)) return true;
+export function isSessionGoneError(error, sessionId = null) {
+  if (typeof error?.code === 'string' && SESSION_GONE_CODES.has(error.code)) return true;
+  if (error?.code === 'session_locator_not_active') {
+    if (typeof error?.lifecycle === 'string') return ['archived', 'deleted'].includes(error.lifecycle);
+    return typeof error?.message === 'string' && /\bcurrent lifecycle is (?:archived|deleted)\b/i.test(error.message);
+  }
   if (error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing') return true;
-  if (error?.code !== 'APP_HOST_ERROR' || typeof error?.message !== 'string') return false;
+  if (typeof error?.message !== 'string') return false;
+  if (error?.code && error.code !== 'APP_HOST_ERROR') return false;
   const trimmed = error.message.trim();
+  // Real Hana Server 1.6.74-beta errors when a session is missing, deleted, archived, or has no disk file.
+  if (/^session:[a-z-]+:\s+(?:sessionId could not be resolved to a current locator|session identity is unavailable)$/i.test(trimmed)) return true;
+  if (/^(?:[a-zA-Z0-9_:-]+:\s+)?session manifest not found\b/i.test(trimmed)) return true;
+  if (/^ensureSessionLoaded:\s+session path is not runnable because its current lifecycle is (?:archived|deleted)\b/i.test(trimmed)) return true;
+  if (/^session file unavailable$/i.test(trimmed) || /\bENOENT\b/.test(trimmed)) return true;
   const verb = '(?:not[\\s_-]?found|does not exist|was deleted|is deleted|deleted)';
   const exactId = typeof sessionId === 'string' && sessionId.length > 0 ? `(?:\\s+${escapeRegex(sessionId)})?` : '';
   return new RegExp(`^(?:session${exactId}\\s+${verb}(?:$|[\\s:.,;!?])|(?:no such|unknown)\\s+session(?:$|[\\s:.,;!?]))`, 'i').test(trimmed);
 }
-function isSessionRuntimeUnloadedError(error) {
-  return error?.code === 'APP_HOST_ERROR' && typeof error?.message === 'string'
-    && /\bsession\s+runtime\s+(?:is\s+)?not\s+loaded\b/i.test(error.message);
-}
 function matchesArchivedAppSession(row, sessionId, record) {
-  return object(row) && ['archived', 'deleted'].includes(row.lifecycle)
+  if (!object(row)) return false;
+  const rowKind = Object.hasOwn(row, 'kind') ? row.kind : Object.hasOwn(row, 'sessionKind') ? row.sessionKind : undefined;
+  return ['archived', 'deleted'].includes(row.lifecycle)
     && row.sessionId === sessionId
     && text(row.path, 4096)
     && row.ownerPluginId === APP
@@ -107,7 +118,7 @@ function matchesArchivedAppSession(row, sessionId, record) {
     && row.namespace === 'app'
     && row.agentId === record.agentId
     && row.cwd === record.cwd
-    && (record.kind === undefined || row.kind === undefined || row.kind === record.kind);
+    && (record.kind === undefined || rowKind === undefined || rowKind === record.kind);
 }
 async function readUnlistedAppSession(sdk, sessionId) {
   const fast = await readFastSessionInfo(sdk, { sessionId });
@@ -130,7 +141,8 @@ export async function verifyResearchSessionIdle(sdk, record, { unlisted }) {
   catch (error) {
     // Retired or never-sent app sessions can disappear from or omit sessions.list.
     if (unlisted && isSessionGoneError(error, record.sessionId)) return;
-    if (unlisted && error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'list.missing') {
+    if ((unlisted && error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'list.missing')
+      || error?.code === 'APP_RPC_MESSAGE_TOO_LARGE') {
       try { session = await readUnlistedAppSession(sdk, record.sessionId); }
       catch (fastErr) {
         if (isSessionGoneError(fastErr, record.sessionId)) return;
@@ -147,6 +159,7 @@ export async function verifyResearchSessionIdle(sdk, record, { unlisted }) {
             check(raw.session.path === record.sessionPath, 'STOP_SESSION_MISMATCH');
             return;
           }
+          if (object(raw.session)) throw failure('STOP_SESSION_MISMATCH');
           throw error;
         }
         throw fastErr;
@@ -164,8 +177,14 @@ export async function verifyResearchSessionIdle(sdk, record, { unlisted }) {
   }
 }
 /** Shared stop gate for live handles and crash recovery. Identity is re-read from
- * the host; never brick cleanup when an app session is unlisted, already archived, or gone. */
-export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmedSend = false, allowMissingSession = false } = {}) {
+ * the host; historical cleanup trusts Host abort({ aborted: false }) instead of
+ * cold-loading dead sessions via sessions.context. */
+export async function confirmResearchSessionStop(sdk, record, {
+  allowUnconfirmedSend = false,
+  allowMissingSession = false,
+  trustAbortFalse = false,
+  onLiveSession = null,
+} = {}) {
   const sessionId = record.sessionId;
   check(text(sessionId), 'SESSION_ID_REQUIRED');
   const effectiveSendState = () => record.sendState ?? (record.state === 'completed' && record.modelStopReason === 'stop' ? 'accepted' : 'unconfirmed');
@@ -174,49 +193,74 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
     if (!allowUnconfirmedSend) check(!record.sendPending && ['not-sent', 'rejected', 'accepted'].includes(effectiveSendState()), 'SEND_UNCONFIRMED');
     return { abortOutcome: 'idle-confirmed', sessionPath };
   };
-  let session;
-  try { session = await readResearchSessionInfo(sdk, { sessionId }); }
-  catch (error) {
-    if (isSessionGoneError(error, sessionId) && (allowMissingSession || ['not-sent', 'rejected'].includes(record.sendState))) {
-      return confirmIdleOutcome(record.sessionPath ?? null);
+  const checkRawArchivedOrMissing = async () => {
+    let raw;
+    try {
+      raw = ok(await bounded(Promise.resolve().then(() => sdk.sessions.get({ sessionId }))));
+    } catch (rawErr) {
+      if (isSessionGoneError(rawErr, sessionId)) return { gone: true, sessionPath: record.sessionPath ?? null };
+      throw rawErr;
     }
-    if (error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'list.missing') {
-      // Never-sent or freshly-created namespace='app' sessions are not always indexed by sessions.list.
-      try {
-        session = await readUnlistedAppSession(sdk, sessionId);
-      } catch (fastErr) {
-        if (isSessionGoneError(fastErr, sessionId) && (allowMissingSession || ['not-sent', 'rejected'].includes(record.sendState))) {
-          return confirmIdleOutcome(record.sessionPath ?? null);
-        }
-        // readFastSessionInfo rejects archived/deleted lifecycle; check raw get when allowMissingSession is set.
-        if (allowMissingSession && fastErr?.code === 'SESSION_INFO_INVALID') {
-          let raw;
-          try {
-            raw = ok(await bounded(Promise.resolve().then(() => sdk.sessions.get({ sessionId }))));
-          } catch (rawErr) {
-            if (isSessionGoneError(rawErr, sessionId)) {
-              return confirmIdleOutcome(record.sessionPath ?? null);
-            }
-            throw rawErr;
-          }
-          const row = raw.session;
-          if (row === null || matchesArchivedAppSession(row, sessionId, record)) {
-            return confirmIdleOutcome(row?.path ?? record.sessionPath ?? null);
-          }
-        }
-        if (fastErr?.code === 'SESSION_INFO_INVALID') throw failure('STOP_SESSION_MISMATCH');
-        throw fastErr;
+    const row = raw.session;
+    if (row === null || matchesArchivedAppSession(row, sessionId, record)) {
+      return { gone: true, sessionPath: row?.path ?? record.sessionPath ?? null };
+    }
+    return { gone: false };
+  };
+  let session;
+  if (trustAbortFalse) {
+    // Historical cleanup: read single-session projection directly instead of scanning all sessions/archives.
+    try {
+      session = await readUnlistedAppSession(sdk, sessionId);
+    } catch (fastErr) {
+      if (isSessionGoneError(fastErr, sessionId) && (allowMissingSession || ['not-sent', 'rejected'].includes(record.sendState))) {
+        return confirmIdleOutcome(record.sessionPath ?? null);
       }
-    } else if (error?.code === 'SESSION_INFO_INVALID') {
-      throw failure('STOP_SESSION_MISMATCH');
-    } else {
-      throw error;
+      if (allowMissingSession && fastErr?.code === 'SESSION_INFO_INVALID') {
+        const probe = await checkRawArchivedOrMissing();
+        if (probe.gone) return confirmIdleOutcome(probe.sessionPath);
+      }
+      if (fastErr?.code === 'SESSION_INFO_INVALID') throw failure('STOP_SESSION_MISMATCH');
+      throw fastErr;
+    }
+  } else {
+    try { session = await readResearchSessionInfo(sdk, { sessionId }); }
+    catch (error) {
+      if (isSessionGoneError(error, sessionId) && (allowMissingSession || ['not-sent', 'rejected'].includes(record.sendState))) {
+        return confirmIdleOutcome(record.sessionPath ?? null);
+      }
+      if ((error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'list.missing')
+        || error?.code === 'APP_RPC_MESSAGE_TOO_LARGE') {
+        // Never-sent sessions may not be indexed by sessions.list, and shared roles with many
+        // historical sessions can exceed Hana's 32 MiB session:list RPC limit; fall back to O(1) session:get.
+        try {
+          session = await readUnlistedAppSession(sdk, sessionId);
+        } catch (fastErr) {
+          if (isSessionGoneError(fastErr, sessionId) && (allowMissingSession || ['not-sent', 'rejected'].includes(record.sendState))) {
+            return confirmIdleOutcome(record.sessionPath ?? null);
+          }
+          if (allowMissingSession && fastErr?.code === 'SESSION_INFO_INVALID') {
+            const probe = await checkRawArchivedOrMissing();
+            if (probe.gone) return confirmIdleOutcome(probe.sessionPath);
+          }
+          if (fastErr?.code === 'SESSION_INFO_INVALID') throw failure('STOP_SESSION_MISMATCH');
+          throw fastErr;
+        }
+      } else if (error?.code === 'SESSION_INFO_INVALID') {
+        throw failure('STOP_SESSION_MISMATCH');
+      } else {
+        throw error;
+      }
     }
   }
   if (allowMissingSession && ['archived', 'deleted'].includes(session.lifecycle)
     && session.agentId === record.agentId && session.cwd === record.cwd
     && (record.kind === undefined || session.kind === undefined || session.kind === record.kind)) {
     return confirmIdleOutcome(session.path ?? record.sessionPath ?? null);
+  }
+  if (session.active === true && session.agentId === record.agentId && session.cwd === record.cwd
+    && (record.kind === undefined || session.kind === undefined || session.kind === record.kind)) {
+    onLiveSession?.(sessionId);
   }
   checkSessionIdentity(session, record);
   let receipt;
@@ -226,53 +270,25 @@ export async function confirmResearchSessionStop(sdk, record, { allowUnconfirmed
     if (allowMissingSession && isSessionGoneError(abortErr, sessionId)) {
       return confirmIdleOutcome(session.path);
     }
+    onLiveSession?.(sessionId);
     throw abortErr;
   }
-  check(typeof receipt.aborted === 'boolean' && (!receipt.sessionId || receipt.sessionId === sessionId)
-    && (!receipt.sessionRef || (receipt.sessionRef.sessionId === sessionId && receipt.sessionRef.sessionPath === session.path)), 'ABORT_UNCONFIRMED');
+  if (!(typeof receipt.aborted === 'boolean' && (!receipt.sessionId || receipt.sessionId === sessionId)
+    && (!receipt.sessionRef || (receipt.sessionRef.sessionId === sessionId && receipt.sessionRef.sessionPath === session.path)))) {
+    onLiveSession?.(sessionId);
+    throw failure('ABORT_UNCONFIRMED');
+  }
   if (record.sendPending && !allowUnconfirmedSend) return { abortOutcome: 'awaiting-send-receipt', sessionPath: session.path };
   if (receipt.aborted) return { abortOutcome: 'aborted', sessionPath: session.path };
   if (!allowUnconfirmedSend) check(['not-sent', 'rejected', 'accepted'].includes(effectiveSendState()), 'SEND_UNCONFIRMED');
+  if (trustAbortFalse && session.active !== true) return confirmIdleOutcome(session.path);
   try {
     await checkSessionIdle(sdk, sessionId);
   } catch (idleErr) {
     if (allowMissingSession && isSessionGoneError(idleErr, sessionId)) {
       return confirmIdleOutcome(session.path);
     }
-    // Only archive when Host explicitly reports the session runtime is not loaded;
-    // never archive a confirmed streaming session (SESSION_NOT_IDLE) or on transient Host errors.
-    if (allowMissingSession && isSessionRuntimeUnloadedError(idleErr) && typeof sdk.sessions?.archive === 'function') {
-      let archived = false;
-      try {
-        const arch = await bounded(Promise.resolve().then(() => sdk.sessions.archive({ sessionId })));
-        if (arch?.ok !== false && !arch?.error) archived = true;
-      } catch (archErr) {
-        if (isSessionGoneError(archErr, sessionId)) archived = true;
-      }
-      if (archived) {
-        let confirmedArchived = false;
-        try {
-          const info = await readResearchSessionInfo(sdk, { sessionId });
-          if (['archived', 'deleted'].includes(info.lifecycle)
-            && info.agentId === record.agentId && info.cwd === record.cwd
-            && (record.kind === undefined || info.kind === undefined || info.kind === record.kind)) {
-            confirmedArchived = true;
-          }
-        } catch (infoErr) {
-          if (isSessionGoneError(infoErr, sessionId)) {
-            confirmedArchived = true;
-          } else if (infoErr?.code === 'SESSION_INFO_INVALID' && infoErr?.sessionInfoReason === 'list.missing') {
-            try {
-              const raw = ok(await bounded(Promise.resolve().then(() => sdk.sessions.get({ sessionId }))));
-              if (raw.session === null || matchesArchivedAppSession(raw.session, sessionId, record)) confirmedArchived = true;
-            } catch (rawErr) {
-              if (isSessionGoneError(rawErr, sessionId)) confirmedArchived = true;
-            }
-          }
-        }
-        if (confirmedArchived) return confirmIdleOutcome(session.path);
-      }
-    }
+    if (idleErr?.code === 'SESSION_NOT_IDLE' || session.active === true) onLiveSession?.(sessionId);
     throw idleErr;
   }
   return confirmIdleOutcome(session.path);
@@ -823,20 +839,5 @@ export function createResearchSessions(sdk) {
       .map(item => ({ operation: item.operation, code: item.code })));
     return { disposed: true, errors, cleanupPending: errors.length > 0 || snapshots.some(record => record.cleanupPending) };
   }
-  // Use the confirmed selection of this turn, including a change of Leader.
-  function beforeProviderRequest(request) {
-    const { sessionId, sessionPath } = request.session;
-    if (disposed || !(sessionId || sessionPath)) return;
-    for (const { record } of runs) {
-      if (sessionId ? sessionId !== record.sessionId : sessionPath !== record.sessionPath) continue;
-      if (!record.bound || !ACTIVE.has(record.state) || !record.toolSelection) continue;
-      if (record.role === 'worker' && record.toolSelection.requested.includes('objective')) {
-        return workerToolRequest(request.payload, record.toolSelection);
-      }
-      if (record.role === 'verifier' && record.toolSelection.requested.includes('fact_get')) {
-        return verifierToolRequest(request.payload, record.toolSelection);
-      }
-    }
-  }
-  return { start, dispose, beforeProviderRequest };
+  return { start, dispose };
 }

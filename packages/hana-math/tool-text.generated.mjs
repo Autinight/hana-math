@@ -77,8 +77,6 @@ export default {
     "projectId": "Full project ID, including the project- prefix.",
     "authorized": "For start, use true only with explicit permission to start the project’s Goal.",
     "newMain": "For an explicitly requested change of Main on the original project, set true on resume. Omit to retain the current Main.",
-    "restartAuthorization": "Optional restart permission for this Goal at first start.",
-    "restartAuthorization.resume": "Use none to grant no restart permission or preserve-budget to permit eligible recovery.",
     "force": "For stop, request immediate Worker termination. Cleanup is checked separately."
   },
   "math_research": {
@@ -138,7 +136,7 @@ export default {
     "action=task_transition": "Update the task state. This does not create a review or publish a proof. Leave abandonment to the external decision maker.",
     "action=context_layer": "Inspect the relevant proof or source material. Without taskId, branch defaults can omit task-specific restrictions.",
     "action=branch_memory_add": "Leave a working note in this branch only.",
-    "action=run_worker": "Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run without a handoff.",
+    "action=run_worker": "Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run automatically.",
     "action=stop_worker": "Request a stop for a particular refinement run. The original Goal is unchanged.",
     "action=prepare_review": "Prepare a review of the verified candidate roots with optional commentary. Use this entry when the review needs a title or a qualitative assessment.",
     "action=report_error": "Flag a possible error in the original proof and freeze affected work for independent assessment.",
@@ -770,7 +768,7 @@ export default {
     "action=task_transition": "Update the task state. This does not create a review or publish a proof. Leave abandonment to the external decision maker.",
     "action=context_layer": "Inspect the relevant proof or source material. Without taskId, branch defaults can omit task-specific restrictions.",
     "action=branch_memory_add": "Leave a working note in this branch only.",
-    "action=run_worker": "Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run without a handoff.",
+    "action=run_worker": "Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run automatically.",
     "action=stop_worker": "Request a stop for a particular refinement run. The original Goal is unchanged.",
     "action=prepare_review": "Prepare a review of the verified candidate roots with optional commentary. Use this entry when the review needs a title or a qualitative assessment.",
     "action=report_error": "Flag a possible error in the original proof and freeze affected work for independent assessment.",

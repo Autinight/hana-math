@@ -1,15 +1,5 @@
-// Standalone physical Proof Artifact bundle exporter (Phase 1C).
-// Produces a deterministic, self-contained bundle with:
-//   PROBLEM.md, THEOREM.md, PROOF_OVERVIEW.md, MANIFEST.json, GLOSSARY.md,
-//   REFERENCES.bib, facts/<factId>.md, graph/dependencies.json, verification/provenance.json
-// Includes explicit point-in-time verification snapshot disclaimers in both
-// MANIFEST.json and verification/provenance.json, strict path-escape guards,
-// pure-JS ZIP packaging, and optional Host sdk.resources.stage delivery.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { publicArtifact } from './refinement/public-view.mjs';
-import * as fs from 'node:fs/promises';
-import { constants } from 'node:fs';
-import path from 'node:path';
 import { createZipArchive } from './paper-compile-plan.mjs';
 import { truncateChars } from './session-naming.mjs';
 
@@ -18,26 +8,9 @@ export const BUNDLE_POINT_IN_TIME_DISCLAIMER =
 
 const FACT_ID_RE = /^[a-f0-9]{16}$/;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-
-function validateExportedAt(value) {
-  check(typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value)),
-    'PROOF_EXPORT_INVALID_CONFIG', 'Valid ISO-8601 exportedAt timestamp is required');
-  return value;
-}
-
-function fail(code, message) {
-  const err = new Error(message || code);
-  err.code = code;
-  return err;
-}
 
 function check(ok, code, message) {
-  if (!ok) throw fail(code, message);
-}
-
-function sha256Hex(buf) {
-  return createHash('sha256').update(buf).digest('hex');
+  if (!ok) throw Object.assign(new Error(message), { code });
 }
 
 function sanitizeBibKey(raw, index) {
@@ -212,30 +185,8 @@ function renderProblemMd(artifact) {
   ].join('\n');
 }
 
-function validateRelativeBundlePath(relPath) {
-  check(typeof relPath === 'string' && relPath.length > 0 && !relPath.includes('\0')
-    && !relPath.includes('\\') && !path.isAbsolute(relPath),
-  'PROOF_EXPORT_UNSAFE_PATH', `Invalid bundle path: ${String(relPath)}`);
-  const parts = relPath.split('/');
-  check(parts.every((p) => p.length > 0 && p !== '.' && p !== '..'),
-    'PROOF_EXPORT_UNSAFE_PATH', `Path traversal refused: ${relPath}`);
-  return relPath;
-}
-
-function requireArtifact(artifact) {
-  check(artifact && typeof artifact === 'object' && !Array.isArray(artifact)
-    && typeof artifact.artifactId === 'string' && SAFE_SEGMENT_RE.test(artifact.artifactId),
-  'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid Proof Artifact object is required');
-}
-
-/**
- * Build deterministic in-memory bundle entries `[{ path, data: Buffer }]` for a Proof Artifact.
- * Pure, side-effect free, UTF-8 encoded.
- */
-export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Date().toISOString() } = {}) {
-  requireArtifact(rawArtifact);
-  validateExportedAt(exportedAt);
-  const artifact = publicArtifact(rawArtifact);
+function buildProofArtifactBundleFiles(artifact) {
+  const exportedAt = new Date().toISOString();
   const facts = Array.isArray(artifact.facts) ? artifact.facts : [];
   for (const f of facts) {
     check(typeof f?.factId === 'string' && FACT_ID_RE.test(f.factId),
@@ -285,7 +236,6 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
 
   const fileMap = new Map();
   const putText = (relPath, text) => {
-    validateRelativeBundlePath(relPath);
     fileMap.set(relPath, Buffer.from(String(text), 'utf8'));
   };
 
@@ -302,7 +252,7 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
 
   const fileChecksums = {};
   for (const [relPath, buf] of [...fileMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    fileChecksums[relPath] = { bytes: buf.length, sha256: sha256Hex(buf) };
+    fileChecksums[relPath] = { bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex') };
   }
 
   const manifest = {
@@ -334,246 +284,17 @@ export function buildProofArtifactBundleFiles(rawArtifact, { exportedAt = new Da
 
   return [...fileMap.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([relPath, data]) => ({ path: relPath, data }));
+    .map(([relPath, data]) => ({ name: `proof-artifact-${artifact.artifactId}/${relPath}`, data }));
 }
 
-/** Package a Proof Artifact into a standalone standard ZIP buffer. */
-export function buildProofArtifactZip(artifact, { exportedAt = new Date().toISOString() } = {}) {
-  requireArtifact(artifact);
-  validateExportedAt(exportedAt);
-  const rootPrefix = `proof-artifact-${artifact.artifactId}`;
-  validateRelativeBundlePath(rootPrefix);
+/** Package a Proof Artifact for the dashboard download without writing to disk. */
+export function buildProofArtifactZip(artifact) {
+  check(artifact && typeof artifact === 'object' && !Array.isArray(artifact)
+    && typeof artifact.artifactId === 'string' && SAFE_SEGMENT_RE.test(artifact.artifactId),
+  'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid Proof Artifact object is required');
   const filename = `${artifact.projectId}-${artifact.artifactId}-${artifact.displayVersion || 'v1'}.zip`
     .replace(/[^A-Za-z0-9._-]+/g, '-');
   check(Buffer.byteLength(filename) <= 255, 'PROOF_EXPORT_UNSAFE_PATH', 'Export filename exceeds 255 bytes');
-  const files = buildProofArtifactBundleFiles(artifact, { exportedAt });
-  const zipEntries = files.map((f) => ({
-    name: `${rootPrefix}/${f.path}`,
-    data: f.data,
-  }));
-  const zipBytes = createZipArchive(zipEntries);
-  return {
-    filename,
-    rootPrefix,
-    zipBytes,
-    sha256: sha256Hex(zipBytes),
-    bytes: zipBytes.length,
-    fileCount: files.length,
-    entries: files.map((f) => f.path),
-    exportedAt,
-  };
-}
-
-async function ensureSafeDir(boundary, dirPath, message = 'Unsafe directory component') {
-  const resolvedBoundary = path.resolve(boundary);
-  const resolvedTarget = path.resolve(dirPath);
-  check(resolvedTarget === resolvedBoundary || resolvedTarget.startsWith(`${resolvedBoundary}${path.sep}`),
-    'PROOF_EXPORT_UNSAFE_PATH', 'Export directory escapes authorized root');
-  const rootStat = await fs.lstat(resolvedBoundary);
-  check(!rootStat.isSymbolicLink() && rootStat.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Invalid export root');
-  const rel = path.relative(resolvedBoundary, resolvedTarget);
-  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
-  let cur = resolvedBoundary;
-  for (const part of parts) {
-    cur = path.join(cur, part);
-    try {
-      const st = await fs.lstat(cur);
-      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', message);
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-      try {
-        await fs.mkdir(cur, { mode: 0o700 });
-      } catch (mkdirErr) {
-        if (mkdirErr?.code !== 'EEXIST') throw mkdirErr;
-        const st = await fs.lstat(cur);
-        check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', message);
-      }
-    }
-  }
-  return resolvedTarget;
-}
-
-async function precheckExistingDirTree(boundary, targetDir, files) {
-  const rootStat = await fs.lstat(boundary);
-  check(!rootStat.isSymbolicLink() && rootStat.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Invalid export root');
-  const rel = path.relative(boundary, targetDir);
-  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
-  let cur = boundary;
-  let targetExists = targetDir === boundary;
-  for (let i = 0; i < parts.length; i++) {
-    cur = path.join(cur, parts[i]);
-    try {
-      const st = await fs.lstat(cur);
-      check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Unsafe directory component');
-      if (i === parts.length - 1) targetExists = true;
-    } catch (err) {
-      if (err?.code === 'ENOENT') return false;
-      throw err;
-    }
-  }
-  if (!targetExists) return false;
-  for (const file of files) {
-    const dest = path.resolve(targetDir, file.path);
-    check(dest.startsWith(`${targetDir}${path.sep}`), 'PROOF_EXPORT_UNSAFE_PATH', 'Bundle file escapes target directory');
-    const relFile = path.relative(targetDir, dest).split(path.sep);
-    let walk = targetDir;
-    for (let i = 0; i < relFile.length - 1; i++) {
-      walk = path.join(walk, relFile[i]);
-      try {
-        const st = await fs.lstat(walk);
-        check(!st.isSymbolicLink() && st.isDirectory(), 'PROOF_EXPORT_UNSAFE_PATH', 'Unsafe directory component');
-      } catch (err) {
-        if (err?.code === 'ENOENT') { walk = null; break; }
-        throw err;
-      }
-    }
-    if (!walk) continue;
-    try {
-      const existing = await fs.lstat(dest);
-      check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_EXPORT_UNSAFE_PATH', 'Refusing to overwrite symlink or non-file');
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-  }
-  return true;
-}
-
-/** Safely materialize a Proof Artifact bundle directory inside an authorized rootDir (no symlinks / path traversal). */
-export async function writeProofArtifactBundleDirectory(artifact, targetDir, rootDir, { exportedAt = new Date().toISOString(), files: prebuiltFiles = null } = {}) {
-  validateExportedAt(exportedAt);
-  const boundary = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetDir);
-  check(resolvedTarget === boundary || resolvedTarget.startsWith(`${boundary}${path.sep}`),
-    'PROOF_EXPORT_UNSAFE_PATH', 'Export directory escapes authorized root');
-  const files = prebuiltFiles ?? buildProofArtifactBundleFiles(artifact, { exportedAt });
-
-  const targetExists = await precheckExistingDirTree(boundary, resolvedTarget, files);
-  const writeFilesInto = async (dir) => {
-    for (const file of files) {
-      const dest = path.resolve(dir, file.path);
-      check(dest.startsWith(`${dir}${path.sep}`), 'PROOF_EXPORT_UNSAFE_PATH', 'Bundle file escapes target directory');
-      await ensureSafeDir(dir, path.dirname(dest));
-      try {
-        const existing = await fs.lstat(dest);
-        check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_EXPORT_UNSAFE_PATH', 'Refusing to overwrite symlink or non-file');
-      } catch (err) {
-        if (err?.code !== 'ENOENT') throw err;
-      }
-      const handle = await fs.open(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
-      try {
-        await handle.writeFile(file.data);
-      } finally {
-        await handle.close();
-      }
-    }
-  };
-
-  if (!targetExists && resolvedTarget !== boundary) {
-    const parentDir = path.dirname(resolvedTarget);
-    await ensureSafeDir(boundary, parentDir);
-    const stagingDir = `${resolvedTarget}.${randomUUID()}.tmp`;
-    await ensureSafeDir(parentDir, stagingDir);
-    try {
-      await writeFilesInto(stagingDir);
-      await fs.rename(stagingDir, resolvedTarget);
-    } catch (err) {
-      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      throw err;
-    }
-  } else {
-    await ensureSafeDir(boundary, resolvedTarget);
-    await writeFilesInto(resolvedTarget);
-  }
-
-  return {
-    directory: resolvedTarget,
-    exportedAt,
-    fileCount: files.length,
-    entries: files.map((f) => f.path),
-  };
-}
-
-/**
- * Materialize ZIP under `<dataDir>/proof-artifacts/<projectId>/exports/` and optionally stage via Host `sdk.resources.stage`.
- */
-export async function exportAndStageProofArtifact(options = {}) {
-  check(options && typeof options === 'object' && !Array.isArray(options),
-    'PROOF_EXPORT_INVALID_CONFIG', 'Export options must be an object');
-  const {
-    artifact,
-    dataDir,
-    sdk = null,
-    stage = false,
-    format = 'zip',
-    exportedAt = new Date().toISOString(),
-  } = options;
-  check(typeof dataDir === 'string' && path.isAbsolute(dataDir), 'PROOF_EXPORT_INVALID_CONFIG', 'Absolute dataDir required');
-  check(format === 'zip' || format === 'directory', 'PROOF_EXPORT_INVALID_CONFIG', 'Export format must be "zip" or "directory"');
-  check(!(format === 'directory' && stage), 'PROOF_EXPORT_INVALID_CONFIG', 'Staging is only supported for zip exports');
-  validateExportedAt(exportedAt);
-  requireArtifact(artifact);
-  check(typeof artifact.projectId === 'string' && SAFE_SEGMENT_RE.test(artifact.projectId),
-    'PROOF_EXPORT_INVALID_ARTIFACT', 'Valid artifact projectId is required');
-  const rootDir = path.resolve(dataDir);
-  const exportsDir = path.join(rootDir, 'proof-artifacts', artifact.projectId, 'exports');
-
-  if (format === 'directory') {
-    const dirName = `${artifact.artifactId}-${exportedAt.replace(/[:.]/g, '-')}`;
-    validateRelativeBundlePath(dirName);
-    check(Buffer.byteLength(dirName) <= 255, 'PROOF_EXPORT_UNSAFE_PATH', 'Export directory name exceeds 255 bytes');
-    const targetDir = path.resolve(exportsDir, dirName);
-    check(targetDir.startsWith(`${exportsDir}${path.sep}`),
-      'PROOF_EXPORT_UNSAFE_PATH', 'Export directory escapes authorized root');
-    const files = buildProofArtifactBundleFiles(artifact, { exportedAt });
-    await ensureSafeDir(rootDir, exportsDir, 'Unsafe exports directory');
-    return writeProofArtifactBundleDirectory(artifact, targetDir, exportsDir, { exportedAt, files });
-  }
-
-  const pkg = buildProofArtifactZip(artifact, { exportedAt });
-  await ensureSafeDir(rootDir, exportsDir, 'Unsafe exports directory');
-  const zipPath = path.join(exportsDir, pkg.filename);
-  const checkZipTarget = async () => {
-    try {
-      const existing = await fs.lstat(zipPath);
-      check(!existing.isSymbolicLink() && existing.isFile(), 'PROOF_EXPORT_UNSAFE_PATH', 'Refusing to overwrite symlink or non-file');
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-  };
-  await checkZipTarget();
-  const tmpZipPath = `${zipPath}.${randomUUID()}.tmp`;
-  try {
-    const handle = await fs.open(tmpZipPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try {
-      await handle.writeFile(pkg.zipBytes);
-    } finally {
-      await handle.close();
-    }
-    await checkZipTarget();
-    await fs.rename(tmpZipPath, zipPath);
-  } finally {
-    await fs.rm(tmpZipPath, { force: true }).catch(() => {});
-  }
-
-  let stagedReceipt = null;
-  if (stage && typeof sdk?.resources?.stage === 'function') {
-    stagedReceipt = await sdk.resources.stage({
-      path: zipPath,
-      name: pkg.filename,
-      mime: 'application/zip',
-      deliverAs: 'attachment',
-    });
-  }
-
-  return {
-    format: 'zip',
-    zipPath,
-    filename: pkg.filename,
-    sha256: pkg.sha256,
-    bytes: pkg.bytes,
-    fileCount: pkg.fileCount,
-    entries: pkg.entries,
-    exportedAt: pkg.exportedAt,
-    ...(stagedReceipt ? { staged: stagedReceipt } : {}),
-  };
+  const files = buildProofArtifactBundleFiles(publicArtifact(artifact));
+  return { filename, zipBytes: createZipArchive(files) };
 }

@@ -13,17 +13,7 @@ export function createMathBootstrap(sdk) {
   const slots = new Map();
   const registrations = [], owners = new Set();
   let phase = 'registering', timer, cleanupJob;
-  // Only Research cold-start recovery contributes these aggregates, not other App setup.
-  // Gets include sessions.context/get; a historical abort attempt does not imply success.
-  let recovery = { reconciledRuns: 0, listQueries: 0, getQueries: 0, deliveryQueries: 0,
-    historicalSessionAbortAttempts: 0, elapsedMs: 0 };
-  function onRecoveryProgress({ reconciledRuns, listQueries, getQueries, deliveryQueries, historicalSessionAbortAttempts, elapsedMs }) {
-    if (phase !== 'preparing') return;
-    if (![reconciledRuns, listQueries, getQueries, deliveryQueries, historicalSessionAbortAttempts]
-      .every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
-    recovery = { reconciledRuns, listQueries, getQueries, deliveryQueries, historicalSessionAbortAttempts, elapsedMs };
-  }
-  const readReadiness = () => Object.freeze({ state: phase, ready: phase === 'ready', ...recovery });
+  const readReadiness = () => Object.freeze({ state: phase, ready: phase === 'ready' });
   const closed = () => phase === 'failed' || phase === 'disposed';
   const code = () => closed() ? 'MATH_BOOTSTRAP_UNAVAILABLE' : 'MATH_BOOTSTRAP_PENDING';
   const refusal = (reason = code()) => Object.assign(new Error(reason), { code: reason });
@@ -66,8 +56,8 @@ export function createMathBootstrap(sdk) {
       const forward = method => async value => {
         const owner = slot.handler;
         const check = () => {
-          // Only a newly arriving Goal schedule can enter its already-assembled
-          // owner during restart activation. That owner checks generation/token/fired.
+          // Only Goal alarms can reach their owner before ready. The owner rejects
+          // historical Goals and checks the live generation, token and receipt.
           if (phase !== 'ready' && !(phase === 'activating-goals' && key === goalHandler
             && method === 'run' && value?.kind === 'schedule')) throw refusal();
           if (!owner || slot.handler !== owner) throw refusal('MATH_BOOTSTRAP_UNAVAILABLE');
@@ -164,5 +154,5 @@ export function createMathBootstrap(sdk) {
     ])))));
   } };
   return Object.freeze({ guardedSdk: { ...sdk, tools, routes }, assertReady, registerHandlers, attachHandler, own, start, dispose,
-    readReadiness, onRecoveryProgress });
+    readReadiness });
 }

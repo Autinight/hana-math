@@ -1,6 +1,6 @@
 # Fact 的提交和读取
 
-[工具目录](../catalog.md) · [统一声明](../objective.md) · [设计书](../../design/objective-tools.md#提交与核验)
+[工具目录](../catalog.md) · [统一声明](../objective.md) · [提交与核验](../../architecture/research.md#从候选到可引用的-fact)
 
 ## T20 fact_submit
 
@@ -13,7 +13,7 @@
 
 ## T21 fact_get
 
-[按编号读取](../objective.md#tool-fact_get)。Main、Worker、Verifier 共用 `fact_get`。Verifier 可查本项目任意已验 Fact 的陈述，`predecessors` 列出本次需要核查的直接前件。
+[按编号读取](../objective.md#tool-fact_get)。Main 与 Worker 使用 `fact_get`；Verifier 不再共用 `fact_get`，改用专用的 [`verifier_fact_get`](../objective.md#tool-verifier_fact_get) 仅按 `factId`（及可选 `cursor`）查本项目任意已验 Fact 的正式陈述，`predecessors` 列出本次需要核查的直接前件。
 
 ## T22 fact_search
 

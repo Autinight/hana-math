@@ -5,6 +5,7 @@ import path from 'node:path';
 import { substitute } from './messages.mjs';
 import templates from './messages.generated.mjs';
 import { readResearchSessionInfo } from './research-session-info.mjs';
+import { sameToolNames } from './worker-context.mjs';
 import { recoverFreshToolSelection, isPreparedToolSelectionError, UNSAFE_TOOLS } from './prepared-tool-selection.mjs';
 import { enqueueSessionTitleUpdate, formatRefinerSessionTitle } from './session-naming.mjs';
 
@@ -15,7 +16,7 @@ export const REFINER_READ_TOOLS = Object.freeze([
   'math_material_read',
   'fact_get',
   'fact_search',
-  'fact_graph',
+  'refiner_fact_graph',
   'search_arxiv_theorems',
 ]);
 
@@ -323,6 +324,28 @@ export async function sendToRefiner(sdk, refinerSession, message, { deliverAs = 
     'REFINER_SESSION_INVALID', 'Valid refinerSession is required');
   check(typeof message === 'string' && message.trim().length > 0 && !message.includes('\0'),
     'REFINER_MESSAGE_INVALID', 'Non-empty message is required');
+
+  const { sessionId, toolSelection } = refinerSession;
+  if (toolSelection?.requested?.includes('fact_graph')) {
+    // Keep this session's built-ins and the order Pi retains. Never clear a live selection.
+    const builtins = toolSelection.requested.includes('task') ? MODERN_REFINER_BUILTINS
+      : toolSelection.requested.includes('wait_for_tasks') ? LEGACY_REFINER_BUILTINS : MINIMAL_REFINER_BUILTINS;
+    const requested = [...builtins, ...REFINER_APP_TOOLS.filter(name => name !== 'refiner_fact_graph'), 'refiner_fact_graph'];
+    const target = receipt => {
+      check(receipt?.sessionId === sessionId && receipt.ok !== false && !receipt.error
+        && ['current', 'next-turn'].includes(receipt.effective), 'TOOL_SELECTION_UNCONFIRMED');
+      return receipt.effective === 'next-turn' ? receipt.pendingToolNames : receipt.toolNames;
+    };
+    const receipt = await sdk.sessions.setActiveTools({ sessionId, toolNames: requested });
+    const resolved = target(receipt);
+    check(Array.isArray(resolved) && resolved.length === requested.length && builtins.every(name => resolved.includes(name))
+      && resolved.every(name => cleanText(name) && name !== 'fact_graph' && !UNSAFE_TOOLS.has(name.toLowerCase())
+        && !FORBIDDEN_EXPANSION_TOOLS.has(name)), 'TOOL_SELECTION_UNCONFIRMED');
+    const current = await sdk.sessions.getToolSelection({ sessionId });
+    check(sameToolNames(target(current), resolved), 'TOOL_SELECTION_UNCONFIRMED');
+    refinerSession.toolSelection = { ...toolSelection, requested, resolved, effective: current.effective };
+  }
+
   return sdk.sessions.send({
     sessionId: refinerSession.sessionId,
     text: message,

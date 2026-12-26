@@ -1,8 +1,8 @@
 # 持久项目 Main 的消息
 
-[文案目录](README.md) · [授权与投递依据](../design/context-delivery.md) · [动作](objective.md#tool-team) · [研究员收件](research.md)
+[文案目录](README.md) · [消息投递](../architecture/research.md#消息去哪了) · [动作](objective.md#tool-team) · [研究员收件](research.md)
 
-普通持久项目的开工、团队成员行、策略、研究事件与恢复按 [Objective](objective.md#event-mainstart) 装配。本页只补充授权名单变化、派生项目和外部来信。
+普通持久项目的开工、团队成员行、策略、研究事件与恢复按 [Objective](objective.md#event-mainstart) 装配。本页补充名单、策略、恢复和派生项目的消息。
 
 ## M2 团队和额度
 

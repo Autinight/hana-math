@@ -5,7 +5,7 @@ import { createContextStore, contextId } from './context-service.mjs';
 import { resourceBytes } from './profile-service.mjs';
 import { POOL_ROOT, requirePool as check, researcherPrompts } from './private-pool.mjs';
 import { isResearcherId } from './project-workers.mjs';
-import { researchAppToolNames, researchOperations } from './research-bindings.mjs';
+import { isOwnedRole, researchAppToolNames, researchOperations } from './research-bindings.mjs';
 import { validateWorkerSelection } from './worker-selection.mjs';
 
 const app = 'hana-math';
@@ -32,10 +32,8 @@ async function byId(sdk, agentId, optional = false) {
   check(Array.isArray(agents), 'POOL_INSTANCE_UNCONFIRMED');
   const matches = agents.filter(a => a?.id === agentId);
   if (optional && matches.length === 0) return null;
-  const a = matches[0];
-  check(matches.length === 1 && visible(a) && visible(a.plugin) && a.plugin.kind === 'role'
-    && a.plugin.roleId === 'worker' && a.state === 'active' && a.deletedAt == null, 'POOL_INSTANCE_UNCONFIRMED');
-  return a;
+  check(matches.length === 1 && isOwnedRole(matches[0], 'worker'), 'POOL_INSTANCE_UNCONFIRMED');
+  return matches[0];
 }
 
 async function ownedProfile(sdk, agentId) {
@@ -54,10 +52,8 @@ async function initializePersona(sdk, agentId, key, value, digest, guard) {
   check(update.version && sha(resourceBytes(ok(await sdk.resources.read(ref)).content)) === digest, 'POOL_PERSONA_UNCONFIRMED');
 }
 
-async function inspectResearcher(sdk, selection, { refinement = false, leader = false }) {
+async function readResearcherConfig(sdk, selection, { refinement = false, leader = false }) {
   const { agentId, model } = selection;
-  check(/^hmr-[a-f0-9]{40}$/.test(agentId), 'POOL_INSTANCE_UNCONFIRMED');
-  await byId(sdk, agentId);
   const [profile, config] = await Promise.all([
     ownedProfile(sdk, agentId),
     sdk.agents.config({ agentId, scope: 'own' }).then(v => ok(v).config),
@@ -66,7 +62,6 @@ async function inspectResearcher(sdk, selection, { refinement = false, leader = 
     && (!Object.hasOwn(profile, 'experiencePolicy') || profile.experiencePolicy === undefined || profile.experiencePolicy?.enabled === false)
     && config?.models?.chat?.provider === model.provider && config.models.chat.id === model.id
     && config?.agent?.latinName === selection.romanName, 'POOL_INSTANCE_UNCONFIRMED');
-  await byId(sdk, agentId);
   const enabled = config.extensions?.app?.[app];
   const status = { role: 'worker', agentId, appEnabled: enabled?.enabled !== false,
     resolvedMode: config.tool_call_mode, disabledTools: researchAppToolNames('worker', { refinement, objective: !refinement, leader })
@@ -74,8 +69,27 @@ async function inspectResearcher(sdk, selection, { refinement = false, leader = 
   return { status, config };
 }
 
+function checkedInstanceId({ agentId }) {
+  check(/^hmr-[a-f0-9]{40}$/.test(agentId), 'POOL_INSTANCE_UNCONFIRMED');
+  return agentId;
+}
+
+async function inspectResearcher(sdk, selection, options) {
+  const agentId = checkedInstanceId(selection);
+  await byId(sdk, agentId);
+  const inspected = await readResearcherConfig(sdk, selection, options);
+  await byId(sdk, agentId);
+  return inspected;
+}
+
 export async function researcherStatus(sdk, selection, options = {}) {
   return (await inspectResearcher(sdk, selection, options)).status;
+}
+
+// Core lookups check this Worker's live ownership in bindings.authorize after reading the configuration.
+export async function boundResearcherStatus(sdk, selection, binding, scope) {
+  check(binding.role === 'worker' && binding.agentId === checkedInstanceId(selection), 'POOL_INSTANCE_UNCONFIRMED');
+  return (await readResearcherConfig(sdk, selection, scope)).status;
 }
 
 export async function prepareResearcher(sdk, { projectId, profile, assertAdmission, refinement = false }) {
@@ -116,7 +130,10 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
     const nextDisplayNameRevision = Math.max(recordedRevision, revision);
     const agentPatch = canUpdateDisplayName ? names : { latinName: romanName, latinNameSource: 'user' };
     const existingAgent = prior !== undefined ? await byId(sdk, agentId, true) : null;
-    const needsCreate = prior === undefined || !existingAgent;
+    // A delayed Host create may still arrive after a timeout. Only a known
+    // rejection can release its reservation before the instance is visible.
+    check(prior?.state !== 'creating' || existingAgent, 'POOL_CREATION_UNCONFIRMED');
+    const needsCreate = !existingAgent;
     if (needsCreate) {
       if (prior === undefined) check(!await byId(sdk, agentId, true), 'POOL_INSTANCE_UNCONFIRMED');
       assertAdmission();
@@ -127,7 +144,8 @@ export async function prepareResearcher(sdk, { projectId, profile, assertAdmissi
         const { agent } = ok(await sdk.agents.createFromRole({ id: agentId, roleId: 'worker', name: names.name, importMemory: false }));
         check(agent?.id === agentId && agent.roleId === 'worker', 'POOL_INSTANCE_UNCONFIRMED');
       } catch (error) {
-        if (!await byId(sdk, agentId, true).catch(() => true)) await store.remove(path).catch(() => {});
+        const rejected = ['permission', 'unsupported', 'host'].includes(error?.kind) || error?.code === 'APP_HOST_ERROR';
+        if (rejected && !await byId(sdk, agentId, true).catch(() => true)) await store.remove(path).catch(() => {});
         throw error;
       }
     }

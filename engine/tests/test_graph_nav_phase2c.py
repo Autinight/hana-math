@@ -8,11 +8,11 @@ import tempfile
 import unittest
 import uuid
 
+from legacy_subgoals import goal, write_subgoals
 from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import graph_nav as gnav
 from hana_math_engine import memory as mem
 from hana_math_engine import research as r
-from hana_math_engine import subgoal as sg
 
 CORRECT_REPORT = {
     'verification_report': {'summary': 'synthetic pass', 'critical_errors': [], 'gaps': []},
@@ -93,8 +93,9 @@ class Phase2CGraphNavTests(unittest.TestCase):
     # 1. Closed-subgoal automatic folding in gm_search / gm_recent and unfolding on reopen
     def test_closed_subgoal_folding_and_dynamic_unfolding_on_reopen(self):
         f1 = self.submit_fact('fold-f1')['fact_id']
-        sg1 = self.call('subgoal_create', {'title': 'Subgoal one'})['result']['subgoal']['subgoalId']
-        sg2 = self.call('subgoal_create', {'title': 'Subgoal two'})['result']['subgoal']['subgoalId']
+        sg1, sg2 = 'sg-1', 'sg-2'
+        active = goal(sg2, 'Subgoal two')
+        write_subgoals(self.shared, goal(sg1, 'Subgoal one'), active)
 
         m1 = self.call('gm_add', {
             'kind': 'dead_end', 'claim': 'UniqueTokenAlpha route blocked for sg1',
@@ -116,8 +117,9 @@ class Phase2CGraphNavTests(unittest.TestCase):
         self.assertEqual(s0['results_by_kind']['dead_end']['count'], 1)
         self.assertEqual(s0['results_by_kind']['obstacle']['count'], 1)
 
-        # Solve sg1 -> m1 folded out of default gm_search, gm_recent, and gm_recent(subgoal=sg1)
-        self.assertTrue(self.call('subgoal_solve', {'subgoalId': sg1, 'factIds': [f1]})['ok'])
+        # A solved subgoal folds its linked memory out of all three default reads.
+        solved = goal(sg1, 'Subgoal one', status='solved', solvedFactIds=[f1])
+        write_subgoals(self.shared, solved, active)
         rec1 = self.call('gm_recent', {}, role='worker', worker='worker-1')['result']
         self.assertEqual({e['id'] for e in rec1['entries']}, {m2, m_global})
         rec_sg1 = self.call('gm_recent', {'subgoal': sg1}, role='worker', worker='worker-1')['result']
@@ -133,8 +135,8 @@ class Phase2CGraphNavTests(unittest.TestCase):
         self.assertEqual(s1_all['results_by_kind']['dead_end']['count'], 1)
         self.assertTrue(self.call('gm_get', {'id': m1}, role='worker', worker='worker-1')['ok'])
 
-        # Abandon sg2 -> m2 folded too
-        self.assertTrue(self.call('subgoal_abandon', {'subgoalId': sg2, 'reason': 'superseded'})['ok'])
+        # An abandoned subgoal folds its memory too.
+        write_subgoals(self.shared, solved, goal(sg2, 'Subgoal two', status='abandoned', abandonedReason='superseded'))
         rec2 = self.call('gm_recent', {}, role='main')['result']
         self.assertEqual([e['id'] for e in rec2['entries']], [m_global])
 
@@ -143,11 +145,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
         self.assertEqual(rev['result']['reopenedSubgoals'], [sg1])
         rec3 = self.call('gm_recent', {}, role='main')['result']
         self.assertEqual({e['id'] for e in rec3['entries']}, {m1, m_global})
-
-        # Manual reopen of sg2 immediately unfolds m2!
-        self.assertTrue(self.call('subgoal_reopen', {'subgoalId': sg2, 'reason': 'retry'})['ok'])
-        rec4 = self.call('gm_recent', {}, role='main')['result']
-        self.assertEqual({e['id'] for e in rec4['entries']}, {m1, m2, m_global})
 
     # 2. fact_graph_map structure, no proof/evidence leakage, tombstones, delegated, legacy compat
     def test_fact_graph_map_topology_and_legacy_compatibility(self):
@@ -165,11 +162,13 @@ class Phase2CGraphNavTests(unittest.TestCase):
         self.assertNotIn('SECRET_PROOF_BODY_', json.dumps(lm))
 
         # Add subgoals in all states + linked memories + wrong verification trace
-        sg_act = self.call('subgoal_create', {'title': 'Active target', 'dependsOnFactIds': [f1]})['result']['subgoal']['subgoalId']
-        sg_ab = self.call('subgoal_create', {'title': 'Dead target'})['result']['subgoal']['subgoalId']
-        sg_sol = self.call('subgoal_create', {'title': 'Closed target'})['result']['subgoal']['subgoalId']
-        self.assertTrue(self.call('subgoal_abandon', {'subgoalId': sg_ab, 'reason': 'Line 1\nLine 2 dead'})['ok'])
-        self.assertTrue(self.call('subgoal_solve', {'subgoalId': sg_sol, 'factIds': [f1]})['ok'])
+        sg_act, sg_sol = 'sg-active', 'sg-solved'
+        write_subgoals(self.shared,
+            goal(sg_act, 'Active target', dependsOnFactIds=[f1]),
+            goal('sg-abandoned', 'Dead target', status='abandoned', abandonedReason='Line 1\nLine 2 dead'),
+            goal(sg_sol, 'Closed target', status='solved', solvedFactIds=[f1]),
+            goal('sg-deleg-1', 'Delegated lemma', dependsOnFactIds=[f0],
+                 status='delegated', delegatedProjectId='project-child-1'))
 
         # Attach 2 active memories + 1 promoted/verified memory to sg_act, plus 1 rejected verification audit
         self.call('gm_add', {'kind': 'dead_end', 'claim': 'Try 1', 'evidence': 'SECRET_EV_1', 'links': {'subgoal': sg_act}}, role='worker', worker='worker-1')
@@ -179,17 +178,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
         }, role='worker', worker='worker-1')['result']['id']
         self.submit_fact('from-promoted', predecessors=[f1], source_id=promoted_id)
         self.submit_fact('rejected-one', report=WRONG_REPORT)
-
-        # Add a Phase-3 delegated subgoal on disk
-        store = sg.load_store(self.shared)
-        store['subgoals'].append({
-            'subgoalId': 'sg-deleg-1', 'title': 'Delegated lemma', 'description': '', 'status': 'delegated',
-            'dependsOnFactIds': [f0], 'dependsOnSubgoalIds': [], 'solvedFactIds': [],
-            'abandonedReason': None, 'delegatedProjectId': 'project-child-1',
-            'reopenHistory': [], 'createdAt': '2026-12-06T00:00:00+00:00',
-            'updatedAt': '2026-12-06T00:00:00+00:00', 'createdBy': 'main',
-        })
-        sg.save_store(self.shared, store)
 
         res = self.call('fact_graph_map', {}, role='main')['result']
         self.assertEqual(res['counts'], {
@@ -226,25 +214,23 @@ class Phase2CGraphNavTests(unittest.TestCase):
         f_solved = self.submit_fact('solved-lemma', predecessors=[f0])['fact_id']
         f_linked = self.submit_fact('linked-fact')['fact_id']
 
-        # sg_done is solved by f_solved, with a folded dead_end memory
-        sg_done = self.call('subgoal_create', {'title': 'Prereq subgoal'})['result']['subgoal']['subgoalId']
+        sg_done, sg_other, sg_mine = 'sg-done', 'sg-other', 'sg-mine'
+        write_subgoals(self.shared,
+            goal(sg_done, 'Prereq subgoal', status='solved', solvedFactIds=[f_solved]),
+            goal(sg_other, 'Unrelated branch'),
+            goal(sg_mine, 'My active subgoal', dependsOnSubgoalIds=[sg_done]))
         m_folded = self.call('gm_add', {
             'kind': 'dead_end', 'claim': 'Old folded noise on sg_done',
             'evidence': 'SECRET_EV_FOLDED', 'links': {'subgoal': sg_done},
         }, role='worker', worker='worker-1')['result']['id']
-        self.assertTrue(self.call('subgoal_solve', {'subgoalId': sg_done, 'factIds': [f_solved]})['ok'])
 
         # sg_other is an unrelated active subgoal on another branch
-        sg_other = self.call('subgoal_create', {'title': 'Unrelated branch'})['result']['subgoal']['subgoalId']
         m_other = self.call('gm_add', {
             'kind': 'obstacle', 'claim': 'Unrelated noise on sg_other',
             'evidence': 'SECRET_EV_OTHER', 'links': {'subgoal': sg_other},
         }, role='worker', worker='worker-2')['result']['id']
 
         # sg_mine depends on sg_done (solved!) and has its own active memory m_mine linking f_linked + m_followup
-        sg_mine = self.call('subgoal_create', {
-            'title': 'My active subgoal', 'dependsOnSubgoalIds': [sg_done],
-        })['result']['subgoal']['subgoalId']
         m_mine = self.call('gm_add', {
             'kind': 'conclusion', 'claim': 'Partial step for sg_mine',
             'evidence': 'SECRET_EV_MINE', 'links': {'subgoal': sg_mine, 'fact_ids': [f_linked]},
@@ -348,9 +334,8 @@ class Phase2CGraphNavTests(unittest.TestCase):
             prev = fid
 
         # Pin depth-0 fact 0000...0000 via an active subgoal
-        sg_pin = self.call('subgoal_create', {
-            'title': 'Depends on pinned root', 'dependsOnFactIds': [pinned_id],
-        })['result']['subgoal']['subgoalId']
+        sg_pin = 'sg-pin'
+        write_subgoals(self.shared, goal(sg_pin, 'Depends on pinned root', dependsOnFactIds=[pinned_id]))
 
         pages = self.read_all('fact_graph_map', {'mode': 'full'})
         self.assertGreater(len(pages), 1)

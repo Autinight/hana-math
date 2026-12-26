@@ -36,7 +36,7 @@ async function toolsFor(t, f, result, projects) {
   return (name = 'math_research', args = {}) => tools.get(name).execute({ action: 'result', [name === 'math_project' ? 'projectId' : 'runId']: name === 'math_project' ? fixtureBinding.projectId : fixtureBinding.runId, ...args, context });
 }
 for (const [reason, code, resource, unit, action] of rules) test(`checked rejection coupling ${reason}`, async t => {
-  for (const operation of ['fact_list_page', 'gm_search']) for (const suppliedCode of ['size_limit','capacity_exceeded','fact_page_changed','invalid_cursor','busy','invalid_request']) {
+  for (const operation of ['fact_list_page', 'objective_fact_search']) for (const suppliedCode of ['size_limit','capacity_exceeded','fact_page_changed','invalid_cursor','busy','invalid_request']) {
     const f = await refusalFixture(t, { diagnostic: diagnostic(reason), error: { code: suppliedCode, message: '/PRIVATE payload' } });
     const error = await captureRefusal(f.bridge, operation), expected = suppliedCode === code && (!reason.startsWith('fact-page') && reason !== 'invalid-cursor' || operation === 'fact_list_page');
     const value = rejection(info(error));
@@ -60,7 +60,7 @@ test('direct identity-only propagation, fresh copies and unchanged Error/DTO enu
   assert.equal(rejection({ ...dto }), null); assert.equal(rejection(Object.create(dto)), null);
   const copy = rejection(dto); copy.reason = 'PRIVATE'; copy.observed = -1; assert.deepEqual(rejection(dto), value);
   assert.notStrictEqual(rejection(dto), rejection(dto));
-  for (const [key, changed] of [['requestId','11111111-1111-1111-1111-111111111111'], ['operation','gm_search'], ['code','RESEARCH_RUNTIME_FAILED']]) {
+  for (const [key, changed] of [['requestId','11111111-1111-1111-1111-111111111111'], ['operation','objective_fact_search'], ['code','RESEARCH_RUNTIME_FAILED']]) {
     const original = dto[key]; dto[key] = changed; assert.equal(rejection(dto), null); assert.equal(rejection(info(dto)), null); dto[key] = original;
   }
   let touched = 0;
@@ -93,7 +93,7 @@ test('unknown and maximal safe measurements are bounded; diagnostic changes no o
 test('reusing a genuine Error as a later SDK rejection does not inherit old request provenance', async t => {
   const first = await refusalFixture(t), original = await captureRefusal(first.bridge), oldId = original.requestId;
   assert.ok(rejection(original)); const second = await refusalFixture(t, { startError: original });
-  const reused = await second.bridge.call(fixtureBinding, 'gm_search').catch(e => e);
+  const reused = await second.bridge.call(fixtureBinding, 'objective_fact_search').catch(e => e);
   assert.strictEqual(reused, original); assert.notEqual(reused.requestId, oldId); assert.equal(rejection(info(reused)), null);
 });
 

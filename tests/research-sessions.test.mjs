@@ -250,7 +250,7 @@ test('official SDK model:list envelope reaches session creation with the exact s
 // The real App registration callback populates the fixture Host's catalog; the
 // official SDK then selects and reads back that catalog in a fresh worker session.
 // Simulate individual Agent grants independently from App-wide registrations.
-for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worker registered reads: ${unavailable ?? 'both active before first send'}`, async t => {
+for (const unavailable of [null, 'fact_get', 'math_material_read']) test(`worker registered reads: ${unavailable ?? 'both active before first send'}`, async t => {
   const aliases = new Map();
   const f = fixture(t, { officialSdk: true, registeredAliases: aliases }); f.appTools.length = 0;
   const registered = new Map();
@@ -264,11 +264,11 @@ for (const unavailable of [null, 'fact_get', 'math_worker_context']) test(`worke
   } } }, Object.fromEntries(['run', 'status', 'setupStatus', 'setToolMode', 'result', 'stop', 'invoke', 'recordSubmissionInputRejection'].map(k => [k, () => assert.fail('selection must not execute a research tool')])));
   t.after(() => registration.dispose());
   const requested = researchToolNames('worker', { timed: true });
-  for (const name of ['fact_get', 'math_worker_context']) {
+  for (const name of ['fact_get', 'math_material_read']) {
     assert.ok(registered.has(name)); assert.equal(typeof registered.get(name).execute, 'function');
     assert.ok(requested.includes(name));
-    assert.equal(researchToolNames('main', { timed: true }).includes(name), name === 'fact_get');
-    assert.ok(!researchToolNames('verifier', { timed: true }).includes(name));
+    assert.ok(researchToolNames('main', { timed: true }).includes(name));
+    assert.equal(researchToolNames('verifier', { timed: true }).includes(name), name === 'math_material_read');
   }
   assert.ok(!requested.includes('math_project'));
   const handle = f.start({ toolNames: requested });

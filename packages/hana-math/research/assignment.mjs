@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { matchesWorkerTools, readWorkerAssignment } from '../worker-context.mjs';
 import { createPrivatePool, memberState, POOL_ROOT, requirePool as check } from '../private-pool.mjs';
 import { assignmentMatchesRun } from '../project-workers.mjs';
-import { readFastSessionInfo, readOpeningWorkerSession } from '../research-session-info.mjs';
+import { readFastSessionInfo } from '../research-session-info.mjs';
 import { researcherStatus } from '../researcher-host.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -57,7 +57,18 @@ export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard,
       && entry.kind === `math-research:${meta.runId}:${meta.sessions.indexOf(entry)}`
       && ['role', 'sessionId', 'sessionPath', 'agentId', 'cwd', 'assignmentVersion'].every(key => binding[key] === entry[key]),
     'POOL_INSTANCE_UNCONFIRMED');
-    const { sessionListEvidence } = await readOpeningWorkerSession(sdk, entry);
+    let sessionListEvidence = 'skipped';
+    try {
+      const info = await readFastSessionInfo(sdk, { sessionId: entry.sessionId });
+      check(info.lifecycle === 'active' && info.path === entry.sessionPath && info.agentId === entry.agentId
+        && info.cwd === entry.cwd && (info.kind === undefined || entry.kind === info.kind), 'POOL_INSTANCE_UNCONFIRMED');
+    } catch (error) {
+      if (error?.code === 'SESSION_INFO_INVALID' && error?.sessionInfoReason === 'get.missing') {
+        sessionListEvidence = 'missing';
+      } else {
+        throw error;
+      }
+    }
     guard();
     entry.sessionListEvidence = sessionListEvidence;
   } else {
@@ -70,7 +81,7 @@ export async function verifyWorkerSend(sdk, store, meta, entry, snapshot, guard,
       throw error;
     }
     if (!(info.lifecycle === 'active' && info.path === entry.sessionPath && info.agentId === entry.agentId
-      && info.cwd === entry.cwd && (!info.kind || entry.kind === info.kind))) {
+      && info.cwd === entry.cwd && (info.kind === undefined || entry.kind === info.kind))) {
       if (steering) return false;
       check(false, 'POOL_INSTANCE_UNCONFIRMED');
     }

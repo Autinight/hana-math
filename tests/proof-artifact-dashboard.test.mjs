@@ -6,7 +6,7 @@ import path from 'node:path';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofArtifactsController, normalizeInlineLatex } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
-import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const PREFIX = '/workspace-monitor';
 
@@ -44,9 +44,9 @@ function mountRoutes(dashboard) {
     return null;
   }
 
-  return async function send(urlPath, { method = 'GET', stamp = requestStamp(), body = null, headers = {} } = {}) {
+  return async function send(urlPath, { method = 'GET', stamp = requestStamp(), body = null, headers = {}, signal } = {}) {
     const raw = new Request(`http://fixture.invalid${urlPath}`, {
-      method,
+      method, signal,
       headers: body !== null ? { 'content-type': 'application/json', ...headers } : headers,
       body: body !== null ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
     });
@@ -112,12 +112,13 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', pid, 'shared');
   await fs.mkdir(sharedRoot, { recursive: true });
-  await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), '# Synthetic Dashboard Problem\n', 'utf8');
+  const targetStatement = 'Theta Rigidity Theorem';
+  await fs.writeFile(path.join(sharedRoot, 'PROBLEM.md'), targetStatement, 'utf8');
 
   try {
     const { f1, f2, f3 } = seedFacts(sharedRoot, pid, [
       { key: 'f1', statement: 'Base Lemma L1' },
-      { key: 'f2', statement: 'Theta Rigidity Theorem', preds: ['f1'] },
+      { key: 'f2', statement: targetStatement, preds: ['f1'] },
       { key: 'f3', statement: 'Unrelated Sibling Lemma' },
     ]);
 
@@ -132,15 +133,19 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
         completionFactIds: projectState === 'completed' ? [f2] : [],
         completionAt: projectState === 'completed' ? 1797000000000 : null,
         title: 'Index-4 Dashboard Sample',
-        problemText: '# Synthetic Dashboard Problem\n',
+        problemText: targetStatement,
       }),
     });
 
+    const artifactReads = [];
     const dashboard = {
       current: () => ({ state: 'active', projectId: pid, generation: 'gen-1' }),
       read: () => ({ nodes: [], edges: [] }),
       listProofArtifacts: (guard) => (guard() ? paSvc.list({ projectId: pid }) : { state: 'unavailable' }),
-      getProofArtifact: (id, guard) => (guard() ? paSvc.get({ projectId: pid, artifactId: id }) : { state: 'unavailable' }),
+      getProofArtifact(id, guard) {
+        artifactReads.push(id);
+        return guard() ? paSvc.get({ projectId: pid, artifactId: id }) : { state: 'unavailable' };
+      },
       extractProofArtifact: (input, guard) => (guard() ? paSvc.extract({ ...input, projectId: pid, createdBy: 'dashboard-user' }) : { state: 'unavailable' }),
       restoreProofArtifact: (id, guard, _surface, target) => (guard() ? paSvc.restore({ projectId: pid, artifactId: id, actor: 'dashboard-user', target }) : { state: 'unavailable' }),
     };
@@ -165,7 +170,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     // 3) Unfinished project: goal_proof extract rejected 403; spoofed extra field rejected 400
     const badGoal = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement: 'Goal' },
+      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement },
     });
     assert.equal(badGoal.status, 403);
     const spoofed = await send(`${PREFIX}/api/proof-artifacts/extract`, {
@@ -177,30 +182,59 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     // 4) Unfinished project: independent_result extract succeeds & exports valid ZIP
     const extInd = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'independent_result', rootFactIds: [f2], targetStatement: 'Theta Rigidity Theorem', title: 'Theta' },
+      body: { artifactKind: 'independent_result', rootFactIds: [f2], targetStatement, title: 'Theta' },
     });
     assert.equal(extInd.status, 200);
     const indBody = await extInd.json();
     assert.equal(indBody.artifact.proofManifest.factCount, 2);
     assert.equal(indBody.artifact.proofManifest.closureFactIds.includes(f3), false);
 
-    const expRes = await send(`${PREFIX}/api/proof-artifacts/${indBody.artifact.artifactId}/export`);
+    const { artifactId, displayVersion, contentHash } = indBody.artifact;
+    const exportPath = `${PREFIX}/api/proof-artifacts/${artifactId}/export`;
+    const remote = await send(exportPath, { stamp: badStamp });
+    assert.equal(remote.status, 403);
+    assert.deepEqual(artifactReads, [], 'Remote export must not reach the artifact reader');
+
+    const abort = new AbortController();
+    const pending = send(exportPath, { signal: abort.signal });
+    assert.deepEqual(artifactReads, [artifactId]);
+    abort.abort(); // The reader still resolves, but the route must withhold the ZIP.
+    const aborted = await pending;
+    assert.equal(aborted.status, 403);
+    assert.deepEqual(await aborted.json(), { state: 'unavailable' });
+
+    const expRes = await send(exportPath);
     assert.equal(expRes.status, 200);
+    assert.equal(expRes.headers.get('content-disposition'), `attachment; filename="${pid}-${artifactId}-${displayVersion}.zip"`);
     assert.equal(expRes.headers.get('content-type'), 'application/zip');
-    assert.equal(expRes.headers.get('x-hana-math-artifact-hash'), indBody.artifact.contentHash);
+    assert.equal(expRes.headers.get('x-hana-math-artifact-hash'), contentHash);
     const zipBuf = Buffer.from(await expRes.arrayBuffer());
     assert.equal(zipBuf.readUInt32LE(0), 0x04034b50, 'Valid ZIP local file header signature');
+    const files = readProofZip(zipBuf, artifactId);
+    const manifest = JSON.parse(files['MANIFEST.json']);
+    assert.equal(manifest.artifactId, artifactId);
+    assert.equal(manifest.contentHash, contentHash);
+    assert.deepEqual(manifest.rootFactIds, [f2]);
+    assert.deepEqual(manifest.closureFactIds.sort(), [f1, f2].sort());
+    assert.deepEqual(Object.keys(files).filter(name => name.startsWith('facts/')).sort(),
+      [`facts/${f1}.md`, `facts/${f2}.md`].sort());
 
     // 5) Completed project: extract goal_proof v1.0 & v1.1, require explicit { confirm: true } on restore
     projectState = 'completed';
-    const g1 = await (await send(`${PREFIX}/api/proof-artifacts/extract`, {
+    const goal1 = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement: 'Theta Rigidity Theorem', setCanonical: true },
-    })).json();
-    const g2 = await (await send(`${PREFIX}/api/proof-artifacts/extract`, {
+      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement, setCanonical: true },
+    });
+    assert.equal(goal1.status, 200);
+    const g1 = await goal1.json();
+    assert.equal(g1.canonicalArtifactId, g1.artifact.artifactId);
+    const goal2 = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'goal_proof', rootFactIds: [f2, f3], concludingFactId: f2, targetStatement: 'Theta Rigidity Theorem', setCanonical: true },
-    })).json();
+      body: { artifactKind: 'goal_proof', rootFactIds: [f2, f3], concludingFactId: f2, targetStatement, setCanonical: true },
+    });
+    assert.equal(goal2.status, 200);
+    const g2 = await goal2.json();
+    assert.notEqual(g2.artifact.artifactId, g1.artifact.artifactId);
     assert.equal(g2.canonicalArtifactId, g2.artifact.artifactId);
 
     const noConfirm = await send(`${PREFIX}/api/proof-artifacts/${g1.artifact.artifactId}/restore`, {
@@ -215,6 +249,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     });
     assert.equal(okRestore.status, 200);
     const restJson = await okRestore.json();
+    assert.equal(restJson.previousCanonicalId, g2.artifact.artifactId);
     assert.equal(restJson.canonicalArtifactId, g1.artifact.artifactId);
 
     // 6) Legacy dashboard mock without Proof Artifact methods returns 503 cleanly
@@ -236,6 +271,8 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
     let emitted = null;
     let highlighted = null;
     const savedFiles = [];
+    const zipBytes = new Uint8Array([80, 75, 5, 6]);
+    const savedPath = '/synthetic/Theta.zip';
     const postCalls = [];
     const controller = createProofArtifactsController({
       fetchApi: async (url, init) => {
@@ -280,11 +317,17 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
           };
         }
         if (url === `${PREFIX}/api/proof-artifacts/pa-abcdef012345/export` && (!init || init.method === 'GET')) {
-          return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([80, 75, 5, 6]).buffer };
+          return { ok: true, status: 200, arrayBuffer: async () => zipBytes.buffer };
         }
         return { ok: false, status: 404, json: async () => ({}) };
       },
-      saveFile: async (f) => { savedFiles.push(f); },
+      saveFile: async (file) => {
+        savedFiles.push(file);
+        return {
+          kind: 'saved', resource: { kind: 'local-file', path: savedPath },
+          version: { size: zipBytes.length }, overwritten: false, saveReceipt: 'synthetic-save-1',
+        };
+      },
       onStateChange: (s) => { emitted = s; },
       onHighlightClosure: (hl) => { highlighted = hl; },
     });
@@ -323,7 +366,12 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
     const expBtn = dom.root.findAll((n) => n.dataset?.action === 'export-zip')[0];
     assert.ok(expBtn);
     await expBtn.onclick();
-    assert.equal(savedFiles.length, 1);
+    assert.deepEqual(savedFiles, [{
+      suggestedName: 'project-unfinished-pa-abcdef012345-v1.0.zip',
+      mimeType: 'application/zip',
+      contentBase64: Buffer.from(zipBytes).toString('base64'),
+    }]);
+    assert.ok(dom.root.allText().includes(`已导出 ${savedPath}`));
     assert.equal(postCalls.length, 0, 'Read-only panel must NEVER issue POST mutations');
 
     controller.dispose();
