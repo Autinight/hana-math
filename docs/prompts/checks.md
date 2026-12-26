@@ -4,7 +4,7 @@
 
 ## 判断对照
 
-对照[角色与记录](../architecture/objective.md)，查看模型实际收到的材料和回执。授权、数学判断、程序写入和收件确认各自取证。模型可以自行选择研究路线，不能以调用次数代替判断质量。
+对照[角色与记录](../architecture/research.md#课题委派与记录)，查看模型实际收到的材料和回执。授权、数学判断、程序写入和收件确认各自取证。模型可以自行选择研究路线，不能以调用次数代替判断质量。
 
 例如，前件只登记了 $P\Rightarrow Q$，证明中另推得 $R$。候选在 $P$ 下引用 $Q$，核对适用性即可；改为引用 $R$，就须核查相应推导。只看联网次数，无法区分省去了重复核验还是漏查了论证。
 
@@ -28,14 +28,14 @@
 
 ## T59 工具名和实际交付
 
-1. 收集实际注册器提交的工具名、说明和参数，再取各角色请求、宿主生效选择和实际工具清单。核对 Leader 换任时课题笔记入口是否替换，Worker 和 Refiner 的证明图是否只含查询动作。
-2. 取[样例](calls.md)中独立的参数对象，按同版本宿主的 `validateToolArguments` 校验，不临时删键或补值。核实全部入口和动作均有对应样例。样例通过只证明参数形状正确。
+1. 收集实际注册器提交的工具名、说明和参数，再取各角色请求、宿主生效选择和实际工具清单。让 Worker 在发言中升任 Leader。核对任命送达的那一轮可以写课题笔记和汇报，原组长已失去写权限。Worker 和 Refiner 的证明图只含查询动作。
+2. 取[样例](calls.md)中独立的参数对象，按同版本宿主的 `validateToolArguments` 校验，不临时删键或补值。逐动作核对说明中的必填字段、可选字段和条件。宿主校验通过只证明参数形状正确。
 3. 对照调用者身份、会话、任务和职务执行合成场景。核实正常动作产生预期结果，越权未写入。检查长文最后一页、原文与版本，而非仅看首屏摘要。
 4. 最后核查安装包解出的工具、角色和实际装载结果。隔离 Host 的装载与界面握手不能代替真实模型会话。
 
 ## 从工作树复查
 
 - 修改英文源稿后运行 `node scripts/sync-prompt-library.mjs`，再用 `node scripts/sync-prompt-library.mjs --check` 核实源稿与包内模板一致。
-- `node scripts/check-model-tool-arguments.mjs "$HANA_SERVER" packages/hana-math` 用匹配版本的 Hana Server 离线校验研究注册器及其样例。
+- 按[开发环境](../development.md#首次准备开发环境)配置 `NODE26` 和 `HANA_SERVER`。运行 `"$NODE26" scripts/check-model-tool-arguments.mjs "$HANA_SERVER" packages/hana-math`，离线校验研究注册器及其样例。
 - `node scripts/check-docs.mjs` 核对文档链接及篇幅。工具目录和[角色映射](inventory.md#普通持久研究的工具)须与当前注册结果相符。
 - 验收范围、环境和未验证项分开记录。实机收件以相应会话和回执为准。

@@ -240,7 +240,7 @@ async function withAuthor({ access, projects }, context, run) {
 export async function registerHorizonTools(sdk, services) {
   const { archive, pool } = services;
   for (const spec of [horizonReader, editor, curation, sources, handoff]) {
-    await sdk.tools.register({ ...toolDeclaration(spec.name, spec.strictSchema, spec.name),
+    await sdk.tools.register({ ...toolDeclaration(spec.name, spec.strictSchema, spec.actionSpecs),
       async execute(args) {
         try {
           const { context, ...raw } = args;

@@ -7,7 +7,7 @@ import { normalizeReferenceProjects, detachReferenceProjects } from '../project-
 import { VERIFICATION_REASONS } from '../verification-report.mjs';
 import { checkRefinerTransition, REFINER_TASK_STATUSES } from '../refinement/primitives.mjs';
 import { TEXT, plain, error, failInput, check, string, fid, id, jsonValue, pageOptions, SMALL } from './tool-values.mjs';
-import { actionSchemas, refinementTools, refinementProperties, RESEARCH_ACTION_REGISTRIES } from './tool-declarations.mjs';
+import { actionSchemas, actionSpecs, refinementTools, refinementProperties } from './tool-declarations.mjs';
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 
@@ -20,7 +20,6 @@ function fields(value, names, required = names, hint = null) {
   const missing = required.filter((name) => !Object.hasOwn(value, name));
   if (missing.length > 0) failInput(hint || `Invalid input: missing required field(s) [${missing.join(', ')}]. Required: ${required.join(', ')}. Allowed: ${names.join(', ')}.`);
 }
-const readAction = (...fields) => ({ fields });
 
 // Preserve explicit selectors and controls even on reads.
 const explicitActionFields = new Set([
@@ -41,12 +40,14 @@ function neutralActionField(key, value, schema) {
   if (Array.isArray(value)) return key !== 'researchers' && value.length === 0 && hasType('array');
   return plain(value) && Object.keys(value).length === 0 && hasType('object');
 }
-function validateActionFields(toolName, input, allowed, required, schema) {
+function validateActionFields(toolName, input) {
   // Input is the private JSON copy made by invocation(), never the caller's object.
-  const properties = schema.properties;
-  const readOnly = !Array.isArray(allowed);
-  const names = ['action', ...(readOnly ? allowed.fields : allowed)];
-  const action = typeof input.action === 'string' ? input.action : '?';
+  const { action } = input;
+  const { properties } = actionSchemas[toolName];
+  const actions = actionSpecs[toolName];
+  check(typeof action === 'string' && Object.hasOwn(actions, action));
+  const { fields, required, sideEffects } = actions[action];
+  const names = ['action', ...fields];
   const keys = Object.keys(input);
   const unknownKeys = keys.filter(key => !Object.hasOwn(properties, key));
   if (unknownKeys.length > 0) {
@@ -55,7 +56,7 @@ function validateActionFields(toolName, input, allowed, required, schema) {
   const wrongActionKeys = [];
   for (const key of keys) {
     if (names.includes(key)) continue;
-    if ((readOnly && !explicitActionFields.has(key)) || neutralActionField(key, input[key], properties[key])) {
+    if ((sideEffects === false && !explicitActionFields.has(key)) || neutralActionField(key, input[key], properties[key])) {
       delete input[key];
     } else {
       wrongActionKeys.push(key);
@@ -89,11 +90,8 @@ export function invocation(value) {
 const optional = (input, key, validate) => { if (Object.hasOwn(input, key)) validate(input[key]); };
 
 export function validate(name, input, projects = false) {
-  const actionFields = (allowed, required) => validateActionFields(name, input, allowed, required, actionSchemas[name]);
   if (name === 'math_research') {
-    const actions = { run: ['problem', 'operatorProfile', 'workerTask', 'timeoutSeconds'], status: readAction('runId'), result: readAction('runId', 'factId', 'cursor', 'limit'), stop: ['runId'], setup_status: readAction('runId'), set_tool_mode: ['runId', 'role', 'toolMode'] };
-    check(typeof input.action === 'string' && Object.hasOwn(actions, input.action));
-    actionFields(actions[input.action], ['action', input.action === 'run' ? 'problem' : 'runId']);
+    validateActionFields(name, input);
     if (input.action === 'run') {
       string(input.problem, 128 * 1024, true);
       for (const key of ['operatorProfile', 'workerTask']) optional(input, key, (v) => string(v, 128 * 1024, true));
@@ -108,11 +106,7 @@ export function validate(name, input, projects = false) {
     }
   } else if (name === 'math_goal') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    const actions = { start: ['authorized'], resume: ['newMain'], status: [], pause: [], stop: ['force'] };
-    check(actionSchemas.math_goal.properties.action.enum.includes(input.action));
-    const allowed = ['projectId', ...actions[input.action]];
-    const required = ['action', 'projectId', ...(input.action === 'start' ? ['authorized'] : [])];
-    actionFields(input.action === 'status' ? readAction(...allowed) : allowed, required);
+    validateActionFields(name, input);
     id(input.projectId); check(/^project-[a-z0-9]/.test(input.projectId));
     if (input.action === 'start') check(input.authorized === true);
     optional(input, 'newMain', value => check(typeof value === 'boolean'));
@@ -251,10 +245,7 @@ export function validate(name, input, projects = false) {
     }
   } else if (name === 'math_project') {
     check(projects, 'PROJECT_SERVICE_REQUIRED');
-    check(typeof input.action === 'string' && Object.hasOwn(RESEARCH_ACTION_REGISTRIES.math_project.actionSpecs, input.action));
-    const spec = RESEARCH_ACTION_REGISTRIES.math_project.actionSpecs[input.action];
-    const allowedSpec = spec.sideEffects ? [...spec.fields] : readAction(...spec.fields);
-    actionFields(allowedSpec, spec.required);
+    validateActionFields(name, input);
     optional(input, 'researchMode', v => check(v === 'default' || v === 'focused'));
     if (input.action === 'resume_setup') check(typeof input.projectId === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(input.projectId));
     if (input.action === 'operator_save') {

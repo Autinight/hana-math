@@ -6,14 +6,14 @@
 
 ## 工具与回执
 
-按工具名去重。只计 `action` 枚举，包括 `paper_dispatch` 的 `actionNames`。无 `action` 的工具也有独立稿。`section`、`decision`、`status`、`stage`、`mode` 是输入分支。每层对象的命名属性计一个参数路径，数组中对象用 `[]` 标明，开放字典的任意键不逐一计数。
+先按注册名查[工具目录](catalog.md)，再按下表找构造声明或回执的代码。`section`、`decision`、`status`、`stage`、`mode` 是输入分支。核对分支时同时查看对应的必填字段与[调用样例](calls.md)。
 
 | 范围 | 注册入口 | 文案去向 |
 |---|---|---|
 | T60 | [按职务装配](../../packages/hana-math/objective-tools.mjs) | [Objective](objective.md) · [角色映射](#普通持久研究的工具) |
 | T01、T03 | [研究注册器](../../packages/hana-math/research-tools.mjs)、[Goal](../../packages/hana-math/main-control-service.mjs) | [项目](tools/project.md) · [外部调度](tools/control.md) |
 | T06、T10、T13、T15 | 同一注册器，[权限](../../packages/hana-math/research-bindings.mjs)、[挂载](../../packages/hana-math/project-references.mjs) | [限时与核验](tools/study.md) · [挂载与文献](tools/planning.md) |
-| T20–T22、T32 | [声明](../../packages/hana-math/objective-tools.mjs)、[证明图](../../engine/src/hana_math_engine/objective_graph.py) | [候选与查阅](tools/knowledge.md) · [依赖与纠错](tools/graph.md) |
+| T20–T22、T32 | [声明](../../packages/hana-math/objective-tools.mjs)、[证明图](../../engine/src/hana_math_engine/objective_graph.py) | [候选与查阅](tools/knowledge.md) · [证明图](objective.md#tool-fact_graph) · [归档与撤证](../architecture/proofs.md#活跃图与固定闭包) |
 | T33 | 同一注册器，[分支编排](../../packages/hana-math/project/refinement-orchestration.mjs) | [精炼](tools/refinement.md) |
 | T34–T42 | [论文](../../packages/hana-math/paper-studio/paper-tools.mjs)、[角色和文件范围](../../packages/hana-math/paper-studio/paper-roles.mjs) | [来源与稿件](tools/manuscript.md) · [审查与交付](tools/review.md) |
 | T43–T48 | [工作流](../../packages/hana-math/workflow-tools.mjs) | [版本、派生与决定](tools/proof.md) |
@@ -21,16 +21,6 @@
 | T55–T57 | [诊断](../../packages/hana-math/math-context-tool.mjs)、[设置](../../packages/hana-math/settings-tools.mjs)、[按宿主能力注册的预览](../../packages/hana-math/dashboard-view.mjs) | [环境与设置](tools/settings.md) |
 | T58 | [材料读取](../../packages/hana-math/material-read.mjs)、[人员与授权](../../packages/hana-math/team-tools.mjs) | [私有池与授权](roster.md) |
 | T59 与共用路径 | [动作表](../../packages/hana-math/action-registry.mjs)、[结果与后续操作](../../packages/hana-math/id-resolver.mjs)、[归一化与示例](../../packages/hana-math/tool-normalizer.mjs)、[错误分类](../../packages/hana-math/error-catalog.mjs)、[入口未就绪](../../packages/hana-math/bootstrap.mjs) | [共用回执和输入修正](receipts.md) · [工具名和实际交付](checks.md#t59-工具名和实际交付)。核对注册时追加的说明、调用示例和错误里的操作建议 |
-
-### 联合类型与数组元素
-
-在参数上写一次英文说明，不在联合类型分支或数组元素里重复。字段的类型、枚举和校验保持不变。
-
-| 原位置 | 接入位置 |
-|---|---|
-| T01 `answers.spendWarningUsd.anyOf[0]` | [T01](tools/project.md) `answers.spendWarningUsd` |
-| T20 `external_refs` | [候选说明](objective.md#tool-fact_submit) |
-| T50 `claims.anyOf[0].items.properties.proofs.items` | [T50](tools/horizons.md#t50-math_horizons_write) `claims[].proofs` 说明逐字匹配，`artifactId` 说明固定版本所需的成对实值 |
 
 ## 常驻、可选与当次文本
 

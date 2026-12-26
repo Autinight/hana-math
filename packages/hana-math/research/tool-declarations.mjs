@@ -1,5 +1,5 @@
 import { MAX_TARGET_STATEMENT_BYTES } from '../tool-contracts.mjs';
-import { toolDeclaration } from '../tool-text.mjs';
+import { actionFields, toolDeclaration } from '../tool-text.mjs';
 import { objectiveTools, objectiveOperation } from '../objective-tools.mjs';
 import { researchOperations } from '../research-bindings.mjs';
 import { teamTools, names as privateNames, capacity } from '../team-tools.mjs';
@@ -32,14 +32,30 @@ const list = (items) => ({ type: 'array', maxItems: ITEMS, items });
 const int = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const fidSchema = { type: 'string', pattern: FID.source };
 const idSchema = { type: 'string', pattern: ID.source };
-const runProperties = { action: { const: 'run' }, problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
+const runProperties = { problem: str(128 * 1024, true), operatorProfile: str(128 * 1024, true), workerTask: str(128 * 1024, true), timeoutSeconds: int(60, 900) };
 const pagingProperties = { cursor: { type: 'string', minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9_-]+$' }, limit: int(1, 64) };
 // A single nullable enum avoids the Host validator coercing '', 0 or false to null in anyOf.
 const reportIssue = obj({ location: str(SMALL, true), issue: str(TEXT, true),
   reason: { type: ['string', 'null'], enum: [...VERIFICATION_REASONS, null] },
 }, ['location', 'issue']);
+const readAction = (required, optional) => ({ ...actionFields(required, optional), sideEffects: false });
+const studyActions = {
+  run: actionFields(['problem'], ['operatorProfile', 'workerTask', 'timeoutSeconds']),
+  status: readAction(['runId']),
+  result: readAction(['runId'], ['factId', 'cursor', 'limit']),
+  stop: actionFields(['runId']),
+  setup_status: readAction(['runId']),
+  set_tool_mode: actionFields(['runId', 'role', 'toolMode']),
+};
+const goalActions = {
+  start: actionFields(['projectId', 'authorized']),
+  resume: actionFields(['projectId'], ['newMain']),
+  status: readAction(['projectId']),
+  pause: actionFields(['projectId']),
+  stop: actionFields(['projectId'], ['force']),
+};
 const schemas = {
-  math_research: obj({ ...runProperties, action: { type: 'string', enum: ['run', 'status', 'result', 'stop', 'setup_status', 'set_tool_mode'] }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
+  math_research: obj({ ...runProperties, action: { type: 'string', enum: Object.keys(studyActions) }, runId: idSchema, factId: fidSchema, ...pagingProperties, role: { type: 'string', enum: ['main', 'worker', 'verifier'] }, toolMode: { type: 'string', enum: ['minimal', 'light', 'standard', 'full'] } }, ['action']),
   search_arxiv_theorems: obj({ cursor: readCursorSchema, query: str(16384, true), num_results: nil(int(1, 100)) }, ['query']),
   math_verification_report: obj({ verification_report: obj({ summary: str(), critical_errors: list(reportIssue), gaps: list(reportIssue) }), verdict: { type: 'string', enum: ['correct', 'wrong'] }, repair_hints: str() }),
 };
@@ -131,7 +147,7 @@ const projectActions = {
 };
 const projectTool = defineActionTool({ name: 'math_project', properties: projectFields, actions: projectActions });
 const goalProjectId = { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
-const goalSchema = obj({ action: { type: 'string', enum: ['start', 'resume', 'status', 'pause', 'stop'] },
+const goalSchema = obj({ action: { type: 'string', enum: Object.keys(goalActions) },
   projectId: goalProjectId, authorized: { const: true },
   newMain: { type: 'boolean' }, force: { type: 'boolean' } }, ['action', 'projectId']);
 const refinementFidList = { type: 'array', maxItems: 128, items: fidSchema };
@@ -244,6 +260,8 @@ export const refinementTools = Object.freeze({
 const refinementSchemas = Object.fromEntries(Object.entries(refinementTools).map(([name, tool]) => [name, tool.strictSchema]));
 export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: projectTool, ...refinementTools });
 const projectSchemas = { math_project: projectTool.rawSchema, math_goal: goalSchema, ...refinementSchemas };
+export const actionSpecs = { math_research: studyActions, math_goal: goalActions,
+  ...Object.fromEntries(Object.entries(RESEARCH_ACTION_REGISTRIES).map(([name, tool]) => [name, tool.actionSpecs])) };
 export const actionSchemas = { math_research: schemas.math_research, ...projectSchemas };
 const MAIN_GOAL_PERMISSION = { auto: 'allow',
   description: lines.goalPermission,
@@ -261,14 +279,14 @@ export function* researchDeclarations(hasProjects) {
     yield { declaration };
   }
   if (hasProjects) {
-    for (const [name, schema] of Object.entries(teamTools(dispatchProperties))) {
-      yield { declaration: toolDeclaration(name, schema), schema, team: true };
+    for (const [name, { schema, actions }] of Object.entries(teamTools(dispatchProperties))) {
+      yield { declaration: toolDeclaration(name, schema, actions), schema, team: true };
     }
   }
   const tools = { ...schemas, ...(hasProjects && projectSchemas) };
   for (const [name, operation] of Object.entries(researchOperations)) tools[name] = schemas[operation];
   for (const [name, schema] of Object.entries(tools)) {
-    const declaration = toolDeclaration(name, schema);
+    const declaration = toolDeclaration(name, schema, actionSpecs[name]);
     if (Object.hasOwn(actionSchemas, name)) {
       const { properties, required } = declaration.parameters;
       for (const [key, spec] of Object.entries(properties)) if (!required.includes(key)) allowEmptyTransportField(spec, key);

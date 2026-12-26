@@ -1,6 +1,6 @@
 # 已注册入口的合成输入样本
 
-[文案目录](README.md) · [何时给模型示例](examples.md) · [校验范围](checks.md) · [工具索引](catalog.md)
+[文案目录](README.md) · [何时给模型示例](receipts.md#如何选择示例) · [校验范围](checks.md) · [工具索引](catalog.md)
 
 **仅供开发与审阅。** 每个数组元素是一项独立调用的参数，不传外层数组，各行无执行顺序。不同用例可复用合成编号，数学背景、身份、审批、材料与运行状态相互独立。此文件不随工具下发。不得把测试中的确认值、收件人、答案、判定或标识填到真实请求。
 
@@ -8,7 +8,7 @@
 
 ## T01 math_project
 
-[工具文案](tools/project.md#t01-math_project) · 28 组
+[工具文案](tools/project.md#t01-math_project)
 
 外部助手的项目管理。按人停止或复核需项目号与获准罗马名。`finalize` 省略 `factIds` 仅请求建议。`operator_save` 以前置同意为准。
 
@@ -47,9 +47,9 @@
 
 ## T03 math_goal
 
-[工具文案](tools/control.md#t03-math_goal) · 5 组
+[工具文案](tools/control.md#t03-math_goal)
 
-外部助手的五个动作。`start` 需要明确授权，切换 Main 和续行授权分别处理。
+`start` 需要明确授权，切换 Main 和恢复调度分别确认。
 
 ```json
 [
@@ -63,9 +63,7 @@
 
 ## T06 math_research
 
-[工具文案](tools/study.md#t06-math_research) · 6 组
-
-限时研究和运行管理
+[工具文案](tools/study.md#t06-math_research)
 
 ```json
 [
@@ -80,9 +78,7 @@
 
 ## T10 math_verification_report
 
-[工具文案](tools/study.md#t10-math_verification_report) · 2 组
-
-提交候选证明的独立判定
+[工具文案](tools/study.md#t10-math_verification_report)
 
 ```json
 [
@@ -100,9 +96,7 @@
 
 ## T10 math_coverage_report
 
-[工具文案](tools/study.md#t10-math_verification_report) · 2 组
-
-独立审查原目标覆盖情况
+[工具文案](tools/study.md#t10-math_verification_report)
 
 ```json
 [
@@ -119,9 +113,7 @@
 
 ## T13 math_reference_read
 
-[工具文案](objective.md#tool-math_reference_read) · 4 组
-
-按挂载项目查题目和已验命题
+[工具文案](objective.md#tool-math_reference_read)
 
 ```json
 [
@@ -134,7 +126,7 @@
 
 ## T15 search_arxiv_theorems
 
-[工具文案](tools/planning.md#t15-search_arxiv_theorems) · 1 组
+[工具文案](tools/planning.md#t15-search_arxiv_theorems)
 
 ```json
 [
@@ -144,9 +136,7 @@
 
 ## T20 fact_submit
 
-[工具文案](objective.md#tool-fact_submit) · 2 组
-
-新命题或另证独立送审，每次一份证明
+[工具文案](objective.md#tool-fact_submit)
 
 ```json
 [
@@ -161,9 +151,7 @@
 
 ## T21 fact_get
 
-[工具文案](objective.md#tool-fact_get) · 4 组
-
-按编号读取正式陈述，按权限取证明版本
+[工具文案](objective.md#tool-fact_get)
 
 ```json
 [
@@ -176,9 +164,7 @@
 
 ## T22 fact_search
 
-[工具文案](objective.md#tool-fact_search) · 1 组
-
-按数学内容查找已验命题
+[工具文案](objective.md#tool-fact_search)
 
 ```json
 [
@@ -188,9 +174,7 @@
 
 ## T32 fact_revoke
 
-[工具文案](objective.md#tool-fact_revoke) · 3 组
-
-分开处理撤证和否定命题
+[工具文案](objective.md#tool-fact_revoke)
 
 ```json
 [
@@ -202,7 +186,7 @@
 
 ## T33 math_proof_refinement
 
-[工具文案](tools/refinement.md#t33-math_proof_refinement) · 11 组
+[工具文案](tools/refinement.md#t33-math_proof_refinement)
 
 外部管理者处理计划、读取、定向停止和疑误处理。分支内部动作见同号 Refiner 声明。
 
@@ -293,7 +277,7 @@
 
 ## T33 math_team_refinement
 
-[工具文案](tools/refinement.md#t33-math_proof_refinement) · 14 组
+[工具文案](tools/refinement.md#t33-math_proof_refinement)
 
 绑定的新分支 Refiner。`projectId` 留空使用绑定项目。定向停止核对原运行和研究员。
 
@@ -421,7 +405,7 @@
 
 ## T34 math_paper
 
-[工具文案](tools/manuscript.md#t34-math_paper) · 13 组
+[工具文案](tools/manuscript.md#t34-math_paper)
 
 `authorize_proposal` 和 `reject_proposal` 是两项独立决定。授权示例以对指定提案和基线已明确同意为前提。
 
@@ -528,9 +512,7 @@
 
 ## T35 paper_source_graph
 
-[工具文案](tools/manuscript.md#t35-paper_source_graph) · 7 组
-
-查询来源闭包，按固定成果和证明版本取材
+[工具文案](tools/manuscript.md#t35-paper_source_graph)
 
 ```json
 [
@@ -569,9 +551,7 @@
 
 ## T36 paper_source_memory
 
-[工具文案](tools/manuscript.md#t36-paper_source_memory) · 2 组
-
-术语表和项目材料
+[工具文案](tools/manuscript.md#t36-paper_source_memory)
 
 ```json
 [
@@ -582,7 +562,7 @@
 
 ## T37 paper_file
 
-[工具文案](tools/manuscript.md#t37-paper_file) · 4 组
+[工具文案](tools/manuscript.md#t37-paper_file)
 
 Editor 使用本入口。其余四角各自选择声明，只能操作该轮获准的材料。
 
@@ -611,9 +591,7 @@ Editor 使用本入口。其余四角各自选择声明，只能操作该轮获�
 
 ## T37 paper_writer_file
 
-[工具文案](tools/manuscript.md#t37-paper_file) · 4 组
-
-Writer 仅在本次冻结范围内修改所派正文。
+[工具文案](tools/manuscript.md#t37-paper_file)
 
 ```json
 [
@@ -640,9 +618,7 @@ Writer 仅在本次冻结范围内修改所派正文。
 
 ## T37 paper_review_file
 
-[工具文案](tools/manuscript.md#t37-paper_file) · 2 组
-
-Referee 只读本轮材料，由专用工具交评审。
+[工具文案](tools/manuscript.md#t37-paper_file)
 
 ```json
 [
@@ -659,9 +635,7 @@ Referee 只读本轮材料，由专用工具交评审。
 
 ## T37 paper_citation_file
 
-[工具文案](tools/manuscript.md#t37-paper_file) · 2 组
-
-Citation 只读获准材料，引文另走登记工具。
+[工具文案](tools/manuscript.md#t37-paper_file)
 
 ```json
 [
@@ -678,7 +652,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T37 paper_reader_file
 
-[工具文案](tools/manuscript.md#t37-paper_file) · 3 组
+[工具文案](tools/manuscript.md#t37-paper_file)
 
 同一盲读轮次只读公开正文。写入固定路径的一份诊断，不能取其他作者或评审的材料。
 
@@ -702,7 +676,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T38 paper_compile
 
-[工具文案](tools/manuscript.md#t38-paper_compile) · 1 组
+[工具文案](tools/manuscript.md#t38-paper_compile)
 
 ```json
 [
@@ -712,7 +686,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T39 paper_review_submit
 
-[工具文案](tools/review.md#t39-paper_review_submit) · 2 组
+[工具文案](tools/review.md#t39-paper_review_submit)
 
 一份首审与具备独立复核证据的再审。二者必须来自受审版本的独立 Referee。
 
@@ -734,7 +708,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T40 paper_ledger_update
 
-[工具文案](tools/review.md#t40-paper_ledger_update) · 3 组
+[工具文案](tools/review.md#t40-paper_ledger_update)
 
 写前自足、修订补查和指出问题的审计是三组不同场景，不能从其排列推断同一论文的状态。
 
@@ -760,7 +734,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T41 paper_dispatch
 
-[工具文案](tools/review.md#t41-paper_dispatch) · 10 组
+[工具文案](tools/review.md#t41-paper_dispatch)
 
 批量项共用外层版本，提案只存档。修订以已有授权为前提。
 
@@ -856,7 +830,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T42 paper_deliver
 
-[工具文案](tools/review.md#t42-paper_deliver) · 3 组
+[工具文案](tools/review.md#t42-paper_deliver)
 
 三条分别表示初稿或数学检查、引文修订与纯文字修订。
 
@@ -870,7 +844,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T43 start_refinement
 
-[工具文案](tools/proof.md#t43-start_refinement) · 1 组
+[工具文案](tools/proof.md#t43-start_refinement)
 
 ```json
 [
@@ -884,7 +858,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T44 submit_refinement_review
 
-[工具文案](tools/proof.md#t44-submit_refinement_review) · 1 组
+[工具文案](tools/proof.md#t44-submit_refinement_review)
 
 ```json
 [
@@ -899,7 +873,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T45 create_paper_from_artifact
 
-[工具文案](tools/proof.md#t45-create_paper_from_artifact) · 1 组
+[工具文案](tools/proof.md#t45-create_paper_from_artifact)
 
 ```json
 [
@@ -912,7 +886,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T46 fork_project_from_proof
 
-[工具文案](tools/proof.md#t46-fork_project_from_proof) · 2 组
+[工具文案](tools/proof.md#t46-fork_project_from_proof)
 
 新题与旧题换代分开。第二条仅在明确同意冻结旧代后才可能成立。
 
@@ -934,7 +908,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T47 manage_proof_artifact
 
-[工具文案](tools/proof.md#t47-manage_proof_artifact) · 5 组
+[工具文案](tools/proof.md#t47-manage_proof_artifact)
 
 单根已结题例与独立成果例互相独立。切换族指针需另获确认。
 
@@ -972,7 +946,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T48 decide_refinement_review
 
-[工具文案](tools/proof.md#t48-decide_refinement_review) · 5 组
+[工具文案](tools/proof.md#t48-decide_refinement_review)
 
 五个决定互斥。两种发布都在项目内建立证明版本，与论文发表无关。
 
@@ -1006,7 +980,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T49 math_horizons
 
-[工具文案](tools/horizons.md#t49-math_horizons) · 3 组
+[工具文案](tools/horizons.md#t49-math_horizons)
 
 ```json
 [
@@ -1030,7 +1004,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T50 math_horizons_write
 
-[工具文案](tools/horizons.md#t50-math_horizons_write) · 5 组
+[工具文案](tools/horizons.md#t50-math_horizons_write)
 
 主张是正文中的精确片段。两个引用样例分别对应单一事实和指定版本。
 
@@ -1078,7 +1052,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T51 math_horizons_curate
 
-[工具文案](tools/horizons.md#t51-math_horizons_curate) · 3 组
+[工具文案](tools/horizons.md#t51-math_horizons_curate)
 
 ```json
 [
@@ -1109,7 +1083,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T52 math_horizons_sources
 
-[工具文案](tools/horizons.md#t52-math_horizons_sources) · 7 组
+[工具文案](tools/horizons.md#t52-math_horizons_sources)
 
 ```json
 [
@@ -1162,7 +1136,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T54 math_horizons_handoff
 
-[工具文案](tools/horizons.md#t54-math_horizons_handoff) · 6 组
+[工具文案](tools/horizons.md#t54-math_horizons_handoff)
 
 两种准备方式互斥。`prepare` 固定明确名单与额度，`execute` 和 `start` 分别核对授权。
 
@@ -1210,7 +1184,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T55 math_context
 
-[工具文案](tools/settings.md#t55-math_context) · 9 组
+[工具文案](tools/settings.md#t55-math_context)
 
 探针需要模型调用授权，样本本身没有授予权限。
 
@@ -1233,7 +1207,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T56 math_settings
 
-[工具文案](tools/settings.md#t56-math_settings) · 10 组
+[工具文案](tools/settings.md#t56-math_settings)
 
 角色修订、Director 代次和会话附件分别取自匹配的合成回执，不能混用。恢复假设已有可信文件且目标为空。
 
@@ -1286,7 +1260,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T57 math_dashboard_view
 
-[工具文案](tools/settings.md#t57-math_dashboard_view) · 2 组
+[工具文案](tools/settings.md#t57-math_dashboard_view)
 
 预览已注册，两个例子分别使用当时同页提供的完整描述符。
 
@@ -1305,9 +1279,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T58 math_material_read
 
-[工具文案](objective.md#tool-math_material_read) · 2 组
-
-读取分配的材料和方法
+[工具文案](objective.md#tool-math_material_read)
 
 ```json
 [
@@ -1318,7 +1290,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T58 math_staffing
 
-[工具文案](roster.md#b-动作与参数) · 2 组
+[工具文案](roster.md#b-动作与参数)
 
 授权更新仅在已核对意愿、项目、名单、额度和当前版本时使用。合成的预期版本不代表已获授权。
 
@@ -1334,7 +1306,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T58 math_researcher
 
-[工具文案](roster.md#t58-math_researcher) · 4 组
+[工具文案](roster.md#t58-math_researcher)
 
 ```json
 [
@@ -1353,7 +1325,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 main_objective
 
-[工具文案](objective.md#tool-objective) · 4 组 · 创建、修订、列出和读取课题
+[工具文案](objective.md#tool-objective) · 创建、修订、列出和读取课题
 
 ```json
 [
@@ -1369,7 +1341,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 worker_objective
 
-[工具文案](objective.md#tool-objective) · 1 组 · 读取本题和团队
+[工具文案](objective.md#tool-objective) · 读取本题和团队
 
 ```json
 [
@@ -1379,7 +1351,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 team
 
-[工具文案](objective.md#tool-team) · 7 组 · Main 调度成员、指定 Leader 和单独指导
+[工具文案](objective.md#tool-team) · Main 调度成员、指定 Leader 和单独指导
 
 ```json
 [
@@ -1388,14 +1360,14 @@ Citation 只读获准材料，引文另走登记工具。
   {"action":"transfer","researcher":"Rose","objectiveId":"obj-2","guidance":"Check the diameter after rescaling."},
   {"action":"withdraw","researcher":"Rose"},
   {"action":"disband","objectiveId":"obj-1"},
-  {"action":"set_leader","objectiveId":"obj-1","researcher":"Rose"},
+  {"action":"set_leader","objectiveId":"obj-1","leader":"Rose"},
   {"action":"guide","researcher":"Rose","guidance":"Estimate the energy in the neck."}
 ]
 ```
 
 ## T60 goal
 
-[工具文案](objective.md#tool-goal) · 2 组 · Main 查看状态与结题，可合用多条已验结果
+[工具文案](objective.md#tool-goal) · Main 查看状态与结题，可合用多条已验结果
 
 ```json
 [
@@ -1406,7 +1378,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 research_mode
 
-[工具文案](objective.md#tool-research_mode) · 2 组 · Worker 待机或恢复，待机不退点
+[工具文案](objective.md#tool-research_mode) · Worker 待机或恢复，待机不退点
 
 ```json
 [
@@ -1417,7 +1389,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 main_project_notes
 
-[工具文案](objective.md#tool-project_notes) · 3 组 · 汇总团队对原题的整体理解，修订项目笔记
+[工具文案](objective.md#tool-project_notes) · 汇总团队对原题的整体理解，修订项目笔记
 
 ```json
 [
@@ -1429,7 +1401,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 worker_project_notes
 
-[工具文案](objective.md#tool-project_notes) · 1 组 · 读取项目笔记
+[工具文案](objective.md#tool-project_notes) · 读取项目笔记
 
 ```json
 [
@@ -1439,17 +1411,17 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 main_objective_notes
 
-[工具文案](objective.md#tool-objective_notes) · 1 组 · 按 `objectiveId` 读取课题笔记
+[工具文案](objective.md#tool-objective_notes) · 按 `objectiveId` 读取课题笔记
 
 ```json
 [
-  {"action":"read","objectiveId":"obj-1"}
+  {"objectiveId":"obj-1"}
 ]
 ```
 
 ## T60 worker_objective_notes
 
-[工具文案](objective.md#tool-objective_notes) · 1 组 · 读取本题笔记
+[工具文案](objective.md#tool-objective_notes) · 读取本题笔记
 
 ```json
 [
@@ -1459,7 +1431,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 leader_objective_notes
 
-[工具文案](objective.md#tool-objective_notes) · 3 组 · 维护本题笔记，替代 `worker_objective_notes`
+[工具文案](objective.md#tool-objective_notes) · 维护本题笔记，替代 `worker_objective_notes`
 
 ```json
 [
@@ -1471,7 +1443,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 main_objective_memory
 
-[工具文案](objective.md#tool-objective_memory) · 2 组 · 按 `objectiveId` 读取和搜索交流记录
+[工具文案](objective.md#tool-objective_memory) · 按 `objectiveId` 读取和搜索交流记录
 
 ```json
 [
@@ -1482,7 +1454,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 worker_objective_memory
 
-[工具文案](objective.md#tool-objective_memory) · 3 组 · 读取、搜索和写入本题交流记录
+[工具文案](objective.md#tool-objective_memory) · 读取、搜索和写入本题交流记录
 
 ```json
 [
@@ -1494,9 +1466,7 @@ Citation 只读获准材料，引文另走登记工具。
 
 ## T60 objective_report
 
-[工具文案](objective.md#tool-objective_report) · 1 组
-
-Leader 向 Main 汇报
+[工具文案](objective.md#tool-objective_report)
 
 ```json
 [
@@ -1506,7 +1476,7 @@ Leader 向 Main 汇报
 
 ## T60 main_fact_graph
 
-[工具文案](objective.md#tool-fact_graph) · 7 组 · 查询证明依赖、切换活跃证明
+[工具文案](objective.md#tool-fact_graph) · 查询证明依赖、切换活跃证明
 
 ```json
 [
@@ -1522,7 +1492,7 @@ Leader 向 Main 汇报
 
 ## T60 worker_fact_graph
 
-[工具文案](objective.md#tool-fact_graph) · 6 组 · 只读查询证明依赖
+[工具文案](objective.md#tool-fact_graph) · 只读查询证明依赖
 
 ```json
 [
@@ -1537,7 +1507,7 @@ Leader 向 Main 汇报
 
 ## T60 refiner_fact_graph
 
-[工具文案](objective.md#tool-fact_graph) · 6 组 · 只读查询精炼范围内的证明依赖
+[工具文案](objective.md#tool-fact_graph) · 只读查询精炼范围内的证明依赖
 
 ```json
 [
@@ -1552,9 +1522,7 @@ Leader 向 Main 汇报
 
 ## T60 fact_prune
 
-[工具文案](objective.md#tool-fact_prune) · 4 组
-
-预览、归档、恢复和搜索归档
+[工具文案](objective.md#tool-fact_prune)
 
 ```json
 [
@@ -1567,7 +1535,7 @@ Leader 向 Main 汇报
 
 ## T60 verifier_fact_get
 
-[工具文案](objective.md#tool-verifier_fact_get) · 1 组
+[工具文案](objective.md#tool-verifier_fact_get)
 
 Verifier 按编号读取已验命题正式陈述
 

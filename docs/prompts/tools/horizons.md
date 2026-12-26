@@ -21,7 +21,7 @@
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
 | `math_horizons` | `search` | 可选 `kind`、`query` 和过滤项 | Find current excerpts by subject, provenance, nomination state or related record. |
-| `math_horizons` | `get` | 四种完整记录编号选一 | Read the selected record, its versions and links. Check current claims separately from historical notes. |
+| `math_horizons` | `get` | 四种完整记录编号选一 | Choose exactly one record ID to read its versions and links. Check current claims separately from historical notes. |
 | `math_horizons` | `alerts` | 可选 `offset`、`limit` | List recorded reminders about evidence and pending corrections. |
 
 ### B2 参数
@@ -69,9 +69,9 @@
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_horizons_write` | `create` | `kind`、`body`、`idempotencyKey` | Save a new idea or direction, with project or discovery-review provenance when relevant. |
-| `math_horizons_write` | `revise` | `inspirationId` 或 `aspirationId`，`body`、`expectedVersion`、`reason`、`idempotencyKey` | Create a new version of one record. Resubmit the evidence and sharing choice that should apply to it. |
-| `math_horizons_write` | `annotate` | 单一灵感、野望或候选编号，`type`、`body`、`expectedVersion`、`idempotencyKey` | Add reasoning, an assessment or an investigation to a specific version without changing its text. |
+| `math_horizons_write` | `create` | `kind`、`body`、`idempotencyKey` | Save a new idea or direction. Include originProjectId when citing a reviewId. |
+| `math_horizons_write` | `revise` | `inspirationId` 或 `aspirationId`，`body`、`expectedVersion`、`reason`、`idempotencyKey` | Choose either inspirationId or aspirationId. Resubmit the evidence and sharing choice for the new version. |
+| `math_horizons_write` | `annotate` | 单一灵感、野望或候选编号，`type`、`body`、`expectedVersion`、`idempotencyKey` | Choose exactly one record ID. Add reasoning, an assessment or an investigation to that version without changing its text. |
 | `math_horizons_write` | `link` | `inspirationId`、`aspirationId`、`idempotencyKey` | Connect an idea to a long-term direction or replace the note on that connection. |
 | `math_horizons_write` | `unlink` | `inspirationId`、`aspirationId`、`idempotencyKey` | Remove only the specified connection, preserving both records and their other links. |
 
@@ -132,7 +132,7 @@
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_horizons_curate` | `review` | `nominationId`、`expectedVersion`、`decision`、`reason`、`idempotencyKey`，合并加两个目标值 | Review one version of a nomination, recording why it should be adopted, combined, deferred or declined. |
+| `math_horizons_curate` | `review` | `nominationId`、`expectedVersion`、`decision`、`reason`、`idempotencyKey`，合并加两个目标值 | Review one version of a nomination. Only Merged requires both inspirationId and expectedInspirationVersion. |
 | `math_horizons_curate` | `candidate` | `body`、`reason`、`idempotencyKey` | Record an open research question, its motivation and the ideas or directions actually used. |
 | `math_horizons_curate` | `revise_candidate` | `candidateGoalId`、`expectedVersion`、`body`、`reason`、`status`、`idempotencyKey` | Revise the question or change its availability for handoff, preserving its existing source links. |
 | `math_horizons_curate` | `decision` = `Accepted` | `decision` | Create an idea from the nomination. A supplied body replaces the proposed wording. |
@@ -243,11 +243,11 @@
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `math_horizons_handoff` | `prepare` | `candidateGoalId`、`expectedVersion`、`mode`、`researchers`、`capacity`、`idempotencyKey`，按模式给来源 | Pin the open question, source evidence and the exact roster and Capacity already authorized for this project. Preparing a handoff cannot add researchers or authorize a Goal start. |
+| `math_horizons_handoff` | `prepare` | `candidateGoalId`、`expectedVersion`、`mode`、`researchers`、`capacity`、`idempotencyKey`，按模式给来源 | Pin the question and approved roster. For create, references go in referenceProjectIds. For derive_new_goal, supply sourceProjectId, sourceArtifactId and contentHash. Preparation grants no access or start permission. |
 | `math_horizons_handoff` | `execute` | `handoffId` | Create the prepared project or reconcile its existing receipt, without requesting a Goal start. |
 | `math_horizons_handoff` | `check` | `handoffId` | Reconcile the original project request, its proof binding when applicable and the observed project state. |
 | `math_horizons_handoff` | `start` | `handoffId`，已就绪，须独立启动指示 | Start a ready, idle project when user-authorized. This action rechecks the candidate, sources, roster and Capacity against the handoff. |
-| `math_horizons_handoff` | `links` | `candidateGoalId`、`projectId` 二选一 | Recover handoff IDs across sessions. Use the candidate ID to include unfinished requests with no confirmed project link. |
+| `math_horizons_handoff` | `links` | `candidateGoalId`、`projectId` 二选一 | Recover handoff IDs by either candidateGoalId or projectId. Only the candidate ID includes requests without a confirmed project link. |
 | `math_horizons_handoff` | `mode` = `create` | `mode`，可选 `referenceProjectIds` | Create an independent workspace. Reference projects provide reading material only. |
 | `math_horizons_handoff` | `mode` = `derive_new_goal` | `mode`、`sourceProjectId`、`sourceArtifactId`、`contentHash` | Derive a different problem with the verified closure of one pinned proof as its read-only basis. |
 

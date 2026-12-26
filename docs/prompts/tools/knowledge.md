@@ -13,7 +13,7 @@
 
 ## T21 fact_get
 
-[按编号读取](../objective.md#tool-fact_get)。Main 与 Worker 使用 `fact_get`；Verifier 不再共用 `fact_get`，改用专用的 [`verifier_fact_get`](../objective.md#tool-verifier_fact_get) 仅按 `factId`（及可选 `cursor`）查本项目任意已验 Fact 的正式陈述，`predecessors` 列出本次需要核查的直接前件。
+[按编号读取](../objective.md#tool-fact_get)。Main 与 Worker 使用 `fact_get`；Verifier 使用 [`verifier_fact_get`](../objective.md#tool-verifier_fact_get) 仅按 `factId`（及可选 `cursor`）查本项目任意已验 Fact 的正式陈述，`predecessors` 列出本次需要核查的直接前件。
 
 ## T22 fact_search
 

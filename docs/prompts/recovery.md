@@ -1,6 +1,6 @@
 # 特定错误路由
 
-[文案目录](README.md) · [共用回执](receipts.md) · [入口与权限](inventory.md#交付给谁) · [输入示例](examples.md)
+[文案目录](README.md) · [共用回执](receipts.md) · [入口与权限](inventory.md#交付给谁) · [输入示例](receipts.md#如何选择示例)
 
 本页接 [错误分类](../../packages/hana-math/error-catalog.mjs)、[研究工具的专用消息](../../packages/hana-math/research-tools.mjs)、[角色状态](../../packages/hana-math/math-context-tool.mjs)以及论文、设置、视野和宿主适配的已知分支。左栏用于查找，第二栏是接入条件。末栏的英文可直接用，**写有「转」的单元格只引用已有稿，不生成第二条**。逗号分开的错误码共用一句。只有在受权知道原因且有相应证据时才能用具体行。其他情况走共用五类错误，不能把读权限变成写权限。
 

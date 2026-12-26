@@ -161,7 +161,7 @@
 |---|---|---|---|
 | `manage_proof_artifact` | `list` | `projectId` | List versions, their validity, coverage and the current canonical selection. |
 | `manage_proof_artifact` | `get` | `projectId`、`artifactId` | Read one version with a current validity check. Use full detail for the stored proof record. |
-| `manage_proof_artifact` | `extract` | `projectId`、`rootFactIds`、`artifactKind`，按类型给 `targetStatement`、`concludingFactId` | Freeze an active verified closure as an independent result or an eligible proof of a completed Goal. |
+| `manage_proof_artifact` | `extract` | `projectId`、`rootFactIds`、`artifactKind`，按类型给 `targetStatement`、`concludingFactId` | Freeze an active verified closure. Supply targetStatement unless copying the sole root statement of a goal_proof. |
 | `manage_proof_artifact` | `restore` | `projectId`、`artifactId`、`confirm` 为真 | After explicit confirmation, revalidate the version and change the selected pointer or pointers. Later versions remain available. |
 | `manage_proof_artifact` | `artifactKind` = `independent_result` | `artifactKind`、`targetStatement` | Record a result under its own hypotheses. It never establishes original-goal coverage by virtue of extraction. |
 | `manage_proof_artifact` | `artifactKind` = `goal_proof` | `artifactKind`，须已结题并有覆盖证据 | The closure must include all completion Facts. A concluding root from those Facts must state the target under the same hypotheses. |

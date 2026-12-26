@@ -74,7 +74,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   });
   const { operationalFailure, verifySubmission, tryHandleCoverageReport, handleFactSubmit,
     handleVerificationReport, readReview } = verification;
-  const objectiveContext = assignment => objectives.context(assignment);
+  const objectiveContext = (assignment, options) => objectives.context(assignment, options);
   const { pipeline, deliverObjective } = createResearchRunExecution({
     sdk, store, contexts, profiles, createCore, sessionCleanup, getObjectiveMounted: referenceReader.getObjectiveMounted,
     objectiveContext, verified: (assignment, review) => objectives.verified(assignment, review),

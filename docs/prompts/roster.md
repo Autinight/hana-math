@@ -4,7 +4,7 @@
 
 App 管理人员档案、授权与预占，宿主管理私有会话和任务。档案存在不等于项目已获授权。见[派工与恢复](../architecture/projects.md)和[隔离验证](../checklist.md#隔离验证)。
 
-Austin 可在设置页 `/settings/researchers` 管理人员与项目授权。经核实的 Director 可用 [math_researcher](#t58-math_researcher) 创建、核对、更新或退役私有研究员，通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
+用户可在设置页 `/settings/researchers` 管理人员与项目授权。经核实的 Director 可用 [math_researcher](#t58-math_researcher) 创建、核对、更新或退役私有研究员，通过 `math_staffing` 读取或保存项目授权，在建项时也可随 `math_project` 提交。标有「仅界面」的内容只供开发者核对，即使接了工具也不下发给 Agent。
 
 ## A 能力说明
 
@@ -106,7 +106,7 @@ You cannot add researchers to a private roster; only the user via settings or th
 |---|---|---|---|
 | `math_researcher` | `create` | 必填罗马名和模型 | Save a new profile from the Worker template. Returns the saved Roman name, revision and cost. |
 | `math_researcher` | `check` | 只收罗马名 | Supply only romanName. A match gives the current name, revision and cost, with retired set to true for a retired profile. |
-| `math_researcher` | `update` | 当前版本，至少一项改动 | Send expectedRevision and the fields to change. Omitted fields keep their values. Changes apply to future runs. |
+| `math_researcher` | `update` | 当前版本，至少一项改动 | Send at least one change. Omitted fields keep their values. Changes apply to future runs. |
 | `math_researcher` | `retire` | 只收罗马名和当前版本 | Send only romanName and expectedRevision. Once all work has settled, retirement removes the researcher from every project and reserves the name for the archived profile. |
 
 | 所属工具 | 参数路径 | 类型 | 必填 | 参数说明（英文） |

@@ -1,10 +1,11 @@
-import { toolDeclaration } from './tool-text.mjs';
+import { actionFields, toolDeclaration } from './tool-text.mjs';
 import { createDashboardRequest, dashboardHeaders } from './dashboard-request.mjs';
 import { LIVE_APP, LIVE_PROVIDER, LIVE_TTL, LIVE_CHECK, LIVE_PREPARE, LIVE_COMMIT, LIVE_ROUTE, LIVE_ACTIVATE,
   EPOCH_HEADER, SEQUENCE_HEADER, livePaths, liveStamp, sameLiveStamp, exact, epochId, id, uint } from './ui/dashboard/live-protocol.mjs';
 
 const descriptor = ['documentId', 'clientId', 'viewId', 'expectedRevision'];
-const params = ['action', 'projectId', ...descriptor];
+const binding = actionFields(['projectId', ...descriptor]);
+const params = ['action', ...binding.fields];
 const CAP = 64;
 const tokenSchema = { type: 'string', minLength: 1, maxLength: 256, pattern: '^[!-~]+$' };
 const project = value => typeof value === 'string' && /^project-[a-z0-9][a-z0-9-]{0,59}$/.test(value);
@@ -195,7 +196,7 @@ export function createDashboardView(sdk, projects, { now = () => performance.now
       ...toolDeclaration('math_dashboard_view', { type: 'object', additionalProperties: false, required: [...params], properties: {
         action: { type: 'string', enum: ['bind', 'unbind'] }, projectId: { type: 'string', pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' },
         documentId: tokenSchema, clientId: tokenSchema, viewId: tokenSchema, expectedRevision: { type: 'integer', minimum: 0 },
-      } }), execute });
+      } }, { bind: binding, unbind: binding }), execute });
   }, dispose() {
     disposed = true;
     for (const lease of leases.values()) invalidate(lease);

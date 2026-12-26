@@ -1,15 +1,14 @@
 # 交付验收
 
-[开发索引](README.md) · [环境与命令](development.md) · [整改进度](roadmap.md) · [合成项目](#合成项目)
+[开发索引](README.md) · [环境与命令](development.md) · [合成项目](#合成项目) · [隔离验证](#隔离验证) · [macOS 离线包](#macos-离线包)
 
-本页是交付时按改动选用的验收标准，不记录待办。当前整改项只在[路线图](roadmap.md)维护。改一个模块，先验证成功路径和最接近的失败路径；交付完整版本前，再串起授权、研究、核验、结题、论文读回与停止结算。
+按改动选择场景。先验证成功路径和最接近的失败路径。完整交付时串起授权、派工、独立核验、结题、论文读回和停止结算。
 
 ## 软件回归
 
-从仓库根目录选择与改动相关的组。使用 [Node 26 选择器](../scripts/test.mjs)；用例未执行、超时和断言失败分别报告。全量命令与 Python 环境见[开发说明](development.md#按改动选择验证)。
+先按[开发说明](development.md#首次准备开发环境)设置 `NODE26`。从仓库根目录运行与改动相关的一组或多组。
 
 ```sh
-NODE26=$(node --input-type=module -e 'import {selectNode} from "./scripts/test.mjs"; console.log(selectNode())')
 # Goal、Main 交接与恢复
 "$NODE26" --test tests/main-control-service.test.mjs tests/project-main-session.test.mjs tests/stuck-main-handoff-and-dialogue-removal.test.mjs
 # 人员、收件、权限与核验
@@ -18,6 +17,7 @@ NODE26=$(node --input-type=module -e 'import {selectNode} from "./scripts/test.m
 "$NODE26" --test tests/fact-sections.test.mjs tests/proof-artifact*.test.mjs tests/proof-refinement-e2e-integration.test.mjs tests/dashboard-objective.test.mjs tests/dashboard-snapshot.test.mjs tests/horizons-archive.test.mjs
 ```
 
+- 遇到失败时，按文件、测试名和失败原因与改动前对照。加载失败、超时和跳过单独列出，避免把未运行的场景当成通过。
 - 复用[双人课题](#派工和停止)、[双证明](#证明版本)和[含内部标题的原文](#数学原文)。确认收件人、最终写入与点数，而不只看函数返回值。
 - 改工具或文案时运行[声明与样本检查](prompts/checks.md#从工作树复查)。公开注册、会话选择、后端授权和实际收件分别取证。
 - 改项目读取时，验证暂停且已结清的项目仍可查阅，批量查询中单个错误不影响其他结果，失权后不返回正文。读取失败不能伪装成空列表。
@@ -35,7 +35,14 @@ NODE26=$(node --input-type=module -e 'import {selectNode} from "./scripts/test.m
 | Iris 恢复，改任 Rowan 为 Leader，再修题 | 旧 Leader 写入失败且笔记不变；新 Leader 可编辑和汇报。修题保留编号与历史，组员收到同版陈述 |
 | Iris 从 A 调到 B 再回 A；撤回 Rowan，解散 A | 调动使用新委派。旧指导、核验和停止不作用于新委派。结清后余额依次回到 3、4；重复回执不重复退点 |
 
-另起一组，派 Sage 到 B。A 全员待机、B 仍在工作时，等 A 的在途消息和核验处理完，Main 只收一次 A 的名单与占点。另测部分启动失败、待机 Leader 离开、换 Main、核验中撤回和登记未明时重启。
+另起一组，派 Sage 到 B。A 全员待机、B 仍在工作时，等 A 的在途消息和核验处理完，Main 只收一次 A 的名单与占点。此时请 Director 停止项目，核对三份原始 `runId` 的结算回执，余额恢复为 4。由普通外部助手恢复同一 Goal，Main 只收到一次唤醒。互换两者再测。Main 只能查看状态与结题。
+
+### 重启和未决操作
+
+- 项目 A 的旧日志损坏时，B 仍可独立启动和退点。首次读取 A 明确报错，修复后能按原权限读回，旧闹钟不唤醒 Main。
+- 启动消息已受理、建项任务结算未明时重启。按[建项回执](architecture/projects.md#建项回执丢失)核对原任务，暂停状态不变。恢复时检查新余额，旧通知不能触发重复派工。
+- 核验或登记中途撤回，结果未明时保持占点。对照[原停止范围](architecture/projects.md#回执前重启)，新委派不受旧停止请求影响。换任 Main 后核对旧会话失权、课题笔记可读。
+- 已保存的报告按项目授权读取。重启后核对 Markdown 和 HTML 原文、未结 Writer 的状态和看板选择，读取历史不启动新任务。
 
 ### 证明版本
 
@@ -69,8 +76,8 @@ mkdir -p dist && mkdir "$out" &&
   "$NODE26" "$HANA_SERVER/scripts/extension-pack.mjs" --kind app --dir "$stage" --publisher Autinight --out "$out"
 ```
 
-将 `RELEASE_ZIP` 指向新包，运行 `python3.12 -B scripts/check-package.py "$RELEASE_ZIP"`。核对 `.entry.json` 的发布者、权限、字节数和 SHA-256。在输出目录生成并复核 `SHA256SUMS.txt`，用[隔离宿主](development.md#按改动选择验证)验证最终 ZIP。解压后用包内 Python 和[固定诊断入口](../packages/hana-math/runtime/core_entry.py)核对导入、词表、记忆读写与核验要求。运行时来源限制见包内 `dependencies/runtime.json`。安装、发布和推送按当次授权执行。
+将 `RELEASE_ZIP` 指向新包，运行 `python3.12 -B scripts/check-package.py "$RELEASE_ZIP"`。核对 `.entry.json` 的发布者、权限、字节数和 SHA-256。在输出目录生成并复核 `SHA256SUMS.txt`，用[隔离宿主](development.md#按改动选择验证)验证最终 ZIP。解压后用包内 Python 和[固定诊断入口](../packages/hana-math/runtime/core_entry.py)核对导入、词表、记忆读写与核验要求。对照包内 `dependencies/runtime.json` 核实来源清单、原始下载校验值和第三方许可覆盖情况，缺失时单独说明。安装、发布和推送按当次授权执行。
 
-## 日常实测
+## 交付说明
 
-每次交付记录：**源码与安装版本／平台和运行环境／合成输入与命令／预期与实况／失败码与对应对象／未验项**。有故障时附时间和最短复现步骤。关闭问题要说明哪项检查能发现复发；不在本文累积逐版本流水。
+随交付说明版本、平台、验证命令和未验范围。遇到故障时附触发条件、错误码和最短复现步骤。区分软件夹具、真实 Core、隔离 Host 和实际模型会话的结果。

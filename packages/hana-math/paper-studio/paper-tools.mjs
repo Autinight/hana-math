@@ -233,10 +233,10 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     actions: {
       skeleton: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'skeleton' } },
       map: { optional: ['cursor', 'projectId'], sideEffects: false, example: { action: 'map', projectId: 'project-1' } },
-      get: { optional: ['cursor', 'projectId', 'artifactId', 'factId', 'proofId'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
-      batch_get: { optional: ['cursor', 'projectId', 'artifactId', 'factIds'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
-      search: { optional: ['cursor', 'projectId', 'query', 'limit'], sideEffects: false, example: { action: 'search', projectId: 'project-1', query: 'rigidity', limit: 10 } },
-      neighbors: { optional: ['cursor', 'projectId', 'anchorId', 'depth'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
+      get: { required: ['factId'], optional: ['cursor', 'projectId', 'artifactId', 'proofId'], sideEffects: false, example: { action: 'get', projectId: 'project-1', factId: '0123456789abcdef' } },
+      batch_get: { required: ['factIds'], optional: ['cursor', 'projectId', 'artifactId'], sideEffects: false, example: { action: 'batch_get', projectId: 'project-1', factIds: ['0123456789abcdef'] } },
+      search: { required: ['query'], optional: ['cursor', 'projectId', 'limit'], sideEffects: false, example: { action: 'search', projectId: 'project-1', query: 'rigidity', limit: 10 } },
+      neighbors: { required: ['anchorId'], optional: ['cursor', 'projectId', 'depth'], sideEffects: false, example: { action: 'neighbors', projectId: 'project-1', anchorId: '0123456789abcdef', depth: 1 } },
     },
   }),
   paper_source_memory: defineActionTool({
@@ -313,10 +313,10 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
     actions: {
       dispatch: { optional: ['role', 'task', 'stage', 'mode', 'version', 'section', 'factIds', 'files', 'round', 'authorResponse', 'parallelGroup', 'items'], sideEffects: true, example: { action: 'dispatch', role: 'writer', task: 'Draft section 2' } },
       status: { optional: ['runId'], sideEffects: false, example: { action: 'status', runId: 'run-1' } },
-      result: { optional: ['runId'], sideEffects: false, example: { action: 'result', runId: 'run-1' } },
-      stop: { optional: ['runId'], sideEffects: true, example: { action: 'stop', runId: 'run-1' } },
+      result: { required: ['runId'], sideEffects: false, example: { action: 'result', runId: 'run-1' } },
+      stop: { required: ['runId'], sideEffects: true, example: { action: 'stop', runId: 'run-1' } },
       start_polish: { optional: ['theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'start_polish', theme: 'prose', instructions: 'Tighten introduction' } },
-      propose_refinement: { optional: ['sourceProjectId', 'sourceArtifactId', 'changeCategory', 'targetFactIds', 'motivation', 'candidateArgument', 'affectedSections', 'suggestedScope', 'idempotencyKey'], sideEffects: true, example: { action: 'propose_refinement', sourceProjectId: 'project-1', changeCategory: 'eliminate_lemma', targetFactIds: ['0123456789abcdef'], motivation: 'Eliminate intermediate spectral lemma', candidateArgument: 'Prove directly from geometric barrier estimate.' } },
+      propose_refinement: { required: ['targetFactIds', 'motivation', 'candidateArgument'], optional: ['sourceProjectId', 'sourceArtifactId', 'changeCategory', 'affectedSections', 'suggestedScope', 'idempotencyKey'], sideEffects: true, example: { action: 'propose_refinement', sourceProjectId: 'project-1', changeCategory: 'eliminate_lemma', targetFactIds: ['0123456789abcdef'], motivation: 'Eliminate intermediate spectral lemma', candidateArgument: 'Prove directly from geometric barrier estimate.' } },
       list_proposals: { optional: [], sideEffects: false, example: { action: 'list_proposals' } },
     },
   }),
@@ -379,16 +379,16 @@ export const PAPER_ACTION_REGISTRIES = Object.freeze({
       list_sources: { optional: ['cursor'], sideEffects: false, example: { action: 'list_sources' } },
       inspect_source: { required: ['projectId'], optional: ['cursor'], sideEffects: false, example: { action: 'inspect_source', projectId: 'project-1' } },
       role_status: { optional: ['cursor'], sideEffects: false, example: { action: 'role_status' } },
-      create: { optional: ['sources', 'title', 'brief', 'paperId', 'autoDraft', 'idempotencyKey'], sideEffects: true, example: { action: 'create', sources: [{ projectId: 'project-1' }], title: 'Main Theorem' } },
-      resume: { optional: ['paperId', 'instructions', 'autoDraft'], sideEffects: true, example: { action: 'resume', paperId: 'paper-1' } },
-      polish: { optional: ['paperId', 'theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'polish', paperId: 'paper-1', theme: 'prose', instructions: 'Clarify notation' } },
+      create: { required: ['sources'], optional: ['title', 'brief', 'paperId', 'autoDraft', 'idempotencyKey'], sideEffects: true, example: { action: 'create', sources: [{ projectId: 'project-1' }], title: 'Main Theorem' } },
+      resume: { required: ['paperId'], optional: ['instructions', 'autoDraft'], sideEffects: true, example: { action: 'resume', paperId: 'paper-1' } },
+      polish: { required: ['paperId'], optional: ['theme', 'revisionScope', 'instructions'], sideEffects: true, example: { action: 'polish', paperId: 'paper-1', theme: 'prose', instructions: 'Clarify notation' } },
       list: { optional: ['includeArchived', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list' } },
-      status: { optional: ['paperId', 'cursor'], sideEffects: false, example: { action: 'status', paperId: 'paper-1' } },
-      deliver: { optional: ['paperId', 'version', 'waiveIssues', 'confirmMicroEdit', 'revisionScope'], sideEffects: true, example: { action: 'deliver', paperId: 'paper-1' } },
-      archive: { optional: ['paperId', 'archived'], sideEffects: true, example: { action: 'archive', paperId: 'paper-1', archived: true } },
+      status: { required: ['paperId'], optional: ['cursor'], sideEffects: false, example: { action: 'status', paperId: 'paper-1' } },
+      deliver: { required: ['paperId'], optional: ['version', 'waiveIssues', 'confirmMicroEdit', 'revisionScope'], sideEffects: true, example: { action: 'deliver', paperId: 'paper-1' } },
+      archive: { required: ['paperId'], optional: ['archived'], sideEffects: true, example: { action: 'archive', paperId: 'paper-1', archived: true } },
       list_proposals: { optional: ['paperId', 'includeArchived', 'query', 'fields', 'limit', 'cursor'], sideEffects: false, example: { action: 'list_proposals', paperId: 'paper-1' } },
-      authorize_proposal: { optional: ['paperId', 'proposalId', 'authorized', 'baseArtifactId', 'branchName'], sideEffects: true, example: { action: 'authorize_proposal', paperId: 'paper-1', proposalId: 'prp-1', authorized: true } },
-      reject_proposal: { optional: ['paperId', 'proposalId', 'reason'], sideEffects: true, example: { action: 'reject_proposal', paperId: 'paper-1', proposalId: 'prp-1', reason: 'Keep current proof' } },
+      authorize_proposal: { required: ['paperId', 'proposalId'], optional: ['authorized', 'baseArtifactId', 'branchName'], sideEffects: true, example: { action: 'authorize_proposal', paperId: 'paper-1', proposalId: 'prp-1', authorized: true } },
+      reject_proposal: { required: ['paperId', 'proposalId'], optional: ['reason'], sideEffects: true, example: { action: 'reject_proposal', paperId: 'paper-1', proposalId: 'prp-1', reason: 'Keep current proof' } },
     },
   }),
 });
@@ -1192,7 +1192,7 @@ export function buildPaperToolDefinitions({ handlers, paperService }) {
     const strictParameters = strictifyPaperSchema(rawSchema);
     const inputName = fileTools.some(tool => tool.name === def.name) ? 'paper_file' : def.name;
     return {
-      ...toolDeclaration(def.name, strictParameters),
+      ...toolDeclaration(def.name, strictParameters, PAPER_ACTION_REGISTRIES[def.name]?.actionSpecs),
       async execute(rawArgs, explicitCtx) {
         const { input: args, ctx } = unpackInvocation(rawArgs, explicitCtx);
         const input = normalizeToolInput(inputName, args, { properties: rawSchema.properties, coerceTypes: false });

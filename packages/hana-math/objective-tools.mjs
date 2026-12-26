@@ -1,4 +1,5 @@
 import { defineActionTool, nullableSchema, validateAgainstRawSchema } from './action-registry.mjs';
+import { describeAction } from './tool-text.mjs';
 import prompts from './objective-prompts.generated.mjs';
 
 function checkRole(role) {
@@ -55,7 +56,7 @@ const definitions = {
   team: { role: 'main', actions: {
     status: fields([], ['cursor']), assign: fields(['objectiveId', 'researchers'], ['leader', 'individualGuidance']),
     transfer: fields(['researcher', 'objectiveId'], ['guidance']), withdraw: fields(['researcher']),
-    disband: fields(['objectiveId']), set_leader: fields(['objectiveId', 'researcher']), guide: fields(['researcher', 'guidance']),
+    disband: fields(['objectiveId']), set_leader: fields(['objectiveId', 'leader']), guide: fields(['researcher', 'guidance']),
   } },
   goal: { role: 'main', actions: {
     status: fields(), complete: fields(['factIds'], ['narrative']),
@@ -63,7 +64,7 @@ const definitions = {
   research_mode: { role: 'worker', actions: { standby: fields(['reason']), resume: fields() } },
   ...scoped('main', 'project_notes', { ...readNotes, ...editNotes }),
   ...scoped('worker', 'project_notes', readNotes),
-  ...scoped('main', 'objective_notes', readNotes, ['objectiveId']),
+  main_objective_notes: { role: 'main', operation: 'objective_notes', ...fields(['objectiveId'], ['cursor']) },
   ...scoped('worker', 'objective_notes', readNotes),
   ...scoped('leader', 'objective_notes', { ...readNotes, ...editNotes }),
   ...scoped('main', 'objective_memory', readMemory, ['objectiveId']),
@@ -142,10 +143,11 @@ function declaration(name, { role, operation = name, actions, required = [], opt
     const type = types[key] ?? string;
     properties[key] = required.includes(key) ? { ...type } : nullableSchema(type);
   }
-  let parameters;
+  let parameters, actionSpecs;
   if (actions) {
     const tool = defineActionTool({ name, description, properties, sharedRequired: required, actions });
     parameters = tool.rawSchema;
+    actionSpecs = tool.actionSpecs;
     validators.set(name, args => tool.validateAndStrip(args, { errorCode, checkActionRequired: true }));
   } else {
     parameters = { type: 'object', properties, required, additionalProperties: false };
@@ -156,7 +158,8 @@ function declaration(name, { role, operation = name, actions, required = [], opt
     if (key === 'action' || key === 'section') {
       for (const value of schema.enum ?? types[key].enum) {
         const field = key + '.' + value;
-        lines.push(value + ' — ' + (text[field + '.' + audience] ?? text[field]));
+        const meaning = text[field + '.' + audience] ?? text[field];
+        lines.push(key === 'action' ? describeAction(value, meaning, actionSpecs[value]) : value + ' — ' + meaning);
       }
     }
     schema.description = lines.join('\n');

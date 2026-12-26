@@ -43,7 +43,7 @@ test('registered tools expose only the actions and scope of their intended ident
   for (const name of worker.filter(name => name.startsWith('worker_'))) {
     assert.ok(!Object.hasOwn(objectiveTools[name].parameters.properties, 'objectiveId'));
   }
-  for (const name of ['worker_objective', 'worker_project_notes', 'worker_objective_notes', 'main_objective_notes']) {
+  for (const name of ['worker_objective', 'worker_project_notes', 'worker_objective_notes']) {
     assert.deepEqual(objectiveTools[name].parameters.properties.action.enum, [name === 'worker_objective' ? 'get' : 'read']);
   }
   assert.throws(() => objectiveToolNames('leader'), { code: 'ROLE_INVALID' });
@@ -57,9 +57,12 @@ test('notes and memory enforce the registered identity before service dispatch',
   }
   const read = { action: 'read', cursor: 'next' };
   for (const name of ['worker_project_notes', 'worker_objective_notes', 'leader_objective_notes', 'main_project_notes']) roundTrip(name, read);
+  roundTrip('main_objective_notes', { objectiveId: 'obj-1', cursor: 'next' });
+  invalid('main_objective_notes', { cursor: 'next' });
+  invalid('main_objective_notes', { action: 'read', objectiveId: 'obj-1' });
+  roundTrip('main_objective_memory', { ...read, objectiveId: 'obj-1' });
+  invalid('main_objective_memory', read);
   for (const operation of ['objective_notes', 'objective_memory']) {
-    roundTrip('main_' + operation, { ...read, objectiveId: 'obj-1' });
-    invalid('main_' + operation, read);
     invalid('worker_' + operation, { ...read, objectiveId: 'obj-2' });
   }
   roundTrip('main_objective_memory', { action: 'search', objectiveId: 'obj-1', query: 'neck' });

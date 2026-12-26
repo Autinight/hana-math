@@ -68,7 +68,7 @@ test('Leader rights move with the lease. An old assignment never regains write a
   const { records, index, worker, main, iris, rose, a, joinTeam } = await fixture(t);
   const write = { action: 'write', content: 'xx xx' };
   await worker(iris, 'objective_notes', write);
-  const change = await main('team', { action: 'set_leader', objectiveId: a, researcher: 'Rose' });
+  const change = await main('team', { action: 'set_leader', objectiveId: a, leader: 'Rose' });
   assert.equal(change.result.leader, 'Rose');
   await assert.rejects(worker(iris, 'objective_notes', write), { code: 'ROLE_DENIED' });
   await assert.rejects(worker(iris, 'objective_report', { text: 'too late' }), { code: 'ROLE_DENIED' });

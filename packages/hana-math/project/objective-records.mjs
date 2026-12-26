@@ -116,11 +116,12 @@ export function createObjectiveRecords({ store, pool }) {
       ...(includeMemory && { memory: (await entries(pid, row.objectiveId)).entries }) })));
     return { ...state, projectNotes, objectives };
   }
-  async function context(lease) {
+  async function context(lease, { includeNotes = true } = {}) {
     const { projectId: pid, objectiveId: id } = lease;
     return inTeam(pid, async all => {
       const member = requireMember(all, lease), row = await load(pid, id);
-      return { ...teamOf(row, all).view, notes: noteBody(await readNotes(pid, id)), ...(row.leaderLease === member.id && { leaderDuty }) };
+      return { ...teamOf(row, all).view, ...(row.leaderLease === member.id && { leaderDuty }),
+        ...(includeNotes && { notes: noteBody(await readNotes(pid, id)) }) };
     });
   }
   async function writeNotes(path, args, guard) {
@@ -220,7 +221,7 @@ export function createObjectiveRecords({ store, pool }) {
         return { result: { objectiveId: id, updated: true }, messages: send(team, args.statement !== undefined
           ? objectiveEvent('revised', row) : objectiveEvent('renamed', row)) };
       }
-      if (name === 'team' && !member && action === 'set_leader') return changeLeader(pid, row, all, args.researcher, guard);
+      if (name === 'team' && !member && action === 'set_leader') return changeLeader(pid, row, all, args.leader, guard);
       if (name === 'objective_notes') {
         if (action === 'read') return { result: { content: await readNotes(pid, id) } };
         check(leader, 'ROLE_DENIED');

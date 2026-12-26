@@ -44,18 +44,13 @@ For journaled writes, inspect the original request under the project lock. Repla
 
 The library checks the verdict, not the App's full report contract. Glossary coverage is advisory. A configured `verification_audit_dir` redirects the verification trace to branch storage. Literature search requires an injected provider; there is no built-in network fallback. See [standalone tests](tests/test_service.py) and [entry-point tests](tests/test_research_entry.py).
 
-## Retiring an operation
+## Compatibility boundaries
 
-Check the App allowlist, Python dispatch, independent users, offline diagnostics and historical readers separately. For example, the seed-closure operations in [subproject.py](src/hana_math_engine/subproject.py) still support inherited projects even when older delegation operations are unreachable from the App. Retire a test only after identifying the guarantee it protected. See the [current plan](../docs/roadmap.md).
+When changing an operation, check the App protocol, Python dispatcher, standalone callers and persisted data separately. A read may still need a record that current projects never create.
 
-### Dispatch retirement scope
-
-On 2026-12-26 the thirteen operations below were reachable only through internal Python dispatch. For each name, `runtimeOperation` returned `null`, all four [role sets](src/hana_math_engine/roles.py) excluded it, and `CoreService` exposed no such method. Inspection of the package exports, scripts, runtime entry points and tests found direct requests only in software fixtures. The scope excludes unknown callers of private modules outside this checkout.
-
-| Retire from dispatch | Preserve |
+| Boundary | What to preserve |
 |---|---|
-| `worker_context` | The App supplies authorized project material. Offline diagnostics use `CoreService.gm_add`, `gm_search` and `fact_submit`. |
-| `subgoal_create`, `subgoal_update`, `subgoal_solve`, `subgoal_abandon`, `subgoal_reopen`, `subgoal_delegate`, `subgoal_undelegate` | Historical store validation, list and detail reads, graph and dashboard overlays, memory folding and the reconciliation triggered by pruning or revoking an old Fact. |
-| `subproject_prepare_seeds`, `subproject_mount_seeds`, `subproject_export_bundle`, `subproject_import_bundle`, `subproject_provenance` | v1 seed and import ledgers, source metadata and read-only seed checks. `seed_mount_closure`, `seed_status` and `seed_invalidate` support fixed project inheritance. |
-
-The App allowlist alone cannot justify removal. Direct non-Objective candidate validation and submission, independent memory operations and historical readers remain separate compatibility obligations. Existing stored files and completed journals remain in place.
+| [Offline diagnostic](../packages/hana-math/runtime/core_entry.py) | The standalone `gm_add`, `gm_search` and `fact_submit` calls check local storage and refusal without a verifier. |
+| [Historical subgoals](src/hana_math_engine/subgoal.py) | Preserve store validation, list and detail reads, graph and dashboard overlays, memory folding and the effects of pruning or revoking a referenced Fact. |
+| [Inherited proofs](src/hana_math_engine/subproject.py) | Keep v1 seed and import records readable. Mounted seeds remain read-only. Use `seed_mount_closure`, `seed_status` and `seed_invalidate` for fixed closures. |
+| [Submission](src/hana_math_engine/research.py) | Exercise Objective, timed and refinement contexts separately. Preserve completed journals for replay. |

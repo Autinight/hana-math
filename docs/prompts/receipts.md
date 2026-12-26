@@ -1,6 +1,6 @@
 # 共用回执与输入修正
 
-[文案目录](README.md) · [特定错误路由](recovery.md) · [工具文案](inventory.md#工具与回执) · [示例](examples.md)
+[文案目录](README.md) · [特定错误路由](recovery.md) · [工具文案](inventory.md#工具与回执) · [调用样例](calls.md)
 
 本页是各工具 C 表的共用条目。**只选当前有用的句子。** 先按当前收件人裁剪结构化字段、嵌套结果、正文、示例和自动通知，再保留获准的原文和稳定错误码。若工具专用回执已能回答同一个问题，不拼通用文案。只有部分成功且确有两种独立结果时并列两句。已确认的写入不能因为送达失败被改成未写入。
 
@@ -122,7 +122,13 @@
 | 幂等键格式与下述规则一致时 | Use 1–128 characters beginning with a letter or digit. Only letters, digits and . _ : @ / - are allowed. |
 | 无法选择唯一来源 | Identify the intended source explicitly. No other scope was searched. |
 
-重复大段 Schema 不会补齐缺失的数学条件。必要时仅发送[调用示例](examples.md)中的一个合适片段或实例。确认位、私有数据、真实凭证、未核实的 ID、操作结果、判词和审批永远不由输入修正器替填。
+## 如何选择示例
+
+参数错误先指出需要修正的字段。确实需要展示结构时，从[合成调用](calls.md)选用同一角色、工具、动作和版本的样例。直接按[当前注册声明](catalog.md)核对，保留严格声明要求的可空字段。
+
+- 查询失败时只给对应的读取示例。有关键词可用 [`fact_search`](calls.md#t22-fact_search)，已有编号用 [`fact_get`](calls.md#t21-fact_get)。续页用原查询和返回的 `nextCursor`。
+- 权限、目标或执行结果未确认时，说明还需查哪份记录。由调用者提供真实编号、判词、审批和确认值。
+- 需要说明多步协作时，分别引用[派工](calls.md#t60-team)、[组内交流](calls.md#t60-worker_objective_memory)和[汇报](calls.md#t60-objective_report)，按当前职务选取实际可用的动作。
 
 ## 授权的原生查源
 

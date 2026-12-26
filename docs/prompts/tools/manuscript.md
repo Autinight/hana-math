@@ -33,7 +33,7 @@
 | `math_paper` | `deliver` | `paperId`，建议明确 `version` | Evaluate the selected files and prepare delivery materials. For guided revisions, state the actual scope of changes. |
 | `math_paper` | `archive` | `paperId` | Change whether the paper appears in the default list. The workspace is retained. |
 | `math_paper` | `list_proposals` | 可选 `paperId` | Read proof-change proposals, authorization decisions and recorded launch progress. |
-| `math_paper` | `authorize_proposal` | `paperId`、`proposalId`，初次 `authorized` 为真 | Start refinement only on a separate user or Director decision. This leaves the paper’s source and publication decision unchanged. |
+| `math_paper` | `authorize_proposal` | `paperId`、`proposalId`，初次 `authorized` 为真 | A new launch requires a separate user or Director decision and authorized=true. To resume the same launch, leave authorized null. |
 | `math_paper` | `reject_proposal` | `paperId`、`proposalId` | Record a decision against a pending proposal without changing its source project. |
 
 ### B2 参数

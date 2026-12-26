@@ -1,6 +1,6 @@
 # 研究视野（Research Horizons）
 
-[工具与参数](../prompts/tools/horizons.md) · [数学成果语义](proofs.md#活跃图与固定闭包) · [开发计划](../roadmap.md) · [验收](../checklist.md)
+[工具与参数](../prompts/tools/horizons.md) · [数学成果语义](proofs.md#活跃图与固定闭包) · [项目控制](projects.md) · [验收](../checklist.md)
 
 研究视野保存跨项目的数学线索。灵感可以是一句疑问或一个构造，野望是值得长期探索的方向。两者无需项目或提名即可建档，可多对多关联，解除关联不删除正文。**收录不表示已证，候选不等于立项，建项也不等于启动研究。**
 
@@ -54,14 +54,14 @@
 
 单进程内串行写档，版本与幂等回执同快照提交。档案损坏不当空档处理。[快照写入](../../packages/hana-math/horizons/storage.mjs)关闭临时文件后复核权限和目录，再原子替换。宿主 Node `--permission` 禁用 `fsync`，原子替换不承诺断电持久性。
 
-Markdown 供阅读。[JSON 备份](../../packages/hana-math/horizons/transfer.mjs)只含当前可见的数学档案、历史版本、来源、关联和幂等回执，不含绑定、项目、会话、派工或交接执行状态。[恢复入口](../../packages/hana-math/horizons/routes.mjs)单份上限 16 MiB，校验和不能认证作者。仅把可信备份恢复到空档案；目标环境按同一项目规则筛选，重查保留条目的主张，当前绑定不变。
+导出 Markdown 时只保留共享注释。[JSON 备份](../../packages/hana-math/horizons/transfer.mjs)只含当前可见的数学档案、历史版本、来源、关联和幂等回执，不含绑定、项目、会话、派工或交接执行状态。[恢复入口](../../packages/hana-math/horizons/routes.mjs)单份上限 16 MiB，校验和不能认证作者。仅把可信备份恢复到空档案；目标环境按同一项目规则筛选，重查保留条目的主张，当前绑定不变。
 
 ## 本地验证
 
-按[开发指南](../development.md)准备环境，在仓库根目录用合成数据运行，布局输出用新目录。身份问题查[外部工具集成](../../tests/horizons-integration.test.mjs)，来源问题查[逐代溯源](../../tests/horizons-provenance.test.mjs)与[真实 Core 取证](../../tests/horizons-fact-service.test.mjs)，回执问题查[交接](../../tests/horizons-handoffs.test.mjs)。权限测试另起受限子进程，页面布局不能替代它。
+按[开发说明](../development.md#首次准备开发环境)取得 `NODE26`。从仓库根目录用合成数据运行，布局输出用新目录。身份问题查[外部工具集成](../../tests/horizons-integration.test.mjs)，来源问题查[逐代溯源](../../tests/horizons-provenance.test.mjs)与[真实 Core 取证](../../tests/horizons-fact-service.test.mjs)，回执问题查[交接](../../tests/horizons-handoffs.test.mjs)。权限测试另起受限子进程，页面布局不能替代它。
 
 ```sh
-node --test tests/horizons-*.test.mjs tests/permission-writes.test.mjs
+"$NODE26" --test tests/horizons-*.test.mjs tests/permission-writes.test.mjs
 mkdir -p dist
 ./node_modules/.bin/electron tests/horizons-ui-layout.cjs packages/hana-math/ui dist/horizons-layout-01
 ```

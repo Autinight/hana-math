@@ -170,7 +170,7 @@ test('Leader handover addresses the prior and new leader; one refused launch vac
   const h = await setup(t), { assign, messages, team, objectiveId, f } = h;
   const first = await assign(['Iris', 'Rowan'], { leader: 'Iris' });
   const [iris, rowan] = first.researchers;
-  await team({ action: 'set_leader', objectiveId, researcher: 'Rowan' });
+  await team({ action: 'set_leader', objectiveId, leader: 'Rowan' });
   assert.equal(messages.length, 2);
   assert.match(messages.find(m => m.runId === iris.runId).text, /Leader: Rowan.*no longer the leader/s);
   assert.match(messages.find(m => m.runId === rowan.runId).text, /Leader: Rowan.*You are the leader/s);

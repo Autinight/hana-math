@@ -2,7 +2,11 @@
 
 [双证明回归](../checklist.md#证明版本) · [证明工具](../prompts/tools/proof.md) · [开发指南](../development.md) · [验收](../checklist.md)
 
-排查时先问：要查的是某次送审、图上正在用的证明，还是某次交付固定的版本？依次用 `submissionId`、`factId + proofId`、`artifactId + contentHash` 定位，始终保留来源 `projectId`。
+| 要查的对象 | 除来源 `projectId` 外还需核对 |
+|---|---|
+| [送审候选](research.md#从候选到可引用的-fact) | `submissionId` 和判定、登记回执 |
+| 具体证明 | `factId` 和 `proofId` |
+| 固定成果 | `artifactId` 和 `contentHash` |
 
 **下游引用命题，交付固定证明。** 一条 Fact 的正式陈述不随换证改变。若推理依赖某份证明中的中间结果，而该结果不在正式陈述内，就须另行确立或在本次论证中推导。否则切换证明会破坏下游依据。
 
@@ -26,11 +30,11 @@
 
 [提取与验效](../../engine/src/hana_math_engine/proof_artifact.py)沿根集求传递闭包。`proofManifest.proofIds` 记每个节点采用的证明，`factDigests` 记原件摘要。`contentHash` 覆盖成果类型、目标、根集、依赖、陈述、证明、定义和外部引用，不含运行状态。若 Core 省略大正文，[版本服务](../../packages/hana-math/proof-artifact-service.mjs)的 `readClosureFacts` 按指定证明补读并逐件核对摘要。
 
-`validationSnapshot` 记录创建时的核验。检查 `currentValidity` 时，`_pinned_proof` 可按摘要找到换证前的原件；仅换证或归档不会使旧版失效。原件丢失、被改、撤销或基座失效要单独报告。`source_unavailable` 表示历史可读但现时有效性未确认。排查撤证尤其要看 `revokedProofs`，即使 `revokedFactIds` 为空也可能有旧版失效。
+`validationSnapshot` 记录创建时的核验。检查 `currentValidity` 时，`_pinned_proof` 可按摘要找到换证前的原件；仅换证或归档不会使旧版失效。原件丢失、被改、撤销或基座失效要单独报告。排查撤证尤其要看 `revokedProofs`，即使 `revokedFactIds` 为空也可能有旧版失效。
 
 [撤证协调](../../packages/hana-math/project/proof-coordination.mjs)在 Core 提交后分别刷新成果并通知精炼、论文和研究视野。某一步失败仍继续其余步骤，`impactUnconfirmed` 只列出未确认的部分（`artifacts`、`refinement`、`papers`、`horizons`）。根据这些名称回读对应记录，不要把空的影响列表当成核验结论，也不要重发撤证。
 
-[看板导出](../../packages/hana-math/workspace-dashboard-routes.mjs#L250)按本地页面选中的项目读取指定版本，交付前复核请求身份。[ZIP](../../packages/hana-math/proof-artifact-export.mjs)在内存中生成，由[页面](../../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs#L207)保存。包内的 `MANIFEST.json` 和 `verification/provenance.json` 同时给出创建时的 `validationSnapshot` 与导出时的 `validityAtExport`，不会追踪之后的撤证。能下载旧版不代表能把它恢复为当前版本。
+[看板导出](../../packages/hana-math/workspace-dashboard-routes.mjs)的 `/api/proof-artifacts/:artifactId/export` 按本地页面选中的项目读取指定版本，交付前复核请求身份。[ZIP](../../packages/hana-math/proof-artifact-export.mjs)在内存中生成，由[页面的 `handleExportZip`](../../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs) 保存。包内的 `MANIFEST.json` 和 `verification/provenance.json` 同时给出创建时的 `validationSnapshot` 与导出时的 `validityAtExport`，不会追踪之后的撤证。能下载旧版不代表能把它恢复为当前版本。
 
 ## 结题、覆盖与指针
 
@@ -42,9 +46,9 @@
 
 ### 成果版本与当前有效性
 
-[版本服务](../../packages/hana-math/proof/versions.mjs)固定根集、闭包、证明与核验快照。[目标覆盖](../../packages/hana-math/proof/coverage.mjs)按原题和结题事实判断，接受的核验凭据须绑定目标和结论摘要。[有效性](../../packages/hana-math/proof/validity.mjs)读当前证据，提交前在事实写入锁内复核。[存储层](../../packages/hana-math/proof/store.mjs)独占记录、索引和版本指针写入。先写原件，再原子提交索引。恢复系列只改该系列，恢复主版本同时移动所属系列指针。未被索引收录的原件只供诊断。
+[版本服务](../../packages/hana-math/proof/versions.mjs)固定根集、闭包、证明与核验快照。[目标覆盖](../../packages/hana-math/proof/coverage.mjs)按原题和结题事实判断，接受的核验凭据须绑定目标和结论摘要。[有效性](../../packages/hana-math/proof/validity.mjs)读当前证据，提交前在事实写入锁内复核。[存储层](../../packages/hana-math/proof/store.mjs)独占记录、索引和版本指针写入。先写原件，再原子提交索引。未被索引收录的原件只供诊断。
 
-2026-12-26 的 254 项成果相关回归通过，覆盖[换证及撤证](../../tests/proof-artifact-pins.test.mjs)、[孤立文件](../../tests/proof-artifact.test.mjs)、[来源传播](../../tests/project-succession-phase3.test.mjs)和[论文读回](../../tests/proof-refinement-phase4.test.mjs)。旧格式历史记录仍可读。正式的 `fact_revoke` 需要 Objective 证明身份，不能给旧图自动补造身份。
+历史记录即使可读，也未必具备 `fact_revoke` 要求的 Objective 证明身份。不能为旧图推测证明编号。查[换证与撤证](../../tests/proof-artifact-pins.test.mjs)、[索引外的原件](../../tests/proof-artifact.test.mjs)或[来源传播](../../tests/project-succession-phase3.test.mjs)时分别核对。
 
 ## 精炼与发布
 
@@ -56,7 +60,7 @@ Refiner 用 `math_team_refinement` 派工，受项目名单、任务人数和共
 
 [精炼集成测试](../../tests/proof-refinement-e2e-integration.test.mjs)在调用 `task_get` 前检查普通停止、强停和再派工后的看板与任务回执。首次派工的启动结果未明时，区分[确认没有运行日志](../../tests/over-defensive-unit2.test.mjs)和[已有日志但诊断未明](../../tests/refiner-orchestration.test.mjs)：前者释放占点，后者保留占点。
 
-首条 Fact 确认登记后，`fact_accepted` 将成果记入分支。运行结清后，非主动停止的完成或失败运行只发一次 `worker_exited`；[精炼调度](../../packages/hana-math/project/refinement-orchestration.mjs#L218)记录退出，通知本分支 Refiner，取得结清回执时附上余额。退出不替代任务转移、送审或覆盖核验。`task_transition.handoff` 仍由任务单独写入；历史运行的 `handoff` 和任务的 `lastWorkerHandoff` 可读，不重发通知。
+首条 Fact 确认登记后，`fact_accepted` 将成果记入分支。运行结清后，非主动停止的完成或失败运行只发一次 `worker_exited`；[精炼调度的 `handleRefinementWorkerEvent`](../../packages/hana-math/project/refinement-orchestration.mjs) 记录退出，通知本分支 Refiner，取得结清回执时附上余额。退出不替代任务转移、送审或覆盖核验。`task_transition.handoff` 仍由任务单独写入；历史运行的 `handoff` 和任务的 `lastWorkerHandoff` 可读，不重发通知。
 
 1. **送审**：[审核服务](../../packages/hana-math/refinement/review.mjs)重算闭包，检查替代、保留与禁用节点、新增假设、联合图环路和目标覆盖。[差异](../../packages/hana-math/proof-refinement-diff.mjs)把前件不变的改证记为 `rewritten`，改边为 `rewired`，退出闭包不等于归档。`review_ready` 固定审核快照，不是发布许可。疑错先冻结相关分支，复核和撤销另行处理。
 2. **决定**：用户或 Director 单独决定后，获授权的外部助手用 `decide_refinement_review` 执行。发布须 `confirm: true` 和精确 `reviewId`。[决定服务](../../packages/hana-math/refinement/decisions.mjs)持锁重验候选和 `reviewDigest`，外部引用变化也须重审。额外覆盖核验的合并凭证只在内存中，重启后须重新送审。
@@ -68,10 +72,10 @@ Refiner 用 `math_team_refinement` 派工，受项目名单、任务人数和共
 
 逐跳先验挂载副本，再用其中的 `proof_id` 与来源摘要查原件。上游换用新证或归档时，旧证仍可用。撤掉旧证或撤掉其前提后，依靠旧证的挂载失效。`upstreamRevokedFactIds` 只收明确撤回的陈述，失去证明的结论列入 `upstreamInvalidatedFactIds`。来源缺失另记可用性，不会抹去已知的本地失效。Horizons 还要求每代项目元数据和挂载记录能相互印证。
 
+**来源暂时不可读。** `source_unavailable` 时可查阅历史，不能据此恢复成果或派生项目。[结题检查](../../packages/hana-math/project/completion.mjs)不因这一状态单独拒绝。已经确认的撤销、失效或篡改仍会阻断受影响的结论。
+
 ## 交给论文
 
-[论文来源读取](../../packages/hana-math/paper-studio/paper-source-reader.mjs)有两条固定路径。按成果建稿时，规范指针只供初选，随后绑定项目、`artifactId` 和 `artifactContentHash`，主结论须在闭包内。直接挂载项目时，`proofPins` 为闭包内各节点记录 `proofId` 和 `sha256`。恢复、骨架、正文取材和引文台账须读同一选择。排查失效要查整份闭包，不只看主结论。
-
-编辑可调整表达；实质改证走提案，另行授权精炼，不等于授权合并或替换稿件来源。审稿、引文与编译证据见[论文工作流](paper-studio.md)。
+[稿件来源](paper-studio.md#来源与版本)固定到具体证明。重开旧稿时按固定选择检查整份闭包，即使当前版本已经换证。改证经提案和独立精炼处理。
 
 定向回归：[图与纠错](../../engine/tests/test_objective_graph.py) · [Verifier 入口](../../tests/verifier-fact-get.test.mjs) · [固定版本与论文](../../tests/proof-artifact-pins.test.mjs) · [精炼调度](../../tests/refiner-orchestration.test.mjs) · [审核漂移与中断恢复](../../tests/proof-refinement-a2-baselines.test.mjs)

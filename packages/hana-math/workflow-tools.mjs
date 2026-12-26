@@ -1,7 +1,7 @@
 import { MAX_TARGET_STATEMENT_BYTES } from './tool-contracts.mjs';
 import { MODEL_TOOL_TEXT_BYTES } from './fact-page.mjs';
 import { readCursorSchema, readPages } from './read-pages.mjs';
-import { toolDeclaration } from './tool-text.mjs';
+import { actionFields, toolDeclaration } from './tool-text.mjs';
 import { strictifyJsonSchema, validateAgainstRawSchema, validateStrictJsonSchemaValue } from './action-registry.mjs';
 import { classifyToolError, sanitizeReason } from './error-catalog.mjs';
 import { resolveShortId, summarizeWorkflowResult, REFINEMENT_REVIEW_DELIVERY } from './id-resolver.mjs';
@@ -258,12 +258,19 @@ const FORK_PROJECT_FROM_PROOF_RAW_SCHEMA = {
 
 const FORK_PROJECT_FROM_PROOF_STRICT_SCHEMA = strictifyJsonSchema(FORK_PROJECT_FROM_PROOF_RAW_SCHEMA);
 
+const artifactActions = {
+  list: actionFields(['projectId'], ['detail', 'cursor']),
+  get: actionFields(['projectId', 'artifactId'], ['detail', 'cursor']),
+  extract: actionFields(['projectId', 'rootFactIds', 'artifactKind'],
+    ['detail', 'targetStatement', 'title', 'concludingFactId', 'artifactFamilyId', 'setCanonical']),
+  restore: actionFields(['projectId', 'artifactId', 'confirm'], ['detail', 'target']),
+};
 const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['action', 'projectId'],
   properties: {
-    action: { type: 'string', enum: ['list', 'get', 'extract', 'restore'] },
+    action: { type: 'string', enum: Object.keys(artifactActions) },
     projectId: projectIdField,
     artifactId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     rootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
@@ -646,6 +653,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     },
     {
       name: 'manage_proof_artifact',
+      actions: artifactActions,
       rawSchema: MANAGE_PROOF_ARTIFACT_RAW_SCHEMA,
       parameters: MANAGE_PROOF_ARTIFACT_STRICT_SCHEMA,
       execute: async (rawArgs, explicitCtx) => {
@@ -665,12 +673,9 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             'WORKFLOW_UNAVAILABLE', 'Proof Artifact management service unavailable');
 
           const { projectId, action, detail = 'summary', cursor, ...options } = cleaned;
-          const allowed = {
-            list: ['cursor'], get: ['cursor', 'artifactId'], restore: ['artifactId', 'target', 'confirm'],
-            extract: ['rootFactIds', 'artifactKind', 'targetStatement', 'title', 'concludingFactId', 'artifactFamilyId', 'setCanonical'],
-          }[action];
+          const { fields } = artifactActions[action];
           for (const key of Object.keys(cleaned)) {
-            check(['action', 'projectId', 'detail'].includes(key) || allowed.includes(key),
+            check(key === 'action' || fields.includes(key),
               'WORKFLOW_INVALID_INPUT', `Leave ${key} null for ${action}.`);
           }
           if (cleaned.action === 'get' || cleaned.action === 'restore') {
@@ -746,7 +751,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
       },
     },
   ];
-  return defs.map(({ rawSchema: _raw, ...pub }) => ({ ...pub, ...toolDeclaration(pub.name, pub.parameters) }));
+  return defs.map(({ rawSchema: _raw, actions, ...pub }) => ({ ...pub, ...toolDeclaration(pub.name, pub.parameters, actions) }));
 }
 
 /** Register the 6 narrow workflow tools on sdk.tools, returning an async disposer. */

@@ -6,7 +6,8 @@ coverage/
 .env.*
 !.env.example
 
-# Local historical archives (kept locally for traceability, not tracked).
+# Local-only documentation backups.
+/.docs-archive/
 /docs/archive/
 
 # Host SDK and local UI assets supplied by the development environment.

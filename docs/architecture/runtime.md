@@ -1,6 +1,6 @@
-# 共享运行时：从工具调用到写入回执
+# 工具调用、授权与写入回执
 
-[开发与验证](../development.md) · [Objective 主线](objective.md) · [项目恢复](projects.md) · [Worker 与核验](research.md)
+[开发与验证](../development.md) · [工具与参数](../prompts/catalog.md) · [项目恢复](projects.md) · [Worker 与核验](research.md)
 
 Host 管会话、任务和实际工具选择；App 管身份绑定、委派和投递；Python Core 校验证明依赖并写事实图。排错先定位最后一份已确认的回执。工具注册、会话可见、调用获准和数据写入是四件事。
 
@@ -24,19 +24,15 @@ App 和测试夹具共用一条按需加载路径。启动不扫描或清理历�
 
 [看板历史标记](../../packages/hana-math/research/run-monitor.mjs)要求项目已准备，且调用方给出的运行集合与项目记录完全一致。只读过单个 Worker、未提供集合或有未确认的共享写入时，不能签发标记。只有明确核实没有运行，才能使用空集合 `[]`。看板发现和选择项目时可准备历史；读取面板不能顺带补齐缺失的授权范围。
 
-[多页面跟踪](../../tests/project-dashboard-catalog.test.mjs)：撤销跟踪时，该项目在各页面手选视图的旧 `generation` 立即失效。在途读取交付前确认仍是原视图。重新授权后，即使页面在此期间没有刷新，也要重新获取 `current`；其他项目的视图不受影响。
+页面跟踪和撤权后的重新选择见[看板授权](projects.md#项目与看板的状态归属)。
 
-[退出清理](../../packages/hana-math/project-service.mjs)分别检查本进程创建的项目和本进程启动的 Worker。重启后在旧项目上派工，只处理新运行，不接管旧建项任务。未打开的历史报告可能仍有 Writer 要核对；退出可报告 `summaryWriterCleanupPending`，不会为了清除此标志而扫描旧项目。
+[退出清理](../../packages/hana-math/project-service.mjs)分别检查本进程创建的项目和本进程启动的 Worker。重启后在旧项目上派工，只处理新运行，不接管旧建项任务。未打开的历史报告可能仍有 Writer 要核对；退出可报告 `summaryWriterCleanupPending`，不会为了清除此标志而扫描旧项目。运行日志写入失败时仍须释放会话和处理器，并保留原错误。会话清理未确认时查 `cleanupPending`。
 
 `math_research run` 和 `set_tool_mode` 需要核对共享协调器的历史和相关任务终态。这一步不在 App 启动或项目派工时执行。[自然结束证据](../../packages/hana-math/research/primitives.mjs)按会话类型核实：限时研究每轮开新会话，正常完成不产生中止回执；项目 Worker 还须有受控轮次及结束记录。原会话可以读回已结清的结果，不能接管历史运行。
 
-### 启动回归
+**排查启动阻塞。** 在[入口测试](../../tests/math-bootstrap.test.mjs)核对当前准备阶段。在[多项目场景](../../tests/main-goal-worker-integration.test.mjs)延迟或损坏项目 A 的历史详情，核实项目 B 能独立建项、派工和停止，首次读取 A 时能定位故障。单次 `CONTROL_TIMEOUT` 只影响对应运行，未确认终态前仍需[定向对账](../../tests/over-defensive-unit1.test.mjs)。
 
-- [真实入口](../../tests/math-bootstrap.test.mjs)核对各阶段的状态回执和实际文件、Host 调用。轮询不放行业务，旧闹钟不恢复研究。[双项目集成](../../tests/main-goal-worker-integration.test.mjs)在 A 的损坏日志读取受阻时完成 B 的建项、派工、停止和退点，再验证 A 报错及修复后读回。
-- [运行历史](../../tests/research-service.test.mjs)在 60 和 600 条旧运行下检查冷启动和新项目派工不读取旧日志、不查询旧资源。损坏日志按项目报错，原件不变。终态核对超时只在对应运行的状态和诊断里显示 `CONTROL_TIMEOUT`，重试确认后清除。普通读取不能代替准入核验或[定向对账](../../tests/over-defensive-unit1.test.mjs)。[Goal](../../tests/main-control-service.test.mjs)另验显式恢复、停止范围与审查期限。
-- [探针](../../tests/context-probe.test.mjs)、[报告](../../tests/human-summary.test.mjs)和[看板](../../tests/workspace-deferred-history.test.mjs)分别验证定向停止、归档读回和跟踪授权。[快照标记](../../tests/dashboard-terminal-events.test.mjs)用现行送审入口验证重启读回；私有写入不改变共享标记由[写入台账](../../tests/research-dashboard-writes.test.mjs)直接验证，不依赖旧的分支记忆工具。
-
-## 改一个工具动作，沿调用顺序检查
+## 工具声明、选择与授权
 
 1. **声明。** [研究注册器](../../packages/hana-math/research-tools.mjs)的 `registerMathResearch` 依据[工具声明与示例](../../packages/hana-math/research/tool-declarations.mjs)分开注册 [Objective 声明](../../packages/hana-math/objective-tools.mjs)、外部项目控制和精炼等入口。`objectiveToolNames` 按角色选名；`objectiveOperation` 转成内部操作名。不要把内部名或[注册目录](../prompts/catalog.md)当作会话工具集。
 2. **选用。** 对照 [Main](../../packages/hana-math/project-main-session.mjs) 或[研究会话](../../packages/hana-math/research-sessions.mjs)的请求与 Host 回读的 `toolNames`、`pendingToolNames`。`next-turn` 不是当前已生效。核对 [UNSAFE_TOOLS](../../packages/hana-math/prepared-tool-selection.mjs) 排除项，不靠放开工具绕过选择失败。
@@ -44,6 +40,8 @@ App 和测试夹具共用一条按需加载路径。启动不扫描或清理历�
 4. **授权。** [外部调用](../../packages/hana-math/project/access.mjs)按当前 `sessionPath` 向 Host 核实会话与归属；[研究绑定](../../packages/hana-math/research-bindings.mjs)另查活动运行、角色和工作区。工具名不能授予 Leader 职务。`callToken` 只用于本次授权，后续查 Host 任务用 `taskId`。
 
 没有调用记录时先看 Host 是否在 `execute` 前拒绝。`math_context tool_metrics` 只提供[脱敏统计](../../packages/hana-math/tool-metrics.mjs)。续读失败时对照 [App 分页](../../packages/hana-math/read-pages.mjs)和 [Core 查询](../../engine/src/hana_math_engine/research.py)：核对身份、查询和结果版本，不把不同版本拼成一份正文。
+
+Host 检查完整参数表，App 再检查所选动作。排查时把实际输入与 [`action` 的逐项说明](../prompts/README.md#工具表怎么用)对照。例如 [`team guide`](../prompts/calls.md#t60-team) 直接按 `researcher` 找当前委派，多传 `objectiveId` 会在 App 校验时失败。
 
 [参数层](../../packages/hana-math/research/tool-input.mjs)按动作校验普通工具的输入。[结果层](../../packages/hana-math/research/tool-replies.mjs)构造对外摘要。[交付层](../../packages/hana-math/research/tool-delivery.mjs)独占同名文件写入、暂存中的请求与会话回执。复用时核对磁盘原件和身份，成功写文件不能代替 Host 暂存回执。
 
@@ -74,8 +72,6 @@ App 和测试夹具共用一条按需加载路径。启动不扫描或清理历�
 
 Core 写请求在项目锁内核对 `context/projects/<projectId>/research/control/<requestId>.json`。已有日志须指纹一致且为 `ended` 才能回放原响应；只有 `started` 时返回 `indeterminate`，不要换编号盲试。`requestId` 不是业务幂等键。
 
-定向回归：[启动门禁](../../tests/math-bootstrap.test.mjs) · [注册与分发](../../tests/research-tools.test.mjs) · [会话绑定](../../tests/research-bindings.test.mjs) · [运行桥](../../tests/research-runtime.test.mjs) · [Python 入口](../../engine/tests/test_research_entry.py)。
+## 定向回归
 
-### 工具与运行桥复核
-
-2026-12-26 在 2.0.24 工作树比对拆分前后的独立和项目工具，9 和 34 项注册的名称、描述、参数与权限一致。运行桥 32 个导出保留。406 项定向回归通过，覆盖真实 Core 的[精炼隔离](../../tests/proof-refinement-2b.test.mjs)、[失败诊断](../../tests/runtime-rejection.test.mjs)、[窄权限](../../tests/research-runtime-permission.test.mjs)、[任务结算](../../tests/project-core-access.test.mjs)和[读取资源释放](../../tests/managed-read-owner.test.mjs)。匹配官方 SDK 的隔离 Host 1.6.74-beta 后端加载、六个页面握手通过，保留动态依赖静态检查警告。证明版本另见[成果复核](proofs.md#成果版本与当前有效性)。
+[启动门禁](../../tests/math-bootstrap.test.mjs) · [注册与分发](../../tests/research-tools.test.mjs) · [会话绑定](../../tests/research-bindings.test.mjs) · [运行桥](../../tests/research-runtime.test.mjs) · [Python 入口](../../engine/tests/test_research_entry.py) · [任务结算](../../tests/project-core-access.test.mjs) · [读取释放](../../tests/managed-read-owner.test.mjs)。

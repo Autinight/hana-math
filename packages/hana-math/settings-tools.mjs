@@ -78,7 +78,7 @@ async function stageBackup(sdk, archive, context, guard) {
 }
 
 export async function registerSettingsTool(sdk, { projects, horizons, texCompiler, profiles }) {
-  await sdk.tools.register({ ...toolDeclaration(settings.name, settings.strictSchema),
+  await sdk.tools.register({ ...toolDeclaration(settings.name, settings.strictSchema, settings.actionSpecs),
     async execute({ context, ...raw }) {
       let caller;
       const guard = async () => {

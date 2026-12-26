@@ -1,12 +1,17 @@
-# 论文工作室：从来源到交付
+# 论文工作室的来源、审阅与交付
 
-[开发索引](../README.md) · [固定证明](proofs.md#交给论文) · [角色与派工原文](../prompts/paper.md) · [使用说明](../../packages/hana-math/README.md#论文paper-studio)
+[开发索引](../README.md) · [固定证明](proofs.md#交给论文) · [角色与派工原文](../prompts/paper.md) · [使用说明](../../packages/hana-math/README.md#论文工作室)
 
 排查时先确定 `paperId` 和稿件版本。主编如何组织首稿见[任务消息](../prompts/paper.md#p1-主编首稿)；版本能否标为 `READY`，要看该版来源、稿件、编译、引文与审稿证据。进展报告不经过这条交付流程。
 
 ## 来源与版本
 
-[来源读取器](../../packages/hana-math/paper-studio/paper-source-reader.mjs)按建稿时的固定选择读取主结论与前件。换证不改变已有稿件的来源；撤销所用证明则影响交付。查清失效的是哪个节点的哪份证明，不能因为同一命题另有有效证明就自动替换。
+[来源读取器](../../packages/hana-math/paper-studio/paper-source-reader.mjs)在恢复、起草和引文核查时读取建稿时固定的版本。换证不改变旧稿。若原件被撤销，先定位失效节点和具体证明，不能从当前图自动换入另一份证明。
+
+| 建稿来源 | 核对依据 |
+|---|---|
+| 固定成果 | 规范指针只供初选，随后绑定来源项目、`artifactId` 和 `artifactContentHash`。主结论须在闭包中。 |
+| 直接挂载项目 | `proofPins` 为主结论和所有前件逐一记录 `proofId` 和 `sha256`。 |
 
 作者可重排论证和记号，不能暗增假设或把笔记当作已验依据。实质缺口在正文单独写明，例如 `[GAP: The boundary term lacks a sign estimate.]`。需要改证时走[独立精炼](proofs.md#精炼与发布)，不通过论文文件改写项目成果。
 
@@ -51,7 +56,7 @@
 
 ## 定向验证
 
-按[软件回归](../checklist.md#软件回归)取得 `NODE26`，从仓库根目录运行：
+按[开发说明](../development.md#首次准备开发环境)取得 `NODE26`，从仓库根目录运行：
 
 ```sh
 "$NODE26" --test tests/paper-studio-roles.test.mjs tests/paper-studio-tools.test.mjs

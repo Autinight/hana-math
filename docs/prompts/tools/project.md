@@ -30,7 +30,7 @@
 | `math_project` | `set_research_mode` | `projectId`、`researchMode` | Change the strategy Main should use when assessing routes. |
 | `math_project` | `attach_reference` | `projectId`、`referenceProjects` | Mount other projects for read-only consultation. |
 | `math_project` | `detach_reference` | `projectId`、`referenceProjectIds` | Remove selected reference mounts while leaving their source projects intact. |
-| `math_project` | `create` | `problem`，启动另需已存授权 | Create a workspace for the original problem. Creation grants no researcher access. By default the Goal starts after setup and confirmation of the saved roster and Capacity. |
+| `math_project` | `create` | `problem`，默认启动须同时给 `researchers` 和 `capacity` | Create a workspace for the original problem. Supply researchers and capacity together through the Director. To defer both staffing and startup, set startGoal to false. |
 | `math_project` | `resume_setup` | `projectId` | Continue eligible setup that stopped before the first Main request, using the original task and workspace. |
 | `math_project` | `list` | 无 | Find accessible projects by ID, title, state or problem text. |
 | `math_project` | `status` | `projectId` | Read project readiness, current Main assignment and Worker progress. |

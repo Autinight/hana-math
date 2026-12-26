@@ -125,7 +125,7 @@
 
 | 所属工具 | 动作或取值 | 实值输入与范围 | 动作说明（英文） |
 |---|---|---|---|
-| `paper_dispatch` | `dispatch` | `role`、`task` 或 `items`，按角色补充 | Assign one task or a batch of independent tasks for this version. Keep concurrent writes disjoint. Give blind readers only approved manuscript-based context. |
+| `paper_dispatch` | `dispatch` | `role`、`task` 或 `items`，按角色补充 | Supply role and task for one assignment, or items for a batch of independent assignments. Keep concurrent writes disjoint. Give blind readers only approved manuscript-based context. |
 | `paper_dispatch` | `status` | 可选 `runId` | Inspect a particular run or the known runs for this paper when recovery or coordination requires it. |
 | `paper_dispatch` | `result` | `runId` | Recover the result of one run or its current state if unfinished. |
 | `paper_dispatch` | `stop` | `runId` | Request a stop of one assignment on this paper. |

@@ -67,6 +67,7 @@ export function createProjectMainTools({
 
   async function invokeObjective(name, args, ctx) {
     validateMainTool(name);
+    if (name === 'objective_notes') args = { ...args, action: 'read' };
     const readOnly = name === 'fact_get' || name === 'fact_search' || name === MATERIAL_READ || name === REFERENCE_READ_TOOL
       || name === 'fact_graph' && args.action !== 'switch_proof'
       || name === 'fact_prune' && ['preview', 'search'].includes(args.action)

@@ -96,7 +96,7 @@ for (const unsettled of [false, true]) test(`goal stop aggregates both researche
   assert.equal((await f.service.status(projectId, origin)).remaining, unsettled ? 1 : 2);
 });
 
-// Operator finalize (docs/design/finalize.md). Software graph: B depends on A; C is independent.
+// Operator finalize. In this graph B depends on A and C is independent.
 const FA = 'a'.repeat(16), FB = 'b'.repeat(16), FC = 'c'.repeat(16);
 function graphCore({ drift = 0, missing = new Set() } = {}) {
   const state = { drift, lists: 0 };

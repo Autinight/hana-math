@@ -47,13 +47,13 @@ export function createObjectiveInbox({ runs, store, persist }) {
       });
     }
   }
-  async function next(r, opening) {
+  async function next(r, opening, queued) {
     const { meta } = r;
     if (!opening) await wait(r);
     if (!open(r)) return null;
     let text = [opening, meta.standbyReason && standby].filter(Boolean).join('\n\n');
     let count = 0;
-    for (const id of meta.inbox) {
+    for (const id of queued ?? meta.inbox) {
       const body = (await store.read(pathOf(r, `inbox/${id}.txt`))).toString('utf8');
       const combined = text ? `${text}\n\n${body}` : body;
       if (Buffer.byteLength(combined) > SESSION_PROMPT_BYTES) break;

@@ -614,7 +614,7 @@ test('Objective integration: two members share the statement, not guidance; stan
   const status = await main('team', { action: 'status' });
   assert.equal(status.remaining, 2);
   assert.equal((await h.raw({ action: 'assign', objectiveId, researchers: ['Talent'] }, 'team')).isError, true);
-  await main('team', { action: 'set_leader', objectiveId, researcher: 'Rowan' });
+  await main('team', { action: 'set_leader', objectiveId, leader: 'Rowan' });
   const promoted = await h.turn(2, 2), demoted = await h.turn(1, 4);
   assertRoleTools(promoted.session, 'leader');
   assertRoleTools(demoted.session, 'worker');
@@ -624,7 +624,7 @@ test('Objective integration: two members share the statement, not guidance; stan
   assert.equal(good(await demoted.call('worker_objective_notes', { action: 'read' })).content, 'Try a long neck.');
   assert.equal((await demoted.call('objective_report', { text: 'Too late.' })).isError, true);
   promoted.finish(); demoted.finish();
-  assert.equal((await main('main_objective_notes', { action: 'read', objectiveId })).content, 'Try a long neck.');
+  assert.equal((await main('main_objective_notes', { objectiveId })).content, 'Try a long neck.');
   const settled = deferred();
   let settledCount = 0;
   const unsubscribe = h.research.subscribeProjectWorkerSettlement(projectId => {
@@ -807,7 +807,7 @@ test('Objective: registered Main tools reject ungranted assignments, cross-role 
     assert.equal((await worker.call(name, args)).isError, true, name);
   }
   assert.equal((await h.status()).remaining, 1);
-  assert.equal(good(await h.raw({ action: 'read', objectiveId }, 'main_objective_notes')).content, '');
+  assert.equal(good(await h.raw({ objectiveId }, 'main_objective_notes')).content, '');
   assert.equal(good(await h.raw({ action: 'read' }, 'main_project_notes')).content, '');
   assert.equal(h.calls.abort.length, 0);
   await worker.standby();
@@ -1120,11 +1120,17 @@ test('Objective: a departing standby Leader leaves a vacancy; remaining members 
   assert.deepEqual(view.members, ['Rowan']);
   const vacancy = `Objective ${objectiveId} currently has no leader. Remaining researchers: Rowan`;
   await t.waitFor(() => assert.equal(h.calls.send.filter(s => s.sessionId === h.main.sessionId && s.text.includes(vacancy)).length, 1));
+  // Promote while the response to Iris's departure is still in progress.
+  await h.team({ action: 'set_leader', objectiveId, leader: 'Rowan' });
+  good(await left.call('fact_search', { query: 'endpoint' }));
   left.finish();
-  await h.team({ action: 'set_leader', objectiveId, researcher: 'Rowan' });
   const promoted = await h.turn(2, 3);
   assert.equal(promoted.session.sessionId, left.session.sessionId);
+  const notice = objectiveEvent('leader', { leader: 'Rowan' });
+  assert.deepEqual(h.calls.send.filter(s => s.sessionId === left.session.sessionId && s.text.includes(notice)).map(s => s.text), [promoted.text]);
   assertRoleTools(promoted.session, 'leader');
+  good(await promoted.call('leader_objective_notes', { action: 'write', content: 'The endpoint remains open.' }));
+  assert.equal(good(await h.raw({ objectiveId }, 'main_objective_notes')).content, 'The endpoint remains open.');
   good(await promoted.call('objective_report', { text: 'Now appointed.' }));
   promoted.finish();
   await t.waitFor(async () => assert.partialDeepStrictEqual((await h.status()).researchers[1], { status: 'standby', leader: true }));

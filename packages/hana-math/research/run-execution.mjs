@@ -99,10 +99,15 @@ export function createResearchRunExecution({
       try {
         assertRound(scope);
         if (r.meta.stopRequested) return false;
-        if (!ended) return await step(r, () => { invoked = true; return handle.steer(text); });
-        const current = await objectiveContext(assignment);
+        const { leaderDuty } = await objectiveContext(assignment, { includeNotes: false });
+        const leader = !!leaderDuty;
         if (r.meta.stopRequested) return false;
-        r.leader = !!current.leaderDuty;
+        if (!ended) {
+          // Steering keeps the running turn's tools. Leave a role change queued for resume.
+          if (leader !== r.leader) return false;
+          return await step(r, () => { invoked = true; return handle.steer(text); });
+        }
+        r.leader = leader;
         if (r.meta.phase !== 'working' && !reviewing.size && !candidatePending(r.meta)) await phase(r, 'working');
         const tools = researchToolNames('worker', { objective: true, leader: r.leader });
         if (r.meta.stopRequested) return false;
@@ -425,6 +430,8 @@ export function createResearchRunExecution({
         if (r.meta.stopRequested) return;
       }
       await phase(r, 'working');
+      // Later messages may announce a new role. Let the controller select tools for those.
+      const queued = r.meta.inbox.slice();
       const [current, refs] = await Promise.all([objectiveContext(assignment), getObjectiveMounted(r.meta.projectId)]);
       r.leader = !!current.leaderDuty;
       const notes = r.meta.replacesRunId ? objectiveEvent('workerRestored', {
@@ -434,8 +441,8 @@ export function createResearchRunExecution({
         members: current.members.join(', '), leaderOrNone: current.leader ?? 'None', leaderDuty: current.leaderDuty ?? '',
         guidanceBlock: assignment.guidance ? objectiveEvent('guidance', assignment) : '', objectiveNotesOrLocator: notes,
         materialAndReferenceLocators: ['Materials: PROBLEM.md, OPERATOR.md, skills', referenceText(refs)].filter(Boolean).join('\n') });
-      if (r.meta.inbox.length) {
-        const input = await inbox.next(r, opening);
+      if (queued.length) {
+        const input = await inbox.next(r, opening, queued);
         if (!input) return;
         if (r.meta.stopRequested) { await input.cancel?.(); return; }
         let confirmed;

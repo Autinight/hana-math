@@ -45,10 +45,10 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | `math_proof_refinement` | `task_list` | 共同，可选 `branchId`、`status` | Find visible tasks by branch, status or topic. |
 | `math_proof_refinement` | `task_get` | 共同，`taskId` | Read the task, current scope, handoffs and active or pending Worker runs. |
 | `math_proof_refinement` | `task_transition` | `Refiner`，`taskId`、`toStatus` | Update the task state. This does not create a review or publish a proof. Leave abandonment to the external decision maker. |
-| `math_proof_refinement` | `context_layer` | 共同，`branchId`、`layer`，`L4` 需 `query` | Inspect the relevant proof or source material. Without taskId, branch defaults can omit task-specific restrictions. |
+| `math_proof_refinement` | `context_layer` | 共同，`branchId`、`layer`，`L4` 需 `query` | Inspect proof or source material. L4 requires query. Without taskId, branch defaults can omit task-specific restrictions. |
 | `math_proof_refinement` | `branch_memory_add` | `Refiner`，`branchId`、`kind`、`claim` | Leave a working note in this branch only. |
 | `math_proof_refinement` | `run_worker` | `Refiner`，`branchId`、`taskId`、`workerTask`、`researcher` | Assign one branch Fact within the task restrictions to an authorized researcher. Confirmed registration of that Fact ends the run automatically. |
-| `math_proof_refinement` | `stop_worker` | 共同，`taskId`，指定运行传 `runId`，多运行必填 | Request a stop for a particular refinement run. The original Goal is unchanged. |
+| `math_proof_refinement` | `stop_worker` | 共同，`taskId`，指定运行传 `runId`，多运行必填 | Request a stop for one refinement run. Include runId when several runs are active. The original Goal is unchanged. |
 | `math_proof_refinement` | `prepare_review` | `Refiner`，`branchId`、`taskId`、`factIds` | Prepare a review of the verified candidate roots with optional commentary. Use this entry when the review needs a title or a qualitative assessment. |
 | `math_proof_refinement` | `report_error` | `Refiner`，`branchId`、`factIds`、`reason` | Flag a possible error in the original proof and freeze affected work for independent assessment. |
 | `math_proof_refinement` | `resolve_error` | 外部，`branchId`、`outcome`，确认撤销另需 `confirmRevoke` | Record the independent assessment. A confirmed error requires separate authorization for cascading revocation. |

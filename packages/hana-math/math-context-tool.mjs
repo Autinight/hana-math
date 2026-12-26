@@ -1,4 +1,4 @@
-import { toolDeclaration } from './tool-text.mjs';
+import { actionFields, toolDeclaration } from './tool-text.mjs';
 import { createCoreRuntime } from './runtime/core-runtime.mjs';
 import { ContextError, createContextService } from './context-service.mjs';
 import { createContextProbe } from './context-probe.mjs';
@@ -8,22 +8,15 @@ import { ROLE_IDS, profileService, ProfileError } from './profile-service.mjs';
 const PROBE_ROLE_IDS = Object.freeze(['main', 'worker', 'verifier']);
 const CP2B_STATUS_ACTIONS = Object.freeze(['status', 'role_status', 'core_check', 'prepare', 'inspect', 'probe', 'probe_status', 'probe_stop']);
 const ACTION_FIELDS = {
-  status: [],
-  role_status: ['role'],
-  core_check: [],
-  prepare: ['projectId', 'problem', 'operatorProfile', 'workerTask'],
-  inspect: ['projectId'],
-  probe: ['projectId', 'role'],
-  probe_status: ['probeId'],
-  probe_stop: ['probeId'],
-  tool_metrics: ['tool', 'actionFilter', 'errorCategory', 'sinceMs', 'limit'],
-};
-const REQUIRED = {
-  status: [], role_status: [], core_check: [],
-  prepare: ['problem', 'operatorProfile', 'workerTask'],
-  inspect: ['projectId'], probe: ['projectId', 'role'],
-  probe_status: ['probeId'], probe_stop: ['probeId'],
-  tool_metrics: [],
+  status: actionFields(),
+  role_status: actionFields([], ['role']),
+  core_check: actionFields(),
+  prepare: actionFields(['problem', 'operatorProfile', 'workerTask'], ['projectId']),
+  inspect: actionFields(['projectId']),
+  probe: actionFields(['projectId', 'role']),
+  probe_status: actionFields(['probeId']),
+  probe_stop: actionFields(['probeId']),
+  tool_metrics: actionFields([], ['tool', 'actionFilter', 'errorCategory', 'sinceMs', 'limit']),
 };
 // Keep editor localization out of model input; do not alter saved role content.
 function modelErrorMessage(error, action) {
@@ -53,9 +46,9 @@ function invalid(message) {
 function validate(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Arguments must be an object.');
   if (typeof input.action !== 'string' || !Object.hasOwn(ACTION_FIELDS, input.action)) invalid('Unsupported action.');
-  const fields = new Set(['action', ...ACTION_FIELDS[input.action]]);
-  if (Object.keys(input).some((key) => !fields.has(key))) invalid('The action contains unsupported arguments.');
-  for (const field of REQUIRED[input.action]) {
+  const { fields, required } = ACTION_FIELDS[input.action];
+  if (Object.keys(input).some(key => key !== 'action' && !fields.includes(key))) invalid('The action contains unsupported arguments.');
+  for (const field of required) {
     if (input[field] == null || (typeof input[field] === 'string' && !input[field].trim())) invalid(`Missing ${field}.`);
   }
   if (input.action === 'probe' && !PROBE_ROLE_IDS.includes(input.role)) invalid('Probe supports only main, worker and verifier.');
@@ -110,7 +103,7 @@ export async function registerMathContext(sdk, services = {}) {
         limit: { type: 'integer', minimum: 1, maximum: 100 },
       },
       required: ['action'],
-    }),
+    }, ACTION_FIELDS),
     async execute(args) {
       const { context, ...input } = args || {};
       try {

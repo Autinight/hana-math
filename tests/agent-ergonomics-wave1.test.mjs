@@ -728,7 +728,7 @@ test('Paper Studio explains refinement and proof errors without exposing service
     assert.match(error.message, hint);
   }
   cause = Object.assign(new Error('call importProjectFacts'), { code: 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE' });
-  const scope = await run('paper_dispatch', { action: 'propose_refinement', sourceProjectId: 'project-1' });
+  const scope = await run('paper_dispatch', PAPER_ACTION_REGISTRIES.paper_dispatch.exampleFor('propose_refinement'));
   assert.match(scope.message, /closure/i);
   assert.equal(scope.recovery, undefined);
   cause = Object.assign(new Error('REFINEMENT_PROJECT_GOAL_ACTIVE'), { code: 'REFINEMENT_PROJECT_GOAL_ACTIVE' });
