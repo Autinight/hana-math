@@ -143,7 +143,9 @@ export function createResearchRunExecution({
         }
         const review = replies[0];
         const busyInput = started === modelTurn && deferredTurn !== modelTurn && !r.meta.stopRequested && (review || r.meta.inbox.length);
-        if (!ended && !busyInput || !review && reviewing.size && (r.meta.stopRequested || !r.meta.inbox.length)) {
+        const waitForTurn = !ended && !busyInput && !r.withdrawRequested;
+        const waitForReview = !review && reviewing.size && (r.meta.stopRequested || !r.meta.inbox.length);
+        if (waitForTurn || waitForReview) {
           await new Promise(resolve => { r.wakeDelay = resolve; });
           delete r.wakeDelay;
           continue;
@@ -155,6 +157,12 @@ export function createResearchRunExecution({
           failures = 0;
           if (!candidatePending(r.meta) && !r.meta.stopRequested) r.meta.phase = reviewing.size ? 'verifying' : 'working';
           entry.submitted = !!(reviewing.size || replies.length || r.meta.submissions.some(s => s.state === 'pending'));
+        } else if (r.withdrawRequested && !ended) {
+          // A tool already in flight may still submit work for review.
+          // Once it drains, withdrawal need not wait for another model token.
+          if (!operations.size) return;
+          await Promise.allSettled(operations);
+          continue;
         } else if (ended) {
           if (r.meta.stopRequested) {
             if (ended.state === 'stopped') return;

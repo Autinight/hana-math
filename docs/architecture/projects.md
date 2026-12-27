@@ -47,7 +47,7 @@ Director 和普通外部助手都能通过 `math_goal` 管理项目调度。Main
 
 换任也不能绕过超时或重启中断的停止请求。仅当旧记录既无 `workerStopScope` 字段也无停止错误字段时，才保留[换任时的独立核验](../../packages/hana-math/project/main-handoff.mjs)。交接服务须逐一验证项目运行已结清，并确认旧 Main 已停。该路径不重试停止请求。
 
-- **停止与退点。** 原停止回执不明与本次清理成功可以同时成立。看 `workerStopReconciliation` 和余额，不凭 `unknown` 重派。每份结算回执先落盘，再释放对应占点；一人写失败不妨碍其他人结清，也不会随别人一起退点。
+- **停止与退点。** 课题委派失败或撤回后，旧会话失去工具权限。运行终结且核验、登记和在途操作均已结清时，调度器写入结算回执并释放对应点数。宿主的会话、任务和调度清理回执仍可在诊断中显示为未确认。用 `team status` 查可用点数，用 `workerStopReconciliation` 查原停止请求。只读诊断不退点。
 - **调度。** [Goal 控制器](../../packages/hana-math/main-control-service.mjs)有 ID 时查原调度，无 ID 时按令牌找回唯一记录，核对项目、Goal、原代次、处理器和期限。读取失败或身份冲突时保留记录，待宿主恢复再试。迟到的旧回调不能唤醒当前 Main。Worker 的排队调度也只清理宿主确认属于该运行的记录。
 
 ### 为什么 Goal 已经 active，Worker 还没回来？

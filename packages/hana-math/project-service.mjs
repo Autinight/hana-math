@@ -277,7 +277,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         .catch(() => { p.unconfirmedResults = true; })
         .finally(() => goals.notifyResearchState(receipt.projectId)));
     },
-    pool, store, workerControl, roster, contexts, research,
+    pool, store, workerControl, roster, contexts, research, controlMs: CONTROL_MS,
     getGoals: () => goals, ready, track, save, bounded, authorize, coreGate, isClosing: () => closing });
 
   const objectives = createObjectiveTeam({ records, dispatch, ready, queueCore, registerMainEvent, peekGoalState });
@@ -362,7 +362,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
         if (!worker.lastRun || workerRunsStartedHere.get(worker) !== worker.lastRun) continue;
         if (!worker.stopRequested
           && worker.runOwnership?.[worker.lastRun]?.kind === 'goal') continue; // ResearchService records DISPOSED.
-        try { await refreshWorker(p, worker, true, { force: true }); } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
+        try { await refreshWorker(p, worker, { stop: { force: true } }); } catch (e) { errors.push({ projectId: p.meta.projectId, code: code(e) }); }
       }
       try { await bounded(Promise.allSettled([...p.jobs, ...(p.readJobs ?? [])])); await p.writes; await p.coreWrites; await p.targetWrites.catch(() => {});
         if (ownsSetup && p.meta.taskSettlement !== 'confirmed') {

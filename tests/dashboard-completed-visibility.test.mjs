@@ -169,13 +169,16 @@ test('paused/stopped projects appear in dashboard switcher and selecting any com
   const comp2 = await makeCompleted('Completed project 2');
   const paused = await f.create({ problem: 'Paused project', researchers: [], capacity: 1 });
   await f.service.goal('pause', { projectId: paused.projectId }, origin);
-  await new Promise(r => setTimeout(r, 5));
   const stopped = await f.create({ problem: 'Stopped project', researchers: [], capacity: 1 });
   await f.service.goal('stop', { projectId: stopped.projectId }, origin);
   const live = await f.create({ problem: 'Live project', researchers: [], capacity: 1 });
 
-  const initial = await f.service.workspaceDashboard.current(guard, 'surface-order');
-  assert.equal(initial.state, 'active');
+  // The setup receipt is persisted before the new dashboard grant is issued.
+  const initial = await t.waitFor(async () => {
+    const current = await f.service.workspaceDashboard.current(guard, 'surface-order');
+    assert.equal(current.state, 'active');
+    return current;
+  });
   assert.equal(initial.projectId, live.projectId);
   const initialOrder = initial.projects.map(p => ({ projectId: p.projectId, state: p.state }));
   assert.deepEqual(initialOrder, [

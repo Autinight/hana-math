@@ -28,7 +28,7 @@ const timedOut = error => ['PROJECT_CONTROL_TIMEOUT', 'CONTROL_TIMEOUT'].include
 const points = (index, lease) => balance(index, lease.root);
 
 export function createPrivateDispatch({ onSettled, onRefinementStopped, onObjectiveReserved, recoverResults, pool, store, workerControl, roster, contexts, research,
-  getGoals, ready, track, save, bounded, authorize, coreGate, isClosing }) {
+  getGoals, ready, track, save, bounded, controlMs, authorize, coreGate, isClosing }) {
   const launching = new Map();
   function beginLaunch(lease) {
     launching.set(lease.id, { lease, ...Promise.withResolvers() });
@@ -44,14 +44,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     const deliver = () => research.deliverObjective(pid, runId, text, options);
     return startup ? bounded(startup.promise.then(deliver)) : deliver();
   }
-  const settlementWaiters = new Set();
   const transfers = new Set();
-
-  function notifySettlement(receipt) {
-    for (const waiter of settlementWaiters) {
-      try { waiter(receipt); } catch { /* A waiter is observational only. */ }
-    }
-  }
 
   function scope(p) {
     const { sessionId, sessionPath, agentId, cwd, kind } = p.meta.main;
@@ -106,7 +99,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
   function released(receipt) {
     if (receipt.snapshot.kind === 'goal') {
       // A rejected launch can also vacate a Leader role already published to the team.
-      try { onSettled?.(receipt); } finally { notifySettlement(receipt); }
+      onSettled?.(receipt);
     } else if (receipt.snapshot.kind === 'refinement' && receipt.result.state === 'settled' && receipt.result.outcome === 'stopped') {
       // Explicit stops have no worker_exited event. Never wait for the task lock inside the pool transaction.
       const { projectId, person: workerId, attempt: runId, settledAt, snapshot: { taskId } } = receipt;
@@ -161,7 +154,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
         .then(id => id !== null, err => err?.code === 'ENOENT' ? false : true);
       if (!exists) return finish(tx, lease, 'not-started');
     }
-    if (runSettlementState(current) !== 'settled') return;
+    if (!current?.objectiveWorkEnded && runSettlementState(current) !== 'settled') return;
     if (current.objectiveRecoveryPending && !lease.stopping) {
       // Goal.stop targets the published worker, not necessarily the pool flag.
       const project = await store.readJson(`research/projects/${lease.projectId}/project.json`);
@@ -437,11 +430,15 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     const branch = authority.refinement;
     const ownership = branch ? { kind: lease.kind, decision: id, taskId: lease.taskId, branchId: lease.branchId,
       idempotencyKey: branch.input.idempotencyKey ?? null } : { kind: lease.kind, decision: id, version: lease.version };
-    let worker, stopVersion, issued = false, priorStart, marked = false;
+    let worker, stopVersion, issued = false, priorStart, marked = false, notStarted = false;
     const assertAdmission = () => {
       authority.guard();
       check(!lease.stopping && workerControl.workerStopVersion.get(worker) === stopVersion && !isClosing(), 'POOL_STOP_REQUESTED');
       return true;
+    };
+    const assertDispatch = () => {
+      assertAdmission();
+      authority.assertDispatch?.();
     };
     const mark = async (status, state) => {
       check(worker.start.decision === id && (!status || status.runId === attempt), 'PROJECT_WORKER_MISMATCH');
@@ -458,9 +455,9 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
         await workerControl.deliverWorkerStop(p, worker, attempt, workerControl.workerStopVersion.get(worker));
       }
     };
-    try {
-      await workerControl.control(p, async () => {
-        assertAdmission();
+    async function start() {
+      try {
+        assertDispatch();
         const existing = owned(p, workerId);
         worker = existing ?? { workerId, assignment: { state: 'unassigned' }, start: { state: 'idle' }, lastRun: null, runs: [], status: null };
         stopVersion = workerControl.workerStopVersion.get(worker);
@@ -516,20 +513,40 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
         });
         assertAdmission();
         if (branch) await branch.activate();
-        assertAdmission();
+        assertDispatch();
         issued = true;
         const workerInput = { projectId, workerId,
           ...(branch && { workerPolicy: { ...RESEARCH_WORKER_POLICY_DEFAULTS, maxRounds: branch.task.budget.maxRounds } }),
           ...(args.timeoutSeconds && { timeoutSeconds: args.timeoutSeconds }) };
         const status = resume ? await resume(attempt, selected, ctx, assertAdmission) : await research.startWorkerRun(workerInput, ctx, {
           ...(branch && { refinementScope: branch.scope }),
-          assertAdmission, assertDispatch: assertAdmission, privateAssignment: { ...lease, romanName: row.romanName,
+          assertAdmission, assertDispatch, privateAssignment: { ...lease, romanName: row.romanName,
             actor: request.actor, generation: request.generation, goalId: request.goalId, selection: selected },
           ...(args.displayTitle && { displayTitle: args.displayTitle }),
         });
         await mark(status, 'started');
         if (branch) await branch.attached({ workerId, runId: attempt });
-      }, workerId);
+      } catch (error) {
+        // Publish the run reference before the next worker reads the project history.
+        notStarted = !resume && (!issued || !error?.runId && research.isWorkerAdmissionRejection?.(error) === true);
+        if (!marked && worker?.start.decision === id && (!resume || issued)) {
+          const run = notStarted ? null : observed(lease);
+          if (run || error?.runId === attempt) {
+            notStarted = !resume && error?.taskId === null && run?.objectiveWorkEnded === true;
+            await mark(null, notStarted ? 'settled' : 'unknown').catch(() => {});
+          } else {
+            const updateStart = meta => {
+              const entry = meta.researchers.find(w => w.workerId === workerId);
+              if (entry?.start.decision === id) entry.start = notStarted ? copy(priorStart) : { ...entry.start, state: 'unknown' };
+            };
+            await save(p, updateStart).catch(() => { updateStart(p.meta); p.persistenceFailed = true; });
+          }
+        }
+        throw error;
+      }
+    }
+    try {
+      await workerControl.control(p, start, workerId);
       return await pool.transaction(async ({ index, commit }) => {
         const current = index.reservations[id];
         check(sameTarget(current, lease), 'POOL_DECISION_STALE');
@@ -541,28 +558,10 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
       // A refused or interrupted replacement is never a not-started receipt
       // for the original assignment. Preserve its reservation for inspection.
       if (resume && !issued) throw error;
-      const declined = !resume && (!issued || !error?.runId && research.isWorkerAdmissionRejection?.(error) === true);
-      if (worker && worker.start.decision === id) {
-        if (declined) {
-          const restoreStart = meta => {
-            const entry = meta.researchers.find(w => w.workerId === workerId);
-            if (entry && entry.start.decision === id) entry.start = copy(priorStart);
-          };
-          await save(p, restoreStart).catch(() => { restoreStart(p.meta); p.persistenceFailed = true; });
-        } else if (!marked && (error?.runId === attempt || observed(lease))) {
-          await mark(null, 'unknown').catch(() => {});
-        } else if (!marked) {
-          const markUnknown = meta => {
-            const entry = meta.researchers.find(w => w.workerId === workerId);
-            if (entry && entry.start.decision === id) entry.start = { ...entry.start, state: 'unknown' };
-          };
-          await save(p, markUnknown).catch(() => { markUnknown(p.meta); p.persistenceFailed = true; });
-        }
-      }
       return await pool.transaction(async tx => {
         const current = tx.index.reservations[id];
         check(sameTarget(current, lease), 'POOL_DECISION_STALE');
-        if (declined) {
+        if (!issued || notStarted) {
           const result = await finish(tx, current, 'not-started');
           if (branch && !forTask(tx.index, projectId, lease.taskId).length) await branch.declined();
           return branch ? result : { ...result, code: code(error) };
@@ -590,7 +589,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     return send;
   }
 
-  async function requestStops(p, leases, force) {
+  async function requestStops(p, leases, force, options) {
     const targets = [];
     for (const lease of leases) {
       const queued = launching.get(lease.id);
@@ -599,7 +598,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
       if (worker?.start?.decision === lease.id && (worker.start.runId === null || worker.start.runId === lease.attempt)
         && !stopDelivered(p, lease)) targets.push(worker);
     }
-    if (targets.length) await workerControl.requestWorkerStops(p, targets, force);
+    if (targets.length) await workerControl.requestWorkerStops(p, targets, force, options);
   }
 
   async function operatorStop(p, args, guard) {
@@ -679,6 +678,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
   }
 
   async function assignObjective(p, ctx, input, transfer) {
+    const deadline = transfer?.deadline ?? Date.now() + controlMs;
     const { objectiveId, title, statement, names, leader, guidance } = objectiveInput(input);
     const projectId = idOf(p);
     await getGoals().prepareProject(projectId);
@@ -723,31 +723,32 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
       return { claims, initial: balance(index, grant.root), leaderName: designated && index.people[designated.id].romanName };
     });
 
-    // One tracked continuation owns both team publication and all late starts.
-    // A caller timeout observes this work; it never cancels or reissues it.
-    let publication;
-    const run = async () => {
-      let failure;
+    // Publication and dispatch share the same Main call. A late publication
+    // cannot create tasks, and only issued requests can outlive the call.
+    const withinCall = job => bounded(job, Math.max(1, deadline - Date.now()));
+    let publication, failure, timeout;
+    authority.assertDispatch = () => check(!timeout && Date.now() < deadline, 'PROJECT_CONTROL_TIMEOUT');
+    try {
+      authority.assertDispatch();
+      const leases = claims.map(({ lease }) => copy(lease));
+      publication = await withinCall(onObjectiveReserved(projectId, leases, leaderName));
+    } catch (error) { failure = code(error); }
+    const batch = Promise.all(claims.map(async claim => {
+      const { lease } = claim;
       try {
-        const leases = claims.map(({ lease }) => copy(lease));
-        publication = await onObjectiveReserved(projectId, leases, leaderName);
-      } catch (error) { failure = code(error); }
-      await Promise.all(claims.map(async claim => {
-        const { lease } = claim;
-        try {
-          if (failure) {
-            await pool.transaction(tx => finish(tx, lease, 'not-started'));
-            claim.result = { state: 'not-started', code: failure };
-          } else {
-            claim.result = await launch(p, ctx, { task: statement, displayTitle: title }, claim, authority);
-          }
-        } catch (error) { claim.result = { state: 'unknown', code: code(error) }; }
-        finally { if (failure) endLaunch(lease.id); }
-      }));
-    };
-    let timeout;
-    try { await bounded(track(p, run())); }
-    catch (error) {
+        if (failure) {
+          await pool.transaction(tx => finish(tx, lease, 'not-started'));
+          claim.result = { state: 'not-started', code: failure };
+        } else {
+          claim.result = await launch(p, ctx, { task: statement, displayTitle: title }, claim, authority);
+        }
+      } catch (error) { claim.result = { state: 'unknown', code: code(error) }; }
+      finally { if (failure) endLaunch(lease.id); }
+    }));
+    try {
+      if (failure) await batch;
+      else await withinCall(track(p, batch));
+    } catch (error) {
       if (!timedOut(error)) throw error;
       timeout = code(error);
     }
@@ -816,7 +817,7 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
       else await authority.recheck();
       return send;
     });
-    await requestStops(p, send, force);
+    await requestStops(p, send, force, { withdraw: true });
     await reconcile(projectId);
     return objectiveProgress(p, leases);
   }
@@ -826,22 +827,19 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     const projectId = idOf(p), before = scope(p);
     check(before.state === 'active' && before.goalId, 'MAIN_CONTROL_WORK_DENIED');
     const { guard } = guardFor(p, ctx, before, getGoals().admit(projectId));
-    const transfer = { previous, guard };
+    const transfer = { previous, guard, deadline: Date.now() + controlMs };
     // The short interval between release and re-admission is still in flight.
     // Reserve no extra points and never let a competing assign reuse the person.
     let withdrawal;
     transfers.add(previous);
     try {
       withdrawal = await withdrawObjective(p, ctx, [previous], { transfer });
-      // Bound settlement waiting so an unresponsive Worker never hangs Main or traps transfers forever.
-      let settled = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        guard();
-        const done = await waitObjectiveSettlement(p, [previous]);
-        if (done.state === 'settled') { settled = true; break; }
-        if (done.error) return { withdrawal, transfer: 'pending-settlement', code: done.error };
+      // A later assignment needs the call token of a new Main tool invocation.
+      if (withdrawal.researchers[0].state !== 'settled') {
+        const { objectiveId, researchers, individualGuidance } = target;
+        return { withdrawal, transfer: 'pending-settlement',
+          whenAvailable: { action: 'assign', objectiveId, researchers, ...(individualGuidance && { individualGuidance }) } };
       }
-      if (!settled) return { withdrawal, transfer: 'pending-settlement', code: 'TRANSFER_SETTLEMENT_TIMEOUT' };
       guard();
       const fresh = await reload();
       guard();
@@ -853,31 +851,6 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     } finally {
       transfers.delete(previous);
     }
-  }
-
-  async function waitObjectiveSettlement(p, leases, { timeoutMs = 30000 } = {}) {
-    validateTargets(leases);
-    const projectId = idOf(p), ids = new Set(leases.map(lease => lease.id));
-    return new Promise(resolve => {
-      const finish = result => {
-        clearTimeout(timer);
-        settlementWaiters.delete(waiter);
-        resolve(result);
-      };
-      const inspect = async () => {
-        try {
-          const result = await objectiveProgress(p, leases);
-          if (result.researchers.every(row => row.state === 'settled')) finish({ state: 'settled', ...result });
-        } catch (error) { finish({ state: 'unknown', error: code(error) }); }
-      };
-      const waiter = receipt => {
-        if (receipt.projectId === projectId && ids.has(receipt.key)) void inspect();
-      };
-      const timer = setTimeout(() => finish({ state: 'unknown' }), timeoutMs);
-      // Subscribe first so a concurrent release cannot get lost during inspection.
-      settlementWaiters.add(waiter);
-      void reconcile(projectId).then(inspect, error => finish({ state: 'unknown', error: code(error) }));
-    });
   }
 
   function groupRefinement(index, projectId) {
@@ -926,5 +899,5 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     return track(p, requestStops(p, leases, false).then(() => reconcile(pid)));
   });
   return { status, teamStatus, liveTeam, deliverObjective, operatorStop, reconcile, reconcileLease, recoverObjectives, assignObjective, withdrawObjective,
-    transferObjective, waitObjectiveSettlement, runRefinement, refinementActivity, refinementSnapshot, refinementReceipt };
+    transferObjective, runRefinement, refinementActivity, refinementSnapshot, refinementReceipt };
 }

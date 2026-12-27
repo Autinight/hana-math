@@ -119,7 +119,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
   const wrap = meta => ({ meta, writes: Promise.resolve(), failed: false, ready: false, jobs: new Set(), sendJob: null,
     // A restored timeout and a lost callback have the same owner. A live timeout does not.
     interruptedStop: meta.workerStop.state === 'unknown' ? meta.workerStop : null,
-    arming: null, subscription: null, subscriptionJob: null, consecutiveModelErrors: 0, pendingEvents: [],
+    arming: null, subscription: null, subscriptionJob: null, pendingEvents: [],
     alarm: meta.alarm ? { meta: meta.alarm, creating: false, cleaning: null, fired: false } : null });
   function save(p) {
     // Keep the first wake receipt when a later Beat replaces the latest send.
@@ -389,7 +389,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     try { return delivery.notify(p, event, options); } catch { return false; }
   }
   async function block(p, error) {
-    delivery.cancelRetry(p);
     if (p.meta.state === 'active') { p.ready = false; p.meta.state = 'blocked'; p.meta.generation++; }
     cancelAlarmCallback(p.alarm);
     p.meta.error ||= code(error); await save(p).catch(() => {});
@@ -573,22 +572,12 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     // Only role/stopReason metadata is consumed, never message content or TASK.
     const message = Array.isArray(data.messages) ? data.messages.filter(m => m?.role === 'assistant').at(-1) : null;
     const reason = message?.stopReason;
-    if (!['stop', 'toolUse', 'length', 'error', 'aborted'].includes(reason)) return;
     if (reason === 'aborted') {
       p.meta.lastInterruption = { generation, at: now(), source: 'agent_end', reason, actorKnown: false };
       track(p, block(p, failure('MAIN_CONTROL_MAIN_INTERRUPTED'))); return;
     }
-    if (reason === 'error') {
-      p.consecutiveModelErrors = (p.consecutiveModelErrors || 0) + 1;
-      if (p.consecutiveModelErrors >= 3) {
-        p.meta.lastInterruption = { generation, at: now(), source: 'agent_end', reason, actorKnown: false };
-        track(p, block(p, failure('MAIN_CONTROL_MAIN_INTERRUPTED'))); return;
-      }
-      // Transient provider error: leave Goal active so the next control beat can resume without bricking overnight runs.
-      return;
-    }
-    p.consecutiveModelErrors = 0;
-    p.consecutiveDeliveryErrors = 0;
+    // A failed model turn ends here. The next wake still belongs to this Goal.
+    if (!['stop', 'toolUse', 'length'].includes(reason)) return;
     delivery.researchChanged(p);
     if (collectDue(p)) track(p, save(p).then(() => arm(p)).then(() => delivery.kick(p)).catch(error => block(p, error)));
   }
@@ -816,8 +805,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     p.idleKey = null;
     delete p.meta.sessionError;
     if (replace) p.meta.lateDelivery = null;
-    p.consecutiveModelErrors = 0;
-    p.consecutiveDeliveryErrors = 0;
     if (replace || p.meta.send?.state === 'unknown' && !p.sendJob) p.meta.send = null;
     if (interrupted) {
       p.meta.workerStop = { state: 'requested', generation: interrupted.scope.generation, cleanupPending: false };
@@ -853,7 +840,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.dashboardTerminalNotified = false;
     }
     p.restartGuard = null; p.recoveryReview = false;
-    delivery.cancelRetry(p);
     p.ready = false; p.meta.generation++; p.meta.state = state;
     p.pendingEvents.length = 0; p.wake = null;
     const generation = p.meta.generation;
@@ -1107,7 +1093,6 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       const errors = [];
       for (const p of goals.values()) {
         if (p.historical) continue;
-        delivery.cancelRetry(p);
         cancelAlarmCallback(p.alarm);
         p.restartGuard = null;
         p.ready = false;

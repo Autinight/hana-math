@@ -468,17 +468,19 @@ for (const type of ['turn_end', 'agent_end']) test(`${type} abort without anothe
   assert.equal(f.count('send'), 1); assert.equal(f.callbacks.filter(c => c.name === 'stopWorkers').length, 0);
 });
 
-test('only the bound Main can block the Goal after repeated failures, without exposing its messages', async t => {
-  const f = await fixture(t, { subscribe: async callback => callback({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] }, BINDING.sessionPath) });
-  await f.start(); assert.equal(f.count('send'), 1);
+test('a failed Main turn waits for the next beat even after repeated model errors', async t => {
+  const f = await fixture(t);
+  let before = await f.start();
   for (const sessionId of ['foreign', null, '']) f.emit({ type: 'turn_end', aborted: true, sessionId });
-  await flush(); assert.equal((await f.status()).state, 'active');
-  f.end('error'); await flush();
-  assert.equal((await f.status()).state, 'active');
-  f.end('error'); await flush();
-  assert.equal((await f.status()).state, 'active');
-  f.end('error'); await until(async () => (await f.status()).state === 'blocked');
-  assert.equal(f.count('send'), 1);
+  for (let turn = 1; turn <= 3; turn++) {
+    f.emit({ type: 'agent_start' }); f.end('error'); await flush();
+    assert.equal(f.count('send'), turn);
+    f.clock.jump(before.nextControlAt);
+    f.fire(before.alarm.id);
+    await until(() => f.count('send') === turn + 1);
+    before = await f.settled();
+  }
+  assert.match(sent(f).at(-1).text, /Research review/);
   assert.doesNotMatch(JSON.stringify([await f.status(), f.writes]), /PRIVATE_MAIN_MESSAGE/);
 });
 

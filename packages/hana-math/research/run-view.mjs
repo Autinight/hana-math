@@ -18,6 +18,7 @@ import {
   coordinatorBusy,
   diagnosticCode,
   workerSubmissions,
+  objectiveWorkEnded,
   deferredAdmissionUnreconciled,
   workerSettlementPending,
   isRunFullySettled,
@@ -64,6 +65,7 @@ export function view(r) {
   return copy({
     runId: r.meta.runId, projectId: r.meta.projectId, taskId: r.meta.taskId,
     ...(r.meta.privateAssignment && { researcher: runResearcherName(r.meta) }),
+    ...(r.meta.privateAssignment?.objectiveId && { objectiveWorkEnded: objectiveWorkEnded(r) }),
     ...(r.meta.mode === 'project-worker' ? { mode: r.meta.mode, workerId: r.meta.workerId, executionBridge: r.meta.privateAssignment?.objectiveId ? 'continuous-objective' : 'configured-mathematical-rounds-same-session-feedback', recoveryUnsettled: recoveryPending(r) } : {}),
     ...(r.meta.executionPolicy ? { executionPolicy: r.meta.executionPolicy, roundDeadlineAt: r.meta.roundDeadlineAt,
       consecutiveFailures: r.meta.consecutiveFailures, lastRoundOutcome: r.meta.lastRoundOutcome,
@@ -148,7 +150,7 @@ export function projectWorkerDiagnosticFromRun(projectId, runId, r) {
       firstRequest: m.sessions.some(e => e.role === 'worker' && e.sendState === 'accepted'),
       verifying: m.phase === 'verifying' || candidatePending(m),
       ...(m.privateAssignment.objectiveId && { objectiveId: m.privateAssignment.objectiveId,
-        objectiveRecoveryPending: interruptedObjective(m),
+        objectiveRecoveryPending: interruptedObjective(m), objectiveWorkEnded: objectiveWorkEnded(r),
         ...(sessionFailure && (m.error?.code === sessionFailure.code || m.error?.code === 'SESSION_NOT_COMPLETED') && { sessionFailure }),
         ...(m.lastResponseFailure && { lastResponseFailure: {
           source: ['worker', 'verifier', 'registration'].includes(m.lastResponseFailure.source) ? m.lastResponseFailure.source : 'unknown',

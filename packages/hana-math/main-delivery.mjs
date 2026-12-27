@@ -263,48 +263,26 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       throw error;
     }
   }
-  function cancelRetry(p) {
-    if (p.retryTimer) { clearTimeout(p.retryTimer); p.retryTimer = null; }
-    p.retryDelayMs = 0;
-  }
   function kick(p) {
-    cancelRetry(p);
     if (p.sendJob || !wanted(p)) return;
     const { generation } = p.meta;
-    const job = Promise.resolve().then(() => submit(p, generation)).then(
-      () => { if (active(p, generation)) p.consecutiveDeliveryErrors = 0; },
-      error => {
-        if (!active(p, generation)) return;
-        const errCode = error?.code;
-        if (!error?.afterSendInvoked && TRANSIENT_DELIVERY_ERRORS.has(errCode)) {
-          p.consecutiveDeliveryErrors = (p.consecutiveDeliveryErrors || 0) + 1;
-          if (p.consecutiveDeliveryErrors < 3) {
-            p.retryDelayMs = 50 * p.consecutiveDeliveryErrors;
-            return;
-          }
-        }
-        return block(p, error);
-      },
-    );
+    let waitForWake = false;
+    const job = Promise.resolve().then(() => submit(p, generation)).catch(error => {
+      if (!active(p, generation)) return;
+      // A temporary preflight failure leaves unsent work for the next event or beat.
+      if (!error?.afterSendInvoked && TRANSIENT_DELIVERY_ERRORS.has(error?.code)) {
+        waitForWake = true;
+        return;
+      }
+      return block(p, error);
+    });
     p.sendJob = track(p, job);
     p.sendJobSessionId = p.meta.main?.sessionId ?? null;
     job.finally(() => {
       if (p.sendJob === job) { p.sendJob = null; p.sendJobSessionId = null; }
       refreshDashboardTerminal(p.meta.projectId);
-      if (!active(p, generation)) return;
-      const delayMs = p.retryDelayMs || 0;
-      p.retryDelayMs = 0;
-      if (delayMs > 0) {
-        if (wanted(p)) {
-          if (p.retryTimer) clearTimeout(p.retryTimer);
-          p.retryTimer = setTimeout(() => {
-            p.retryTimer = null;
-            if (active(p, generation) && wanted(p)) kick(p);
-          }, delayMs);
-          p.retryTimer.unref?.();
-        }
-      } else if (wanted(p)) kick(p);
+      if (!waitForWake && active(p, generation) && wanted(p)) kick(p);
     }).catch(() => {});
   }
-  return { notify, signal, kick, cancelRetry, outstanding, researchChanged };
+  return { notify, signal, kick, outstanding, researchChanged };
 }

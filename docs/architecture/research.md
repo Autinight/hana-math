@@ -15,13 +15,14 @@ Main 将原题拆成课题。修订课题保留编号、团队和历史，在审
 | [组内交流](../prompts/objective.md#tool-objective_memory) | 同题成员写入尝试、发现和待机理由 | 同题其他成员收到原文，Main 可按题查询 |
 | [汇报](../prompts/objective.md#tool-objective_report) | 现任 Leader 主动报告需要关注的进展 | Main |
 
-两级笔记都能整体写入或替换唯一匹配的片段。更新笔记不会自动汇报。Main 用 [`main_objective_notes`](../prompts/calls.md#t60-main_objective_notes) 读取课题笔记，只需 `objectiveId`，续页加 `cursor`。组内交流由 [Core](../../engine/src/hana_math_engine/memory.py)在当前课题正文中检索，App 按命中编号读原文。
+Main 整篇重写项目笔记。Leader 可以整篇写入课题笔记，也可以替换唯一匹配的片段。更新笔记不会自动汇报。Main 用 [`main_objective_notes`](../prompts/calls.md#t60-main_objective_notes) 读取课题笔记，只需 `objectiveId`，续页加 `cursor`。组内交流由 [Core](../../engine/src/hana_math_engine/memory.py)在当前课题正文中检索，App 按命中编号读原文。
 
 ## 派工已受理，为什么还没开工？
 
 1. Main 用 `main_objective` 选题，`team assign` 指定 `objectiveId` 和 `researchers`，可用 `leader` 指定组长。[派工服务](../../packages/hana-math/project/private-dispatch.mjs)按授权、可接单状态和成本整批预占，再分别启动。`accepted` 不等于 `started`；`not-started` 与结果未明要分开查，不能因一人失败重派全组。
 2. [首发校验](../../packages/hana-math/research/assignment.mjs)核实委派版本、工作区、会话、工具及根任务归属。新会话首次查询明确返回 `get.missing` 时仍可凭已核实的创建和绑定证据继续；查到冲突记录则拒绝。外部 `math_project doctor` 可按运行查 [workerToolFailures](../../packages/hana-math/research/worker-failures.mjs)，只保留绑定后最近 32 次工具失败。没有记录不能排除绑定前失败。
-3. `team guide` 只给指定成员发指导。`team transfer` 先结清旧委派再入新组；转回原题也要核对新 `runId`。[课题记录](../../packages/hana-math/project/objective-records.mjs)的 `leaderLease` 指向当前委派，不跟随姓名。组长离组后职位空缺。Main 可用 `team set_leader` 另选在组成员，传入 `objectiveId` 和 `leader`。
+3. `team transfer` 先撤回，再按目标课题的最新陈述重新派遣。撤回时结束旧模型发言，让已受理的工具调用和核验完成。即使转回原题，也会创建新 `runId` 和新会话。若返回 `pending-settlement`，Main 等成员空闲后用 `whenAvailable` 中的参数调用 `team assign`。工具超时后只处理已发出的任务回执，未发出的派遣退点。
+4. `team guide` 只给指定成员发指导。[课题记录](../../packages/hana-math/project/objective-records.mjs)的 `leaderLease` 指向当前委派。组长离组后职位空缺。Main 可用 `team set_leader` 另选在组成员，传入 `objectiveId` 和 `leader`。
 
 ## 消息去哪了？
 
@@ -33,7 +34,8 @@ Main 将原题拆成课题。修订课题保留编号、团队和历史，在审
 | 刚换任的 Leader 只能读笔记 | 对照当前 `leaderLease` 和该轮实际工具。`steer` 沿用本轮工具，职务变化时消息留队。上一轮结束后，`resume` 在原会话换好笔记与汇报工具再发送。首轮只合并读取职务前已排队的消息。写入时仍核实当前委派。 |
 | 待机仍占点、还能收信 | `research_mode standby` 把理由写入同题交流（`worker_objective_memory` 可查）并通知其他成员，暂停自主续研，不撤回委派。处理来信不等于恢复自主研究；`research_mode resume` 才清除待机原因。 |
 | Main 没收到个人动态 | [团队投递](../../packages/hana-math/project/objective-team.mjs)把同题交流和新登记成果发给同题其他成员；Leader 用 `objective_report` 向 Main 汇报。课题有成员、全员待机且无在途消息或核验时，[Main 投递器](../../packages/hana-math/main-delivery.mjs)在本次待机期间通知一次。 |
-| Main 已结束回复 | 活动 Goal 无人推进时，空闲 Main 可收到一次续研提示；另有 30 分钟进展审查和 4 小时路线审查。`goal status` 查当前人员、点数和调度，`team status` 另查 `outstanding` 与 `unconfirmedResults`。按[事件记录](../../packages/hana-math/main-events.mjs)的 `attempts` 查迟到回执，受理不证明已读。 |
+| Main 已结束回复 | 活动 Goal 无人推进时，空闲 Main 可收到一次续研提示。模型报错结束当轮，保留 30 分钟进展审查和 4 小时路线审查。 |
+| Main 提醒未送达 | 发送前宿主暂时不可用时，待发提醒等新事件或下次节拍。发送后回执未明时，按[事件记录](../../packages/hana-math/main-events.mjs)的 `attempts` 查迟到回执，避免重复投递。`goal status` 查调度，`team status` 查 `outstanding` 与 `unconfirmedResults`。 |
 
 ## 从候选到可引用的 Fact
 

@@ -208,7 +208,7 @@ test('concurrent claims for the last point have one winner even before TASK writ
   assert.equal(await fs.readFile(h.file('Iris'), 'utf8'), task);
 });
 
-test('exact private withdrawal and wait reject forged targets, replay only the original attempts', async t => {
+test('private withdrawal rejects forged targets and retries only the original attempts', async t => {
   const h = await setup(t), { f, projectId, context } = h;
   await h.assign(['Iris', 'Rowan']);
   const original = await h.leases(), [iris, rowan] = original;
@@ -232,24 +232,18 @@ test('exact private withdrawal and wait reject forged targets, replay only the o
   assert.equal(sent.length, 0);
   assert.ok((await h.leases()).every(l => !l.stopping));
   assert.deepEqual((await stop(original)).researchers.map(r => r.state), ['settled', 'stop-requested']);
-  const pending = await dispatch.waitObjectiveSettlement(p, original, { timeoutMs: 20 });
-  assert.equal(pending.state, 'unknown');
   await h.assign(['Iris']);
   p.meta = await h.meta();
-  const waiting = dispatch.waitObjectiveSettlement(p, original, { timeoutMs: 1000 });
   const retried = await stop(original);
-  const settled = await waiting;
-  assert.equal(settled.state, 'settled');
+  assert.deepEqual(retried.researchers.map(r => r.state), ['settled', 'settled']);
   assert.equal(retried.remaining, 3);
-  assert.deepEqual(retried.researchers, settled.researchers);
-  assert.doesNotMatch(JSON.stringify([pending, retried, settled]), /person-|"lease"|"target"/);
+  assert.doesNotMatch(JSON.stringify(retried), /person-|"lease"|"target"/);
   assert.deepEqual(sent, [[iris.attempt, true], [rowan.attempt, true], [rowan.attempt, true]]);
   assert.equal((await h.member('Iris')).status, 'started');
   const receipt = JSON.parse(await fs.readFile(h.requestFile(iris)));
   receipt.result.runId = rowan.attempt;
   await fs.writeFile(h.requestFile(iris), JSON.stringify(receipt));
   await assert.rejects(stop(original), { code: 'POOL_LEDGER_INVALID' });
-  assert.equal((await dispatch.waitObjectiveSettlement(p, original)).state, 'unknown');
   assert.equal(sent.length, 3);
 });
 
@@ -423,24 +417,19 @@ test('messages to a reserved member wait for the original run, not a future assi
   assert.deepEqual(h.messages.map(m => m.runId), [started.runId]);
 });
 
-test('team publication timeout holds the entire reservation until the original launch continues', async t => {
+test('a late team publication refunds unsent assignments without launching them', async t => {
   const h = await setup(t, { timeouts: { controlMs: 500 } });
   await h.assign(['Iris'], { leader: 'Iris' });
   const gate = defer();
   h.f.research.deliverObjective = () => gate.promise;
-  let batch;
   try {
-    batch = await h.assign(['Rowan', 'Sage']);
-    assert.equal(batch.remaining, 1);
+    const batch = await h.assign(['Rowan', 'Sage']);
+    assert.equal(batch.remaining, 3);
     assert.deepEqual(batch.researchers.map(row => [row.state, row.code]),
-      [['unknown', 'PROJECT_CONTROL_TIMEOUT'], ['unknown', 'PROJECT_CONTROL_TIMEOUT']]);
-    assert.equal((await h.status()).remaining, 1);
-    await assert.rejects(h.assign(['Rowan']), { code: 'POOL_UNAVAILABLE' });
-    assert.equal(h.f.calls.starts.length, 1);
+      [['not-started', 'PROJECT_CONTROL_TIMEOUT'], ['not-started', 'PROJECT_CONTROL_TIMEOUT']]);
   } finally { gate.resolve(true); }
-  await t.waitFor(() => assert.ok(batch.researchers.every(row => h.f.jobs.has(row.runId))));
-  assert.equal(h.f.calls.starts.length, 3);
-  assert.equal((await h.status()).remaining, 1);
+  assert.equal((await h.status()).remaining, 3);
+  assert.equal(h.f.calls.starts.length, 1);
 });
 
 test('late run receipt inherits exactly the requested stop after acceptance timeout', async t => {
@@ -636,20 +625,19 @@ test('main-events recovers after a transient first-load failure', async t => {
   assert.equal(registered.row.source.text, event.text);
 });
 
-test('transfer waits for exact cleanup and starts a fresh run with the new statement', async t => {
+test('transfer returns during a pending write and leaves re-assignment to a fresh call', async t => {
   const h = await setup(t);
   const { objectiveId } = await h.objective({ action: 'create', title: 'Second', statement: 'Second task.' });
   const first = (await h.assign(['Iris'])).researchers[0];
   const job = h.f.jobs.get(first.runId);
-  job.cleanupPending = true;
-  const pending = h.team({ action: 'transfer', researcher: 'Iris', objectiveId, guidance: 'Try a different approach.' });
-  await t.waitFor(() => assert.equal(h.f.calls.stops.length, 1));
+  job.pendingMutations.push({ callTag: 'write' });
+  const pending = await h.team({ action: 'transfer', researcher: 'Iris', objectiveId });
+  assert.equal(pending.transfer, 'pending-settlement');
   assert.equal((await h.status()).remaining, 3);
+  job.pendingMutations = [];
+  assert.equal((await h.status()).remaining, 4);
   assert.equal(h.f.calls.starts.length, 1);
-  job.cleanupPending = false;
-  await h.status();
-  const next = await pending;
-  assert.equal(next.withdrawn, h.objectiveId);
+  const next = await h.team(pending.whenAvailable);
   assert.equal(next.objectiveId, objectiveId);
   assert.equal(next.remaining, 3);
   assert.equal(next.researchers[0].state, 'started');

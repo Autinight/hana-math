@@ -99,8 +99,9 @@ export function createProjectMainHandoff({
     unchanged();
     check(settled === true, 'PROJECT_WORKER_UNSETTLED');
     for (const worker of workersOf(p.meta)) {
-      check(['idle', 'started', 'settled'].includes(worker.start.state) && ['unassigned', 'assigned'].includes(worker.assignment.state)
-        && (worker.start.state !== 'started' || typeof worker.start.runId === 'string'), 'PROJECT_WORKER_UNSETTLED');
+      const { state, runId } = worker.start;
+      check((['idle', 'settled'].includes(state) || ['started', 'unknown'].includes(state) && runId && runId === worker.lastRun)
+        && ['unassigned', 'assigned'].includes(worker.assignment.state), 'PROJECT_WORKER_UNSETTLED');
       const ids = new Set([...worker.runs, ...(worker.lastRun ? [worker.lastRun] : []), ...(worker.start.runId ? [worker.start.runId] : [])]);
       for (const runId of ids) {
         const status = await bounded(research.projectWorkerStatus(projectId, runId)); unchanged();
@@ -109,6 +110,7 @@ export function createProjectMainHandoff({
         } : check;
         checkRun(status && status.state !== 'missing' && status.state !== 'unknown', 'PROJECT_RECOVERY_RUN_UNKNOWN');
         jobStatus(p, worker, status, runId);
+        if (status.objectiveWorkEnded) continue;
         checkRun(!jobUnsettled(status) && !status.resourceBlocked
           && !status.submissions?.some(sub => ['pending', 'verifying', 'submitting'].includes(sub.state)), 'PROJECT_WORKER_UNSETTLED');
       }

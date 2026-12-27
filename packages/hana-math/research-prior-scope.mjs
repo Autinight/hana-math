@@ -34,7 +34,8 @@ export async function readPriorAdmissionScope(store, projectId, expected, guard)
     if (worker.runs.length === 0) {
       requireProof(worker.lastRun === null && worker.start.state === 'idle' && worker.start.runId == null);
     } else {
-      requireProof(['started', 'settled'].includes(worker.start.state) && worker.start.runId === worker.lastRun
+      // A lost launch receipt does not change which run owns this worker's history.
+      requireProof(['started', 'settled', 'unknown'].includes(worker.start.state) && worker.start.runId === worker.lastRun
         && worker.runs.at(-1) === worker.lastRun);
     }
     for (const runId of worker.runs) {

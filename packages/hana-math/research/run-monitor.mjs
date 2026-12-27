@@ -11,6 +11,7 @@ import {
   coordinatorBusy,
   deadline,
   workerBusy,
+  objectiveWorkEnded,
   cleanWorkerTerminal,
   dashboardRecoveryUnsettled,
 } from './primitives.mjs';
@@ -93,19 +94,20 @@ export function createRunMonitor({ runs, projectWorker, isDisposed, isPrepared }
   function notifyIfSettled(r) {
     if (coordinatorBusy(r)) return;
     const m = r.meta;
-    if (isDisposed() || r.deferredHistory || m.mode !== 'project-worker' || !cleanWorkerTerminal(m)) return;
+    if (isDisposed() || r.deferredHistory || m.mode !== 'project-worker') return;
+    const terminal = cleanWorkerTerminal(m);
+    if (!r.workerSettlementNotified && (objectiveWorkEnded(r)
+      || terminal && !workerBusy(r) && !r.persistenceFailed && !r.unsettledMutation)) {
+      r.workerSettlementNotified = true;
+      notify(workerSettlementObservers, m.projectId);
+    }
+    if (!terminal) return;
     // The last of finishing, pipelinePending and admissionPending can own this
     // edge. A finished root-task receipt alone cannot notify while any is held.
     if (r.monitorEndedAt !== undefined && !r.dashboardTerminalNotified
       && projectWorkerMonitor(m.projectId, m.workerId, m.runId).terminal) {
       r.dashboardTerminalNotified = true;
       notify(dashboardTerminalObservers, m.projectId);
-    }
-    // Keep the finished-run event distinct. Settlement wakes Goal cleanup and
-    // also lets Project check the narrow graceful-round monitor receipt.
-    if (!r.workerSettlementNotified && !workerBusy(r) && !r.persistenceFailed && !r.unsettledMutation) {
-      r.workerSettlementNotified = true;
-      notify(workerSettlementObservers, m.projectId);
     }
     if (m.refinementScope && !r.workerExitNotified && !m.stopRequested
       && ['finished', 'failed'].includes(m.state) && !workerBusy(r)) {

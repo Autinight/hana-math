@@ -501,12 +501,31 @@ export function workerBusy(r) {
     || r.meta.coreTaskCreatePending || r.meta.coreTaskSettlementPending || r.meta.pendingMutations?.length;
 }
 
-export function cleanWorkerTerminal(meta) {
+function workerWorkEnded(meta) {
   return !candidatePending(meta) && !meta.resourceBlocked && ['finished', 'failed', 'stopped', 'interrupted'].includes(meta.state)
-    && ['finalizing', 'cleanupPending', 'runtimeCleanupPending', 'indeterminate', 'taskCreatePending', 'schedulePending',
-      'coreTaskCreatePending', 'coreTaskSettlementPending'].every((key) => meta[key] === false)
-    && (meta.taskSettlementPending === undefined || meta.taskSettlementPending === false)
+    && meta.finalizing === false && meta.runtimeCleanupPending === false && meta.indeterminate === false
     && Array.isArray(meta.pendingMutations) && meta.pendingMutations.length === 0;
+}
+
+export function cleanWorkerTerminal(meta) {
+  return workerWorkEnded(meta)
+    && ['cleanupPending', 'taskCreatePending', 'schedulePending', 'coreTaskCreatePending', 'coreTaskSettlementPending']
+      .every(key => meta[key] === false)
+    && (meta.taskSettlementPending === undefined || meta.taskSettlementPending === false);
+}
+
+// Termination revokes tool bindings and the launch permit before recording
+// the terminal phase. Host cleanup receipts remain visible to diagnostics.
+export function objectiveWorkEnded(r) {
+  const m = r.meta;
+  return !!m.privateAssignment?.objectiveId && (m.state === 'failed' || m.state === 'stopped' && m.stopRequested === true)
+    && m.phase === m.state && validTerminalEnd(m.endedAt)
+    && workerWorkEnded(m) && !coordinatorBusy(r) && !workerRuntimePending(r)
+    && m.submissions.every(submissionSettled);
+}
+
+export function workerReadyForAssignment(r) {
+  return objectiveWorkEnded(r) || cleanWorkerTerminal(r.meta) && !workerBusy(r) && !workerSettlementPending(r);
 }
 
 export function confirmedSessionStop(s) { return ['aborted', 'idle-confirmed'].includes(s.abortOutcome); }
@@ -657,7 +676,7 @@ export function dashboardRecoveryUnsettled(r) {
 }
 
 export function deferredWorkerReady(r) {
-  return !r.deferredHistory || !workerBusy(r) && !workerSettlementPending(r);
+  return !r.deferredHistory || workerReadyForAssignment(r);
 }
 
 export function isRunFullySettled(r) {

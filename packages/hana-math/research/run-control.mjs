@@ -40,10 +40,8 @@ import {
   tracked,
   submissionHistory,
   assertWorkerAdmission,
-  workerBusy,
-  cleanWorkerTerminal,
+  workerReadyForAssignment,
   priorJournalReadSettled,
-  workerSettlementPending,
 } from './primitives.mjs';
 
 // Handlers issue and consume a single in-memory schedule permit per run.
@@ -145,7 +143,7 @@ export function createRunControl({
       if (error && typeof error === 'object') workerAdmissionRejections.add(error);
       throw error;
     }
-    return startAdmitted(admitted, context);
+    return startAdmitted({ ...admitted, assertDispatch: options.assertDispatch }, context);
   }
 
   // Trusted Project hook. The first pass can corroborate an interrupted run
@@ -199,7 +197,7 @@ export function createRunControl({
         && m.projectId === projectId && m.workerId === workerId, 'WORKER_RUN_REF_INVALID'));
     }
     check(previous && canonical(meta) === canonical(previous.meta), 'WORKER_RUN_REF_INVALID');
-    check(cleanWorkerTerminal(meta) && !workerBusy(previous) && !workerSettlementPending(previous), 'WORKER_BUSY');
+    check(workerReadyForAssignment(previous), 'WORKER_BUSY');
   }
 
   function admit(input, context, worker) {
@@ -221,7 +219,7 @@ export function createRunControl({
       check(![...runs.values()].some((r) => r.meta.mode !== 'project-worker' && r.meta.projectId === input.projectId), 'LEGACY_PROJECT_FORBIDDEN');
       check(![...runs.values()].some((r) => r.meta.mode !== 'project-worker' && coordinatorBusy(r)), 'RUN_BUSY');
       check(![...runs.values()].some((r) => r.meta.mode === 'project-worker' && r.meta.projectId === input.projectId
-        && r.meta.workerId === input.workerId && (workerBusy(r) || workerSettlementPending(r))), 'WORKER_BUSY');
+        && r.meta.workerId === input.workerId && !workerReadyForAssignment(r)), 'WORKER_BUSY');
     } else check(![...runs.values()].some(coordinatorBusy), 'RUN_BUSY');
     const runId = privateAssignment?.attempt ?? `run-${randomUUID()}`;
     check(!runs.has(runId), 'RUN_BUSY');
@@ -244,7 +242,7 @@ export function createRunControl({
     return { r, input, timeout };
   }
 
-  async function startAdmitted({ r, input, timeout }, context, messages = []) {
+  async function startAdmitted({ r, input, timeout, assertDispatch }, context, messages = []) {
     const { runId, displayTitle, privateAssignment } = r.meta;
     const projectWorker = r.meta.mode === 'project-worker';
     if (timeout !== null) r.timer = setTimeout(() => { void terminate(r, 'failed', failure('DEADLINE_EXCEEDED')); }, timeout * 1000);
@@ -268,7 +266,7 @@ export function createRunControl({
       }
       r.meta.taskCreatePending = true; await persist(r);
       const taskPromise = tracked(r, Promise.resolve().then(() => {
-        try { assertWorkerAdmission(r.assertAdmission); }
+        try { assertWorkerAdmission(assertDispatch ?? r.assertAdmission); }
         catch (error) { r.meta.taskCreatePending = false; throw error; } // No SDK request was issued.
         const label = projectWorker ? `${privateAssignment.romanName} · ${displayTitle ?? DEFAULT_WORKER_DISPLAY_TITLE}` : 'Math bounded research';
         return sdk.tasks.create({ scope: 'session', callToken: context.callToken, handlerKey: HANDLER, label, delivery: 'next-step', metadata: { researchRunId: runId } });
@@ -297,7 +295,11 @@ export function createRunControl({
       }));
       permit.receipt = bounded(scheduling);
       await permit.receipt; return view(r);
-    } catch (e) { void terminate(r, 'failed', e); throw Object.assign(e, { runId, taskId: r.meta.taskId }); }
+    } catch (e) {
+      const closing = terminate(r, 'failed', e);
+      if (privateAssignment?.objectiveId && !r.meta.taskId && !r.pending.size) await closing;
+      throw Object.assign(e, { runId, taskId: r.meta.taskId });
+    }
     finally { r.admissionPending = false; notifyIfSettled(r); }
   }
 
@@ -309,15 +311,20 @@ export function createRunControl({
   }
 
   async function stopProjectWorker(projectId, runId, options = {}) {
-    fields(options, ['force'], []); if (Object.hasOwn(options, 'force')) check(typeof options.force === 'boolean', 'INVALID_INPUT');
+    fields(options, ['force', 'withdraw'], []);
+    for (const value of Object.values(options)) check(typeof value === 'boolean', 'INVALID_INPUT');
     const r = projectWorker(projectId, runId);
     check(!r.deferredHistory, 'PROJECT_HISTORY_UNCONFIRMED');
     if (options.force && coordinatorBusy(r)) r.gracefulRound = null;
     if (r.meta.privateAssignment?.objectiveId && !options.force && ACTIVE.has(r.meta.state) && !r.meta.finalizing) {
+      // Capture this before waking the controller, which starts its own cleanup.
+      const waitForExit = options.withdraw && !r.operations.size && !r.pending.size;
       r.meta.stopRequested = true;
+      if (options.withdraw) r.withdrawRequested = true;
       r.wakeDelay?.();
       await bounded(persist(r));
-      if (!r.pipelinePending) await stopRun(r);
+      if (!r.pipelinePending) return stopRun(r);
+      if (waitForExit) await bounded(r.promise);
       return view(r);
     }
     if (r.meta.executionPolicy && !options.force && ACTIVE.has(r.meta.state) && !r.meta.finalizing) {

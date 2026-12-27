@@ -848,7 +848,7 @@ export function createProjectRefinementOrchestration({
       const worker = workerFor(p, target);
       check(worker.lastRun === targetRunId && worker.start.runId === targetRunId && worker.runs.includes(targetRunId)
         && ownsRefinement(worker.runOwnership?.[targetRunId], taskInfo.task), 'REFINEMENT_WORKER_MISMATCH');
-      const stopRes = await refreshWorker(p, worker, true, { force: args.force === true });
+      const stopRes = await refreshWorker(p, worker, { stop: { force: args.force === true } });
       const settled = !jobUnsettled(stopRes) && await dispatch.reconcile(projectId, new Set([targetRunId]));
       return {
         projectId,

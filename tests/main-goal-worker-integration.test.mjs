@@ -984,10 +984,12 @@ test('After A → B → A the new leader receives guidance and can report, while
       assert.equal(update.session.sessionId, current.session.sessionId);
       assert.ok(update.text.endsWith(`Revised objective ${A} · A\n${revised}`));
       update.finish();
-    } else {
-      if (i === 2) await h.team({ action: 'set_leader', objectiveId, leader: 'Iris' });
+      await t.waitFor(async () => assert.equal((await h.run(member.runId)).phase, 'standby'));
+    } else if (i === 2) {
+      await h.team({ action: 'set_leader', objectiveId, leader: 'Iris' });
       await current.standby();
     }
+    // Leave B's model turn open. Transferring back to A must end it.
     prior.push({ ...current, root, objectiveId, runId: member.runId });
   }
   const promoted = await h.turn(3, 2);
@@ -1930,7 +1932,6 @@ test('Objective: withdrawal during verification waits for the original registrat
   const { runId, root } = await h.start('Check the endpoint.');
   const worker = await h.turn();
   const submissionId = await submit(worker);
-  worker.finish();
   const verifier = await h.wait('verifier-send');
   const fail = t.mock.method(h.sdk.tasks, 'fail'), complete = t.mock.method(h.sdk.tasks, 'complete');
   const withdraw = { action: 'withdraw', researcher: 'Iris' };
@@ -1947,6 +1948,7 @@ test('Objective: withdrawal during verification waits for the original registrat
   holdVerifier.resolve();
   await h.wait('task:' + root.taskId);
   await h.balance(2);
+  worker.finish();
   await h.research.stopProjectWorker(h.pid, runId);
   const settlements = [...fail.mock.calls, ...complete.mock.calls].filter(c => c.arguments[0] === root.taskId);
   assert.equal(settlements.length, 1);
@@ -2068,23 +2070,18 @@ test('refusal on the disk succession check returns capacity once before run regi
   good(await h.tool('math_researcher', { action: 'retire', romanName: 'Iris', expectedRevision: 1 }));
 });
 
-test('Objective: partial admission failure releases only the failed member and never duplicates the surviving task', options, async t => {
+test('Objective: a failed task creation releases its member and lets the same batch continue', options, async t => {
   const h = await privateIntegration(t, { team: { Iris: 1, Rowan: 1 } });
   const objectiveId = await h.createObjective('Check endpoint hypotheses.');
-  const create = h.sdk.agents.createFromRole;
-  let rejected;
-  h.sdk.agents.createFromRole = async input => {
-    if (rejected) return create(input);
-    rejected = input.id;
+  t.mock.method(h.sdk.tasks, 'create', async () => {
     throw Object.assign(new Error('Fixture unavailable'), { code: 'APP_HOST_ERROR' });
-  };
+  }, { times: 1 });
   const batch = await h.assign(objectiveId, ['Iris', 'Rowan']);
   assert.deepEqual(batch.researchers.map(r => r.state).sort(), ['accepted', 'not-started']);
   assert.equal(batch.remaining, 1);
   const survivor = batch.researchers.find(r => r.state === 'accepted');
   await h.dispatch(survivor);
   const worker = await h.turn();
-  assert.notEqual(worker.session.agentId, rejected);
   const view = good(await worker.call('worker_objective', { action: 'get' }));
   assert.deepEqual(view.members, [survivor.researcher]);
   assert.equal((await h.raw({ action: 'assign', objectiveId, researchers: [survivor.researcher] }, 'team')).isError, true);
@@ -2379,7 +2376,7 @@ for (const newMain of [false, true]) test(`Objective: a pending graceful stop re
   assert.deepEqual(h.calls.abort, []);
 });
 
-for (const recovery of ['resume', 'apply']) test(`After restart, ${recovery} returns capacity exactly once for the closed assignment`, options, async t => {
+for (const recovery of ['resume', 'apply']) test(`A closed assignment releases capacity after restart without waiting for ${recovery}`, options, async t => {
   const h = await privateIntegration(t);
   const { runId, root } = await h.start('Check the endpoint.');
   const worker = await h.turn();
@@ -2407,16 +2404,15 @@ for (const recovery of ['resume', 'apply']) test(`After restart, ${recovery} ret
   await h.restart();
   const reconcile = mode => h.tool('math_project', { action: 'reconcile_runs', projectId: h.pid, runIds: [runId], mode }).then(good);
   assert.equal((await reconcile('inspect')).allSettled, false);
-  assert.equal((await h.status()).remaining, 1);
   assert.deepEqual(await fs.readFile(request), started);
+  assert.equal((await h.status()).remaining, 2);
+  const receipt = await fs.readFile(request);
+  assert.partialDeepStrictEqual(JSON.parse(receipt), { attempt: runId, result: { state: 'settled', remaining: 2, runId } });
   if (recovery === 'resume') {
     assert.equal(good(await h.tool('math_goal', { action: 'resume', projectId: h.pid })).state, 'active');
   } else {
     assert.equal((await reconcile('apply')).allSettled, true);
   }
-  await h.balance(2);
-  const receipt = await fs.readFile(request);
-  assert.partialDeepStrictEqual(JSON.parse(receipt), { attempt: runId, result: { state: 'settled', remaining: 2, runId } });
   assert.equal((await reconcile('apply')).allSettled, true);
   await h.restart();
   assert.equal((await h.status()).remaining, 2);

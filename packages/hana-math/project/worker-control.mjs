@@ -67,7 +67,7 @@ export function createProjectWorkerControl({
     return copy(status);
   }
 
-  async function refreshWorker(p, worker, stop = false, { force = worker.stopForce === true, guard, history = false } = {}) {
+  async function refreshWorker(p, worker, { stop, guard, history = false } = {}) {
     if (['pending', 'unknown'].includes(worker.start.state) && !worker.start.runId) return null;
     const runId = worker.lastRun, projectId = p.meta.projectId;
     if (!runId) return null;
@@ -79,11 +79,12 @@ export function createProjectWorkerControl({
       await bounded(research.prepareProjectWorkerHistory({ projectId, workerId: worker.workerId, runId }, current));
       current();
     }
-    const status = jobStatus(p, worker, await bounded(stop ? research.stopProjectWorker(projectId, runId, { force }) : research.projectWorkerStatus(projectId, runId)), runId);
+    const job = stop ? research.stopProjectWorker(projectId, runId, stop) : research.projectWorkerStatus(projectId, runId);
+    const status = jobStatus(p, worker, await bounded(job), runId);
     guard?.();
     check(worker.lastRun === runId, 'PROJECT_WORKER_MISMATCH');
     worker.status = status;
-    if (stop && !force && worker.start.decision && worker.start.runId === runId && status.stopRequested === true) {
+    if (stop && !stop.force && worker.start.decision && worker.start.runId === runId && status.stopRequested === true) {
       worker.start.gracefulStopDelivered = true;
     }
     delete worker.statusError;
@@ -392,7 +393,7 @@ export function createProjectWorkerControl({
     for (const worker of workersOf(p.meta)) {
       const runId = worker.lastRun;
       const history = workerRunsStartedHere.get(worker) !== runId;
-      try { await refreshWorker(p, worker, false, { guard: openForBusiness, history }); }
+      try { await refreshWorker(p, worker, { guard: openForBusiness, history }); }
       catch (error) { openForBusiness(); if (worker.lastRun === runId) worker.statusError = code(error); }
       openForBusiness();
     }
@@ -473,12 +474,12 @@ export function createProjectWorkerControl({
     guard(); return { projectId, targets };
   }
 
-  async function deliverWorkerStop(p, worker, runId, version) {
+  async function deliverWorkerStop(p, worker, runId, version, options) {
     const current = () => worker.start.runId === runId && worker.lastRun === runId && workerStopVersion.get(worker) === version;
     if (!runId || !current() || (!isClosing() && !worker.stopRequested)) return;
     try {
-      return await refreshWorker(p, worker, true, {
-        force: isClosing() || worker.stopForce === true,
+      return await refreshWorker(p, worker, {
+        stop: { ...options, force: isClosing() || worker.stopForce === true },
         guard: () => check(current(), 'PROJECT_WORKER_MISMATCH'),
       });
     } catch (error) {
@@ -488,7 +489,7 @@ export function createProjectWorkerControl({
     }
   }
 
-  async function requestWorkerStops(p, targets, force, { all = false } = {}) {
+  async function requestWorkerStops(p, targets, force, { all = false, ...options } = {}) {
     // Split delivery at publication of the run ID, before either side awaits persistence.
     // A pending start owns its late receipt; lastRun may still be its predecessor.
     const version = ++stopVersionSeq, known = [];
@@ -514,7 +515,7 @@ export function createProjectWorkerControl({
       p.persistenceFailed = true;
       for (const worker of all ? workersOf(p.meta) : targets) worker.statusError = code(error);
     }
-    for (const [worker, runId] of known) await deliverWorkerStop(p, worker, runId, version);
+    for (const [worker, runId] of known) await deliverWorkerStop(p, worker, runId, version, options);
   }
 
   async function stopWorkersInternal(projectId, force = false) {
@@ -538,7 +539,7 @@ export function createProjectWorkerControl({
         if (!st || jobUnsettled(st) || w.start?.state === 'started') {
           try {
             const history = workerRunsStartedHere.get(w) !== w.lastRun;
-            st = await refreshWorker(p, w, false, { history });
+            st = await refreshWorker(p, w, { history });
           } catch {
             return true;
           }
