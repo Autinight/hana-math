@@ -713,7 +713,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
     }
     const input = validateInput(raw);
     return serial(key, async () => {
-      const applied = [];
+      let applied = [];
       try {
         if (!input.model) fail('MODEL_REQUIRED', '请明确选择一个当前可用模型。', 400);
         const entry = revisions.get(input.revision);
@@ -735,7 +735,8 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         if (fields.includes('thinkingLevel') || fields.includes('model')) checkThinkingSupport(latest.models, nextInput.model, nextInput.thinkingLevel);
         if (kind === 'role' && (latest.agentId === null || latest.instanceState === 'recovered')) {
           const agent = await ensureInstance(id, applied);
-          latest = { ...latest, ...await agentSnapshot(kind, id, agent), instanceState: 'active' };
+          latest = await snapshot(kind, id);
+          if (latest.agentId !== agent.id) conflict();
         }
         // New role instances must persist the selected model explicitly, even if the host
         // supplied the same value while creating the instance.
@@ -746,21 +747,29 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         }
         const scope = kind === 'assistant' ? { scope: 'all' } : {};
         const agentInput = { agentId: latest.agentId, ...scope };
+        // Each readback also supplies the preflight state for the next write.
+        let saved = latest;
+        async function confirm(...fields) {
+          saved = await snapshot(kind, id);
+          if (saved.agentId !== latest.agentId) conflict();
+          const written = applied.concat(fields);
+          applied = written.filter((field) => field === 'avatar'
+            ? saved.avatarUrl === nextInput.avatarDataUrl
+            : !dirty.includes(field) || equal(saved[field], nextInput[field]));
+          if (applied.length !== written.length) fail('SAVE_NOT_CONFIRMED', '宿主保存后的值与草稿不一致，请重新读取。', 502);
+        }
         if (dirty.includes('name')) {
-          const current = await snapshot(kind, id);
-          if (current.agentId !== latest.agentId || current.name !== latest.name) conflict();
           await mutate(applied, async () => checked(await sdk.agents.update({ ...agentInput, name: nextInput.name })), async () => {
             const { config } = checked(await sdk.agents.config(agentInput));
             return config?.agent?.name === nextInput.name ? ['name'] : [];
           });
-          applied.push('name');
+          await confirm('name');
         }
         const configFields = dirty.filter((field) => ['latinName', 'model', 'thinkingLevel'].includes(field));
         if (configFields.length) {
-          const current = await snapshot(kind, id);
-          if (current.agentId !== latest.agentId || configFields.some((field) => !equal(current[field], latest[field]))) conflict();
-          if (configFields.includes('model') && nextInput.model !== null && !current.models.some((model) => equal(modelRef(model), nextInput.model))) fail('INVALID_MODEL', '所选模型已不在 Hana 可用目录中。', 400);
-          if (configFields.includes('model') || configFields.includes('thinkingLevel')) checkThinkingSupport(current.models, nextInput.model, nextInput.thinkingLevel);
+          if (configFields.some((field) => !equal(saved[field], latest[field]))) conflict();
+          if (configFields.includes('model') && nextInput.model !== null && !saved.models.some((model) => equal(modelRef(model), nextInput.model))) fail('INVALID_MODEL', '所选模型已不在 Hana 可用目录中。', 400);
+          if (configFields.includes('model') || configFields.includes('thinkingLevel')) checkThinkingSupport(saved.models, nextInput.model, nextInput.thinkingLevel);
           const partial = {};
           if (configFields.includes('latinName')) partial.agent = { latinName: nextInput.latinName || null, latinNameSource: nextInput.latinName ? 'user' : null };
           // Host saveConfig/deepMerge removes keys on null (bundle ZMe / Wo).
@@ -774,12 +783,11 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
             const values = { latinName: config?.agent?.latinName || '', model: modelRef(config?.models?.chat), thinkingLevel: validThinkingLevel(config?.models?.chat_thinking_level) };
             return configFields.filter((field) => equal(values[field], nextInput[field]));
           });
-          applied.push(...configFields);
+          await confirm(...configFields);
         }
         for (const field of Object.keys(FILES).filter((field) => dirty.includes(field))) {
-          const current = await snapshot(kind, id);
-          if (current.agentId !== latest.agentId || !equal(current.docs[field], latest.docs[field])) conflict();
           const doc = latest.docs[field];
+          if (!equal(saved.docs[field], doc)) conflict();
           const ref = { kind: 'agent', name: latest.agentId, path: FILES[field] };
           if (!doc.exists && !equal(await persona(latest.agentId, field), doc)) conflict();
           // ResourceIO has no create-if-absent. Template materialization uses the
@@ -795,18 +803,14 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
             return observed.exists && observed.source === 'agent' && observed.text === nextInput[field] ? [field] : [];
           });
           if (result?.conflict) conflict();
-          applied.push(field);
-          if (!versionOf(result.version)) throw new Error('Missing resource write version');
+          await confirm(field);
         }
         if (imageChanged) {
-          const current = await avatar(kind, id);
-          if (!equal(current, { avatarUrl: latest.avatarUrl, avatarSource: latest.avatarSource })) conflict();
+          if (saved.avatarUrl !== base.avatarUrl || saved.avatarSource !== base.avatarSource) conflict();
           await mutate(applied, () => sdk.storage.global.set(avatarKey(kind, id), nextInput.avatarDataUrl),
             async () => (await avatar(kind, id)).avatarUrl === nextInput.avatarDataUrl ? ['avatar'] : []);
-          applied.push('avatar');
+          await confirm('avatar');
         }
-        const saved = await snapshot(kind, id);
-        if (dirty.some((field) => !equal(saved[field], nextInput[field])) || (imageChanged && saved.avatarUrl !== nextInput.avatarDataUrl)) fail('SAVE_NOT_CONFIRMED', '宿主保存后的值与草稿不一致，请重新读取。', 502);
         if (kind === 'role') {
           syncedPromptSignatures.delete(id);
           if (base.agentId === null || dirty.includes('identity') || dirty.includes('agentsMd')) {
@@ -829,8 +833,8 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         return issue(saved);
       } catch (error) {
         const failure = hostError(error);
+        if (applied.length || failure.code === 'SAVE_NOT_CONFIRMED') revisions.delete(input.revision);
         if (applied.length) {
-          revisions.delete(input.revision);
           throw new ProfileError('PARTIAL_SAVE', `部分字段已保存；${failure.message}`, failure.status === 403 ? 403 : failure.status === 409 ? 409 : 502, applied);
         }
         throw failure;

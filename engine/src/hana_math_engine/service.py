@@ -149,6 +149,7 @@ class CoreService:
                     "undefined_symbols": undefined}
         verdict = result.get("verdict")
         accepted = verdict == "correct"
+        repair_hints = None if accepted else result.get("repair_hints")
 
         fact_id = None
         write_error = None
@@ -171,7 +172,7 @@ class CoreService:
         audit_gm.append(
             "verification",
             claim=statement,
-            evidence="verdict: correct" if accepted else (result.get("repair_hints") or "verdict: wrong"),
+            evidence=repair_hints or f"verdict: {verdict or 'unknown'}",
             author=self.author,
             verifiable=False,
             links={"source_id": source_id, "predecessors": predecessors or []},
@@ -185,7 +186,7 @@ class CoreService:
             return {
                 "accepted": False,
                 "verdict": verdict,
-                "repair_hints": result.get("repair_hints"),
+                "repair_hints": repair_hints,
                 "verification_report": result.get("verification_report"),
                 "undefined_symbols": undefined,
             }

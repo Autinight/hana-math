@@ -187,22 +187,11 @@ export function factResult(value, input, projectScoped = false) {
 export function errorReply(cause, name, original, action, args) {
   const err = toolError(cause, original, action, args);
   if (err.code === 'APP_HOST_ERROR' || err.hostOperation || err.code === 'RESEARCH_RUNTIME_REJECTED') {
-    const rawMsg = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'message')?.value : null;
-    const innerCause = cause && typeof cause === 'object' && !isProxy(cause) ? Object.getOwnPropertyDescriptor(cause, 'cause')?.value : null;
-    const coreErr = cause && typeof cause === 'object' && !isProxy(cause)
-      ? (Object.getOwnPropertyDescriptor(cause, 'coreError')?.value
-        || (innerCause && typeof innerCause === 'object' && !isProxy(innerCause) ? Object.getOwnPropertyDescriptor(innerCause, 'coreError')?.value : null)
-        || null)
-      : null;
-    const rawCoreMsg = err.code === 'app_resource_call_token_invalid' ? null
-      : coreErr && typeof coreErr === 'object' ? coreErr.message : rawMsg;
-    const summary = typeof rawCoreMsg === 'string' ? rawCoreMsg.replace(/\/[^\s"'`]+/g, '<path>').slice(0, 160) : null;
     console.warn('[hana-math] tool error:', JSON.stringify({
       tool: name, action, code: err.code,
       operation: err.hostOperation ?? err.runtime?.operation ?? null,
       kind: err.hostKind ?? null,
-      coreCode: typeof coreErr?.code === 'string' ? coreErr.code : null,
-      summary,
+      reason: err.rejection?.reason,
     }));
   }
   return reply({ error: err }, true);
