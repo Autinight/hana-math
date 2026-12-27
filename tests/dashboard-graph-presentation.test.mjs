@@ -43,6 +43,11 @@ test('dashboard keeps selected details, refinement roles and closure highlights 
   const data = { nodes, edges, max_depth: 5, subgoals: [{ id: 'sg', status: 'active', dependsOnFactIds: [], solvedFactIds: [] }] };
   const render = graph => { view.render({ scope, tab: 'graph', data: graph }); view.graphValidated(scope, graph); };
   render(data);
+  const researchGraph = series;
+  view.setProofArtifactsState({ artifacts: [], permissions: { isCompleted: false } });
+  view.setHighlightClosure(null);
+  view.setRefinementOverlay(null);
+  assert.equal(series, researchGraph, 'empty proof panels should not restart the force layout');
   const tab = get('#tab-graph'), panel = get('#proof-artifacts-panel'), detail = get('#fact-detail');
   const toggle = action => get('#graph-view-mode').children.find(n => n.dataset.action === action).onclick();
   toggle('toggle-proof-artifacts');

@@ -570,28 +570,10 @@ function graphPalette(forceRefresh = false) {
   return cachedPalette;
 }
 function resizeGraphChart(binding) {
-  const chart = binding?.chart;
+  const chart = binding.chart;
   if (!chart) return;
-  const host = $('#graph');
-  const w = host?.clientWidth || 0, h = host?.clientHeight || 0;
-  if (w > 0 && h > 0 && binding.chartSize && binding.chartSize.w === w && binding.chartSize.h === h) return;
-  if (w > 0 && h > 0) binding.chartSize = { w, h };
-  chart.resize();
-}
-function captureGraphPositions(binding) {
-  const positions = binding.nodePositions ??= new Map();
-  try {
-    const graph = binding.chart?.getModel?.()?.getSeriesByIndex?.(0)?.getGraph?.();
-    if (!graph || typeof graph.eachNode !== 'function') return positions;
-    graph.eachNode(node => {
-      const layout = node.getLayout?.();
-      if (Array.isArray(layout) && Number.isFinite(layout[0]) && Number.isFinite(layout[1])) {
-        const id = node.id ?? node.getModel?.()?.get?.('id');
-        if (id) positions.set(id, { x: layout[0], y: layout[1] });
-      }
-    });
-  } catch { /* Non-ECharts test stub or uninitialized model. */ }
-  return positions;
+  const { clientWidth: width, clientHeight: height } = $('#graph');
+  if (width && height && (chart.getWidth() !== width || chart.getHeight() !== height)) chart.resize();
 }
 function depthColor(depth, maxDepth, { shallow, deep }) {
   const t = maxDepth > 0 ? Math.min(1, depth / maxDepth) : 0;
@@ -629,7 +611,7 @@ function subgoalSymbolSize(status) {
   if (status === 'abandoned') return 7.5;
   return 11;
 }
-function subgoalEdgeStyle(edgeKind, targetStatus, palette, large = false) {
+function subgoalEdgeStyle(edgeKind, targetStatus, palette) {
   const isSolved = edgeKind === 'subgoal_solved_by' || targetStatus === 'solved';
   const isAbandoned = !isSolved && targetStatus === 'abandoned';
   const isDelegated = !isSolved && targetStatus === 'delegated';
@@ -637,16 +619,11 @@ function subgoalEdgeStyle(edgeKind, targetStatus, palette, large = false) {
     : isAbandoned ? palette.seedBorder
     : isDelegated ? palette.importedBorder
     : palette.subgoalEdge;
-  const opacity = isAbandoned
-    ? (large ? 0.14 : 0.22)
-    : isSolved
-      ? (large ? 0.2 : 0.30)
-      : (large ? 0.26 : 0.40);
   return {
     type: 'dashed',
     width: isSolved || isAbandoned ? 1.05 : 1.2,
-    opacity,
-    curveness: large ? 0 : 0.08,
+    opacity: isAbandoned ? 0.22 : isSolved ? 0.30 : 0.40,
+    curveness: 0.08,
     color,
   };
 }
@@ -657,16 +634,14 @@ export function repaintDashboardTheme() {
   const seriesOpt = graphChart.getOption().series[0];
   const nodes = seriesOpt.data || [];
   const links = seriesOpt.links || [];
-  const factNodes = nodes.filter(n => n.nodeKind !== 'subgoal');
   const maxDepth = current.graphData?.max_depth || 1;
-  const large = factNodes.length > LARGE_GRAPH_THRESHOLD;
   graphChart.setOption({ tooltip: palette.tooltip, series: [{ lineStyle: { color: palette.edge },
     data: nodes.map(n => n.nodeKind === 'subgoal'
       ? { ...n, itemStyle: { ...n.itemStyle, ...subgoalItemStyle(n.status, palette) } }
       : { ...n, itemStyle: factItemStyle(n.depth, maxDepth, palette, n),
           ...(n.isCompletion || n.label?.show ? { label: { ...(n.label || {}), color: palette.completionLabel } } : {}) }),
     links: links.map(l => {
-      if (l.edgeKind) return { ...l, lineStyle: subgoalEdgeStyle(l.edgeKind, l.targetStatus, palette, large) };
+      if (l.edgeKind) return { ...l, lineStyle: subgoalEdgeStyle(l.edgeKind, l.targetStatus, palette) };
       if (l.diffRole) return { ...l, lineStyle: refinementEdgeStyle(l.diffRole, palette) };
       if (l.inClosure) return { ...l, lineStyle: { ...l.lineStyle, color: palette.completionLabel } };
       return l;
@@ -706,7 +681,6 @@ async function loadGraph(binding) {
   } catch { if (current === binding) connError(true); }
   finally { binding.graphLoading = false; }
 }
-const LARGE_GRAPH_THRESHOLD = 500;
 function mergeGraphFacts(prevFacts, nodes, asOf) {
   return new Map(nodes.map(n => {
     const prior = prevFacts?.get(n.id);
@@ -757,6 +731,19 @@ function openNodeDetail(binding) {
   syncSidePanels(binding);
   renderGraphViewModeControls(binding);
 }
+// Drawer counts and validity notices can change without changing the displayed proof.
+function graphViewKey(binding) {
+  if (binding.graphViewMode === 'canonical') return `canonical:${binding.proofArtifactsState.canonicalArtifact.artifactId}`;
+  if (binding.graphViewMode === 'refinement') return JSON.stringify(binding.refinementOverlay);
+  return JSON.stringify(binding.highlightClosure ?? null);
+}
+function refreshGraphView(binding) {
+  if (binding.tab === 'graph' && binding.graphData && graphViewKey(binding) !== binding.renderedView) {
+    renderGraph(binding, binding.graphData);
+  } else {
+    renderGraphViewModeControls(binding);
+  }
+}
 function renderGraphViewModeControls(binding) {
   const host = $('#graph-view-mode');
   if (!host) return;
@@ -793,7 +780,7 @@ function renderGraphViewModeControls(binding) {
       pa?.clearHighlight?.();
       binding.highlightClosure = null;
     }
-    if (binding.graphData) renderGraph(binding, binding.graphData);
+    refreshGraphView(binding);
   };
 
   const btnCanon = el('button', `graph-mode-btn${mode === 'canonical' ? ' active' : ''}`, '规范证明');
@@ -808,7 +795,7 @@ function renderGraphViewModeControls(binding) {
     if (current !== binding || !hasCanonical) return;
     binding.graphViewMode = 'canonical';
     binding.graphViewModeUserPinned = true;
-    if (binding.graphData) renderGraph(binding, binding.graphData);
+    refreshGraphView(binding);
   };
 
   const btnRefine = el('button', `graph-mode-btn${mode === 'refinement' ? ' active' : ''}`, '精炼对比');
@@ -823,7 +810,7 @@ function renderGraphViewModeControls(binding) {
     if (current !== binding || !hasRefinementOverlay) return;
     binding.graphViewMode = 'refinement';
     binding.graphViewModeUserPinned = true;
-    if (binding.graphData) renderGraph(binding, binding.graphData);
+    refreshGraphView(binding);
   };
   group.append(btnResearch, btnCanon, btnRefine);
   host.appendChild(group);
@@ -889,7 +876,7 @@ function renderGraphViewModeControls(binding) {
       if (current !== binding) return;
       pa?.clearHighlight?.();
       binding.highlightClosure = null;
-      if (binding.graphData) renderGraph(binding, binding.graphData);
+      refreshGraphView(binding);
     };
     host.appendChild(chip);
   }
@@ -1013,8 +1000,7 @@ function renderGraph(binding, d) {
         : isolatedHl
           ? `isolate:${isolatedHl.artifactId}`
           : 'research';
-    const subsetChanged = binding.lastGraphSubsetKey !== undefined && binding.lastGraphSubsetKey !== subsetKey;
-    binding.lastGraphSubsetKey = subsetKey;
+    const resetLayout = binding.lastGraphSubsetKey !== subsetKey;
     const displayFactNodes = activeSubsetSet
       ? d.nodes.filter(n => activeSubsetSet.has(n.id))
       : d.nodes;
@@ -1033,58 +1019,9 @@ function renderGraph(binding, d) {
       || (s.status === 'solved' && binding.showSolvedSubgoals)
       || (s.status === 'abandoned' && binding.showAbandonedSubgoals));
     const maxD = d.max_depth || 1, palette = graphPalette();
-    const large = displayFactNodes.length > LARGE_GRAPH_THRESHOLD;
-    const hadChart = Boolean(binding.chart);
-    // When switching between full Research Graph and an isolated/canonical closure,
-    // discard previous coordinates so ECharts runs a fresh centered adaptive layout.
-    if (subsetChanged) binding.nodePositions?.clear();
-    const savedPositions = (hadChart && !subsetChanged) ? captureGraphPositions(binding) : (binding.nodePositions ??= new Map());
-    const hasSavedPositions = hadChart && !subsetChanged && savedPositions.size > 0;
-    // Seed deterministic layered coordinates for large graphs (>500 nodes) or
-    // preserve already-laid-out positions on incremental updates; normal graphs
-    // keep the clean full-repulsion ECharts force layout with generous spacing.
-    const layerCounts = (large || hasSavedPositions) ? new Map() : null;
-    const layerCursor = (large || hasSavedPositions) ? new Map() : null;
-    if (layerCounts) {
-      for (const n of displayFactNodes) {
-        const dp = n.depth || 0;
-        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
-      }
-      for (const sg of visibleSubgoals) {
-        const dp = sg.depth || 0;
-        layerCounts.set(dp, (layerCounts.get(dp) || 0) + 1);
-      }
-    }
-    const seedCoord = (id, dp, preds) => {
-      if (hasSavedPositions) {
-        const existing = savedPositions.get(id);
-        if (existing) return existing;
-        if (Array.isArray(preds) && preds.length) {
-          let sx = 0, sy = 0, cnt = 0;
-          for (const pid of preds) {
-            const pos = savedPositions.get(pid);
-            if (pos) { sx += pos.x; sy += pos.y; cnt++; }
-          }
-          if (cnt > 0) {
-            const idx = layerCursor.get(dp) || 0;
-            layerCursor.set(dp, idx + 1);
-            const angle = (idx * 2.39996) % (2 * Math.PI);
-            return { x: sx / cnt + Math.cos(angle) * 80, y: sy / cnt + Math.sin(angle) * 80 };
-          }
-        }
-      }
-      if (!large) return {};
-      const idx = layerCursor.get(dp) || 0;
-      layerCursor.set(dp, idx + 1);
-      const count = layerCounts.get(dp) || 1;
-      const radius = 140 + dp * 90;
-      const angle = (2 * Math.PI * idx) / Math.max(1, count) + dp * 0.37;
-      return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
-    };
     const visibleSubgoalIds = new Set(visibleSubgoals.map(s => s.id));
     const nodes = displayFactNodes.map((n) => {
       const dp = n.depth || 0;
-      const coords = seedCoord(n.id, dp, n.predecessors);
       const isSeed = binding.seedFactSet.has(n.id) || n.author === 'parent-seed';
       const isImported = binding.importsByFactId.has(n.id) || (typeof n.author === 'string' && n.author.startsWith('sub-'));
       const isCanonicalRoot = Boolean(canonicalRootSet?.has(n.id));
@@ -1111,18 +1048,16 @@ function renderGraph(binding, d) {
           label: { show: true, position: 'top', fontSize: 11, fontWeight: 700, color: palette.completionLabel, formatter: () => completionTag },
           emphasis: { label: { show: true } },
         } : {
-          symbolSize: Math.min(22, (large ? 6 : 10) + dp * 2.5),
+          symbolSize: Math.min(22, 10 + dp * 2.5),
           ...(n.title && displayFactNodes.length <= 12 ? { label: { show: true, position: 'bottom',
             width: 108, overflow: 'truncate', fontSize: 11, color: palette.completionLabel } } : {}),
         }),
         itemStyle: factItemStyle(dp, maxD, palette, flags),
         depth: dp, author: n.author, ...flags,
-        ...coords,
       };
     });
     for (const sg of visibleSubgoals) {
       const dp = sg.depth || 0;
-      const coords = seedCoord(sg.id, dp, sg.dependsOnFactIds);
       nodes.push({
         id: sg.id, name: sg.id, nodeKind: 'subgoal', status: sg.status,
         symbol: 'roundRect', symbolRotate: 45, symbolSize: subgoalSymbolSize(sg.status),
@@ -1131,7 +1066,6 @@ function renderGraph(binding, d) {
         label: { show: false },
         emphasis: { scale: 1.35, label: { show: false } },
         depth: dp,
-        ...coords,
       });
     }
     const links = displayFactEdges.map((e) => {
@@ -1155,7 +1089,7 @@ function renderGraph(binding, d) {
       const targetStatus = binding.subgoals.get(e.target)?.status || null;
       links.push({
         source: e.source, target: e.target, edgeKind: e.kind, targetStatus,
-        lineStyle: subgoalEdgeStyle(e.kind, targetStatus, palette, large),
+        lineStyle: subgoalEdgeStyle(e.kind, targetStatus, palette),
         emphasis: {
           lineStyle: {
             width: 2,
@@ -1164,6 +1098,16 @@ function renderGraph(binding, d) {
         },
       });
     }
+    const activeCount = allSubgoals.filter(s => s.status === 'active').length;
+    const prunedGraphSuffix = Number.isSafeInteger(d.pruned_count) && d.pruned_count > 0 ? ` · 剪枝 ${d.pruned_count}` : '';
+    $('#graph-stat').textContent = refinementOverlay
+      ? `精炼对比 (${refinementOverlay.branchName}) · 绿色新增 ${refinementOverlay.metrics?.addedCount ?? 0} · 橙色虚线剪枝 ${refinementOverlay.pruneCount ?? 0}（退出闭包，非撤销） · 灰色保留`
+      : canonicalClosureSet
+        ? `规范证明 (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边 · 最大深度 ${canonicalArt.maxDepth ?? d.max_depth}`
+        : isolatedHl
+          ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边${isolatedHl.maxDepth != null ? ` · 最大深度 ${isolatedHl.maxDepth}` : ''}`
+          : `${d.nodes.length} 条事实${prunedGraphSuffix} · ${d.edges.length} 条边 · 最大深度 ${d.max_depth}`
+            + (allSubgoals.length ? ` · 子目标进行中 ${activeCount} / ${allSubgoals.length}` : '');
     const graphHost = $('#graph');
     const graphChart = binding.chart ??= echarts.init(graphHost);
     if (!binding.graphResizeObserver && typeof ResizeObserver === 'function' && graphHost) {
@@ -1179,11 +1123,13 @@ function renderGraph(binding, d) {
     }
     const rearmWorkspace = Boolean(binding.workspace && binding.graphClick);
     if (binding.workspace) binding.graphClick = null;
-    const focusedForce = activeSubsetSet && !large
+    const force = activeSubsetSet
       ? { repulsion: 260, edgeLength: 105, gravity: 0.08 }
-      : (large
-        ? { repulsion: 90, edgeLength: 55, gravity: 0.12, layoutAnimation: false, friction: 0.65 }
-        : { repulsion: 160, edgeLength: 80, gravity: 0.06 });
+      : { repulsion: 160, edgeLength: 80, gravity: 0.06 };
+    // Repulsion balances gravity at a radius proportional to the square root of the node count.
+    // Fit once. ECharts keeps positions by node ID and preserves the user's zoom on updates.
+    const span = Math.min(graphHost.clientWidth, graphHost.clientHeight);
+    const radius = Math.sqrt(2 * force.repulsion * nodes.length / force.gravity);
     graphChart.setOption({
       tooltip: {
         ...palette.tooltip, renderMode: 'html', className: 'graph-tooltip', confine: true,
@@ -1196,18 +1142,18 @@ function renderGraph(binding, d) {
       },
       series: [{
         type: 'graph', layout: 'force', roam: true, draggable: true,
-        // Frame the initial force layout without resetting a user's zoom on refresh.
-        ...((!hadChart || subsetChanged) && !large && nodes.length >= 16 && graphHost.clientWidth > 0
-          ? { zoom: Math.min(1, Math.max(0.6, graphHost.clientWidth / 560)) } : {}),
-        force: focusedForce,
+        ...(resetLayout && span && radius ? { zoom: Math.min(1, 0.45 * span / radius) } : {}),
+        force,
         label: { show: false },
         emphasis: { focus: 'adjacency', label: { show: false }, lineStyle: { width: 1.8, opacity: 0.9 } },
         blur: { itemStyle: { opacity: 0.14 }, lineStyle: { opacity: 0.06 } },
-        lineStyle: { color: palette.edge, width: activeSubsetSet ? 1.4 : 1, opacity: activeSubsetSet ? 0.75 : (large ? 0.4 : 0.55), curveness: large ? 0 : 0.05 },
+        lineStyle: { color: palette.edge, width: activeSubsetSet ? 1.4 : 1, opacity: activeSubsetSet ? 0.75 : 0.55, curveness: 0.05 },
         edgeSymbol: ['none', 'arrow'], edgeSymbolSize: activeSubsetSet ? 6 : 5,
         data: nodes, links: links,
       }],
-    }, subsetChanged);
+    }, resetLayout);
+    binding.lastGraphSubsetKey = nodes.length ? subsetKey : undefined;
+    binding.renderedView = graphViewKey(binding);
     if (!binding.workspace) {
       graphChart.off('click');
       graphChart.on('click', (p) => {
@@ -1218,17 +1164,6 @@ function renderGraph(binding, d) {
     } else if (rearmWorkspace) {
       attachWorkspaceGraphClick(binding);
     }
-    const activeCount = allSubgoals.filter(s => s.status === 'active').length;
-    const prunedGraphSuffix = Number.isSafeInteger(d.pruned_count) && d.pruned_count > 0 ? ` · 剪枝 ${d.pruned_count}` : '';
-    $('#graph-stat').textContent = refinementOverlay
-      ? `精炼对比 (${refinementOverlay.branchName}) · 绿色新增 ${refinementOverlay.metrics?.addedCount ?? 0} · 橙色虚线剪枝 ${refinementOverlay.pruneCount ?? 0}（退出闭包，非撤销） · 灰色保留`
-      : canonicalClosureSet
-        ? `规范证明 (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边 · 最大深度 ${canonicalArt.maxDepth ?? d.max_depth}`
-        : isolatedHl
-          ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边${isolatedHl.maxDepth != null ? ` · 最大深度 ${isolatedHl.maxDepth}` : ''}`
-          : `${d.nodes.length} 条事实${prunedGraphSuffix} · ${d.edges.length} 条边 · 最大深度 ${d.max_depth}`
-            + (allSubgoals.length ? ` · 子目标进行中 ${activeCount} / ${allSubgoals.length}` : '');
-    resizeGraphChart(binding);
 }
 function canPickWorkspaceFact(binding) {
   return current === binding && binding.tab === 'graph' && !document.hidden && binding.graphClick && !binding.proofJump;
@@ -1659,8 +1594,6 @@ function unmountDashboard(binding) {
   binding.graphResizeObserver = undefined;
   binding.chart?.dispose();
   binding.chart = undefined;
-  binding.chartSize = undefined;
-  binding.nodePositions?.clear();
   binding.channelEntriesCache?.clear();
   binding.facts?.clear();
   binding.subgoals?.clear();
@@ -1715,13 +1648,14 @@ function workspaceGraph(binding, data) {
   const versionChanged = binding.graphData?.asOf !== data.asOf;
   const oldSg = selectedSg && binding.subgoals?.get(selectedSg);
   const layout = graphLayout(data);
-  if (layout !== binding.layout) {
+  const layoutChanged = layout !== binding.layout;
+  if (layoutChanged || graphViewKey(binding) !== binding.renderedView) {
     const hadPreviousLayout = binding.layout !== undefined;
     renderGraph(binding, data);
     binding.layout = layout;
     // When the project's Fact Graph changes (e.g. after fact_revoke or new verified fact),
     // refresh Proof Artifacts so live currentValidity updates immediately on screen.
-    if (hadPreviousLayout && binding.scope?.projectId) {
+    if (layoutChanged && hadPreviousLayout && binding.scope?.projectId) {
       if (binding.proofArtifacts) void binding.proofArtifacts.refresh(binding.scope.projectId);
       if (binding.proofRefinement && binding.refinementPanelOpen) void binding.proofRefinement.refresh(binding.scope.projectId);
     }
@@ -2023,8 +1957,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     } else if (binding.graphViewMode === 'canonical' && !hasCanonical) {
       binding.graphViewMode = 'research';
     }
-    renderGraphViewModeControls(binding);
-    if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
+    refreshGraphView(binding);
   }, setHighlightClosure(hl) {
     if (current !== binding) return;
     binding.highlightClosure = hl || null;
@@ -2032,8 +1965,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
       binding.graphViewMode = 'research';
       binding.graphViewModeUserPinned = true;
     }
-    renderGraphViewModeControls(binding);
-    if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
+    refreshGraphView(binding);
   }, setRefinementState(prState) {
     if (current !== binding) return;
     binding.refinementState = prState || null;
@@ -2047,8 +1979,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     } else if (!overlay && binding.graphViewMode === 'refinement') {
       binding.graphViewMode = 'research';
     }
-    renderGraphViewModeControls(binding);
-    if (binding.graphData && binding.tab === 'graph') renderGraph(binding, binding.graphData);
+    refreshGraphView(binding);
   }, getTab, dispose() {
     if (current !== binding) return;
     lastProofRefreshProjectId = null;
