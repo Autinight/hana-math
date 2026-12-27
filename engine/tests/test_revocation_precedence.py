@@ -1,4 +1,4 @@
-"""Phase 0 (A1) tests: formal revocation takes precedence over active and pruned duplicates."""
+"""Formal revocation takes precedence over active and pruned duplicates."""
 
 from __future__ import annotations
 
@@ -9,16 +9,16 @@ import unittest
 import uuid
 from pathlib import Path
 
-from hana_math_engine import graph_nav, proof_artifact, research
+from hana_math_engine import proof_artifact, research
 from hana_math_engine.core import FactGraph
 
 
 class RevocationPrecedenceTests(unittest.TestCase):
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory(prefix="hana-math-phase0-a1-")
+        tmp = tempfile.TemporaryDirectory(prefix="hana-math-revocation-")
         self.addCleanup(tmp.cleanup)
         self.data_dir = Path(tmp.name).resolve()
-        self.project_id = "project-phase0-a1"
+        self.project_id = "project-revocation"
         self.shared_root = self.data_dir / "context" / "projects" / self.project_id / "shared"
         (self.shared_root / "fact_graph" / "facts").mkdir(parents=True, exist_ok=True)
         (self.shared_root / "fact_graph" / "_revoked").mkdir(parents=True, exist_ok=True)
@@ -32,7 +32,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         *,
         role: str = "main",
         author: str = "saved-main",
-        run_id: str = "run-phase0-1",
+        run_id: str = "run-revocation",
         verification: dict | None = None,
     ) -> dict:
         req = {
@@ -77,7 +77,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         verification = {
             "candidateDigest": prep["result"]["candidateDigest"],
             "predecessorDigests": prep["result"]["predecessorDigests"],
-            "verifierSessionId": "verifier-phase0",
+            "verifierSessionId": "verifier",
             "report": {
                 "verdict": "correct",
                 "repair_hints": "",
@@ -277,7 +277,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
             "intuition": "",
             "external_refs": [],
         }
-        ctx = {"projectId": self.project_id, "runId": "run-phase0-1", "role": "worker", "author": "worker-1"}
+        ctx = {"projectId": self.project_id, "runId": "run-revocation", "role": "worker", "author": "worker-1"}
         cand_digest = hashlib.sha256(research.encoded({"context": ctx, "arguments": submit_args})).hexdigest()
         sub_c = self._call(
             "fact_submit",
@@ -287,7 +287,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
             verification={
                 "candidateDigest": cand_digest,
                 "predecessorDigests": {b: b_sha},
-                "verifierSessionId": "verifier-phase0",
+                "verifierSessionId": "verifier",
                 "report": {
                     "verdict": "correct",
                     "repair_hints": "",
@@ -319,7 +319,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertFalse(unprune_d["ok"])
         self.assertEqual(unprune_d["error"]["code"], "predecessor_revoked")
 
-    def test_wave5a_dashboard_memory_and_factgraph_respect_revoked_precedence(self) -> None:
+    def test_dashboard_memory_and_graph_follow_revocation(self) -> None:
         a = self._add("Dashboard revoked precedence A.")
         keep = self._add("Dashboard active fact K.")
         p_only = self._add("Dashboard pruned-only fact P.")
@@ -366,7 +366,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertEqual(ov_coexist["result"]["data"]["facts"], 1)
         self.assertEqual(ov_coexist["result"]["data"].get("pruned_facts"), 1)
 
-    def test_wave5b_direct_revoke_of_pruned_only_fact(self) -> None:
+    def test_revoke_a_pruned_fact(self) -> None:
         a = self._add("Pruned-only revoke root A.")
         b = self._add("Pruned-only revoke dependent B.", preds=[a])
         self.assertTrue(self._call("fact_prune", {"fact_ids": [a, b], "reason": "fold dead branch"})["ok"])
@@ -393,49 +393,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertFalse(by_id[b]["restorable"])
         self.assertIn(a, by_id[b]["blocked_predecessors"])
 
-    def test_wave5d_descendants_single_pass_reverse_index_matches_naive_order(self) -> None:
-        # Build a branching DAG: root -> b1, b2; b1 -> c1; b1, b2 -> merge -> leaf
-        root = self._add("DAG root.")
-        b1 = self._add("Branch 1.", preds=[root])
-        b2 = self._add("Branch 2.", preds=[root])
-        c1 = self._add("Branch 1 child.", preds=[b1])
-        merge = self._add("Merge node.", preds=[b1, b2])
-        leaf = self._add("Leaf node.", preds=[merge])
-        unrelated = self._add("Unrelated node.")
-
-        # Reference O(N^2) order for exact parity check
-        expected = []
-        seen = set()
-        frontier = [root]
-        while frontier:
-            cur = frontier.pop()
-            for fid in self.fg.list():
-                if fid in seen:
-                    continue
-                if cur in self.fg.predecessors(fid):
-                    expected.append(fid)
-                    seen.add(fid)
-                    frontier.append(fid)
-
-        calls = 0
-        orig = self.fg.predecessors
-        def counted(fid: str):
-            nonlocal calls
-            calls += 1
-            return orig(fid)
-
-        self.fg.predecessors = counted
-        try:
-            actual = self.fg.descendants(root)
-        finally:
-            self.fg.predecessors = orig
-
-        self.assertEqual(actual, expected)
-        self.assertEqual(set(actual), {b1, b2, c1, merge, leaf})
-        self.assertNotIn(unrelated, actual)
-        self.assertEqual(calls, len(self.fg.list()), "descendants must scan each active fact's predecessors exactly once")
-
-    def test_rework_a1_extract_distinguishes_pruned_from_missing_and_revoked(self) -> None:
+    def test_extract_distinguishes_pruned_from_missing(self) -> None:
         stmt_a = "Base Axiom A for pruned extract feedback."
         stmt_b = "Derived Theorem B for pruned extract feedback."
         a = self._add(stmt_a)
@@ -475,7 +433,7 @@ class RevocationPrecedenceTests(unittest.TestCase):
         self.assertFalse(ext_revoked["ok"])
         self.assertEqual(ext_revoked["error"]["code"], "fact_revoked")
 
-    def test_rework_a1_resubmit_identical_fact_unifies_pruned_count_across_all_three_views(self) -> None:
+    def test_resubmission_does_not_duplicate_pruned_fact(self) -> None:
         def read_counts() -> tuple[int, int, int, int, int]:
             search = self._call("fact_pruned_search", {"query": "", "limit": 20})
             self.assertTrue(search["ok"], search)

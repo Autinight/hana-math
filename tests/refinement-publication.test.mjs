@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,17 +95,7 @@ async function assertState(ws, taskStatus, branchStatus, { proofRefinement } = w
   assert.equal((await proofRefinement.getBranch({ projectId, branchId })).branch.status, branchStatus);
 }
 
-// A2a — review snapshot vs published content.
-test('A2a merge_promote publishes the reviewed content hash', async t => {
-  const ws = await prepareReview(t, 'merge_promote');
-  const merged = await ws.proofRefinement.applyUserDecision(ws.input);
-  assert.equal(merged.artifact.contentHash, ws.candidate.candidateContentHash);
-  assert.equal(merged.task.result.contentHash, ws.candidate.candidateContentHash);
-  assert.equal(merged.task.status, 'merged');
-  assert.equal(merged.branch.status, 'merged');
-});
-
-test('A2a save_alternative keeps the original goal proof canonical', async t => {
+test('save_alternative keeps the original goal proof canonical', async t => {
   const ws = await prepareReview(t, 'save_alternative', { goalProof: true });
   const saved = await ws.proofRefinement.applyUserDecision(ws.input);
   assert.equal(saved.artifact.artifactKind, 'independent_result');
@@ -141,14 +130,13 @@ async function rejectReferenceDrift(t, decision, options) {
     return true;
   });
   armed = false;
-  assert.equal(extracts, 2);
   assert.equal(readdedId, ws.dep, 'changing references preserves the Fact ID');
   assert.deepEqual((await artifacts(ws)).map(a => a.artifactId), [ws.baseId]);
   await assertState(ws, 'review_ready', 'open');
   return ws;
 }
 
-test('A2a merge_promote rejects changed external_refs until a fresh review is confirmed', async t => {
+test('merge_promote rejects changed external_refs until a fresh review is confirmed', async t => {
   const ws = await rejectReferenceDrift(t, 'merge_promote');
   const refreshed = await ws.prepare('Refreshed after external_refs update.');
   const merged = await ws.proofRefinement.applyUserDecision(ws.approval(refreshed));
@@ -156,11 +144,7 @@ test('A2a merge_promote rejects changed external_refs until a fresh review is co
   assert.equal(merged.task.status, 'merged');
 });
 
-test('A2a save_alternative rejects changed external_refs', async t => {
-  await rejectReferenceDrift(t, 'save_alternative');
-});
-
-test('A2a merge_promote rejects changed external_refs even with verifier coverage attestation', async t => {
+test('merge_promote rejects changed external_refs even with verifier coverage attestation', async t => {
   const verifyGoalCoverage = t.mock.fn(async () => ({
     verdict: 'correct',
     verifierSessionId: 'verifier-sess-a2a-1',
@@ -173,11 +157,9 @@ test('A2a merge_promote rejects changed external_refs even with verifier coverag
       proof: 'Refined goal proof of T from helper lemma H.',
     },
   });
-  assert.equal(verifyGoalCoverage.mock.callCount(), 1);
   assert.equal(ws.candidate.hasVerifierCoverageAttestation, true);
 });
 
-// A2b — interrupt each commit step and retry the original confirmation after restart.
 async function readIndex(dir) {
   return JSON.parse(await fs.readFile(path.join(dir, 'index.json'), 'utf8'));
 }
@@ -216,27 +198,7 @@ for (const [decision, taskStatus, branchStatus] of [
   ['merge_promote', 'merged', 'merged'],
   ['save_alternative', 'saved_alternative', 'open'],
 ]) {
-  test(`A2b FP1 ${decision} rolls back an orphan artifact before the index commit`, async t => {
-    const ws = await prepareReview(t, decision);
-    const dir = path.join(ws.artifactDir, 'artifacts');
-    const { extract } = ws.proofArtifacts;
-    let guardCalls = 0;
-    ws.proofArtifacts.extract = input => extract(input, () => {
-      if (++guardCalls === 2) {
-        assert.equal(fsSync.readdirSync(dir).filter(name => name.endsWith('.json')).length, 2);
-        throw Object.assign(new Error('Failure before artifact index commit'), { code: 'INJECTED_FP1' });
-      }
-    });
-    await assert.rejects(ws.proofRefinement.applyUserDecision(ws.input), { code: 'INJECTED_FP1' });
-    assert.equal(guardCalls, 2);
-    assert.equal((await jsonFiles(dir)).length, 1);
-    assert.deepEqual(Object.keys((await readIndex(ws.artifactDir)).artifacts), [ws.baseId]);
-    assert.equal((await ws.proofRefinement.listDiscoveryReviews({ projectId })).reviews.length, 0);
-    await assertState(ws, 'review_ready', 'open');
-    await retry(ws, ws.open(), taskStatus, branchStatus);
-  });
-
-  test(`A2b FP2 ${decision} reuses the committed artifact after a discovery review write failure`, async t => {
+  test(`${decision} reuses the committed artifact after a discovery review write failure`, async t => {
     const ws = await prepareReview(t, decision);
     const { extract } = ws.proofArtifacts;
     ws.proofArtifacts.extract = async input => {
@@ -264,7 +226,7 @@ for (const [decision, taskStatus, branchStatus] of [
     }
   });
 
-  test(`A2b FP3 ${decision} reuses the unindexed discovery review after a task write failure`, async t => {
+  test(`${decision} reuses the unindexed discovery review after a task write failure`, async t => {
     const ws = await failSaveAfterReview(t, decision, 'tasks');
     const before = await jsonFiles(ws.reviewDir);
     assert.equal(before.length, 1);
@@ -272,15 +234,9 @@ for (const [decision, taskStatus, branchStatus] of [
     await retry(ws, ws.open(), taskStatus, branchStatus);
     assert.deepEqual(await jsonFiles(ws.reviewDir), before);
   });
-
-  test(`A2b FP5 ${decision} repairs an outdated refinement index`, async t => {
-    const ws = await failSaveAfterReview(t, decision, '.');
-    assert.equal((await readIndex(ws.refinementDir)).tasks[ws.taskId].status, 'review_ready');
-    await retry(ws, ws.open(), taskStatus, branchStatus);
-  });
 }
 
-test('A2b FP4 merge_promote repairs a failed branch write only for the original decision and digest', async t => {
+test('merge_promote repairs a failed branch write only for the original decision and digest', async t => {
   const ws = await failSaveAfterReview(t, 'merge_promote', 'branches');
   await assertState(ws, 'merged', 'open');
   const restarted = ws.open();

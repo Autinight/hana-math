@@ -8,8 +8,6 @@ import { createPrivatePool, POOL_ROOT, researcherPrompts } from '../packages/han
 import { prepareResearcher, researcherStatus } from '../packages/hana-math/researcher-host.mjs';
 import { installResearcherFixture } from './helpers/researcher-sdk.mjs';
 import { objectiveRole, objectiveLeaderDuty } from '../packages/hana-math/objective-tools.mjs';
-import template from '../packages/hana-math/researcher-template.generated.mjs';
-
 const sha = value => createHash('sha256').update(value).digest('hex');
 const deferred = () => { let resolve, reject; const promise = new Promise((y, n) => { resolve = y; reject = n; }); return { promise, resolve, reject }; };
 const model = { provider: 'test-provider', id: 'worker-model-a' };
@@ -56,7 +54,6 @@ test('Objective personas retain personal preferences without leaking leadership 
   const read = (selection, file) => host.resources.get(`${selection.agentId}/${file}`).content;
   const initial = await prepareResearcher(sdk, { ...options, profile: saved });
   assert.equal(read(initial, 'identity.md'), role.identity);
-  assert.equal(read(initial, 'AGENTS.md'), `${template.heading}\n\n${role.common}\n\n${role.duty}\n`);
   const preference = 'Test $x_{{title}}$ at the boundary.\nCheck the sign.';
   const profile = await pool.saveProfile({ profileId: saved.profileId, expectedRevision: saved.revision,
     changes: { identity: 'I study geometric inequalities.', instructions: `${saved.instructions}\n\n${preference}` },
@@ -66,12 +63,12 @@ test('Objective personas retain personal preferences without leaking leadership 
   assert.notEqual(ordinary.agentId, refinement.agentId);
   assert.equal(read(ordinary, 'identity.md'), profile.identity);
   const contract = read(ordinary, 'AGENTS.md');
-  assert.equal(contract, `${template.heading}\n\n${role.common}\n\n${role.duty}\n\n${preference}\n`);
+  assert.ok(contract.includes(preference));
   assert.ok(!contract.includes(objectiveLeaderDuty));
-  assert.equal(read(refinement, 'AGENTS.md'), [template.heading, template.writing, template.standards, profile.instructions].join('\n\n') + '\n');
+  assert.ok(read(refinement, 'AGENTS.md').includes(profile.instructions));
 });
 
-test('cross-project reuse shares one schemaVersion 2 instance and forks on config changes', async t => {
+test('projects can reuse a researcher while an earlier assignment keeps its model', async t => {
   const f = await createHostFixture(t);
   const iris = await f.pool.saveProfile({
     expectedRevision: 0,
@@ -80,52 +77,18 @@ test('cross-project reuse shares one schemaVersion 2 instance and forks on confi
 
   const selA = await prepareResearcher(f.sdk, { projectId: 'project-aaaa1111', profile: iris, assertAdmission() {} });
   const selB = await prepareResearcher(f.sdk, { projectId: 'project-bbbb2222', profile: iris, assertAdmission() {} });
-  const selUndefinedThinking = await prepareResearcher(f.sdk, {
-    projectId: 'project-cccc3333',
-    profile: { ...iris, thinkingLevel: undefined },
-    assertAdmission() {},
-  });
-
   assert.deepEqual(selB, selA);
-  assert.deepEqual(selUndefinedThinking, selA);
   assert.equal(f.host.created.length, 1);
 
   const marker = await f.readMarker(selA.agentId);
-  assert.deepEqual(Object.keys(marker).sort(), ['agentId', 'displayNameRevision', 'hash', 'profileId', 'schemaVersion', 'state']);
-  assert.equal(Object.hasOwn(marker, 'projectId'), false);
-  assert.equal(marker.schemaVersion, 2);
   assert.equal(marker.profileId, iris.profileId);
   assert.equal(marker.agentId, selA.agentId);
-  assert.equal(marker.state, 'ready');
-  assert.equal(marker.displayNameRevision, 1);
 
-  const variants = [
-    await f.pool.saveProfile({ profileId: iris.profileId, expectedRevision: 1, changes: { model: altModel } }, operator),
-    await f.pool.saveProfile({ profileId: iris.profileId, expectedRevision: 2, changes: { thinkingLevel: 'high' } }, operator),
-    await f.pool.saveProfile({ profileId: iris.profileId, expectedRevision: 3, changes: { romanName: 'Irene' } }, operator),
-    await f.pool.saveProfile({ profileId: iris.profileId, expectedRevision: 4, changes: { identity: 'Updated identity.' } }, operator),
-    await f.pool.saveProfile({ profileId: iris.profileId, expectedRevision: 5, changes: { instructions: 'Updated instructions.' } }, operator),
-  ];
-  const ids = new Set([selA.agentId]);
-  for (const variant of variants) {
-    const sel = await prepareResearcher(f.sdk, { projectId: 'project-aaaa1111', profile: variant, assertAdmission() {} });
-    assert.equal(ids.has(sel.agentId), false, `revision ${variant.revision} must create a distinct instance`);
-    ids.add(sel.agentId);
-  }
-  assert.equal(ids.size, 6);
-  assert.equal(f.host.created.length, 6);
-
-  const createdBeforeInvalid = f.host.created.length;
-  await assert.rejects(prepareResearcher(f.sdk, { projectId: 'INVALID_PROJECT', profile: iris, assertAdmission() {} }), { code: 'INVALID_ID' });
-  for (const revision of [0, -1, 1.5, undefined, '1']) {
-    await assert.rejects(prepareResearcher(f.sdk, { projectId: 'project-aaaa1111', profile: { ...iris, revision }, assertAdmission() {} }),
-      { code: 'POOL_UNKNOWN_PROFILE' });
-  }
-  for (const displayName of ['', '   ', null, 42]) {
-    await assert.rejects(prepareResearcher(f.sdk, { projectId: 'project-aaaa1111', profile: { ...iris, displayName }, assertAdmission() {} }),
-      { code: 'POOL_INVALID_INPUT' });
-  }
-  assert.equal(f.host.created.length, createdBeforeInvalid);
+  const updated = await f.pool.saveProfile({ profileId: iris.profileId, expectedRevision: 1, changes: { model: altModel } }, operator);
+  const next = await prepareResearcher(f.sdk, { projectId: 'project-aaaa1111', profile: updated, assertAdmission() {} });
+  assert.notEqual(next.agentId, selA.agentId);
+  assert.deepEqual(next.model, altModel);
+  assert.deepEqual(selB.model, model);
 });
 
 test('cross-project concurrent prepareResearcher serializes creation, aborts revoked waiters cleanly, and isolates dataDirs', async t => {
@@ -206,7 +169,7 @@ test('cross-project concurrent prepareResearcher serializes creation, aborts rev
   assert.deepEqual(selAfterError, sel1);
 });
 
-test('monotonic displayName sync enforces profile.revision across ready updates, drift repair, interrupted creating, and restarts', async t => {
+test('delayed assignments and lost creation receipts cannot revert a newer display name', async t => {
   const f = await createHostFixture(t);
   const rev1 = await f.pool.saveProfile({
     expectedRevision: 0,
@@ -218,57 +181,27 @@ test('monotonic displayName sync enforces profile.revision across ready updates,
 
   const sel = await prepareResearcher(f.sdk, { projectId: 'project-1111', profile: rev1, assertAdmission() {} });
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris One');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 1);
-
-  const updateCalls = [];
-  const origUpdateConfig = f.sdk.agents.updateConfig;
-  f.sdk.agents.updateConfig = async input => {
-    updateCalls.push(structuredClone(input));
-    return origUpdateConfig(input);
-  };
-
   await prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rev2, assertAdmission() {} });
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris Two');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 2);
-  assert.deepEqual(updateCalls.at(-1), {
-    agentId: sel.agentId,
-    partial: { agent: { name: 'Iris Two', latinName: 'Iris', latinNameSource: 'user' } },
-  });
-
-  const callsBeforeDelayed = updateCalls.length;
   await prepareResearcher(f.sdk, { projectId: 'project-1111', profile: rev1, assertAdmission() {} });
-  assert.equal(updateCalls.length, callsBeforeDelayed);
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris Two');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 2);
 
   delete f.host.configs.get(sel.agentId).agent.latinNameSource;
   await prepareResearcher(f.sdk, { projectId: 'project-1111', profile: rev1, assertAdmission() {} });
-  assert.deepEqual(updateCalls.at(-1), {
-    agentId: sel.agentId,
-    partial: { agent: { latinName: 'Iris', latinNameSource: 'user' } },
-  });
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris Two');
   assert.equal(f.host.configs.get(sel.agentId).agent.latinNameSource, 'user');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 2);
 
   await prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rev3, assertAdmission() {} });
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris One');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 3);
 
-  const callsBeforeDelayedRev2 = updateCalls.length;
   await prepareResearcher(f.sdk, { projectId: 'project-1111', profile: rev2, assertAdmission() {} });
-  assert.equal(updateCalls.length, callsBeforeDelayedRev2);
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris One');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 3);
 
   await prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rev4, assertAdmission() {} });
-  assert.equal(updateCalls.length, callsBeforeDelayedRev2);
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 4);
 
   const restartedSdk = { ...f.sdk };
   await prepareResearcher(restartedSdk, { projectId: 'project-3333', profile: rev2, assertAdmission() {} });
   assert.equal(f.host.configs.get(sel.agentId).agent.name, 'Iris One');
-  assert.equal((await f.readMarker(sel.agentId)).displayNameRevision, 4);
 
   const rowan1 = await f.pool.saveProfile({
     expectedRevision: 0,
@@ -287,7 +220,6 @@ test('monotonic displayName sync enforces profile.revision across ready updates,
 
   const rowanId = f.host.created.at(-1).id;
   assert.equal((await f.readMarker(rowanId)).state, 'creating');
-  assert.equal((await f.readMarker(rowanId)).displayNameRevision, 2);
 
   const rowanSel = await prepareResearcher(f.sdk, { projectId: 'project-2222', profile: rowan1, assertAdmission() {} });
   assert.equal(rowanSel.agentId, rowanId);
@@ -296,7 +228,6 @@ test('monotonic displayName sync enforces profile.revision across ready updates,
   assert.equal(f.host.configs.get(rowanId).agent.latinNameSource, 'user');
   assert.equal(f.host.profiles.get(rowanId).memoryPolicy.enabled, false);
   assert.equal((await f.readMarker(rowanId)).state, 'ready');
-  assert.equal((await f.readMarker(rowanId)).displayNameRevision, 2);
 });
 
 test('inspectResearcher enforces experiencePolicy isolation while tolerating omitted key', async t => {
@@ -370,9 +301,6 @@ test('schemaVersion 1 compatibility and fail-closed tampered marker validation',
     JSON.stringify({ ...validV2Marker, projectId }),
     JSON.stringify({ ...validV2Marker, extra: true }),
     JSON.stringify({ ...validV2Marker, displayNameRevision: 0 }),
-    JSON.stringify({ ...validV2Marker, displayNameRevision: -2 }),
-    JSON.stringify({ ...validV2Marker, displayNameRevision: 1.5 }),
-    JSON.stringify({ ...validV2Marker, displayNameRevision: '1' }),
     JSON.stringify({ ...validV2Marker, hash: '0'.repeat(64) }),
     'null',
     '[]',

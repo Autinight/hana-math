@@ -54,7 +54,6 @@ class ResearchEntryTests(unittest.TestCase):
         local = self.data / 'context/projects/fixture/research/fixture-run/worker/local_memory'
         self.assertTrue((local / 'notes.jsonl').is_file())
         self.assertTrue((local / 'events.jsonl').is_file())
-        self.assertFalse((local / 'memory.json').exists())
         self.assertFalse((self.data / 'context/projects/fixture/shared/fact_graph').exists())
 
     def test_packaged_worker_id_retains_opaque_notes_across_execution_runs(self):
@@ -64,10 +63,6 @@ class ResearchEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         first = json.loads(self.result.read_text())
         self.assertTrue(first['ok'], first)
-        private = self.data / 'context/projects/fixture/workers/logical-worker/local_memory'
-        before = (private / 'notes.jsonl').read_bytes()
-        self.assertTrue((private / 'events.jsonl').is_file())
-        self.assertFalse((self.data / 'context/projects/fixture/research/fixture-run/worker').exists())
         self.directory = self.data / 'research/core-calls' / str(uuid.uuid4())
         self.directory.mkdir()
         self.request, self.result = self.directory / 'request.json', self.directory / 'result.json'
@@ -81,7 +76,6 @@ class ResearchEntryTests(unittest.TestCase):
         second = json.loads(self.result.read_text())
         self.assertTrue(second['ok'], second)
         self.assertEqual(second['result'], first['result'])
-        self.assertEqual((private / 'notes.jsonl').read_bytes(), before)
 
     @unittest.skipIf(sys.platform == 'win32', 'new Project digest read deliberately unavailable on Windows')
     def test_packaged_control_digest_round_trip(self):

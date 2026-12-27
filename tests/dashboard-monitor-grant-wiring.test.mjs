@@ -286,7 +286,7 @@ test('reopened active worker auto-tracks unless explicitly unfollowed; unfollow 
   assert.equal(g.starts.length,launches);
 });
 
-test('D44 private overview tracks stop receipt and holds charged cost until release', options, async t => {
+test('private overview tracks stop receipt and holds charged cost until release', options, async t => {
   const { f, mount } = await setup(t, { privatePool: true, recoveryIdle: true });
   const pool = createPrivatePool(f.sdk);
   const operator = { actor: 'operator', guard() {} };

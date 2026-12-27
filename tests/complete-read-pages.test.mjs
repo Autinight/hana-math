@@ -39,7 +39,7 @@ async function collect(read) {
   return first;
 }
 
-test('G16 wrapped Core fragment keeps original offsets and version across outer and inner pages', async () => {
+test('wrapped Core fragment keeps original offsets and version across outer and inner pages', async () => {
   const chars = [...data], cursor = 'p0_31000_' + 'a'.repeat(64);
   const page = (start, end, next) => ({
     version: '1'.repeat(64), complete: false, hasMore: !!next, nextCursor: next,
@@ -51,7 +51,7 @@ test('G16 wrapped Core fragment keeps original offsets and version across outer 
   await collect(c => readPages(['mount', source], { cursor: c, id }, inner => split(inner)));
 });
 
-test('G16 a reference cursor expires when the mount, source task or reader changes', async t => {
+test('a reference cursor expires when the mount, source task or reader changes', async t => {
   const current = 'project-own';
   const mounts = [{ projectId: source, label: 'Source A', attachedAt: 42 }];
   let taskId = 'task-a';
@@ -84,7 +84,7 @@ test('G16 a reference cursor expires when the mount, source task or reader chang
   await assert.rejects(read(first.nextCursor), { code: 'PROJECT_REFERENCE_NOT_MOUNTED' });
 });
 
-test('G16 paper project documents and completion IDs share the final cursor budget', async t => {
+test('paper project documents and completion IDs share the final cursor budget', async t => {
   const { store, handlers, ctx } = await paperFixture(t);
   const ids = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(16, '0'));
   const completion = { at: 12345, factIds: ids };
@@ -114,7 +114,7 @@ test('G16 paper project documents and completion IDs share the final cursor budg
   }
 });
 
-test('G16 variable fields leave room for inline metadata on a long row', async () => {
+test('variable fields leave room for inline metadata on a long row', async () => {
   const caption = 'A'.repeat(20 * 1024), note = 'B'.repeat(14 * 1024);
   const raw = { caption, entries: [{ text: data, note }] };
   let cursor, text = '', heading = '', metadata;
@@ -135,7 +135,7 @@ test('G16 variable fields leave room for inline metadata on a long row', async (
   assert.equal(heading, caption);
 });
 
-test('B13 public source inspection preserves all terminal previews and candidate IDs across envelopes', async () => {
+test('public source inspection preserves all terminal previews and candidate IDs across envelopes', async () => {
   const terminalFacts = Array.from({ length: 32 }, (_, i) => ({
     factId: String(i).padStart(16, '0'), statementPreview: '\\mu\\nu\\xi'.repeat(70), statementPreviewTruncated: true,
   }));
@@ -174,7 +174,7 @@ async function paperFixture(t) {
   return { store: createContextStore(dataDir), paperStore, handlers, bindings, ctx };
 }
 
-test('G16 paper reads verify the current binding, file version and source before every continuation', async t => {
+test('paper reads verify the current binding, file version and source before every continuation', async t => {
   const { store, paperStore, handlers, bindings, ctx } = await paperFixture(t);
   const proof = await collect(cursor => handlers.paper_source_graph({ action: 'get', factId: fid, cursor }, ctx));
   assert.equal(proof.fragment.fields.fact_id, fid);

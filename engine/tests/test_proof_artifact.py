@@ -1,4 +1,4 @@
-"""Unit tests for Phase 1A deterministic Proof Artifact closure extraction & dynamic validity."""
+"""Deterministic Proof Artifact closure extraction & dynamic validity."""
 from __future__ import annotations
 
 import tempfile
@@ -32,7 +32,7 @@ def _dispatch(data_dir: Path, project_id: str, op: str, args: dict, *, role: str
 
 
 def _seed_isomorphic_graph(shared_root: Path, project_id: str) -> dict:
-    """Build a synthetic DAG isomorphic to the Phase 1 acceptance topology:
+    """Synthetic proof dependencies
     - 7-fact closure under root_theta (mixing geometric & early spectral facts)
     - 1 additional root_variation sharing predecessors -> 8-fact union (not naive sum)
     - 3 unrelated sibling-route facts that MUST stay outside both closures
@@ -198,7 +198,7 @@ class TestProofArtifactCore(unittest.TestCase):
     def test_single_root_multi_root_and_faithful_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp).resolve()
-            project_id = 'project-synth-phase1a'
+            project_id = 'project-synth'
             shared = data_dir / 'context' / 'projects' / project_id / 'shared'
             shared.mkdir(parents=True, exist_ok=True)
             seeded = _seed_isomorphic_graph(shared, project_id)

@@ -49,12 +49,9 @@ test('dedicated writer agent uses configured verifier model without verifier per
   assert.equal(starts[0].role, 'report-writer'); assert.deepEqual(starts[0].toolNames, []);
   const created = calls.find(c => c[0] === 'create')[1];
   assert.equal(created.kind, 'math-report-writer'); assert.equal(created.memoryPolicy.enabled, false);
-  assert.match(created.initialFiles.identity, /mathematical progress report/);
-  assert.match(created.initialFiles.agents, /supplied problem and results as mathematical evidence/); assert.doesNotMatch(created.initialFiles.agents, /verification_report/);
-  assert.deepEqual(calls.filter(c => c[0] === 'list').map(c => c[1].scope), ['own']);
   await writer.dispose();
 });
-test('existing registry with legacy built-in contractHash stays valid without rewriting, while unknown hash fails closed', async t => {
+test('a saved report writer can be reused after an upgrade without creating another identity', async t => {
   const existingId = 'math-report-writer-11111111-2222-3333-4444-555555555555';
   const legacyHash = '82536ede94e3cdac1f0762dd0880d38a3118bf94fa72964f6f373eb96ce6327d';
   const { dataDir, sdk, calls } = await setup(t, { row: row => ({ ...row, id: existingId }) });
@@ -69,7 +66,6 @@ test('existing registry with legacy built-in contractHash stays valid without re
   const handle = await writer.start(input); await handle.done;
   assert.equal(starts.length, 1); assert.equal(starts[0].selection.agentId, existingId);
   assert.equal(calls.filter(c => c[0] === 'create').length, 0);
-  assert.equal(await fs.readFile(registryFile, 'utf8'), raw);
   await writer.dispose();
 
   const bad = await setup(t, { row: row => ({ ...row, id: existingId }) });

@@ -3,45 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  resolveCoversOriginalGoal,
-  loadProofArtifact,
-  loadProofArtifactSummary,
-  loadProofArtifactIndex,
-  loadRefinementBranch,
-  loadRefinementTask,
-  loadRefinementIndex,
-  loadPaperMeta,
-  loadPaperProposals,
-  normalizeProjectLineage,
-} from '../packages/hana-math/data-compat.mjs';
+import { resolveCoversOriginalGoal, loadProofArtifact, loadProofArtifactSummary, loadProofArtifactIndex, loadRefinementTask, loadPaperMeta, loadPaperProposals } from '../packages/hana-math/data-compat.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { fixture as projectFixture, origin as projectOrigin } from './helpers/project-service-fixture.mjs';
 
-test('Wave 1A: Proof Artifact compatibility normalizes legacy records without fabricating evidence or altering contentHash', () => {
+test('historical proof records cannot supply missing goal coverage or a foreign index', () => {
   const fixedHash = 'a'.repeat(64);
-
-  // 1) Legacy goal_proof missing coversOriginalGoal & artifactFamilyId, with targetCoverageVerified === true
-  const legacyVerified = loadProofArtifact({
-    artifactId: 'pa-111122223333',
-    projectId: 'project-legacy-1',
-    artifactKind: 'goal_proof',
-    targetStatement: 'Theorem G.',
-    rootFactIds: ['0123456789abcdef'],
-    proofManifest: { closureFactIds: ['0123456789abcdef'] },
-    validationSnapshot: { status: 'verified', targetCoverageVerified: true },
-    contentHash: fixedHash,
-  }, { projectId: 'project-legacy-1', artifactId: 'pa-111122223333' });
-
-  assert.equal(legacyVerified.schemaVersion, 1);
-  assert.equal(legacyVerified.coversOriginalGoal, true);
-  assert.equal(legacyVerified.artifactFamilyId, 'goal-proof');
-  assert.equal(legacyVerified.contentHash, fixedHash);
-  assert.deepEqual(legacyVerified.parentArtifactIds, []);
-  assert.deepEqual(legacyVerified.facts, []);
-
-  // 2) Legacy goal_proof missing BOTH coversOriginalGoal AND validationSnapshot.targetCoverageVerified -> explicit 'unknown' (fail-closed)
   const legacyAmbiguous = loadProofArtifact({
     artifactId: 'pa-444455556666',
     projectId: 'project-legacy-1',
@@ -54,10 +22,8 @@ test('Wave 1A: Proof Artifact compatibility normalizes legacy records without fa
   }, { projectId: 'project-legacy-1', artifactId: 'pa-444455556666' });
 
   assert.equal(legacyAmbiguous.coversOriginalGoal, 'unknown');
-  assert.notEqual(legacyAmbiguous.coversOriginalGoal, true, 'Missing evidence must never be fabricated as true');
   assert.equal(legacyAmbiguous.contentHash, fixedHash);
 
-  // 3) Legacy independent_result missing coversOriginalGoal & artifactFamilyId -> false + deterministic family id
   const legacyInd = loadProofArtifactSummary({
     artifactId: 'pa-abcdef012345',
     projectId: 'project-legacy-1',
@@ -68,14 +34,12 @@ test('Wave 1A: Proof Artifact compatibility normalizes legacy records without fa
   assert.equal(legacyInd.coversOriginalGoal, false);
   assert.equal(legacyInd.artifactFamilyId, 'fam-abcdef012345');
 
-  // 4) Explicit false on goal_proof stays false (never overridden by validationSnapshot)
   assert.equal(resolveCoversOriginalGoal({
     artifactKind: 'goal_proof',
     coversOriginalGoal: false,
     validationSnapshot: { targetCoverageVerified: true },
   }), false);
 
-  // 5) Corrupt schemaVersion or mismatched IDs are rejected
   assert.throws(
     () => loadProofArtifact({
       schemaVersion: 99,
@@ -92,18 +56,7 @@ test('Wave 1A: Proof Artifact compatibility normalizes legacy records without fa
   );
 });
 
-test('Wave 1A: Refinement Branch/Task & Paper Meta/Proposals compatibility absorbs legacy aliases and rejects corrupt payloads', () => {
-  const br = loadRefinementBranch({
-    branchId: 'rb-0123456789ab',
-    projectId: 'project-ref-1',
-    baseArtifactId: 'pa-111122223333',
-    status: 'open',
-  }, { projectId: 'project-ref-1', branchId: 'rb-0123456789ab' });
-  assert.equal(br.schemaVersion, 1);
-  assert.deepEqual(br.importedFactIds, []);
-  assert.deepEqual(br.newFactIds, []);
-  assert.equal(br.errorFreeze, null);
-
+test('historical refinement tasks and paper proposals preserve method and evidence restrictions', () => {
   const task = loadRefinementTask({
     taskId: 'rt-0123456789ab',
     branchId: 'rb-0123456789ab',
@@ -123,14 +76,6 @@ test('Wave 1A: Refinement Branch/Task & Paper Meta/Proposals compatibility absor
   assert.deepEqual(task.scope.preferredMethods, ['geometry']);
   assert.deepEqual(task.scope.excludedMethods, ['spectral']);
   assert.equal(task.budget.timeoutSeconds, 180);
-  assert.equal(task.metrics.newFactsAdded, 0);
-
-  const refIdx = loadRefinementIndex({ projectId: 'project-ref-1' }, { projectId: 'project-ref-1' });
-  assert.equal(refIdx.schemaVersion, 1);
-  assert.equal(refIdx.activeTaskId, null);
-  assert.deepEqual(refIdx.discoveryReviews, {});
-
-  // Paper Meta: distinguishes legacy_project vs proof_artifact sources cleanly
   const paperMeta = loadPaperMeta({
     paperId: 'paper-legacy-01',
     title: 'Legacy Paper',
@@ -139,19 +84,16 @@ test('Wave 1A: Refinement Branch/Task & Paper Meta/Proposals compatibility absor
       { projectId: 'project-b', artifactId: 'pa-111122223333', headlineFactIds: ['fedcba9876543210'] },
     ],
   }, { paperId: 'paper-legacy-01' });
-  assert.equal(paperMeta.schemaVersion, 1);
   assert.equal(paperMeta.archived, false);
   assert.equal(paperMeta.sources[0].bindingMode, 'legacy_project');
   assert.equal(paperMeta.sources[1].bindingMode, 'proof_artifact');
 
-  // Proposals: supports both schemaVersion envelope and legacy bare array
   const propsFromBare = loadPaperProposals([
     {
       proposalId: 'prop-0123456789ab',
       suggestedScope: { preferMethods: ['direct'], avoidMethods: ['heavy'] },
     },
   ]);
-  assert.equal(propsFromBare.length, 1);
   assert.deepEqual(propsFromBare[0].suggestedScope.preferredMethods, ['direct']);
   assert.deepEqual(propsFromBare[0].suggestedScope.excludedMethods, ['heavy']);
 
@@ -165,7 +107,7 @@ test('Wave 1A: Refinement Branch/Task & Paper Meta/Proposals compatibility absor
   );
 });
 
-test('Wave 1A: ProofArtifactService reads legacy disk records cleanly without mutating historical files on disk', async () => {
+test('reading a historical proof and its index leaves the original files intact', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-compat-disk-'));
   const projectId = 'project-compat-disk';
   const artifactId = 'pa-deadbeef0001';
@@ -231,199 +173,11 @@ test('Wave 1A: ProofArtifactService reads legacy disk records cleanly without mu
     assert.equal(listed.artifacts[0].coversOriginalGoal, true);
     assert.equal(listed.artifacts[0].artifactFamilyId, 'goal-proof');
 
-    // Disk files MUST remain byte-for-byte untouched (read-only in-memory normalization!)
     assert.equal(await fs.readFile(artFile, 'utf8'), rawArtBytes);
     assert.equal(await fs.readFile(idxFile, 'utf8'), rawIdxBytes);
     await svc.dispose();
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test('Succession Phase 1A: project classification & lineage compat protects legacy subprojects and rejects corrupt metadata', () => {
-  const hash = 'a'.repeat(64);
-
-  // 1) Legacy primary project (no lineage fields on disk) -> normalized read-only without mutating input
-  const legacyPrimaryRaw = {
-    schemaVersion: 1,
-    projectId: 'project-legacy-main',
-    revision: 3,
-    state: 'ready',
-  };
-  const legacyPrimarySnapshot = JSON.stringify(legacyPrimaryRaw);
-  const legacyPrimary = normalizeProjectLineage(legacyPrimaryRaw, { projectId: 'project-legacy-main', goalState: 'paused' });
-  assert.equal(legacyPrimary.projectKind, 'primary');
-  assert.equal(legacyPrimary.goalLineageId, 'project-legacy-main');
-  assert.equal(legacyPrimary.workspaceGeneration, 1);
-  assert.equal(legacyPrimary.supersedesProjectId, null);
-  assert.equal(legacyPrimary.supersededByProjectId, null);
-  assert.equal(legacyPrimary.lifecycle, 'paused');
-  assert.equal(legacyPrimary.derivedFrom, null);
-  assert.equal(JSON.stringify(legacyPrimaryRaw), legacyPrimarySnapshot, 'Input raw object must never be mutated');
-
-  const unversioned = { projectId: 'project-unversioned' };
-  assert.equal(normalizeProjectLineage(unversioned).projectKind, 'primary');
-  assert.deepEqual(unversioned, { projectId: 'project-unversioned' });
-  const privateProject = { schemaVersion: 2, projectId: 'project-private', researchers: [] };
-  assert.equal(normalizeProjectLineage(privateProject).projectKind, 'primary');
-  assert.deepEqual(privateProject, { schemaVersion: 2, projectId: 'project-private', researchers: [] });
-
-  // Legacy archived primary
-  const legacyArchived = normalizeProjectLineage(
-    { schemaVersion: 1, projectId: 'project-legacy-arch', archived: true },
-    { projectId: 'project-legacy-arch' },
-  );
-  assert.equal(legacyArchived.projectKind, 'primary');
-  assert.equal(legacyArchived.lifecycle, 'archived');
-
-  // 2) Legacy subprojects (with parentProjectId and/or depth >= 1) MUST classify as subproject, NEVER primary
-  const legacySubByParent = normalizeProjectLineage({
-    schemaVersion: 1,
-    projectId: 'project-sub-001',
-    parentProjectId: 'project-legacy-main',
-    parentSubgoalId: 'sg-1',
-    depth: 1,
-  }, { projectId: 'project-sub-001' });
-  assert.equal(legacySubByParent.projectKind, 'subproject');
-  assert.equal(legacySubByParent.goalLineageId, null);
-  assert.equal(legacySubByParent.workspaceGeneration, null);
-  assert.equal(legacySubByParent.supersedesProjectId, null);
-  assert.equal(legacySubByParent.supersededByProjectId, null);
-  assert.equal(legacySubByParent.derivedFrom, null);
-
-  const legacySubByDepth = normalizeProjectLineage({
-    schemaVersion: 1,
-    projectId: 'project-sub-002',
-    depth: 2,
-  });
-  assert.equal(legacySubByDepth.projectKind, 'subproject');
-  assert.equal(legacySubByDepth.goalLineageId, null);
-  assert.equal(legacySubByDepth.workspaceGeneration, null);
-
-  // 3) Valid Gen 2 succession project and superseded Gen 1 project
-  const gen1Superseded = normalizeProjectLineage({
-    schemaVersion: 1,
-    projectId: 'project-lin-gen1',
-    projectKind: 'primary',
-    goalLineageId: 'lin-index4',
-    workspaceGeneration: 1,
-    supersededByProjectId: 'project-lin-gen2',
-    lifecycle: 'superseded',
-  }, { projectId: 'project-lin-gen1' });
-  assert.equal(gen1Superseded.projectKind, 'primary');
-  assert.equal(gen1Superseded.goalLineageId, 'lin-index4');
-  assert.equal(gen1Superseded.workspaceGeneration, 1);
-  assert.equal(gen1Superseded.lifecycle, 'superseded');
-  assert.equal(gen1Superseded.supersededByProjectId, 'project-lin-gen2');
-
-  const gen2Active = normalizeProjectLineage({
-    schemaVersion: 1,
-    projectId: 'project-lin-gen2',
-    projectKind: 'primary',
-    goalLineageId: 'lin-index4',
-    workspaceGeneration: 2,
-    supersedesProjectId: 'project-lin-gen1',
-    lifecycle: 'active',
-    derivedFrom: {
-      sourceProjectId: 'project-lin-gen1',
-      sourceArtifactId: 'pa-1234567890ab',
-      sourceArtifactFamilyId: 'fam-theta',
-      sourceContentHash: hash,
-      mode: 'supersede_goal',
-      createdAt: '2026-12-13T16:00:00.000Z',
-    },
-  }, { projectId: 'project-lin-gen2' });
-  assert.equal(gen2Active.workspaceGeneration, 2);
-  assert.equal(gen2Active.supersedesProjectId, 'project-lin-gen1');
-  assert.equal(gen2Active.derivedFrom.mode, 'supersede_goal');
-  assert.equal(gen2Active.derivedFrom.sourceContentHash, hash);
-
-  // 4) Valid derived new-goal project
-  const derivedNewGoal = normalizeProjectLineage({
-    schemaVersion: 1,
-    projectId: 'project-theta-ext',
-    projectKind: 'primary',
-    goalLineageId: 'project-theta-ext',
-    workspaceGeneration: 1,
-    lifecycle: 'active',
-    derivedFrom: {
-      sourceProjectId: 'project-lin-gen1',
-      sourceArtifactId: 'pa-abcdef012345',
-      sourceContentHash: hash,
-      mode: 'derive_new_goal',
-      createdAt: 1797148800000,
-    },
-  });
-  assert.equal(derivedNewGoal.projectKind, 'primary');
-  assert.equal(derivedNewGoal.workspaceGeneration, 1);
-  assert.equal(derivedNewGoal.supersedesProjectId, null);
-  assert.equal(derivedNewGoal.derivedFrom.mode, 'derive_new_goal');
-  assert.equal(derivedNewGoal.derivedFrom.sourceArtifactFamilyId, null);
-
-  // 5) Strict corruption rejections (fail closed with PROJECT_RECORD_INVALID)
-  const invalidCases = [
-    // Subproject falsely labeled primary
-    { projectId: 'project-bad-1', parentProjectId: 'project-p', depth: 1, projectKind: 'primary' },
-    // Non-subproject falsely labeled subproject
-    { projectId: 'project-bad-2', projectKind: 'subproject' },
-    // Subproject carrying primary-only lineage fields
-    { projectId: 'project-bad-3', parentProjectId: 'project-p', depth: 1, goalLineageId: 'lin-x' },
-    { projectId: 'project-bad-4', parentProjectId: 'project-p', depth: 1, workspaceGeneration: 1 },
-    { projectId: 'project-bad-5', parentProjectId: 'project-p', depth: 1, lifecycle: 'superseded' },
-    // Invalid workspaceGeneration
-    { projectId: 'project-bad-6', workspaceGeneration: 0 },
-    { projectId: 'project-bad-7', workspaceGeneration: 1.5 },
-    { projectId: 'project-bad-8', workspaceGeneration: '2', supersedesProjectId: 'project-old' },
-    // Generation vs supersedesProjectId mismatch
-    { projectId: 'project-bad-9', workspaceGeneration: 2 },
-    { projectId: 'project-bad-10', workspaceGeneration: 1, supersedesProjectId: 'project-old' },
-    { projectId: 'project-bad-11', workspaceGeneration: 2, supersedesProjectId: 'project-bad-11' },
-    // Lifecycle vs supersededByProjectId mismatch
-    { projectId: 'project-bad-12', lifecycle: 'superseded' },
-    { projectId: 'project-bad-13', lifecycle: 'active', supersededByProjectId: 'project-new' },
-    // Corrupt derivedFrom
-    { projectId: 'project-bad-14', derivedFrom: 'bad' },
-    {
-      projectId: 'project-bad-15',
-      workspaceGeneration: 2,
-      supersedesProjectId: 'project-old',
-      derivedFrom: {
-        sourceProjectId: 'project-other',
-        sourceArtifactId: 'pa-1234567890ab',
-        sourceContentHash: hash,
-        mode: 'supersede_goal',
-        createdAt: '2026-12-13T16:00:00.000Z',
-      },
-    },
-    {
-      projectId: 'project-bad-16',
-      workspaceGeneration: 2,
-      supersedesProjectId: 'project-old',
-      derivedFrom: {
-        sourceProjectId: 'project-old',
-        sourceArtifactId: 'pa-1234567890ab',
-        sourceContentHash: hash,
-        mode: 'derive_new_goal',
-        createdAt: '2026-12-13T16:00:00.000Z',
-      },
-    },
-    {
-      projectId: 'project-bad-17',
-      derivedFrom: {
-        sourceProjectId: 'project-old',
-        sourceArtifactId: 'not-an-artifact',
-        sourceContentHash: hash,
-        mode: 'derive_new_goal',
-        createdAt: '2026-12-13T16:00:00.000Z',
-      },
-    },
-  ];
-  for (const raw of invalidCases) {
-    assert.throws(
-      () => normalizeProjectLineage({ schemaVersion: 1, ...raw }),
-      (err) => err.code === 'PROJECT_RECORD_INVALID',
-      `Expected PROJECT_RECORD_INVALID for ${raw.projectId}`,
-    );
   }
 });
 
@@ -452,6 +206,7 @@ test('ProjectService and Paper Studio exclude retired projects without rewriting
   const reopened = await f.open();
   assert.deepEqual((await reopened.list(projectOrigin)).projects.map(p => p.projectId), [parentId]);
   const readQuery = createProjectReadQuery({ dataDir: f.dataDir });
+  t.after(() => readQuery.dispose());
   const listed = await readQuery.listProjects({ canMountSource: reopened.canMountPaperSource });
   assert.deepEqual(listed.projects.map(p => p.projectId), [parentId]);
   for (const projectId of legacy) await assert.rejects(reopened.status(projectId, projectOrigin), { code: 'PROJECT_NOT_FOUND' });

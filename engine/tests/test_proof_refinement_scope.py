@@ -1,4 +1,4 @@
-"""Unit tests for Phase 2B Proof Refinement hard closure isolation in Python Core."""
+"""Refinement access to a fixed proof closure."""
 from __future__ import annotations
 
 import tempfile

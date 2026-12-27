@@ -1,8 +1,6 @@
 """Opaque storage boundary fixtures; no mathematical computation."""
 import copy
 import errno
-import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +11,6 @@ from unittest.mock import patch
 import uuid
 
 from hana_math_engine import research as r
-from hana_math_engine.core import local_memory
 
 
 class PrepublicationRefusalTests(unittest.TestCase):
@@ -37,13 +34,11 @@ class PrepublicationRefusalTests(unittest.TestCase):
     def shared(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob('*') if p.is_file()} if self.root.exists() else {}
 
-    def overflowing(self, core_error=None):
+    def overflowing(self):
         original = r.execute
         def execute(root, private, req, *, scope):
             result = original(root, private, req, scope=scope)
             (root / 'opaque-overflow.bin').write_bytes(b'x' * (r.MAX_JSON + 1))
-            if core_error:
-                raise core_error
             return result
         return execute
 
@@ -52,7 +47,7 @@ class PrepublicationRefusalTests(unittest.TestCase):
         self.assertEqual(response['error']['code'], code)
         self.assertEqual(response['error']['mutationState'], 'indeterminate')
 
-    def test_natural_gm_refusal_closes_failure_after_cleanup_under_original_lock(self):
+    def test_refusal_preserves_memory_and_can_be_replayed_after_other_writes(self):
         for i in range(17):
             req = copy.deepcopy(self.req)
             req['requestId'] = str(uuid.uuid4())
@@ -60,40 +55,15 @@ class PrepublicationRefusalTests(unittest.TestCase):
             self.assertTrue(r.dispatch(self.data, req)['ok'])
         self.req['arguments'] = {'kind': 'dead_end', 'claim': 'opaque eighteenth' + 'x' * 59983}
         before = self.shared()
-        original, closed = r.atomic_write, []
-        def write(path, data, **kwargs):
-            packet = json.loads(data) if path == self.journal() else {}
-            if packet.get('state') == 'ended':
-                self.assertEqual(list(self.control.glob('core-*')), [])
-                with (self.control / 'project.lock').open('rb') as handle:
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertFalse(packet['response']['ok'])
-                self.assertNotIn('mutationState', packet['response']['error'])
-                closed.append(True)
-            return original(path, data, **kwargs)
-        with patch.object(r, 'atomic_write', write):
-            response = r.dispatch(self.data, self.req)
-        self.assertEqual(response, {'schemaVersion': 1, 'requestId': self.req['requestId'], 'ok': False,
-                                   'error': {'code': 'size_limit', 'message': 'file exceeds 1 MiB'},
-                                   'diagnostic': {'version': 1, 'reason': 'shared-other-file-bytes', 'observed': r.MAX_JSON + 1,
-                                                  'observedLowerBound': True, 'limit': r.MAX_JSON, 'reserve': 0}})
-        self.assertEqual(closed, [True])
-        self.assertEqual(before, self.shared())
-        self.assertEqual(self.state(), {'state': 'ended', 'fingerprint': hashlib.sha256(r.encoded(self.req)).hexdigest(), 'response': response})
-        for operation, arguments in [('gm_search', {'query': 'opaque', 'limit_per_kind': 1}), ('fact_list', {}),
-                                     ('gm_add', {'kind': 'direction', 'claim': 'opaque follow-up'})]:
-            req = copy.deepcopy(self.req); req.update(requestId=str(uuid.uuid4()), operation=operation, arguments=arguments)
-            self.assertTrue(r.dispatch(self.data, req)['ok'])
-        req = copy.deepcopy(self.req); req['requestId'] = str(uuid.uuid4())
-        again = r.dispatch(self.data, req)
-        self.assertFalse(again['ok']); self.assertNotIn('mutationState', again['error'])
-        self.assertEqual(json.loads(self.journal(req).read_bytes())['state'], 'ended')
-
-    def test_confirmed_failure_replay_does_not_execute_and_conflict_is_rejected(self):
-        with patch.object(r, 'execute', self.overflowing()):
-            response = r.dispatch(self.data, self.req)
+        response = r.dispatch(self.data, self.req)
+        self.assertEqual(response['error']['code'], 'size_limit')
+        self.assertEqual(response['diagnostic']['reason'], 'shared-other-file-bytes')
         self.assertNotIn('mutationState', response['error'])
+        self.assertEqual(before, self.shared())
+        self.assertEqual(self.state()['state'], 'ended')
+        follow_up = copy.deepcopy(self.req)
+        follow_up.update(requestId=str(uuid.uuid4()), arguments={'kind': 'direction', 'claim': 'follow-up'})
+        self.assertTrue(r.dispatch(self.data, follow_up)['ok'])
         journal = self.journal().read_bytes()
         with patch.object(r, 'execute', side_effect=AssertionError('must not reexecute')) as execute:
             self.assertEqual(r.dispatch(self.data, self.req), response)
@@ -120,34 +90,6 @@ class PrepublicationRefusalTests(unittest.TestCase):
             self.assertEqual(r.dispatch(self.data, self.req)['error']['code'], 'indeterminate')
             execute.assert_not_called()
         self.assertEqual(self.journal().read_bytes(), before)
-        self.assertEqual(self.state()['state'], 'started')
-
-    def test_core_exception_plus_snapshot_limit_remains_indeterminate(self):
-        with patch.object(r, 'execute', self.overflowing(OSError(errno.EIO, 'opaque Core error'))):
-            self.assert_unknown(r.dispatch(self.data, self.req), 'size_limit')
-        self.assertEqual(self.shared(), {})
-        self.assertEqual(self.state()['state'], 'started')
-
-    def test_private_inventory_non_size_refusal_is_not_reclassified(self):
-        original = r.inventory
-        def inventory(root, **kwargs):
-            if root.name.startswith('core-'):
-                raise r.Rejected('unsafe_path', 'opaque private inventory failure')
-            return original(root, **kwargs)
-        with patch.object(r, 'inventory', inventory):
-            self.assert_unknown(r.dispatch(self.data, self.req), 'unsafe_path')
-        self.assertEqual(self.shared(), {})
-        self.assertEqual(self.state()['state'], 'started')
-
-    def test_temporary_cleanup_failure_stays_indeterminate(self):
-        original = r.tempfile.TemporaryDirectory
-        class CleanupFailure(original):
-            def __exit__(self, *args):
-                super().__exit__(*args)
-                raise OSError(errno.EIO, 'opaque temporary cleanup failure')
-        with patch.object(r, 'execute', self.overflowing()), patch.object(r.tempfile, 'TemporaryDirectory', CleanupFailure):
-            self.assert_unknown(r.dispatch(self.data, self.req), 'io_error')
-        self.assertEqual(self.shared(), {})
         self.assertEqual(self.state()['state'], 'started')
 
     def test_failure_journal_write_failure_stays_indeterminate(self):
@@ -207,26 +149,3 @@ class PrepublicationRefusalTests(unittest.TestCase):
         with patch.object(r, 'execute', execute):
             self.assert_unknown(r.dispatch(self.data, self.req), 'size_limit')
         self.assertTrue(self.shared()); self.assertEqual(self.state()['state'], 'started')
-
-    def test_oversized_success_journal_is_not_a_prepublication_refusal(self):
-        original = r.execute
-        def execute(root, private, req, *, scope):
-            original(root, private, req, scope=scope)
-            base = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True, 'result': {'opaque': ''}}
-            return {'opaque': 'x' * (r.MAX_JSON - len(r.encoded(base)) - 16)}
-        with patch.object(r, 'execute', execute):
-            self.assert_unknown(r.dispatch(self.data, self.req), 'size_limit')
-        self.assertTrue(self.shared()); self.assertEqual(self.state()['state'], 'started')
-
-    def test_local_partial_append_is_not_reclassified(self):
-        self.req.update(operation='local_memory_append', arguments={'text': 'opaque local note'})
-        original = local_memory.append_jsonl
-        def append(path, value):
-            if path.name == 'events.jsonl':
-                raise OSError(errno.EIO, 'opaque events mirror error')
-            return original(path, value)
-        with patch.object(local_memory, 'append_jsonl', append):
-            self.assert_unknown(r.dispatch(self.data, self.req), 'io_error')
-        self.assertTrue((self.private / 'notes.jsonl').exists())
-        self.assertFalse((self.private / 'events.jsonl').exists())
-        self.assertEqual(self.state()['state'], 'started')

@@ -18,7 +18,7 @@ async function fixture(t) {
   return dir;
 }
 
-if (!process.permission) test('repeat the persistence cases under real Node permissions with only a writable data root', async t => {
+if (!process.permission) test('Director, archive, succession, seed alerts and read slots persist under restricted Node permissions', async t => {
   const data = await fixture(t);
   const pkg = path.resolve(import.meta.dirname, '../packages/hana-math');
   const grants = [`--allow-fs-read=${pkg}`, `--allow-fs-read=${import.meta.filename}`, `--allow-fs-read=${data}`, `--allow-fs-write=${data}`];
@@ -27,49 +27,9 @@ if (!process.permission) test('repeat the persistence cases under real Node perm
   });
 });
 
-test('Director binding survives reopen', async t => {
-  const dataDir = await fixture(t), bucket = new Map();
-  const agent = { id: 'alpha', state: 'active', deletedAt: null, visibility: 'public', ownerPluginId: null };
-  const sdk = { dataDir, agents: { list: () => ({ agents: [agent] }) }, storage: { agent: () => bucket } };
-  const saved = await createHorizonAccess(sdk).bind({ agentId: agent.id, expectedRevision: 0 });
-  assert.equal(saved.revision, 1);
-  assert.deepEqual(await createHorizonAccess(sdk).settings(), saved);
-});
-
-test('archive receipt survives reopen; a rejected guard leaves the original snapshot and no temp', async t => {
-  const dataDir = await fixture(t);
-  const actor = { role: 'director', agentId: 'alpha' };
-  const entry = { action: 'create', idempotencyKey: 'test', kind: 'inspiration', body: 'synthetic' };
-  const receipt = await createHorizonArchive({ dataDir }).write(actor, entry);
-  const reopened = createHorizonArchive({ dataDir });
-  assert.deepEqual(await reopened.write(actor, entry), receipt);
-  await assert.rejects(reopened.write(actor, { ...entry, idempotencyKey: 'blocked' }, () => false), { code: 'HORIZONS_DENIED' });
-  assert.equal((await reopened.read(actor, { action: 'search' })).total, 1);
-  assert.deepEqual(await fs.readdir(path.join(dataDir, 'horizons')), ['archive.json']);
-});
-
 const projectId = 'project-source';
 const staging = { goalLineageId: projectId, currentActiveProjectId: projectId, currentWorkspaceGeneration: 1,
   stagedProjectId: 'project-next', sourceArtifactId: 'pa-000011112222', sourceContentHash: 'b'.repeat(64) };
-
-test('lineage staging is not a commit; only the atomic succession changes the active generation', async t => {
-  const dataDir = await fixture(t), service = createProjectLineageService({ dataDir });
-  await service.beginStaging(staging);
-  assert.equal((await service.read(projectId)).activeProjectId, projectId);
-  await service.commitSuccession({ goalLineageId: projectId, previousProjectId: projectId, newProjectId: staging.stagedProjectId,
-    newWorkspaceGeneration: 2, sourceArtifactId: staging.sourceArtifactId, sourceContentHash: staging.sourceContentHash });
-  assert.equal((await service.read(projectId)).activeProjectId, staging.stagedProjectId);
-  await assert.rejects(service.beginStaging(staging), { code: 'PROJECT_LINEAGE_CONFLICT' });
-});
-
-test('an appended seed alert returns its receipt exactly once', async t => {
-  const dir = await fixture(t);
-  await fs.mkdir(path.join(dir, 'research/projects', projectId), { recursive: true });
-  const result = await appendSeedReviewAlert(dir, projectId, { reason: 'synthetic' });
-  assert.equal(result.delivered, true);
-  const { alerts } = await readSeedReviewAlerts(dir, projectId);
-  assert.deepEqual(alerts.map(a => a.alertId), [result.alert.alertId]);
-});
 
 async function prepareSlot(data) {
   const root = path.join(data, 'research/core-calls');
@@ -83,9 +43,52 @@ async function prepareSlot(data) {
   } finally { await owner.dispose(); }
 }
 
-test('standalone managed read slot writes and checks its frames', async t => prepareSlot(await fixture(t)));
+if (process.permission) {
+  test('Director binding survives reopen', async t => {
+    const dataDir = await fixture(t), bucket = new Map();
+    const agent = { id: 'alpha', state: 'active', deletedAt: null, visibility: 'public', ownerPluginId: null };
+    const sdk = { dataDir, agents: { list: () => ({ agents: [agent] }) }, storage: { agent: () => bucket } };
+    const saved = await createHorizonAccess(sdk).bind({ agentId: agent.id, expectedRevision: 0 });
+    assert.equal(saved.revision, 1);
+    assert.deepEqual(await createHorizonAccess(sdk).settings(), saved);
+  });
 
-for (const method of process.permission ? ['writeFile'] : ['writeFile', 'sync']) {
+  test('archive receipt survives reopen; a rejected guard leaves the original snapshot and no temp', async t => {
+    const dataDir = await fixture(t);
+    const actor = { role: 'director', agentId: 'alpha' };
+    const entry = { action: 'create', idempotencyKey: 'test', kind: 'inspiration', body: 'synthetic' };
+    const receipt = await createHorizonArchive({ dataDir }).write(actor, entry);
+    const reopened = createHorizonArchive({ dataDir });
+    assert.deepEqual(await reopened.write(actor, entry), receipt);
+    await assert.rejects(reopened.write(actor, { ...entry, idempotencyKey: 'blocked' }, () => false), { code: 'HORIZONS_DENIED' });
+    assert.equal((await reopened.read(actor, { action: 'search' })).total, 1);
+    assert.deepEqual(await fs.readdir(path.join(dataDir, 'horizons')), ['archive.json']);
+  });
+
+  test('lineage staging is not a commit; only the atomic succession changes the active generation', async t => {
+    const dataDir = await fixture(t), service = createProjectLineageService({ dataDir });
+    await service.beginStaging(staging);
+    assert.equal((await service.read(projectId)).activeProjectId, projectId);
+    await service.commitSuccession({ goalLineageId: projectId, previousProjectId: projectId, newProjectId: staging.stagedProjectId,
+      newWorkspaceGeneration: 2, sourceArtifactId: staging.sourceArtifactId, sourceContentHash: staging.sourceContentHash });
+    assert.equal((await service.read(projectId)).activeProjectId, staging.stagedProjectId);
+    await assert.rejects(service.beginStaging(staging), { code: 'PROJECT_LINEAGE_CONFLICT' });
+  });
+
+  test('an appended seed alert returns its receipt exactly once', async t => {
+    const dir = await fixture(t);
+    await fs.mkdir(path.join(dir, 'research/projects', projectId), { recursive: true });
+    const result = await appendSeedReviewAlert(dir, projectId, { reason: 'synthetic' });
+    assert.equal(result.delivered, true);
+    const { alerts } = await readSeedReviewAlerts(dir, projectId);
+    assert.deepEqual(alerts.map(a => a.alertId), [result.alert.alertId]);
+  });
+
+  test('standalone managed read slot writes and checks its frames', async t => prepareSlot(await fixture(t)));
+}
+
+{
+  const method = process.permission ? 'writeFile' : 'sync';
   test(`injected ${method} failures propagate and leave no staged snapshot or lineage temp`, async t => {
     const dataDir = await fixture(t), service = createProjectLineageService({ dataDir });
     const file = path.join(dataDir, 'horizons/access.json');

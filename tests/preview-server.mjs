@@ -8,7 +8,6 @@ import researcherTemplate from '../packages/hana-math/researcher-template.genera
 const ui = path.resolve(fileURLToPath(new URL('../packages/hana-math/ui/', import.meta.url)));
 const mime = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const fixtureScript = `
-import { mountMathPanel } from '/ui/assets/math-view.mjs';
 const roles = ['main','refiner','worker','verifier'].map(id=>({id,name:id,agentId:null,avatarUrl:'./assets/avatars/role-'+id+'.png',avatarSource:'reference'}));
 const drafts = new Map();
 const models = [
@@ -26,14 +25,17 @@ const template = {
 };
 const people = [
   { ...template, profileId: 'iris', revision: 1, displayName: '若水', romanName: 'Iris',
-    avatarDataUrl: './assets/avatars/role-worker.png', model: { provider: 'openai-codex', id: 'gpt-6.1-sol' }, thinkingLevel: 'high' },
+    avatarDataUrl: './assets/avatars/role-worker.png', model: { provider: 'offline', id: 'saved-model' }, thinkingLevel: 'high' },
   { ...template, profileId: 'rowan', revision: 1, displayName: '远山', romanName: 'Rowan', cost: 2,
     avatarDataUrl: './assets/avatars/role-paper-citation.png', model: { provider: 'deepseek', id: 'deepseek-flash' } },
 ];
-const project = { projectId: 'demo', title: '等周不等式' };
-let roster = { revision: 1, capacity: 3, profileIds: ['iris', 'rowan'], suspended: [] };
-function researchers(init) {
-  if (!init.body) return Response.json({ ok: true, people, template, models, projects: [project],
+const projects = [{ projectId: 'demo', title: '等周不等式' }, { projectId: 'other', title: '第二个项目' }];
+const rosters = {
+  demo: { revision: 1, capacity: 3, profileIds: ['iris', 'rowan'], suspended: [] },
+  other: { revision: 1, capacity: 7, profileIds: [], suspended: [] },
+};
+async function researchers(init) {
+  if (!init.body) return Response.json({ ok: true, people, template, models, projects,
     writing: ${JSON.stringify(researcherTemplate.writing)}, standards: ${JSON.stringify(researcherTemplate.standards)} });
   const input = JSON.parse(init.body);
   if (input.action === 'profile') {
@@ -44,13 +46,20 @@ function researchers(init) {
     else people.push(profile);
     return Response.json({ ok: true, profile });
   }
-  if (input.action === 'authorize') roster = { ...input, revision: roster.revision + 1 };
+  const roster = rosters[input.projectId];
+  if (input.action === 'authorize') {
+    if (input.expectedRevision !== roster.revision) return Response.json({ ok: false, error: { code: 'POOL_CONFLICT' } }, { status: 409 });
+    Object.assign(roster, input, { revision: roster.revision + 1 });
+  }
   const members = people.filter(p => roster.profileIds.includes(p.profileId)).map(p => ({
     ...p, locallySuspended: roster.suspended.includes(p.romanName), suspended: roster.suspended.includes(p.romanName),
   }));
-  return Response.json({ ok: true, researchers: members, capacity: roster.capacity, remaining: roster.capacity, revision: roster.revision });
+  const reply = Response.json({ ok: true, researchers: members, capacity: roster.capacity, remaining: roster.capacity, revision: roster.revision });
+  if (input.action === 'read' && fixture.delayReads) await new Promise(resolve => fixture.waiting.push(resolve));
+  return reply;
 }
-const fixture = window.__mathPreview = {calls:[],failNext:false,saves:0};
+const fixture = window.__mathPreview = { calls: [], failNext: false, saves: 0, rosters, waiting: [] };
+const settings = { ok: true, agentId: null, revision: 0, agents: [{ id: 'demo', name: 'Demo Director' }] };
 let compilerPath = null;
 const texPanel = () => ({configuredPath:compilerPath,resolvedPath:compilerPath||'/fixture/bin/pdflatex',mode:compilerPath?'custom':'auto',available:true});
 function editor(id) {
@@ -63,6 +72,13 @@ async function request(url, init={}) {
   fixture.calls.push({url,method:init.method||'GET'});
   await new Promise(resolve=>setTimeout(resolve,60));
   if (url==='/settings/researchers') return researchers(init);
+  if (url==='/settings/horizons') {
+    if (init.method==='POST') {
+      settings.agentId=JSON.parse(init.body).agentId;
+      settings.revision++;
+    }
+    return Response.json(settings);
+  }
   if (url==='/panel') return Response.json({roles:{state:'ready',items:roles},tex:texPanel()});
   if (url==='/settings/tex' && init.method==='POST') {
     compilerPath=JSON.parse(init.body).compilerPath;
@@ -76,7 +92,11 @@ async function request(url, init={}) {
   if (!match) return Response.json({ok:false,error:{code:'NOT_FOUND',message:'未知测试请求'}},{status:404});
   const id=decodeURIComponent(match[1]);
   if ((init.method||'GET')==='GET') return Response.json({ok:true,editor:editor(id)});
-  if (fixture.failNext) {fixture.failNext=false; return Response.json({ok:false,error:{code:'FIXTURE_SAVE_ERROR',message:'模拟保存失败：草稿应被保留，真实 Agent 未被修改。'}},{status:500});}
+  if (fixture.failNext) {
+    const code = fixture.failNext;
+    fixture.failNext = null;
+    return Response.json({ ok: false, error: { code, message: '模拟保存失败' } }, { status: 500 });
+  }
   const body=JSON.parse(init.body); const current=editor(id);
   if (body.revision!==current.revision) return Response.json({ok:false,error:{code:'CONFLICT',message:'模拟版本冲突'}},{status:409});
   const updated={...current,...body,revision:'fixture-'+(++fixture.saves+1),isPreset:false,agentId:'fixture-'+id};
@@ -85,7 +105,11 @@ async function request(url, init={}) {
   const item=roles.find(item=>item.id===id); item.name=updated.name; item.avatarUrl=updated.avatarUrl; item.agentId=updated.agentId;
   return Response.json({ok:true,editor:structuredClone(updated)});
 }
-window.__mathPreviewReady = Promise.resolve(mountMathPanel(document.querySelector('main'), {request}));
+export const hana = {
+  ready: async () => {},
+  theme: { getSnapshot: () => ({ appearance: 'light' }), subscribe: () => () => {} },
+  api: { fetch: request },
+};
 `;
 
 const server = http.createServer(async (req, res) => {
@@ -100,7 +124,6 @@ const server = http.createServer(async (req, res) => {
       const source = await readFile(path.join(ui, 'panel.html'), 'utf8');
       const fixtureTheme = '<style id="isolated-fixture-theme">:root{color-scheme:light;--bg:#f7f3eb;--bg-card:#fffdf9;--bg-input:#fffdf9;--text:#3b342b;--text-light:#7b7469;--text-muted:#847d73;--border:#d5cec2;--accent:#668da0;--accent-hover:#557b8d;--accent-light:#dce9ed;--accent-rgb:102,141,160;--overlay-subtle:rgba(35,30,24,.035);--overlay-medium:rgba(35,30,24,.08);--overlay-light:rgba(35,30,24,.03);--shadow:rgba(35,30,24,.14)}</style>';
       const document = source.replace('</head>', fixtureTheme + '</head>')
-        .replace(/<script\b[^>]*src=["'][^"']*panel\.js["'][^>]*>\s*<\/script>/i, () => '<script type="module">' + fixtureScript + '</script>')
         .replace('<title>Math</title>', '<title>Math · isolated software fixture</title>');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(document);
@@ -109,7 +132,7 @@ const server = http.createServer(async (req, res) => {
     const relative = decodeURIComponent(url.pathname.replace(/^\/ui\//, '/')).replace(/^\/+/, '');
     const target = path.resolve(ui, relative);
     if (!target.startsWith(ui + path.sep) || !mime[path.extname(target)]) throw new Error('Unsupported fixture path');
-    const content = await readFile(target);
+    const content = relative === 'assets/sdk.js' ? fixtureScript : await readFile(target);
     res.writeHead(200, { 'Content-Type': mime[path.extname(target)] });
     res.end(content);
   } catch {

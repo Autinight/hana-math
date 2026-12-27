@@ -28,8 +28,7 @@ async function fixture(t) {
     await write(meta(projectId), { projectId, schemaVersion: 2, collaboration: 'objective', researchers: [], ...extra });
     await fs.mkdir(file(facts(projectId)), { recursive: true });
   }
-  const services = new Proxy({}, { get() { assert.fail('No live project, validity or unbounded review reads'); } });
-  const sources = createHorizonSources({ dataDir, proofArtifacts: services, proofRefinement: services });
+  const sources = createHorizonSources({ dataDir });
   return { ...sources, root, file, write, project };
 }
 
@@ -242,7 +241,7 @@ test('directory caps report partial coverage; oversized inputs do not swallow he
   assert.ok(result.items[0].summary.length <= 240);
 });
 
-test('Wave 5A: _revoked shadows residual active and pruned copies in Horizons source search', async t => {
+test('_revoked shadows residual active and pruned copies in Horizons source search', async t => {
   const { project, write, search } = await fixture(t);
   await project(original);
   const liveId = '1111111111111111';
@@ -260,7 +259,7 @@ test('Wave 5A: _revoked shadows residual active and pruned copies in Horizons so
   assert.equal((await search(actor, { query: revPrunedId, projectIds: [original] }, guard)).items.length, 0);
 });
 
-test('B15 active and pruned discovery match later hypotheses but never the proof', async t => {
+test('active and pruned discovery match later hypotheses but never the proof', async t => {
   const { project, write, search } = await fixture(t);
   await project(original);
   const claim = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';

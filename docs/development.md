@@ -25,7 +25,7 @@ git diff --check
 | 运行 Core 单测或集成测试 | `python3.12` 在 `PATH` 上。引擎接口见[合同](../engine/CONTRACTS.md)。 |
 | 验证页面与打包 | `npm ci` 安装 Electron 测试依赖。匹配版本的 UI 资源、头像和目标平台 Python 运行时另行准备。 |
 
-将 `HANA_SERVER` 指向含 `APPS.md` 的目标 Server 目录。在干净的隔离副本准备配套的后端与页面 SDK，保留已有安装。
+将 `HANA_SERVER` 指向含 `APPS.md` 的目标 Server 目录。在干净的隔离副本准备配套的后端与页面 SDK，保留已有安装。定向回归使用下方的 `NODE26` 和 `HANA_SERVER_ROOT`，便于复查[离线模型请求](../tests/helpers/pi-requests.mjs)。
 
 ```sh
 SDK_ARCHIVE="$HANA_SERVER/skills2set/hana-app-creator/assets/sdk/hana-app-sdk.tgz"
@@ -34,11 +34,7 @@ mkdir -p "$app/sdk" &&
   tar -xf "$SDK_ARCHIVE" -C "$app/sdk" --strip-components 2 package/dist &&
   cp "$app/sdk/ui.js" "$app/ui/assets/sdk.js" &&
   cp "$app/sdk/app-ui.js" "$app/sdk/app-ui.css" "$app/ui/assets/"
-```
 
-`npm test` 自动选择 Node 26。定向命令使用下面的 `NODE26`。设置 `HANA_SERVER_ROOT` 后可核对[离线模型请求](../tests/helpers/pi-requests.mjs)。如有本地 Danus 检出，可设置 `HANA_TEST_DANUS_REPO` 运行[看板对照](../tests/dashboard-project-overview.test.mjs)。
-
-```sh
 NODE26=$(node --input-type=module -e 'import {selectNode} from "./scripts/test.mjs"; console.log(selectNode())')
 export HANA_SERVER_ROOT="$HANA_SERVER"
 ```
@@ -47,7 +43,7 @@ export HANA_SERVER_ROOT="$HANA_SERVER"
 
 - 从公开入口跟到写入者。删除操作前分别核对会话调用、[独立 Python 接口](../engine/CONTRACTS.md#compatibility-boundaries)、离线诊断和历史读取。旧记录仍需读取时保留读取与失效处理。
 - 同步数据的保证可以复用。跨宿主调用后，代理归属、委派、停止代次或读取授权可能变化，在写入或交付前核对仍有效的凭据。
-- 测试保护可观察的结果。改写旧用例时保留能暴露错误的最小场景。原契约失效或已有等效覆盖时，随变更说明取舍。只改说明或样式时按需核对效果。
+- 按[测试取舍原则](../AGENTS.md#测试取舍)审查要求，改写时保留能暴露真实错误的最小场景，随变更说明取舍。只改说明或样式时按需核对效果。
 - 区分明确失败与结果未明。后者先查原任务、写入回执及资源归属。对账规则见[写入超时](architecture/runtime.md#写入超时能否重试)。
 
 ## 按改动选择验证
@@ -59,12 +55,15 @@ npm test
 (cd engine && PYTHONPATH=src python3.12 -B -m unittest discover -s tests)
 ```
 
-以下 macOS [布局测试](../tests/dashboard-layout.cjs)用合成数据检查研究看板和论文工作室的宽窄窗口与明暗主题，不启动完整宿主。先建父目录 `dist/`，最后一级由脚本创建；重复运行时换一个尚不存在的输出目录。研究视野另见[布局和权限测试](architecture/horizons.md#本地验证)。
+Core 登记与重放另跑[独立回放](../engine/README.md#local-tests)。改归档、Windows 暂存或 Python 验证工具时，分别运行对应的独立检查。它们使用合成目录，未提供真实暂存目录时会跳过清单比对。
 
 ```sh
-mkdir -p dist
-./node_modules/.bin/electron tests/dashboard-layout.cjs packages/hana-math/ui dist/dashboard-layout-01
+python3.12 -B tests/archive-core-ipc.test.py
+python3.12 -B tests/test_build_win_x64.py
+python3.12 -B tests/test_verify_windows_python.py
 ```
+
+设置页、看板、导出的证明图和研究视野按[页面验证](checklist.md#页面验证)运行 Electron 场景。
 
 用同一发行版的官方校验器和隔离 Host 做[启动验收](checklist.md#隔离验证)。指向本地 Electron 的绝对路径，让 Server 的子进程也能找到它。
 

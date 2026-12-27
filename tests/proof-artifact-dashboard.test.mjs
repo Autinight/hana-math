@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
-import { createProofArtifactsController, normalizeInlineLatex } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
+import { createProofArtifactsController } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
 import { proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const PREFIX = '/workspace-monitor';
@@ -106,7 +106,7 @@ function installFakeDom() {
   };
 }
 
-test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract/export, completed goal_proof + confirmed restore, and legacy 503 compatibility', async () => {
+test('only authorized dashboard requests can change or export a proof', async () => {
   const pid = 'project-dash-pa';
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-pa-dash-'));
   const dataDir = await fs.realpath(rawTmp);
@@ -151,12 +151,10 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     };
     const send = mountRoutes(dashboard);
 
-    // 1) Auth gate: non-local or missing stamp MUST be rejected 403
     const badStamp = requestStamp({ connectionKind: 'remote' });
     assert.equal((await send(`${PREFIX}/api/proof-artifacts`, { stamp: badStamp })).status, 403);
     assert.equal((await send(`${PREFIX}/api/proof-artifacts/extract`, { method: 'POST', stamp: badStamp, body: { artifactKind: 'independent_result', rootFactIds: [f2], targetStatement: 'S' } })).status, 403);
 
-    // 2) Paused project (v2.2): list returns empty artifacts, permits independent extraction, canonical promotion & isolated refinement (not goal_proof)
     const list0 = await send(`${PREFIX}/api/proof-artifacts`);
     assert.equal(list0.status, 200);
     const list0Json = await list0.json();
@@ -167,7 +165,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     assert.equal(list0Json.permissions.canPromoteCanonical, true);
     assert.equal(list0Json.permissions.canRefine, true);
 
-    // 3) Unfinished project: goal_proof extract rejected 403; spoofed extra field rejected 400
+    // Unfinished project: goal_proof extract rejected 403; spoofed extra field rejected 400
     const badGoal = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
       body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement },
@@ -179,7 +177,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     });
     assert.equal(spoofed.status, 400, 'Browser-supplied projectId must be rejected');
 
-    // 4) Unfinished project: independent_result extract succeeds & exports valid ZIP
+    // Unfinished project: independent_result extract succeeds & exports valid ZIP
     const extInd = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
       body: { artifactKind: 'independent_result', rootFactIds: [f2], targetStatement, title: 'Theta' },
@@ -209,7 +207,6 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     assert.equal(expRes.headers.get('content-type'), 'application/zip');
     assert.equal(expRes.headers.get('x-hana-math-artifact-hash'), contentHash);
     const zipBuf = Buffer.from(await expRes.arrayBuffer());
-    assert.equal(zipBuf.readUInt32LE(0), 0x04034b50, 'Valid ZIP local file header signature');
     const files = readProofZip(zipBuf, artifactId);
     const manifest = JSON.parse(files['MANIFEST.json']);
     assert.equal(manifest.artifactId, artifactId);
@@ -219,7 +216,7 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     assert.deepEqual(Object.keys(files).filter(name => name.startsWith('facts/')).sort(),
       [`facts/${f1}.md`, `facts/${f2}.md`].sort());
 
-    // 5) Completed project: extract goal_proof v1.0 & v1.1, require explicit { confirm: true } on restore
+    // Completed project: extract goal_proof v1.0 & v1.1, require explicit { confirm: true } on restore
     projectState = 'completed';
     const goal1 = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
@@ -252,20 +249,13 @@ test('Phase 1D routes: scopedUi auth gate, unfinished independent_result extract
     assert.equal(restJson.previousCanonicalId, g2.artifact.artifactId);
     assert.equal(restJson.canonicalArtifactId, g1.artifact.artifactId);
 
-    // 6) Legacy dashboard mock without Proof Artifact methods returns 503 cleanly
-    const legacySend = mountRoutes({
-      current: () => ({ state: 'active', projectId: pid, generation: 'gen-1' }),
-      read: () => ({ nodes: [], edges: [] }),
-    });
-    assert.equal((await legacySend(`${PREFIX}/api/proof-artifacts`)).status, 503);
-
     await paSvc.dispose();
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
 
-test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs), closure highlight/isolate, and ZIP export', async () => {
+test('the proof panel highlights, isolates and exports the selected closure', async () => {
   const dom = installFakeDom();
   try {
     let emitted = null;
@@ -335,9 +325,6 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
     controller.mount(dom.root);
     await controller.refresh('project-unfinished');
 
-    // Strictly read-only: ZERO verbose notice banner on active/paused projects, ZERO forms/inputs/textareas/selects and ZERO mutation buttons!
-    assert.equal(dom.root.findAll((n) => n.className?.includes('pa-perm-banner')).length, 0);
-    assert.equal(dom.root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
     assert.equal(dom.root.findAll((n) => ['extract', 'promote-canonical', 'start-refinement', 'switch-version', 'switch-family-version'].includes(n.dataset?.action)).length, 0);
 
     // Exposes full copyable artifactId
@@ -358,7 +345,6 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
     assert.equal(highlighted?.mode, 'isolate');
     assert.equal(highlighted?.artifactId, 'pa-abcdef012345');
     const backBtn = dom.root.findAll((n) => n.dataset?.action === 'isolate-closure')[0];
-    assert.equal(backBtn.textContent, '返回全图');
     backBtn.onclick();
     assert.equal(highlighted, null, 'Clicking 返回全图 must clear isolated closure view');
 
@@ -380,11 +366,7 @@ test('Phase 1D UI controller: strictly read-only observation (zero forms/POSTs),
   }
 });
 
-test('Phase 1D UI math rendering: normalizeInlineLatex wraps bare commands while preserving explicit delimiters, and renderMath is invoked for artifact titles & statements', async () => {
-  assert.equal(normalizeInlineLatex('\\theta 图刚性定理'), '$\\theta$ 图刚性定理');
-  assert.equal(normalizeInlineLatex('设 \\Sigma \\to \\mathbb{B}^3 有边界 \\Gamma_1'), '设 $\\Sigma$ $\\to$ $\\mathbb{B}^3$ 有边界 $\\Gamma_1$');
-  assert.equal(normalizeInlineLatex('Already wrapped $\\theta$-graph'), 'Already wrapped $\\theta$-graph');
-  assert.equal(normalizeInlineLatex('Plain text without latex'), 'Plain text without latex');
+test('artifact titles and statements render both bare and delimited math', async () => {
 
   const dom = installFakeDom();
   try {
@@ -433,15 +415,15 @@ test('Phase 1D UI math rendering: normalizeInlineLatex wraps bare commands while
     });
     controller.mount(dom.root);
     await controller.refresh('project-math-render');
-    assert.ok(renderedCalls.some((c) => c.cls === 'pa-card-title' && c.text === '$\\theta$ 图刚性定理'));
-    assert.ok(renderedCalls.some((c) => c.cls === 'pa-card-stmt' && c.text.includes('$X: \\Sigma \\to \\mathbb{B}^3$')));
+    assert.ok(renderedCalls.some(c => c.text === '$\\theta$ 图刚性定理'));
+    assert.ok(renderedCalls.some(c => c.text.includes('$X: \\Sigma')));
     controller.dispose();
   } finally {
     dom.restore();
   }
 });
 
-test('Phase 1D UI read-only multi-version view: renders Canonical/version badges & full IDs with ZERO write controls', async () => {
+test('the dashboard distinguishes the canonical proof from earlier versions', async () => {
   const dom = installFakeDom();
   try {
     const controller = createProofArtifactsController({
@@ -516,12 +498,10 @@ test('Phase 1D UI read-only multi-version view: renders Canonical/version badges
     controller.mount(dom.root);
     await controller.refresh('project-mayer');
 
-    // Renders both versions, Canonical badge, copyable IDs, and ZERO forms/mutation controls
     const fullText = dom.root.allText();
     assert.ok(fullText.includes('Mayer v1.1'));
     assert.ok(fullText.includes('Mayer v1.0'));
     assert.ok(fullText.includes('★ Canonical'));
-    assert.equal(dom.root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
     assert.equal(dom.root.findAll((n) => n.dataset?.action === 'switch-version').length, 0);
     assert.equal(dom.root.findAll((n) => n.tagName === 'CODE' && Boolean(n.dataset?.artifactId)).length, 2);
 

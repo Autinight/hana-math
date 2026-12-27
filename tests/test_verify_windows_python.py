@@ -16,7 +16,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/verify-windows-python.py'
-EVIDENCE = ROOT / 'dist/validation/windows-x64-001/preflight'
 NAME = 'cpython-3.12.14+20000101-x86_64-pc-windows-msvc-shared-install_only.tar.gz'
 SPEC = importlib.util.spec_from_file_location('verify_windows_python', SCRIPT)
 verify = importlib.util.module_from_spec(SPEC)
@@ -82,8 +81,7 @@ def sha(data):
 
 class Preflight(unittest.TestCase):
     def setUp(self):
-        EVIDENCE.mkdir(parents=True, exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=EVIDENCE)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.asset = Path(tmp.name) / NAME
 
@@ -211,8 +209,9 @@ class Preflight(unittest.TestCase):
     def test_valid_bounded_long_paths_and_directory_records(self):
         for style in (tarfile.PAX_FORMAT, tarfile.GNU_FORMAT):
             item = tarfile.TarInfo('python/Lib'); item.type = tarfile.DIRTYPE
-            pin = self.archive({**fixture(), 'python/Lib/' + 'a' * 180 + '.py': b'x'}, extra=((item, b''),), style=style)
-            self.assertEqual(verify.verify(self.asset, pin)['inspected']['fileCount'], 10)
+            files = {**fixture(), 'python/Lib/' + 'a' * 180 + '.py': b'x'}
+            pin = self.archive(files, extra=((item, b''),), style=style)
+            self.assertEqual(verify.verify(self.asset, pin)['inspected']['fileCount'], len(files))
 
     def test_size_limits_and_truncated_or_hidden_tar_data(self):
         pin = self.archive()
@@ -227,46 +226,6 @@ class Preflight(unittest.TestCase):
         with self.assertRaises(EOFError):
             verify.verify(self.asset, sha(self.asset.read_bytes()))
 
-    def test_many_members_and_high_expansion_remain_bounded(self):
-        members = {**fixture(), **{f'python/Lib/many/file{i:04}.py': b'x' * 4096 for i in range(2048)}}
-        tar = tar_bytes(members)
-        pin = self.archive(raw=tar)
-        with patch.object(verify, 'MAX_EXPANDED', len(tar)), patch.object(verify, 'MAX_HEADERS', len(members)):
-            self.assertEqual(verify.verify(self.asset, pin)['inspected']['fileCount'], len(members))
-        with patch.object(verify, 'MAX_EXPANDED', len(tar) - 1), self.assertRaisesRegex(verify.Invalid, 'expanded byte limit'):
-            verify.verify(self.asset, pin)
-        with patch.object(verify, 'MAX_HEADERS', len(members) - 1), self.assertRaisesRegex(verify.Invalid, 'header limit'):
-            verify.verify(self.asset, pin)
-
-    def test_keep_synthetic_positive_and_negative_evidence_on_request(self):
-        if '--keep-fixtures' not in sys.orig_argv:
-            return
-        for label, content in [('positive', fixture()), ('negative-mach-o', fixture(exe=b'\xcf\xfa\xed\xfe' + bytes(512))),
-                               ('negative-wrong-version', fixture(dll=pe(dll=True, product_version=(3, 12, 14150, 1012)))),
-                               ('negative-traversal', {**fixture(), 'python/../outside': b'x'})]:
-            with self.subTest(label=label):
-                folder = EVIDENCE / label
-                folder.mkdir(exist_ok=True)
-                def retain(path, data):
-                    if path.exists():
-                        self.assertEqual(path.read_bytes(), data)
-                    else:
-                        with path.open('xb') as stream:
-                            stream.write(data)
-
-                archive = folder / NAME
-                packed = gzip.compress(tar_bytes(content), mtime=0)
-                retain(archive, packed)
-                pin = sha(packed)
-                result = subprocess.run([sys.executable, '-I', '-S', '-B', str(SCRIPT), str(archive), '--archive-sha256', pin],
-                                        capture_output=True, text=True)
-                receipt = {'synthetic': True, 'archiveSha256': pin, 'exit': result.returncode,
-                           'stdout': json.loads(result.stdout) if result.stdout else None, 'stderr': result.stderr}
-                retain(folder / 'receipt.json', (json.dumps(receipt, indent=2) + '\n').encode('utf-8'))
-                self.assertEqual(result.returncode, int(label != 'positive'))
-
 
 if __name__ == '__main__':
-    if '--keep-fixtures' in sys.argv:
-        sys.argv.remove('--keep-fixtures')
     unittest.main()

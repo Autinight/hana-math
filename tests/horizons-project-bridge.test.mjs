@@ -122,7 +122,7 @@ async function finishSetup(f, { projectId, taskId }) {
   assert.equal(f.tasks.get(taskId).status, 'completed');
 }
 
-test('17: empty abandonment produces no review; a new result leaves a readable, independent review without publication', async t => {
+test('empty abandonment produces no review; a new result leaves a readable, independent review without publication', async t => {
   const { f, projects, sourceProjectId: projectId, base, submit, extract } = await setup(t);
   const proofRefinement = projects.proofRefinement;
   const open = () => createHorizonReviews({ dataDir: f.dataDir, proofRefinement });
@@ -156,7 +156,7 @@ test('17: empty abandonment produces no review; a new result leaves a readable, 
   assert.deepEqual((await proofRefinement.getDiscoveryReview(ref)).review, review);
 });
 
-test('25: ordinary references are not predecessors; queued setup and a separate explicit start use the creator service', async t => {
+test('ordinary references are not predecessors; queued setup and a separate explicit start use the creator service', async t => {
   const { f, projects, sourceProjectId, base, worker, prepare, run, idle, links } = await setup(t);
   const { handoffId } = await prepare({ referenceProjectIds: [sourceProjectId] });
   assert.equal((await projects.list(origin)).projects.length, 1);
@@ -239,7 +239,7 @@ test('an ordinary Goal start before the first check keeps the verified link and 
   assert.equal(f.calls.sends.length, 1);
 });
 
-test('27: cancelling a queued setup keeps its identity for checking, never recreates or starts it', async t => {
+test('cancelling a queued setup keeps its identity for checking, never recreates or starts it', async t => {
   const { f, projects, prepare, run, links } = await setup(t);
   const { handoffId } = await prepare();
   const { projectId, taskId } = await run('execute', handoffId);
@@ -257,7 +257,7 @@ test('27: cancelling a queued setup keeps its identity for checking, never recre
   assert.equal(f.calls.sends.length, 0);
 });
 
-test('25–27: evolving branch and lost fork response still mount exactly the pinned immutable closure once', async t => {
+test('evolving branch and lost fork response still mount exactly the pinned immutable closure once', async t => {
   const { projects, sourceProjectId, base, submit, extract, prepare, run, idle, links } = await setup(t);
   const baseline = await extract(base, square);
   const refinement = projects.proofRefinement;
@@ -307,7 +307,7 @@ test('25–27: evolving branch and lost fork response still mount exactly the pi
   assert.equal((await run('check', handoffId)).state, 'started');
 });
 
-test('26: a real fork from a different artifact retains its ID but is never linked, retried or started', async t => {
+test('a real fork from a different artifact retains its ID but is never linked, retried or started', async t => {
   const { projects, sourceProjectId, base, submit, extract, prepare, run, idle, links } = await setup(t);
   const pinned = await extract(base, square);
   const root = await submit(positive, 'Adding one to a nonnegative real number gives a positive number.', [base]);
@@ -325,7 +325,7 @@ test('26: a real fork from a different artifact retains its ID but is never link
   await idle(projectId);
 });
 
-test('27: queued callback survives lost create response; missing startup evidence delays links until reconciled', async t => {
+test('queued callback survives lost create response; missing startup evidence delays links until reconciled', async t => {
   const { f, projects, prepare, run, idle, links } = await setup(t);
   const { handoffId } = await prepare();
   await assert.rejects(run('execute', handoffId, { ...projects, async create(...args) {
@@ -352,7 +352,7 @@ test('27: queued callback survives lost create response; missing startup evidenc
   await idle(projectId);
 });
 
-test('T54 a handoff pins a private team without granting or starting it, including after a name change', async t => {
+test('a handoff pins a private team without granting or starting it, including after a name change', async t => {
   const f = await fixture(t, { recoveryIdle: true });
   const { sdk, dataDir, service: projects } = f;
   const pool = createPrivatePool(sdk);
@@ -422,7 +422,7 @@ test('T54 a handoff pins a private team without granting or starting it, includi
   assert.equal((await run({ ...prepare, researchers: [], idempotencyKey: 'alone' })).state, 'prepared');
 });
 
-test('T54 a private derivation recovers the pinned project and needs its own matching grant before start', async t => {
+test('a private derivation recovers the pinned project and needs its own matching grant before start', async t => {
   const { f, projects, pool, sourceProjectId, base, extract, prepare, run, idle } = await setup(t);
   const { artifactId: sourceArtifactId, contentHash } = await extract(base, square);
   const team = { researchers: ['Iris'], capacity: 2 };

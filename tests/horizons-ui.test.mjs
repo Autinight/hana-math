@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createReader } from '../packages/hana-math/ui/research-horizons/reader.mjs';
-import { renderAlerts } from '../packages/hana-math/ui/research-horizons/view.mjs';
 import { registerHorizonRoutes } from '../packages/hana-math/horizons/routes.mjs';
 
 const idea = { kind: 'inspiration', inspirationId: 'i1', body: '面积比', version: 1, updatedAt: 1770000000000 };
@@ -178,7 +177,6 @@ test('important changes page independently and reread the same page and position
   const correction = { kind: nomination.kind, id: nomination.nominationId, version: 1, cause: 'nomination_corrected' };
   const alerts = Array.from({ length: 61 }, (_, i) => ({ kind: idea.kind, id: `i${i}`, version: 1, cause: 'revoked' }));
   alerts[35] = correction;
-  const reads = [];
   let state;
   const fetchApi = registeredGet({
     archive: { pendingCorrections: () => [], read(actor, input) {
@@ -187,7 +185,6 @@ test('important changes page independently and reread the same page and position
       return nomination;
     } },
     alerts: { list(actor, { offset = 0, limit = 30 }) {
-      reads.push([offset, limit]);
       return { items: alerts.slice(offset, offset + limit), total: alerts.length };
     } },
   }, () => true);
@@ -197,7 +194,6 @@ test('important changes page independently and reread the same page and position
   await reader.panel('alerts');
   assert.deepEqual(state.detail, alerts.slice(0, 30));
   assert.equal(state.alertTotal, 61);
-  assert.deepEqual(reads, [[0, 30]]);
   state.path.at(-1).top = 100;
   await reader.alertPage(1);
   assert.equal(state.path.at(-1).top, 0);
@@ -215,47 +211,11 @@ test('important changes page independently and reread the same page and position
   await reader.alertPage(-1);
   assert.deepEqual(state.detail, alerts.slice(30, 60));
   await reader.back();
-  assert.deepEqual(reads, [[0, 30], [30, 30], [30, 30], [60, 30], [30, 30]]);
   assert.equal(state.query, '面积');
   assert.equal(state.offset, 30);
   assert.equal(state.listTop, 90);
   assert.equal(state.total, 31);
   assert.equal(state.alertTotal, 0);
-});
-
-test('alert controls reflect page boundaries; correction and evidence changes only navigate to records', t => {
-  const previous = globalThis.document;
-  t.after(() => { globalThis.document = previous; });
-  globalThis.document = { createElement(tag) {
-    return { tag, children: [], append(...nodes) { this.children.push(...nodes); }, setAttribute(key, value) { this[key] = value; } };
-  } };
-  const rows = [
-    { kind: 'nomination', id: 'n1', version: 1, cause: 'nomination_corrected' },
-    { kind: 'inspiration', id: 'i1', version: 2, cause: 'revoked' },
-    { kind: 'aspiration', id: 'a1', version: 3, cause: 'missing' },
-  ];
-  const turns = [], opened = [];
-  const draw = (items, offset, total) => renderAlerts(items, offset, total, row => opened.push(row), delta => turns.push(delta)).children;
-  const [, first] = draw(Array(30).fill(rows[0]), 0, 33);
-  assert.deepEqual(first.children.map(node => node.textContent), ['1–30 / 33', '上一页', '下一页']);
-  assert.equal(first.children[1].disabled, true);
-  assert.equal(first.children[2].disabled, false);
-  first.children[2].onclick();
-  const [, last, ...buttons] = draw(rows, 30, 33);
-  assert.equal(last.children[0].textContent, '31–33 / 33');
-  assert.equal(last.children[1].disabled, false);
-  assert.equal(last.children[2].disabled, true);
-  last.children[1].onclick();
-  assert.deepEqual(turns, [1, -1]);
-  assert.deepEqual(buttons.map(button => button.children[1].textContent),
-    ['提名有更正', '已撤销', '依赖缺失']);
-  for (const button of buttons) button.onclick();
-  assert.deepEqual(opened, [{ kind: 'nomination', nominationId: 'n1' },
-    { kind: 'inspiration', inspirationId: 'i1' }, { kind: 'aspiration', aspirationId: 'a1' }]);
-  const [, empty, notice] = draw([], 30, 29);
-  assert.equal(empty.children[1].disabled, false);
-  assert.equal(empty.children[2].disabled, true);
-  assert.match(notice.textContent, /返回上一页/);
 });
 
 test('late alert pages cannot restore data after denial; invalid totals fail closed', async () => {

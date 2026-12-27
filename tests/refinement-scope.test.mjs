@@ -8,7 +8,7 @@ import { scopedCallOptions } from '../packages/hana-math/runtime/research-runtim
 import { createPackagedRuntime } from './helpers/proof-runtime-fixture.mjs';
 import { seedFacts } from './helpers/proof-core-fixture.mjs';
 
-test('Phase 2B: real research-runtime -> Python Core enforces hard closure isolation and explicit import unblocks facts', async (t) => {
+test('the packaged Core isolates branch reads and citations until a dependency is imported', async (t) => {
   const { dataDir, bridge } = await createPackagedRuntime(t);
   const projectId = 'project-ref2b-hard';
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
@@ -81,7 +81,7 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
     forbiddenFactIds: [...initialScope.forbiddenFactIds],
   };
 
-  // 1. Scoped worker can read in-closure base, CANNOT read ext1
+  // Scoped worker can read in-closure base, CANNOT read ext1
   const baseFact = await bridge.call(workerBinding, 'fact_get', { fact_id: ids.base }, undefined, scopedCallOptions(undefined, coreScopeInitial));
   assert.equal(baseFact.fact_id, ids.base);
 
@@ -90,7 +90,7 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
     (err) => err?.coreError?.code === 'fact_out_of_refinement_scope',
   );
 
-  // 2. Scoped worker CANNOT search outside facts or read original GM / subgoals
+  // Scoped worker CANNOT search outside facts or read original GM / subgoals
   const searchOut = await bridge.call(workerBinding, 'fact_search', { query: 'EPSILON_OUTSIDE', limit: 10 }, undefined, scopedCallOptions(undefined, coreScopeInitial));
   assert.equal(searchOut.results.length, 0);
 
@@ -102,7 +102,7 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
   await assert.rejects(nearby({ anchorId: 'sg-hidden' }), err => err.coreError?.code === 'refinement_subgoal_isolated');
   await assert.rejects(nearby({ anchorId: ids.ext1 }), err => err.coreError?.code === 'fact_out_of_refinement_scope');
 
-  // 3. Scoped worker CANNOT submit proof citing ext1 (out-of-scope) or mid (direct forbid) or root (transitive forbid!)
+  // Scoped worker CANNOT submit proof citing ext1 (out-of-scope) or mid (direct forbid) or root (transitive forbid!)
   await assert.rejects(
     () => bridge.call(workerBinding, 'prepare_submission', {
       statement: 'Attempt citing unimported external fact.',
@@ -121,11 +121,11 @@ test('Phase 2B: real research-runtime -> Python Core enforces hard closure isola
     (err) => err?.coreError?.code === 'predecessor_forbidden_in_refinement',
   );
 
-  // 4. Unscoped Explorer/Main retains full read-only visibility
+  // Unscoped Explorer/Main retains full read-only visibility
   const unscopedExt = await bridge.call(mainBinding, 'fact_get', { fact_id: ids.ext1 });
   assert.equal(unscopedExt.fact_id, ids.ext1);
 
-  // 5. Explicit importProjectFacts pulls FULL transitive closure (ext1 + ext0) into branch -> now worker CAN read & cite ext1!
+  // Explicit importProjectFacts pulls FULL transitive closure (ext1 + ext0) into branch -> now worker CAN read & cite ext1
   const imported = await refinement.importProjectFacts({
     projectId,
     branchId: branch.branchId,

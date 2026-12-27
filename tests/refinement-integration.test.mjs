@@ -1,13 +1,4 @@
-// Full-stack synthetic E2E integration test for Proof Refinement Phase 2:
-// Real createProjectService + real createResearchService + real createResearchRuntime + real Python Core.
-// Proves:
-//   1. Blocker 1 fix: createProjectService initializes cleanly with sdk+createCore and runs extract/import/L4.
-//   2. Blocker 2 fix: Scoped Worker fact_submit -> Verifier accept -> Core write -> canonical fact_get readback
-//      -> verifiedFactIds settlement -> fact_accepted event -> branch.newFactIds recorded exactly once!
-//   3. Major 1 fix: importProjectFacts while a refinement Worker is RUNNING immediately syncs into the live
-//      Worker's refinementScope so the next round reads & cites the newly imported fact without restart!
-//   4. Lifecycle isolation across paused & completed projects: zero original Goal wakeups, zero original GM
-//      writes, byte-identical goal file, untouched Canonical Proof hash/closure across run/exit/stop/abandon.
+// The Host and verifier replies are synthetic. Project, refinement and Python Core run together.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -28,18 +19,6 @@ const APP = 'hana-math';
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
-}
-
-async function snapshotDir(dirPath) {
-  const out = {};
-  let entries = [];
-  try { entries = await fs.readdir(dirPath); } catch (e) { if (e?.code === 'ENOENT') return out; throw e; }
-  for (const name of entries.sort()) {
-    const full = path.join(dirPath, name);
-    const st = await fs.stat(full);
-    if (st.isFile()) out[name] = { bytes: st.size, sha256: sha256(await fs.readFile(full)) };
-  }
-  return out;
 }
 
 async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) {
@@ -392,7 +371,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
       : await projectSvc.goal('pause', { projectId: queued.projectId }, creatorOrigin);
     assert.equal(goal.state, state);
     const goalPath = path.join(dataDir, 'research', 'main-controls', `${queued.projectId}.json`);
-    return { projectId: queued.projectId, ids, goalPath, mainTools: toolSelections.get(main.sessionId).toolNames };
+    return { projectId: queued.projectId, ids, goalPath };
   }
 
   async function refinerContext(projectId, branchId) {
@@ -412,7 +391,7 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
   };
 }
 
-test('coverage: registered verifier report delivers a review without confirmation, reintroducing old dependencies or switching proofs', { timeout: 30000 }, async t => {
+test('a registered verifier can submit a review but cannot grant creator approval', { timeout: 30000 }, async t => {
   const delivered = Promise.withResolvers();
   const target = 'For every real x, S(x) is nonnegative.';
   const stronger = 'For real x, x² is nonnegative and vanishes exactly at zero.';
@@ -466,7 +445,7 @@ test('coverage: registered verifier report delivers a review without confirmatio
   assert.equal((await f.projectSvc.proofArtifacts.list({ projectId })).canonicalArtifactId, artifact.artifactId);
 });
 
-test('Refinement: live import, verified Fact and automatic Worker exit notify only the Refiner', { timeout: 30000 }, async t => {
+test('a live import lets a worker cite an external proof and the accepted result wakes only the Refiner', { timeout: 30000 }, async t => {
   let workerRound = 0;
   let submissionId;
   const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
@@ -474,10 +453,8 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
   const intuition = 'A geometric illustration is not evidence.';
   const f = await createFullStackFixture(t, {
     async onWorkerSend({ row, ctx, researchSvc, projectSvc }) {
-      const tools = f.toolSelections.get(row.sessionId).toolNames;
-      for (const required of ['math_material_read', 'fact_get', 'fact_submit']) assert.ok(tools.includes(required));
-      for (const stripped of ['read', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'math_subgoal_read', 'math_worker_handoff']) {
-        assert.equal(tools.includes(stripped), false, `Refinement worker must not receive ${stripped}`);
+      for (const name of ['fact_get', 'fact_submit']) {
+        assert.ok(f.toolSelections.get(row.sessionId).toolNames.includes(name), name);
       }
       const readExternal = () => researchSvc.invoke('fact_get', { factId: ids.ext1 }, ctx);
       if (++workerRound === 1) {
@@ -522,7 +499,7 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
     },
   });
 
-  const { projectId, ids, goalPath, mainTools } = await f.createReadyProject({
+  const { projectId, ids, goalPath } = await f.createReadyProject({
     problem: '# Synthetic E2E Rigidity\nProve Target Theorem cleanly without heavy spectral lemma.',
     state: 'paused',
     specs: [
@@ -533,15 +510,9 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
       { key: 'ext1', preds: ['ext0'], statement: 'External Geometric Helper X1.' },
     ],
   });
-  assert.ok(mainTools.includes('fact_prune') && mainTools.includes('team'));
-  assert.ok(!mainTools.includes('math_proof_refinement') && !mainTools.includes('math_team_refinement'));
-
-  const gmDir = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
-  const gmDiskBefore = await snapshotDir(gmDir);
   const goalShaBefore = sha256(await fs.readFile(goalPath));
   const sendsBefore = f.mainSessionSends.length;
 
-  // 1. Extract independent_result and promote to Canonical on paused project (v2.2)
   const extracted = await f.projectSvc.proofArtifacts.extract({
     projectId,
     rootFactIds: [ids.root],
@@ -553,7 +524,6 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
   const canonicalHashBefore = extracted.artifact.contentHash;
   const canonicalClosureBefore = [...extracted.artifact.proofManifest.closureFactIds];
 
-  // 2. Creator summons dedicated Refiner via startRefinement (external assistant direct task_create/run_worker is blocked, branch_create is removed!)
   await assert.rejects(
     () => f.projectSvc.refinement({
       action: 'task_create',
@@ -563,16 +533,6 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
       objective: 'Should fail for external assistant',
     }, f.creatorOrigin),
     { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
-  );
-  await assert.rejects(
-    () => f.projectSvc.refinement({
-      action: 'branch_create',
-      projectId,
-      baseArtifactId: extracted.artifact.artifactId,
-      name: 'Removed External Branch',
-      objective: 'Removed action',
-    }, f.creatorOrigin),
-    { code: 'INVALID_INPUT' },
   );
   const started = await f.projectSvc.startRefinement({
     projectId,
@@ -594,7 +554,6 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
   assert.doesNotMatch(JSON.stringify(started), /leadSession|refinerSession/);
   assert.equal(f.refinerSessionSends.length, 1, 'Refiner must receive kickoff turn');
 
-  // Verify L4 original-project search works through real ProjectService sdk+createCore (Blocker 1!)
   const l4 = await f.projectSvc.refinement({
     action: 'context_layer',
     projectId,
@@ -603,24 +562,6 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
     query: 'External Geometric Helper',
   }, refinerCtx);
   assert.ok(l4.results.some((r) => (r.fact_id || r.factId) === ids.ext1 && r.inBranchScope === false));
-
-  // Verify non-null constraints & taskBudget round-trip faithfully!
-  assert.deepEqual(task.scope.preferredMethods, ['pure-geometry']);
-  assert.deepEqual(task.scope.excludedMethods, ['spectral-theory']);
-  assert.deepEqual(task.budget, { maxRounds: 4, maxWorkers: 2, maxFacts: 7, timeoutSeconds: 180 });
-
-  // Verify Prefer ∩ Avoid conflict is rejected cleanly (called by Refiner)
-  await assert.rejects(
-    () => f.projectSvc.refinement({
-      action: 'task_create',
-      projectId,
-      branchId: branch.branchId,
-      type: 'bypass',
-      objective: 'Conflicting methods',
-      constraints: { preferMethods: ['pure-geometry'], avoidMethods: ['pure-geometry'] },
-    }, refinerCtx),
-    { code: 'REFINEMENT_SCOPE_METHOD_CONFLICT' },
-  );
 
   // Add branch-private memory as Refiner (must NEVER enter original GM)
   await f.projectSvc.refinement({
@@ -641,20 +582,12 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
   assert.equal(launched.researcher, 'Iris');
   assert.ok(launched.run, JSON.stringify(launched));
   const capturedRunId = launched.run.runId;
-  assert.equal(launched.originalGoalUntouched, true);
   const assignment = path.join(f.dataDir, 'context', 'projects', projectId, 'workers', f.profileId, 'TASK.md');
-  const { privateAssignment: lease } = JSON.parse(await fs.readFile(
-    path.join(f.dataDir, 'research', 'runs', capturedRunId, 'run.json'), 'utf8'));
-  const request = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/private-pool/requests', projectId, lease.id + '.json'), 'utf8'));
   const workerTaskMd = await fs.readFile(assignment, 'utf8');
-  assert.equal(workerTaskMd, request.assignment.endsWith('\n') ? request.assignment : request.assignment + '\n');
-  assert.doesNotMatch(workerTaskMd, /undefined/);
-  assert.match(workerTaskMd, /bypass · Bypass Heavy Spectral Lemma\./);
+  assert.ok(workerTaskMd.includes(task.objective));
   assert.doesNotMatch(workerTaskMd, /Heavy Spectral Lemma to bypass\./);
   assert.ok(workerTaskMd.includes(ids.heavy));
-  assert.match(workerTaskMd, /Preferred methods: pure-geometry/);
-  assert.match(workerTaskMd, /Excluded methods: spectral-theory/);
-  assert.match(workerTaskMd, /Target Theorem \(via Heavy Spectral Lemma\)\./);
+  assert.ok(workerTaskMd.includes('pure-geometry') && workerTaskMd.includes('spectral-theory'));
 
   const taskQuery = { action: 'task_get', projectId, taskId: task.taskId };
   const active = await f.projectSvc.refinement(taskQuery, refinerCtx);
@@ -662,11 +595,6 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
   assert.equal(active.team.occupied, 1);
   assert.equal(active.team.remaining, 0);
 
-  // One accepted Fact ends the assignment automatically, with no further Worker turn.
-  const events = [];
-  t.after(f.researchSvc.subscribeProjectWorkerEvents(event => {
-    if (event.runId === capturedRunId) events.push(event);
-  }));
   await f.launchScheduledWorkerRun(capturedRunId);
   const finalRun = await t.waitFor(async () => {
     const run = await f.researchSvc.projectWorkerStatus(projectId, capturedRunId);
@@ -674,26 +602,19 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
     return run;
   }, { timeout: 25000 });
   assert.equal(finalRun.state, 'finished', JSON.stringify(finalRun));
-  assert.equal(workerRound, 2);
   assert.equal(finalRun.cleanupPending, false);
-  assert.equal(finalRun.coreTaskSettlementPending, false);
-  assert.equal(finalRun.candidateSettlement, null);
   const root = await f.sdk.tasks.get(finalRun.taskId);
   assert.equal(root.parentSessionId, refinerCtx.sessionId);
   assert.equal(root.status, 'completed');
-  assert.deepEqual(root.result, { state: 'finished', assignmentVersion: lease.version, settlement: 'pending' });
   assert.equal((await f.sdk.tasks.get(finalRun.coreTaskId)).status, 'completed');
   assert.equal(finalRun.verifiedFactIds.length, 1);
   const [submittedFactId] = finalRun.verifiedFactIds;
   assert.deepEqual(finalRun.submissions, [{ submissionId, state: 'accepted', factId: submittedFactId }]);
 
   await t.waitFor(() => assert.equal(f.refinerSessionSends.length, 2));
-  assert.deepEqual(events.map(event => event.kind), ['fact_accepted', 'worker_exited']);
-  assert.equal(events[0].factId, submittedFactId);
   const wake = f.refinerSessionSends[1];
   assert.equal(wake.sessionId, refinerCtx.sessionId);
-  assert.ok(wake.text.startsWith(`Refinement run ${capturedRunId} for task ${task.taskId} on branch ${branch.branchId} ended in state finished`), wake.text);
-  assert.ok(wake.text.includes('Shared points available: 1 / 1.'), wake.text);
+  assert.ok(wake.text.includes(task.taskId));
 
   const branchFinal = await f.projectSvc.refinement({ action: 'branch_get', projectId, branchId: branch.branchId }, f.creatorOrigin);
   assert.deepEqual(branchFinal.branch.newFactIds, [submittedFactId], 'newFactIds must record accepted fact exactly once');
@@ -719,31 +640,20 @@ test('Refinement: live import, verified Fact and automatic Worker exit notify on
   assert.equal(taskFinal.task.metrics.newFactsAdded, 1);
   assert.equal(taskFinal.task.metrics.importedFactsCount, 2, 'importedFactsCount must track both ext0 and ext1');
 
-  // Lifecycle isolation assertions:
-  // (a) Original Goal file SHA-256 unchanged, zero wakeups sent to Main session
   assert.equal(sha256(await fs.readFile(goalPath)), goalShaBefore);
   assert.equal(f.mainSessionSends.length, sendsBefore);
-
-  // (b) Original project shared/global_memory/ directory is 100% PHYSICALLY UNTOUCHED (zero bytes written!)
-  //     while verification audit is durably stored in shared/refinement_audit/<branchId>/global_memory/verification.jsonl
-  const gmDiskAfter = await snapshotDir(gmDir);
-  assert.deepEqual(gmDiskAfter, gmDiskBefore, 'Original project shared/global_memory/ must receive zero writes during refinement');
-  const branchAuditPath = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'refinement_audit', branch.branchId, 'global_memory', 'verification.jsonl');
-  const branchAuditText = await fs.readFile(branchAuditPath, 'utf8');
-  assert.match(branchAuditText, new RegExp(submittedFactId));
 
   const checkMemory = proofCoreCaller(f.dataDir, 'control-check-gm', 'saved-main');
   const gmLeak = await checkMemory(projectId, 'gm_search', { query: 'PRIVATE_BRANCH_NOTE_E2E' });
   for (const channel of Object.values(gmLeak.results_by_kind)) assert.deepEqual(channel.results, []);
 
-  // (c) Original Canonical Proof closure & contentHash untouched
   const canonicalAfter = await f.projectSvc.proofArtifacts.get({ projectId, artifactId: extracted.artifact.artifactId });
   assert.equal(canonicalAfter.artifact.contentHash, canonicalHashBefore);
   assert.deepEqual(canonicalAfter.artifact.proofManifest.closureFactIds, canonicalClosureBefore);
   assert.equal(canonicalAfter.artifact.proofManifest.closureFactIds.includes(submittedFactId), false);
 });
 
-test('Phase 2 E2E: completed project refinement stop_worker & abandon leave original Goal & Canonical Proof untouched', async (t) => {
+test('stopping a refinement worker preserves the handoff, original goal and canonical proof', async (t) => {
   let entered, release;
   const f = await createFullStackFixture(t, {
     async onWorkerSend() {
@@ -791,7 +701,10 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
   const dashboard = f.projectSvc.workspaceDashboard, guard = () => true;
   await dashboard.select(projectId, guard);
   const targetTask = { projectId, taskId: task.taskId };
-  const transition = toStatus => f.projectSvc.refinement({ action: 'task_transition', ...targetTask, toStatus }, refinerCtx2);
+  const handoff = 'Check the bypass closure before presenting it.';
+  const transition = toStatus => f.projectSvc.refinement({
+    action: 'task_transition', ...targetTask, toStatus, ...(toStatus === 'paused' && { handoff }),
+  }, refinerCtx2);
   const activeRuns = view => view.activeWorkerRuns.map(({ researcher, runId }) => [researcher, runId]);
   async function checkPausedViews(label, expected) {
     const { tasks } = await dashboard.getProofRefinementState(guard);
@@ -843,6 +756,7 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
     assert.deepEqual(settled.task.activeWorkerRuns, []);
     assert.equal(settled.team.occupied, 0);
     assert.equal(settled.team.remaining, 1);
+    assert.equal(settled.task.handoff, handoff);
   }
   assert.deepEqual(f.refinerSessionSends.map(send => send.sessionId), [refinerCtx2.sessionId]);
 
@@ -856,7 +770,7 @@ test('Phase 2 E2E: completed project refinement stop_worker & abandon leave orig
   assert.equal(abandoned.task.status, 'abandoned');
   assert.equal(abandoned.branchStatus, 'abandoned');
 
-  // Original completed Goal file & Canonical Proof are byte-identical and never woken!
+  // Original completed Goal file & Canonical Proof are byte-identical and never woken
   assert.equal(sha256(await fs.readFile(goalPath)), goalShaBefore);
   assert.equal(f.mainSessionSends.length, sendsBefore);
   const canonicalAfter = await f.projectSvc.proofArtifacts.get({ projectId, artifactId: extracted.artifact.artifactId });

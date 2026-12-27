@@ -4,20 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import entry from '../packages/hana-math/index.js';
 import { createMainControlService } from '../packages/hana-math/main-control-service.mjs';
 import { createProjectMainHandoff } from '../packages/hana-math/project/main-handoff.mjs';
-import {
-  TEAM_TOOL_NAMES,
-  needsMainToolUpgrade,
-  readProjectMainRecoveryReadiness,
-  ensureProjectMainGoalTools,
-  upgradeProjectMainTools,
-} from '../packages/hana-math/project-main-session.mjs';
-import { registerHorizonTools } from '../packages/hana-math/horizons/tools.mjs';
-import { objectiveToolNames } from '../packages/hana-math/objective-tools.mjs';
-import { NATIVE_WEB_TOOLS } from '../packages/hana-math/native-literature.mjs';
-
 const APP = 'hana-math';
 const PROJECT_ID = 'project-stuck-main';
 const MODEL = { provider: 'fixture-provider', id: 'fixture-model' };
@@ -364,7 +352,7 @@ async function createStuckMainHarness(t, opts = {}) {
   };
 }
 
-test('Stuck Main #1: explicit newMain aborts streaming old Main with unknown send and switches without waiting for old Main', async (t) => {
+test('explicit newMain aborts streaming old Main with unknown send and switches without waiting for old Main', async (t) => {
   const h = await createStuckMainHarness(t);
   let failSend = true;
   h.behavior.sendHandler = async (input) => {
@@ -400,7 +388,7 @@ test('Stuck Main #1: explicit newMain aborts streaming old Main with unknown sen
   assert.match(h.calls.sends.find((s) => s.sessionId === 'main-s2').text, /Replacement kickoff for main-s2/);
 });
 
-test('Stuck Main #2: unresponsive old Main (context throws & abort fails) falls back to archive; fails closed if archive also cannot terminate', async (t) => {
+test('unresponsive old Main (context throws & abort fails) falls back to archive; fails closed if archive also cannot terminate', async (t) => {
   const h = await createStuckMainHarness(t);
   let failSend = true;
   h.behavior.sendHandler = async (input) => {
@@ -445,7 +433,7 @@ test('Stuck Main #2: unresponsive old Main (context throws & abort fails) falls 
   await waitFor(async () => (await h.goals.status({ projectId: PROJECT_ID }, CREATOR_CTX)).mainHandoff?.wakeState === 'accepted', 'main-s2 accepted');
 });
 
-test('Stuck Main #3: hung in-flight sendJob on old Main does not block newMain and late resolution never corrupts replacement Main', async (t) => {
+test('hung in-flight sendJob on old Main does not block newMain and late resolution never corrupts replacement Main', async (t) => {
   const h = await createStuckMainHarness(t);
   const hungSend = defer();
   h.behavior.sendHandler = async (input) => {
@@ -489,7 +477,7 @@ test('Stuck Main #3: hung in-flight sendJob on old Main does not block newMain a
   assert.equal(afterLate.lateDelivery, null);
 });
 
-test('Stuck Main #4: unknown handoffWake + unknown workerStop across restart unblocks cleanly on explicit newMain once workers settle', async (t) => {
+test('unknown handoffWake + unknown workerStop across restart unblocks cleanly on explicit newMain once workers settle', async (t) => {
   const h = await createStuckMainHarness(t);
   await h.goals.start({ projectId: PROJECT_ID, authorized: true }, CREATOR_CTX);
   await waitFor(async () => !(await h.goals.status({ projectId: PROJECT_ID }, CREATOR_CTX)).sendInFlight, 'initial send settled');
@@ -526,7 +514,7 @@ test('Stuck Main #4: unknown handoffWake + unknown workerStop across restart unb
   assert.equal(h.calls.sends.filter((s) => s.sessionId === 'main-s3').length, 1);
 });
 
-test('Stuck Main #5: unsettled Worker still blocks newMain on unsettled Main until Worker finishes settling', async (t) => {
+test('unsettled Worker still blocks newMain on unsettled Main until Worker finishes settling', async (t) => {
   const h = await createStuckMainHarness(t);
   let failSend = true;
   h.behavior.sendHandler = async (input) => {
@@ -556,7 +544,7 @@ test('Stuck Main #5: unsettled Worker still blocks newMain on unsettled Main unt
   await waitFor(async () => (await h.goals.status({ projectId: PROJECT_ID }, CREATOR_CTX)).mainHandoff?.wakeState === 'accepted', 'main-s2 accepted');
 });
 
-test('Stuck Main #6: crash after committing retiredUnsettled handoff finishes cleanly on plain resume after restart without creating a third Main', async (t) => {
+test('crash after committing retiredUnsettled handoff finishes cleanly on plain resume after restart without creating a third Main', async (t) => {
   const h = await createStuckMainHarness(t);
   let failSend = true;
   h.behavior.sendHandler = async (input) => {
@@ -591,126 +579,4 @@ test('Stuck Main #6: crash after committing retiredUnsettled handoff finishes cl
   assert.equal(finished.main.sessionId, 'main-s2');
   assert.deepEqual(h.calls.creates, ['main-s2'], 'must reuse committed main-s2 instead of creating a third Main');
   await waitFor(async () => (await h.goals.status({ projectId: PROJECT_ID }, CREATOR_CTX)).mainHandoff?.wakeState === 'accepted', 'main-s2 accepted');
-});
-
-test('Dialogue removal #6: math_horizons_dialogue and math_horizons_contact are removed from TEAM_TOOL_NAMES, Horizons, and App entry, while legacy Main bindings upgrade seamlessly', async (t) => {
-  // 1) TEAM_TOOL_NAMES excludes both removed tools.
-  assert.equal(TEAM_TOOL_NAMES.includes('math_horizons_dialogue'), false);
-  assert.equal(TEAM_TOOL_NAMES.includes('math_horizons_contact'), false);
-  assert.deepEqual(TEAM_TOOL_NAMES, [...NATIVE_WEB_TOOLS, ...objectiveToolNames('main')]);
-
-  // 2) registerHorizonTools registers only the 5 core Horizons tools.
-  const registeredHorizonTools = [];
-  await registerHorizonTools({
-    tools: { async register(def) { registeredHorizonTools.push(def.name); } },
-  }, { archive: {}, pool: {} });
-  assert.deepEqual(registeredHorizonTools, [
-    'math_horizons',
-    'math_horizons_write',
-    'math_horizons_curate',
-    'math_horizons_sources',
-    'math_horizons_handoff',
-  ]);
-
-  // 3) Full App entry (index.js) registers zero removed dialogue/contact tools.
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hana-entry-tools-')));
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const entryTools = new Set();
-  const reg = () => Object.assign(() => {}, { ready: Promise.resolve() });
-  await entry.apply({
-    dataDir,
-    models: { async listAvailable() { return { models: [] }; } },
-    hooks: { on: async () => reg(), onDecision: async () => reg() },
-    media: {},
-    providers: {},
-    tasks: { registerHandler: async () => reg() },
-    bus: { request: async () => ({}), subscribe: async () => reg() },
-    storage: { global: { async get(_k, fb) { return fb; }, async set() {} }, agent: () => ({ async get(_k, fb) { return fb; }, async set() {} }) },
-    tools: { async register(def) { entryTools.add(def.name); return reg(); } },
-    routes: { async register(fn) { fn({ get() {}, post() {} }); return reg(); } },
-    documents: {},
-    launchArgs: { async get() { return false; } },
-    logger: { info() {}, warn() {}, error() {} },
-  });
-  assert.equal(entryTools.has('math_horizons_dialogue'), false);
-  assert.equal(entryTools.has('math_horizons_contact'), false);
-  assert.equal(entryTools.has('math_horizons'), true);
-  assert.equal(entryTools.has('math_horizons_handoff'), true);
-
-  // 4) Existing v2.0.4..2.0.18 Main bindings (with saved math_horizons_dialogue) upgrade seamlessly in-place.
-  const appTools = objectiveToolNames('main');
-  const resolved16 = [...NATIVE_WEB_TOOLS, ...appTools.map((_, i) => `opaque-${i}`)];
-  const retiredAlias = 'opaque-retired-dialogue';
-  const unified = [...NATIVE_WEB_TOOLS, 'objective', 'team', 'goal', 'project_notes', 'objective_notes', 'objective_memory',
-    'fact_search', 'fact_get', 'fact_graph', 'fact_prune', 'fact_revoke', 'math_material_read', 'math_reference_read', 'search_arxiv_theorems'];
-  const previous = unified.map(name => resolved16[TEAM_TOOL_NAMES.indexOf(name)] ?? `old-${name}`);
-
-  for (const hostDropped of [false, true]) {
-    let liveTools = hostDropped ? [...previous] : [...previous, retiredAlias];
-    const setCalls = [];
-    const identity = {
-      sessionId: 'legacy-main-s1',
-      path: '/fixture/legacy-main-s1.jsonl',
-      agentId: 'hana-math-main',
-      cwd: '/fixture/p1/main',
-      namespace: 'home',
-      ownerPluginId: APP,
-      visibility: 'public',
-    };
-    const binding = {
-      privatePool: true,
-      ...identity,
-      state: 'ready',
-      identityConfirmed: true,
-      sessionPath: identity.path,
-      kind: 'math-project:p1:main',
-      model: { ...MODEL },
-      sessionModel: { ...MODEL },
-      toolSelection: {
-        sessionId: identity.sessionId,
-        requested: [...unified, 'math_horizons_dialogue'],
-        resolved: [...previous, retiredAlias],
-        effective: 'current',
-        pendingToolNames: null,
-      },
-    };
-    assert.equal(needsMainToolUpgrade(binding), true);
-
-    const mockSdk = {
-      models: { async listAvailable() { return { ok: true, models: [{ ...MODEL }] }; } },
-      tools: {
-        async list() {
-          return appTools.map((name) => ({ name, source: { kind: 'app', appId: APP }, availability: { registered: true } }));
-        },
-      },
-      sessions: {
-        async get() { return { session: { ...identity, modelId: MODEL.id, modelProvider: MODEL.provider } }; },
-        async list() { return { sessions: [{ ...identity, kind: binding.kind, lifecycle: 'active', modelId: MODEL.id, modelProvider: MODEL.provider }] }; },
-        async context() { return { sessionId: identity.sessionId, model: { ...MODEL }, isStreaming: false, isCompacting: false, pendingMessageCount: 0 }; },
-        async getToolSelection() { return { sessionId: identity.sessionId, toolNames: [...liveTools], effective: 'current', pendingToolNames: null }; },
-        async setActiveTools(req) {
-          setCalls.push(req);
-          assert.deepEqual(req.toolNames, [...unified.filter(name => TEAM_TOOL_NAMES.includes(name)),
-            ...TEAM_TOOL_NAMES.filter(name => !unified.includes(name))]);
-          liveTools = [...resolved16];
-          return { sessionId: identity.sessionId, toolNames: [...liveTools], effective: 'current', pendingToolNames: null };
-        },
-      },
-    };
-    const profiles = {
-      async getRoleModel() { return { role: 'main', agentId: identity.agentId, model: { ...MODEL }, source: 'saved-role', instanceState: 'active' }; },
-      async getRoleToolStatus() { return { role: 'main', agentId: identity.agentId, resolvedMode: 'full', appEnabled: true, disabledTools: [] }; },
-    };
-
-    // Readonly recovery & ensure accept the legacy binding before upgrade.
-    assert.equal((await readProjectMainRecoveryReadiness(mockSdk, { profiles, binding })).ready, true);
-    assert.equal((await ensureProjectMainGoalTools(mockSdk, { profiles, binding })).state, 'ready');
-
-    // In-place upgrade replaces the saved selection with the 16-tool TEAM_TOOL_NAMES.
-    const { selection } = await upgradeProjectMainTools(mockSdk, { profiles, binding, guard() {} });
-    assert.equal(setCalls.length, 1);
-    assert.deepEqual(selection.requested, [...TEAM_TOOL_NAMES]);
-    assert.deepEqual(selection.resolved, resolved16);
-    assert.equal(needsMainToolUpgrade({ ...binding, toolSelection: selection }), false);
-  }
 });

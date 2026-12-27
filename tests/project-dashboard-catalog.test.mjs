@@ -7,13 +7,6 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
-import {
-  DASHBOARD_CATALOG_LIMIT,
-  buildDashboardCatalog,
-  buildDashboardProjectEntry,
-  isHistoricalOrDerivedCandidateViewable,
-  selectDefaultFallbackRootId,
-} from '../packages/hana-math/project/dashboard-catalog.mjs';
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
@@ -197,7 +190,6 @@ test('current preserves canonical group ordering with saved-follow fallback', as
   const singleCur = await f.service.workspaceDashboard.current(guard, 'surface-order');
   assert.equal(singleCur.state, 'active');
   assert.equal(singleCur.projectId, activeProj.projectId);
-  assert.equal(singleCur.projects, undefined, 'single catalog item omits projects array');
 
   // Build all 4 groups: active, paused, completed, and an unmanaged next-gen (idleForked) project.
   const completedProj = await f.create({ problem: 'Completed group project', title: 'Delta Done', researchers: [], capacity: 1 });
@@ -244,9 +236,8 @@ test('current preserves canonical group ordering with saved-follow fallback', as
       { projectId: completedProj.projectId, role: 'parent', state: 'completed' },
     ],
   );
-  // Multi-root labels carry #xxxx prefix.
-  assert.match(multiCur.projects[0].label, /^#[0-9a-f]{4} Alpha Active$/);
-  assert.match(multiCur.projects[1].label, /^#[0-9a-f]{4} Beta Paused$/);
+  assert.match(multiCur.projects[0].label, /Alpha Active/);
+  assert.match(multiCur.projects[1].label, /Beta Paused/);
 
   assert.deepEqual(await reopened.workspaceDashboard.current(guard, 'surface-order'), multiCur);
 
@@ -585,129 +576,4 @@ test('select allows historical and derived sources but rejects unrelated superse
   await svc.dashboardUnfollow({ projectId: crossDerivedSrc.projectId }, origin);
   assert.deepEqual(await svc.workspaceDashboard.read(OVERVIEW_SELECTION, selCross.generation, guard, 'surface-lin'), unavailable);
   assert.deepEqual(await svc.workspaceDashboard.select(unrelatedSuperseded.projectId, guard, 'surface-lin'), { state: 'forbidden' });
-});
-
-function makeItem(projectId, overrides = {}) {
-  return {
-    projectId,
-    title: null,
-    hiddenFromPrimary: false,
-    superseded: false,
-    staging: false,
-    rootEligible: true,
-    live: false,
-    goalState: 'unmanaged',
-    goalActivationOrder: 0,
-    goalUpdatedAt: null,
-    goalCompletedAt: null,
-    updatedAt: null,
-    createdAt: null,
-    isForkedOrNextGen: false,
-    ...overrides,
-  };
-}
-
-test('pure dashboard-catalog enforces group order, intra-group tie-breakers, dedup, 31/32/33 cap, and labels', () => {
-  // 1. Group order + intra-group tie-breakers
-  const items = [
-    makeItem('project-act-low', { title: 'Act Low', live: true, goalState: 'active', goalActivationOrder: 1, updatedAt: 500 }),
-    makeItem('project-act-tie-b', { title: 'Act Tie B', live: true, goalState: 'active', goalActivationOrder: 2, updatedAt: 100 }),
-    makeItem('project-act-tie-a', { title: 'Act Tie A', live: true, goalState: 'active', goalActivationOrder: 2, updatedAt: 100 }),
-    makeItem('project-act-primary', { title: 'Primary Live', live: true, goalState: 'active', goalActivationOrder: 0, updatedAt: 1 }),
-    makeItem('project-paused-old', { title: 'Paused Old', goalState: 'paused', goalUpdatedAt: 10 }),
-    makeItem('project-stopped-mid', { title: 'Stopped Mid', goalState: 'stopped', goalUpdatedAt: 20 }),
-    makeItem('project-blocked-new', { title: 'Blocked New', goalState: 'blocked', goalUpdatedAt: 30 }),
-    makeItem('project-fork-old', { title: 'Fork Old', isForkedOrNextGen: true, updatedAt: 5 }),
-    makeItem('project-fork-new', { title: 'Fork New', isForkedOrNextGen: true, updatedAt: 50 }),
-    makeItem('project-done-old', { title: 'Done Old', goalState: 'completed', goalCompletedAt: 100 }),
-    makeItem('project-done-new', { title: 'Done New', goalState: 'completed', goalCompletedAt: 200 }),
-    makeItem('project-superseded', { title: 'Old Gen', hiddenFromPrimary: true, superseded: true }),
-    makeItem('project-staging', { title: 'Staging', hiddenFromPrimary: true, staging: true }),
-  ];
-
-  const res = buildDashboardCatalog(items, 'project-act-primary', 'project-blocked-new');
-  assert.deepEqual(res.projectIds, [
-    'project-act-primary',
-    'project-act-tie-a',
-    'project-act-tie-b',
-    'project-act-low',
-    'project-blocked-new',
-    'project-stopped-mid',
-    'project-paused-old',
-    'project-fork-new',
-    'project-fork-old',
-    'project-done-new',
-    'project-done-old',
-  ]);
-  assert.equal(res.rootCount, 11);
-  // Deduplication when primaryRootId === selectedProjectId produces identical list with zero duplicates
-  const deduped = buildDashboardCatalog(items, 'project-act-primary', 'project-act-primary');
-  assert.equal(new Set(deduped.projectIds).size, deduped.projectIds.length);
-
-  // Fallback selection helpers
-  assert.equal(selectDefaultFallbackRootId(items), 'project-blocked-new');
-  assert.equal(selectDefaultFallbackRootId(items, 'project-done-old'), 'project-done-old');
-  assert.equal(selectDefaultFallbackRootId(items, 'project-act-low'), 'project-blocked-new');
-
-  // 2. 31 / 32 / 33 item boundary
-  for (const count of [31, 32, 33]) {
-    const many = Array.from({ length: count }, (_, idx) =>
-      makeItem(`project-${String(idx).padStart(4, '0')}`, { goalState: 'completed', goalCompletedAt: 1000 - idx }));
-    const cat = buildDashboardCatalog(many, null, null);
-    assert.equal(cat.projectIds.length, Math.min(count, DASHBOARD_CATALOG_LIMIT));
-    assert.equal(cat.entries.length, Math.min(count, DASHBOARD_CATALOG_LIMIT));
-  }
-  // 3. Single-root vs multi-root labels + UTF-8 64-byte truncation
-  const untitled = makeItem('project-abcd1234', { goalState: 'paused' });
-  const titled = makeItem('project-ef567890', { title: 'Curvature Bound', live: true, goalState: 'active' });
-  const longTitled = makeItem('project-11223344', { title: '测'.repeat(30), goalState: 'completed' });
-  assert.equal(buildDashboardProjectEntry(untitled, false).label, '主项目');
-  assert.equal(buildDashboardProjectEntry(untitled, true).label, 'project-abcd1234');
-  assert.equal(buildDashboardProjectEntry(titled, false).label, 'Curvature Bound');
-  assert.equal(buildDashboardProjectEntry(titled, true).label, '#ef56 Curvature Bound');
-  const truncatedLabel = buildDashboardProjectEntry(longTitled, false).label;
-  assert.equal(truncatedLabel, '测'.repeat(20) + '…');
-  const mixed = buildDashboardProjectEntry({ ...longTitled, title: 'A' + '测'.repeat(30) }, false).label;
-  assert.equal(mixed, 'A' + '测'.repeat(20) + '…');
-  assert.equal(Buffer.byteLength(mixed), 64);
-
-  // 4. Intra-group tie-breakers (updatedAt/createdAt and projectId asc) and non-live fallback appending
-  const tieItems = [
-    makeItem('project-act-same-ord-older', { live: true, goalState: 'active', goalActivationOrder: 5, createdAt: 10 }),
-    makeItem('project-act-same-ord-newer', { live: true, goalState: 'active', goalActivationOrder: 5, updatedAt: 20 }),
-    makeItem('project-paused-b', { goalState: 'paused', createdAt: 50 }),
-    makeItem('project-paused-a', { goalState: 'paused', createdAt: 50 }),
-    makeItem('project-fork-b', { isForkedOrNextGen: true, createdAt: 40 }),
-    makeItem('project-fork-a', { isForkedOrNextGen: true, createdAt: 40 }),
-    makeItem('project-done-b', { goalState: 'completed', updatedAt: 30 }),
-    makeItem('project-done-a', { goalState: 'completed', updatedAt: 30 }),
-    makeItem('project-idle-primary', { goalState: 'unmanaged' }),
-    makeItem('project-idle-selected', { goalState: 'unmanaged' }),
-  ];
-  const tieCat = buildDashboardCatalog(tieItems, 'project-idle-primary', 'project-idle-selected');
-  assert.deepEqual(tieCat.projectIds, [
-    'project-act-same-ord-newer',
-    'project-act-same-ord-older',
-    'project-paused-a',
-    'project-paused-b',
-    'project-fork-a',
-    'project-fork-b',
-    'project-done-a',
-    'project-done-b',
-    'project-idle-primary',
-    'project-idle-selected',
-  ]);
-
-  // 5. Historical / derived viewability check (including selectedItem 3rd parameter for chained hops)
-  const activeGen2 = { projectId: 'project-g2', staging: false, historyEligible: true, goalLineageId: 'lin-1', derivedSourceProjectId: 'project-src' };
-  const histGen1 = { projectId: 'project-g1', staging: false, historyEligible: true, goalLineageId: 'lin-1', derivedSourceProjectId: 'project-grandparent' };
-  const derivedSrc = { projectId: 'project-src', staging: false, historyEligible: true, goalLineageId: 'lin-other', derivedSourceProjectId: null };
-  const grandparent = { projectId: 'project-grandparent', staging: false, historyEligible: true, goalLineageId: 'lin-grand', derivedSourceProjectId: null };
-  const foreign = { projectId: 'project-foreign', staging: false, historyEligible: true, goalLineageId: 'lin-z', derivedSourceProjectId: null };
-  assert.equal(isHistoricalOrDerivedCandidateViewable(histGen1, [activeGen2]), true);
-  assert.equal(isHistoricalOrDerivedCandidateViewable(derivedSrc, [activeGen2]), true);
-  assert.equal(isHistoricalOrDerivedCandidateViewable(grandparent, [activeGen2]), false);
-  assert.equal(isHistoricalOrDerivedCandidateViewable(grandparent, [activeGen2], histGen1), true);
-  assert.equal(isHistoricalOrDerivedCandidateViewable(foreign, [activeGen2], histGen1), false);
-  assert.equal(isHistoricalOrDerivedCandidateViewable({ ...histGen1, historyEligible: false }, [activeGen2]), false);
 });

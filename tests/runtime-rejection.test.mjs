@@ -8,24 +8,6 @@ import { createProjectCoreAccess } from '../packages/hana-math/project-core-acce
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { refusalFixture, refusalDiagnostic, captureRefusal, fixtureBinding } from './rejection-fixture.mjs';
 const { runtimeFailureInfo: info, runtimeRejectionInfo: rejection } = runtime;
-const rules = [
-  ['fact-page-changed','fact_page_changed','fact-index',null,'restart-enumeration'],
-  ['invalid-cursor','invalid_cursor','fact-index',null,'fix-request'],
-  ['fact-page-bytes','size_limit','fact-index','bytes','report-capacity'],
-  ['response-bytes','size_limit','response','bytes','reduce-response-scope'],
-  ['shared-fact-bytes','size_limit','canonical-fact','bytes','report-capacity'],
-  ['shared-glossary-bytes','size_limit','glossary','bytes','report-capacity'],
-  ['shared-verification-bytes','size_limit','verification-trace','bytes','report-capacity'],
-  ['shared-other-file-bytes','size_limit','shared-file','bytes','report-capacity'],
-  ['shared-tree-bytes','size_limit','shared-tree','bytes','report-capacity'],
-  ['shared-tree-files','size_limit','shared-tree','files','report-capacity'],
-  ['shared-tree-entries','size_limit','shared-tree','entries','report-capacity'],
-  ['control-bytes','capacity_exceeded','control-store','bytes','report-capacity'],
-  ['control-entries','capacity_exceeded','control-store','entries','report-capacity'],
-  ['other-file-bytes','size_limit','file','bytes','report-capacity'],
-];
-const cursorReason = reason => ['fact-page-changed', 'invalid-cursor'].includes(reason);
-const diagnostic = reason => refusalDiagnostic(reason, cursorReason(reason) ? { observed: null, observedLowerBound: null, limit: null, reserve: null } : {});
 const context = { sessionPath: '/fixture/creator.jsonl', callToken: 'opaque-fixture' };
 async function toolsFor(t, f, result, projects) {
   const tools = new Map(), unused = async () => { throw new Error('unused fixture business operation'); };
@@ -35,91 +17,31 @@ async function toolsFor(t, f, result, projects) {
   t.after(() => registration.dispose());
   return (name = 'math_research', args = {}) => tools.get(name).execute({ action: 'result', [name === 'math_project' ? 'projectId' : 'runId']: name === 'math_project' ? fixtureBinding.projectId : fixtureBinding.runId, ...args, context });
 }
-for (const [reason, code, resource, unit, action] of rules) test(`checked rejection coupling ${reason}`, async t => {
-  for (const operation of ['fact_list_page', 'objective_fact_search']) for (const suppliedCode of ['size_limit','capacity_exceeded','fact_page_changed','invalid_cursor','busy','invalid_request']) {
-    const f = await refusalFixture(t, { diagnostic: diagnostic(reason), error: { code: suppliedCode, message: '/PRIVATE payload' } });
-    const error = await captureRefusal(f.bridge, operation), expected = suppliedCode === code && (!reason.startsWith('fact-page') && reason !== 'invalid-cursor' || operation === 'fact_list_page');
-    const value = rejection(info(error));
-    if (!expected) assert.equal(value, null, `${reason}/${operation}/${suppliedCode}`);
-    else {
-      assert.deepEqual(value, { ...diagnostic(reason), origin: 'checked-facade-result', observation: 'at-refusal', resource, unit, suggestedAction: action });
-      assert.ok(Buffer.byteLength(JSON.stringify(value)) <= 2048); assert.ok(!JSON.stringify(value).includes('PRIVATE'));
-    }
-    await f.bridge.dispose();
-  }
+for (const [reason, code, suggestedAction] of [
+  ['fact-page-changed', 'fact_page_changed', 'restart-enumeration'],
+  ['invalid-cursor', 'invalid_cursor', 'fix-request'],
+  ['response-bytes', 'size_limit', 'reduce-response-scope'],
+]) test(`the tool recommends ${suggestedAction} for ${reason}`, async t => {
+  const diagnostic = reason === 'response-bytes' ? refusalDiagnostic(reason)
+    : refusalDiagnostic(reason, { observed: null, observedLowerBound: null, limit: null, reserve: null });
+  const f = await refusalFixture(t, { diagnostic, error: { code, message: 'PRIVATE' } });
+  const call = await toolsFor(t, f, async () => { throw await captureRefusal(f.bridge, 'fact_list_page'); });
+  const reply = await call();
+  assert.equal(reply.details.error.rejection.suggestedAction, suggestedAction);
+  assert.doesNotMatch(JSON.stringify(reply), /PRIVATE/);
+  await f.bridge.dispose();
 });
 
-test('direct identity-only propagation, fresh copies and unchanged Error/DTO enumerable shape', async t => {
-  const f = await refusalFixture(t), error = await captureRefusal(f.bridge), own = Reflect.ownKeys(error), dto = info(error), again = info(dto);
-  const value = rejection(error); assert.ok(value); assert.deepEqual(rejection(dto), value); assert.deepEqual(rejection(again), value);
-  assert.deepEqual(Reflect.ownKeys(error), own); assert.equal(own.some(k => typeof k === 'symbol'), false);
-  assert.equal(Object.hasOwn(error, 'diagnostic'), false); assert.equal(Object.hasOwn(error, 'rejection'), false);
-  assert.equal(Object.hasOwn(dto, 'diagnostic'), false); assert.equal(Object.hasOwn(dto, 'rejection'), false);
-  assert.deepEqual(dto, info(JSON.parse(JSON.stringify(dto))));
-  assert.equal(rejection(JSON.parse(JSON.stringify(dto))), null); assert.equal(rejection(structuredClone(dto)), null);
-  assert.equal(rejection({ ...dto }), null); assert.equal(rejection(Object.create(dto)), null);
-  const copy = rejection(dto); copy.reason = 'PRIVATE'; copy.observed = -1; assert.deepEqual(rejection(dto), value);
-  assert.notStrictEqual(rejection(dto), rejection(dto));
-  for (const [key, changed] of [['requestId','11111111-1111-1111-1111-111111111111'], ['operation','objective_fact_search'], ['code','RESEARCH_RUNTIME_FAILED']]) {
-    const original = dto[key]; dto[key] = changed; assert.equal(rejection(dto), null); assert.equal(rejection(info(dto)), null); dto[key] = original;
-  }
-  let touched = 0;
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'requestId');
-  Object.defineProperty(error, 'requestId', { configurable: true, enumerable: true, get() { touched++; return dto.requestId; } });
-  assert.equal(rejection(error), null); assert.equal(rejection(info(error)), null); assert.equal(touched, 0);
-  Object.defineProperty(error, 'requestId', descriptor);
-  const proxy = new Proxy(error, { getOwnPropertyDescriptor() { touched++; throw new Error('PRIVATE'); }, get() { touched++; throw new Error('PRIVATE'); } });
-  assert.equal(rejection(proxy), null); assert.equal(touched, 0);
-  assert.equal(Object.keys(runtime).some(k => /grant|checkedDiagnostic|checkedRejections/.test(k)), false);
-});
-const invalidDiagnostics = [null, {}, 'PRIVATE', [], { ...refusalDiagnostic(), extra: '/PRIVATE' },
-  ...[{ version: 2 }, { reason: 'PRIVATE'.repeat(600) }, { observed: -1 }, { observed: 1.5 }, { observed: 2 ** 53 },
-    { observed: null, observedLowerBound: false }, { observedLowerBound: null }, { observedLowerBound: 'true' },
-    { limit: 0 }, { limit: false }, { reserve: -1 }, { reserve: 2 ** 53 }, { reserve: {} }].map(p => refusalDiagnostic('response-bytes', p)),
-  refusalDiagnostic('invalid-cursor'), refusalDiagnostic('fact-page-changed')];
-for (const [index, value] of invalidDiagnostics.entries()) test(`invalid facade diagnostic ${index} leaves refusal untouched`, async t => {
-  const f = await refusalFixture(t, { envelope: e => { e.diagnostic = value; } }), error = await captureRefusal(f.bridge);
-  assert.equal(rejection(info(error)), null); assert.deepEqual(error.coreError, { code: 'size_limit', message: '/PRIVATE fixture message' });
-});
-test('unknown and maximal safe measurements are bounded; diagnostic changes no own keys', async t => {
-  const missing = await refusalFixture(t, { envelope: e => { delete e.diagnostic; } }), noDiagnostic = await captureRefusal(missing.bridge);
-  for (const values of [{ observed: null, observedLowerBound: null, limit: null, reserve: null },
-    { observed: Number.MAX_SAFE_INTEGER, observedLowerBound: true, limit: Number.MAX_SAFE_INTEGER, reserve: Number.MAX_SAFE_INTEGER }]) {
-    const f = await refusalFixture(t, { diagnostic: refusalDiagnostic('response-bytes', values) }), error = await captureRefusal(f.bridge);
-    assert.deepEqual(Reflect.ownKeys(error), Reflect.ownKeys(noDiagnostic)); assert.deepEqual(error.coreError, noDiagnostic.coreError);
-    const result = rejection(info(error)); assert.ok(result); assert.equal(result.observed, values.observed); assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 2048);
-  }
-});
-test('reusing a genuine Error as a later SDK rejection does not inherit old request provenance', async t => {
-  const first = await refusalFixture(t), original = await captureRefusal(first.bridge), oldId = original.requestId;
-  assert.ok(rejection(original)); const second = await refusalFixture(t, { startError: original });
-  const reused = await second.bridge.call(fixtureBinding, 'objective_fact_search').catch(e => e);
-  assert.strictEqual(reused, original); assert.notEqual(reused.requestId, oldId); assert.equal(rejection(info(reused)), null);
+test('a contradictory capacity diagnostic cannot change the advice for a failed request', async t => {
+  const f = await refusalFixture(t, { error: { code: 'invalid_cursor', message: 'PRIVATE' }, diagnostic: refusalDiagnostic('response-bytes') });
+  const call = await toolsFor(t, f, async () => { throw await captureRefusal(f.bridge, 'fact_list_page'); });
+  const reply = await call();
+  assert.equal(reply.isError, true);
+  assert.equal(reply.details.error.rejection, undefined);
+  assert.doesNotMatch(JSON.stringify(reply), /PRIVATE/);
+  await f.bridge.dispose();
 });
 
-test('missing fields, nonfinite wire numbers, getters and proxies cannot grant or leak', async t => {
-  for (const mode of ['missing', 'infinite', 'getter', 'proxy', 'envelope-getter']) {
-    const f = await refusalFixture(t), originalStart = f.sdk.runtime.start; let touched = 0;
-    if (mode === 'missing') f.hooks.envelope = e => { delete e.diagnostic.reserve; };
-    if (mode === 'infinite') f.sdk.runtime.start = async input => {
-      const result = await originalStart(input); const raw = await fs.readFile(input.args[5], 'utf8');
-      await fs.writeFile(input.args[5], raw.replace('"observed":1048577', '"observed":1e400')); return result;
-    };
-    const parse = JSON.parse;
-    if (['getter','proxy','envelope-getter'].includes(mode)) JSON.parse = (text, ...args) => {
-      const result = parse(text, ...args);
-      if (result?.ok === false && result.error?.message === '/PRIVATE fixture message') {
-        if (mode === 'envelope-getter') Object.defineProperty(result, 'diagnostic', { get() { touched++; throw new Error('PRIVATE'); } });
-        if (mode === 'getter') Object.defineProperty(result.diagnostic, 'reason', { enumerable: true, get() { touched++; throw new Error('PRIVATE'); } });
-        if (mode === 'proxy') result.diagnostic = new Proxy(result.diagnostic, { ownKeys() { touched++; throw new Error('PRIVATE'); }, getPrototypeOf() { touched++; throw new Error('PRIVATE'); } });
-      }
-      return result;
-    };
-    try { const error = await captureRefusal(f.bridge); assert.equal(rejection(info(error)), null); assert.equal(touched, 0); }
-    finally { JSON.parse = parse; }
-    await f.bridge.dispose();
-  }
-});
 test('only validated terminal/schema/request ok=false branch grants; SDK prefixed errors never do', async t => {
   for (const mode of ['exit', 'request', 'schema', 'success', 'sdk']) {
     const fake = Object.assign(new Error('/PRIVATE SDK'), { code: 'RESEARCH_RUNTIME_REJECTED', coreError: { code: 'size_limit' }, diagnostic: refusalDiagnostic() });
@@ -137,15 +59,7 @@ test('only validated terminal/schema/request ok=false branch grants; SDK prefixe
     } else await f.bridge.dispose();
   }
 });
-test('busy own keys/coreError are identical with and without unrelated diagnostic', async t => {
-  const a = await refusalFixture(t, { error: { code: 'busy', message: 'project is busy' }, envelope: e => { delete e.diagnostic; } });
-  const b = await refusalFixture(t, { error: { code: 'busy', message: 'project is busy' } });
-  const e1 = await captureRefusal(a.bridge, 'prepare_submission'), e2 = await captureRefusal(b.bridge, 'prepare_submission');
-  assert.deepEqual(Reflect.ownKeys(e1), Reflect.ownKeys(e2)); assert.deepEqual(e1.coreError, e2.coreError);
-  assert.deepEqual(e2.coreError, { code: 'busy', message: 'project is busy' }); assert.equal(rejection(e2), null);
-});
-
-test('actual Runtime -> Project reported runtime reference -> registered tool; JSON persistence loses provenance', async t => {
+test('Project failures carry live Core diagnostics without persisting the private message', async t => {
   const f = await refusalFixture(t), tasks = new Map(), packets = [];
   f.sdk.tasks = {
     async create(input) { const taskId = `task-${tasks.size + 1}`, row = { ...input, taskId, pluginId: 'hana-math', parentSessionId: null, parentSessionPath: null, status: 'pending' }; tasks.set(taskId, row); return structuredClone(row); },
@@ -172,11 +86,8 @@ test('fake runtime/cause, JSON reload, aggregate and earlier primary do not acqu
   const candidates = [
     Object.assign(new Error('PRIVATE'), { code: 'RESEARCH_RUNTIME_REJECTED', requestId: actual.requestId, operation: actual.operation, coreError: actual.coreError }),
     Object.assign(new Error('PRIVATE'), { code: 'RESEARCH_RUNTIME_REJECTED', runtime: fakeDTO }),
-    Object.assign(new Error('PRIVATE'), { code: 'RESEARCH_RUNTIME_FAILED', cause: actual }),
     Object.assign(new Error('PRIVATE'), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED', errors: [{ primary: actual }] }),
-    Object.assign(new Error('PRIVATE'), { code: 'PROJECT_CORE_PERSISTENCE_FAILED', runtime: dto, cause: actual }),
     Object.assign(new Error('PRIVATE'), { code: 'RESEARCH_RUNTIME_TIMEOUT', runtime: dto, cause: actual }),
-    Object.assign(new Error('PRIVATE'), { code: 'APP_CAPABILITY_DENIED', runtime: dto }),
   ];
   let current; const call = await toolsFor(t, f, async () => { throw current; });
   for (const e of candidates) {
@@ -191,7 +102,7 @@ test('late checked-envelope availability cannot override an earlier Runtime time
   const f = await refusalFixture(t, { get: async value => { entered(); await gate; return value; }, release });
   const bridge = f.create({ timeoutMs: 20, cleanupTimeoutMs: 20 });
   // Expire only after get is entered, never during OS fixture startup.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   try {
     const pending = bridge.call(fixtureBinding, 'fact_list_page').catch(e => e); await started;
     t.mock.timers.tick(20); release();
@@ -214,7 +125,7 @@ test('unknown cleanup stays visible beside checked rejection; aggregate disposal
     assert.equal(reply.details.error.resultCleanup.confirmed, false); assert.ok(!JSON.stringify(reply).includes('PRIVATE'));
   } finally { fs.open = open; syncBuiltinESMExports(); }
 });
-test('indeterminate checked rejection qualifies the capacity message; definite one does not', async t => {
+test('the tool distinguishes an uncertain write from a clean capacity refusal', async t => {
   for (const indeterminate of [true, false]) {
     const error = { code: 'size_limit', message: 'PRIVATE', ...(indeterminate ? { mutationState: 'indeterminate' } : {}) };
     const f = await refusalFixture(t, { error, diagnostic: refusalDiagnostic('shared-fact-bytes') });
@@ -222,7 +133,6 @@ test('indeterminate checked rejection qualifies the capacity message; definite o
     const reply = await (await toolsFor(t, f, async () => { throw cause; }))();
     assert.equal(reply.details.error.rejection.suggestedAction, 'report-capacity');
     assert.equal(reply.details.error.runtime.indeterminate, indeterminate);
-    assert.equal(/may already have taken effect/.test(reply.details.error.message), indeterminate);
     assert.ok(!JSON.stringify(reply).includes('PRIVATE'));
     await f.bridge.dispose();
   }

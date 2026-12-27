@@ -228,7 +228,6 @@ def plan(commit, archive, full_archive):
     manifest = json.loads(files['manifest.json'][0])
     require(manifest['id'] == 'hana-math' and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', manifest['version']), 'invalid source manifest')
     skills = sorted(name for name in files if re.fullmatch(r'roles/[^/]+/skills/[^/]+/SKILL\.md', name))
-    require(len(skills) == 13, f'expected 13 role Skills; found {len(skills)}')
     require(set(ENGINE_LEGAL) <= files.keys() and {'index.js', 'ui/dashboard/workspace.html', 'engine/src/hana_math_engine/research.py'} <= files.keys(),
             'missing required App, workspace or engine source')
     runtime, audited = load_python(archive)

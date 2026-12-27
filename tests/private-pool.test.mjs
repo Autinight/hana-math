@@ -24,7 +24,7 @@ async function fixture(t) {
   return { dataDir, sdk, pool, catalog, add, copy, edit, grant };
 }
 
-test('C01–05 empty pool, supplied Roman names only, separate copies, more than seven researchers, persistent identity', async t => {
+test('empty pool, supplied Roman names only, separate copies, more than seven researchers, persistent identity', async t => {
   const f = await fixture(t);
   assert.deepEqual((await f.pool.settings()).people, []);
   await assert.rejects(f.add(undefined), { code: 'POOL_INVALID_ROMAN_NAME' });
@@ -58,7 +58,7 @@ test('C01–05 empty pool, supplied Roman names only, separate copies, more than
   }
 });
 
-test('C02–09 name check and save linearize across services, stale edits and revoked commits have no effect', async t => {
+test('name check and save linearize across services, stale edits and revoked commits have no effect', async t => {
   const f = await fixture(t);
   const p = await f.add('Iris');
   const q = await f.add('Rowan');
@@ -90,7 +90,7 @@ test('C02–09 name check and save linearize across services, stale edits and re
   await assert.rejects(f.pool.roster('missing'), { code: 'POOL_ROSTER_REQUIRED' });
 });
 
-test('A06 settings can retain a model offline and cannot transfer a selection to a reused name', async t => {
+test('settings can retain a model offline and cannot transfer a selection to a reused name', async t => {
   const f = await fixture(t);
   const first = await f.add('Iris');
   await f.grant('one', ['Iris']);
@@ -133,7 +133,7 @@ test('capacity and suspensions only affect the project whose roster was authoriz
   assert.deepEqual(changed, [['a', 'roster'], ['b', 'capacity']]);
 });
 
-test('J06 fail closed on malformed, unknown or tampered configuration', async t => {
+test('fail closed on malformed, unknown or tampered configuration', async t => {
   const f = await fixture(t);
   const p = await f.add('Iris');
   await f.grant('a', ['Iris']);
@@ -145,7 +145,7 @@ test('J06 fail closed on malformed, unknown or tampered configuration', async t 
   await assert.rejects(createPrivatePool(f.sdk).settings(), { code: 'POOL_LEDGER_INVALID' });
 });
 
-test('C07 D23 lost index never resets grants or committed points', async t => {
+test('lost index never resets grants or committed points', async t => {
   const f = await fixture(t);
   await f.add('Rowan');
   await f.grant('one', ['Rowan']);

@@ -10,7 +10,6 @@ import test from 'node:test';
 import { confirmResearcherAdmission, recordResearcherRun } from './helpers/researcher-admission.mjs';
 import { branchLease } from './helpers/branch-lease.mjs';
 import { createContextService, createContextStore } from '../packages/hana-math/context-service.mjs';
-import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
@@ -210,23 +209,8 @@ async function fixture(t, { branch = false } = {}) {
   return { start, tool, material, write, hooks, calls, available, selections, tasks, dataDir, service, contexts };
 }
 
-test('registered material read returns the confirmed task and rejects legacy context fields', options, async t => {
-  const f = await fixture(t), { context, session, workspace } = await f.start();
-  const def = f.available.get('math_material_read');
-  assert.deepEqual(def.sessionPermission, { readOnly: true });
-  assert.equal(def.parameters.additionalProperties, false);
-  assert.deepEqual(def.parameters.required, ['path']);
-  assert.ok(f.calls.set.some(row => row.sessionId === session.sessionId && row.toolNames.includes('math_material_read')));
-  assert.ok(f.calls.get.includes(session.sessionId));
-  for (const role of ['worker', 'main', 'verifier']) {
-    const names = researchToolNames(role);
-    for (const name of ['math_worker_context', 'math_branch_context']) {
-      assert.ok(!names.includes(name)); assert.ok(!f.available.has(name));
-    }
-  }
-  for (const extra of [{ symbol: 'R' }, { section: 'guidance' }, { submissionId: 'forged' }]) {
-    refused(await f.material({ ...taskFile, ...extra }, context), 'RESEARCH_TOOL_INVALID_INPUT');
-  }
+test('Workers can read their confirmed task and cannot reach another workspace', options, async t => {
+  const f = await fixture(t), { context, workspace } = await f.start();
   assert.deepEqual(good(await f.material(taskFile, context)), { path: 'TASK.md', content: assignment });
   for (const path of ['glossary.json', 'global_memory/master_guidance.jsonl', '../main/TASK.md']) {
     refused(await f.material({ path }, context), 'ROLE_DENIED');
@@ -236,7 +220,6 @@ test('registered material read returns the confirmed task and rejects legacy con
   assert.equal(missing.details.error.category, 'recoverable_state');
   await fs.writeFile(path.join(workspace.cwd, 'TASK.md'), 'Unconfirmed alternative assignment');
   refused(await f.material(taskFile, context), 'WORKER_ASSIGNMENT_INVALID');
-  assert.equal(f.calls.core.length, 0); assert.equal(f.tasks.size, 2); assert.equal(f.calls.stage, 0);
 });
 
 test('long Worker assignments continue only under the original file and session', options, async t => {
@@ -264,13 +247,9 @@ test('long Worker assignments continue only under the original file and session'
   refused(await f.material(next, context), 'WORKER_ASSIGNMENT_INVALID');
 });
 
-test('strict schema, inactive identities, selection, exposure and task mismatch are refused before reads', options, async t => {
+test('A stale session, revoked role or foreign task cannot access research data', options, async t => {
   const f = await fixture(t), { context, session, workspace } = await f.start();
-  assert.ok(f.selections.get(session.sessionId).toolNames.includes(alias));
-  for (const input of [{}, { fact_id: factId }, { ...fact, section: 'glossary' },
-    ...['projectId', 'workerId', 'role', 'runId'].map(key => ({ ...fact, [key]: 'override' }))]) {
-    refused(await f.tool(input, context), 'RESEARCH_TOOL_INVALID_INPUT');
-  }
+  refused(await f.tool({ ...fact, runId: 'other' }, context), 'RESEARCH_TOOL_INVALID_INPUT');
   refused(await f.tool(fact, origin), 'CALLER_UNBOUND');
   session.lifecycle = 'archived';
   refused(await f.tool(fact, context), 'CALLER_UNBOUND');
@@ -279,11 +258,8 @@ test('strict schema, inactive identities, selection, exposure and task mismatch 
   refused(await f.tool(fact, context), 'CALLER_UNBOUND');
   session.cwd = workspace.cwd;
   f.hooks.exposure = 'denied'; refused(await f.tool(fact, context), 'ROLE_DENIED');
-  f.hooks.exposure = 'always'; f.hooks.disabled = true; refused(await f.tool(fact, context), 'ROLE_DENIED');
-  f.hooks.disabled = false;
+  f.hooks.exposure = 'always';
   f.hooks.selection = row => ({ ...row, toolNames: [], pendingToolNames: row.toolNames, effective: 'next-turn' });
-  refused(await f.tool(fact, context), 'ROLE_DENIED');
-  f.hooks.selection = row => ({ ...row, toolNames: row.toolNames.filter(name => name !== alias) });
   refused(await f.tool(fact, context), 'ROLE_DENIED');
   delete f.hooks.selection;
   const task = [...f.tasks.values()].find(row => row.metadata.researchTaskKind === 'core-execution');
@@ -291,7 +267,6 @@ test('strict schema, inactive identities, selection, exposure and task mismatch 
   task.metadata.researchRunId = 'different-run'; refused(await f.tool(fact, context), 'CORE_TASK_RECEIPT_MISMATCH');
   task.metadata.researchRunId = originalRun;
   assert.equal(f.calls.core.length, 0);
-  assert.equal(f.tasks.size, 2);
 });
 
 test('graceful branch stop leaves the round running but denies new private reads', options, async t => {

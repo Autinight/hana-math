@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
+import { buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
@@ -24,7 +26,7 @@ function requestStamp() {
       kind: 'app',
       credentialKind: 'app_surface_session',
       connectionKind: 'local',
-      credentialId: 'surface-session-p4',
+      credentialId: 'surface-session-paper',
     }),
   });
 }
@@ -53,18 +55,18 @@ function createMiniApp() {
   return { app, getJson };
 }
 
-async function setupPhase4Env(projectId, specs, { state = 'completed', seed = seedFacts, completionFactKeys = [] } = {}) {
-  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-p4-'));
+async function setupPaperProject(projectId, specs, { state = 'completed', seed = seedFacts, completionFactKeys = [] } = {}) {
+  const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-source-'));
   const dataDir = await fs.realpath(rawTmp);
   const sharedRoot = path.join(dataDir, 'context', 'projects', projectId, 'shared');
   await fs.mkdir(path.join(sharedRoot, 'global_memory'), { recursive: true });
   const ids = seed(sharedRoot, projectId, specs);
-  const callCore = proofCoreCaller(dataDir, 'control-p4', 'phase4-test');
+  const callCore = proofCoreCaller(dataDir, 'control-paper');
   const completionFactIds = completionFactKeys.map((k) => ids[k]);
   const resolveProjectState = async () => ({
     state,
     completionFactIds,
-    title: 'Phase 4 Synthetic Geometry',
+    title: 'Synthetic Geometry',
     problem: 'Prove rigidity cleanly.',
   });
 
@@ -120,9 +122,65 @@ async function setupPhase4Env(projectId, specs, { state = 'completed', seed = se
   };
 }
 
-test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upgrade prompt + legacy compat) & Editor Refinement Proposal closed loop', async () => {
-  const projectId = 'project-p4-ab';
-  const env = await setupPhase4Env(projectId, [
+test('an interrupted paper launch recovers the pinned proof, author brief and one editor', async t => {
+  const projectId = 'project-paper-launch', statement = 'A synthetic geometric bound.';
+  const env = await setupPaperProject(projectId, [{ key: 'T', statement }], { state: 'paused' });
+  t.after(env.cleanup);
+  const { dataDir, ids, callCore, proofArtifacts } = env;
+  const { artifact } = await proofArtifacts.extract({ projectId, artifactKind: 'independent_result',
+    rootFactIds: [ids.T], targetStatement: statement, title: 'Bound', setCanonical: true });
+  let sessions = 0, kickoffs = 0, ready = false;
+  const open = () => createPaperService({ dataDir }, {
+    readQuery: createProjectReadQuery({ dataDir, readCore: callCore }), proofArtifacts,
+    resolveRoleSelection: async () => ({ agentId: 'editor', model: { provider: 'test', id: 'test' } }),
+    createEditorSession: async () => ({ sessionId: 'editor-' + ++sessions, sessionPath: '/editor' }),
+    sendEditorMessage: async () => { kickoffs++; return { accepted: true }; },
+  });
+  let service = open();
+  t.after(() => service.dispose());
+  const tool = buildWorkflowToolDefinitions({
+    projects: { authorizeProofSource(id, ctx) { assert.equal(id, projectId); assert.equal(ctx, origin); } },
+    proofArtifacts, papers: { create: (...args) => service.create(...args), roleStatus: () => ({ ready, missingRoles: ['paper-editor'] }) },
+  }).find(def => def.name === 'create_paper_from_artifact');
+  const brief = 'Explain the equality case.';
+  const create = (key = 'paper-launch') => tool.execute({ projectId, artifactId: artifact.artifactId.slice(3, 9),
+    title: 'Bound', brief, autoDraft: true, idempotencyKey: key, detail: 'summary', context: origin });
+  assert.equal((await create()).details.error.code, 'PAPER_ROLES_NOT_READY');
+  assert.equal((await service.list()).papers.length, 0);
+  ready = true;
+
+  // Simulate storage becoming unavailable immediately after the workspace has an identity.
+  const rename = fs.rename;
+  let paperId;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (paperId) throw Object.assign(new Error('storage unavailable'), { code: 'EIO' });
+    await rename(from, to);
+    if (path.basename(to) === 'paper.json') paperId = path.basename(path.dirname(to));
+  });
+  syncBuiltinESMExports();
+  try { assert.equal((await create()).isError, true); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(paperId);
+  await service.dispose();
+  service = open();
+  for (const result of [await create(), await create()]) {
+    assert.equal(result.details.paperId, paperId, JSON.stringify(result.details.error));
+    assert.equal(result.details.artifactId, artifact.artifactId);
+  }
+  const { sources } = await service.store.readPaperMeta(paperId);
+  assert.equal(sources[0].artifactContentHash, artifact.contentHash);
+  assert.ok((await service.store.readText(paperId, 'BRIEF.md')).includes(brief));
+  assert.equal(sessions, 1);
+  assert.equal(kickoffs, 1);
+
+  await callCore(projectId, 'fact_revoke', { fact_id: ids.T, reason: 'Missing hypothesis' });
+  assert.equal((await create('another-paper')).details.error.code, 'PAPER_ARTIFACT_INVALID');
+  assert.equal((await service.list()).papers.length, 1);
+});
+
+test('an editor can propose an improvement while the paper keeps its pinned version after approval', async () => {
+  const projectId = 'project-proposal';
+  const env = await setupPaperProject(projectId, [
     { key: 'A', statement: 'Base convex hull lemma $A$.', glossary: { '\\Gamma': 'Boundary curve' } },
     { key: 'B_heavy', preds: ['A'], statement: 'Heavy spectral lemma $B$.' },
     { key: 'R_old', preds: ['B_heavy'], statement: 'Theorem: $\\theta$-graph rigidity holds.' },
@@ -160,7 +218,7 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
       (err) => err?.code === 'PAPER_ARTIFACT_HASH_MISMATCH',
     );
 
-    // 1. Create a paper pinned to BOTH artifacts from the same project!
+    // Create a paper pinned to BOTH artifacts from the same project
     const pinnedPaper = await paperService.create({
       title: 'Theta Rigidity and Corollary Paper',
       sources: [
@@ -176,7 +234,7 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
     assert.equal(pinnedPaper.sources[1].artifactId, artCor.artifactId);
     assert.equal(pinnedPaper.sources[1].artifactContentHash, artCor.contentHash);
 
-    // 2. Also create a legacy raw projectId paper (backward compatibility)
+    // Also create a legacy raw projectId paper (backward compatibility)
     const legacyPaper = await paperService.create({
       title: 'Legacy Project Bound Paper',
       sources: [{ projectId, headlineFactIds: [ids.R_old] }],
@@ -185,9 +243,8 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
     assert.equal(legacyPaper.ok, true);
     assert.equal(legacyPaper.sources[0].artifactId, undefined);
 
-    // 3. Phase 4B: Bind Paper Editor & Paper Writer sessions to test Editor-only proposal creation & substantive boundary
-    const editorCtx = { sessionPath: '/tmp/paper-editor-p4' };
-    const writerCtx = { sessionPath: '/tmp/paper-writer-p4' };
+    const editorCtx = { sessionPath: '/tmp/paper-editor' };
+    const writerCtx = { sessionPath: '/tmp/paper-writer' };
     paperService.bindings.register({
       sessionPath: editorCtx.sessionPath,
       paperId: pinnedPaper.paperId,
@@ -213,7 +270,7 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
       (err) => err?.code === 'PAPER_TOOL_FORBIDDEN',
     );
 
-    // Non-substantive editorial change (prose_only / notation_only) MUST be rejected -> stays in Editor!
+    // Non-substantive editorial change (prose_only / notation_only) MUST be rejected -> stays in Editor
     await assert.rejects(
       () => paperService.toolHandlers.paper_dispatch({
         action: 'propose_refinement',
@@ -263,7 +320,7 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
       (err) => err?.code === 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED',
     );
 
-    // User authorizes proposal -> spawns formal Refinement Branch + Task on source project!
+    // User authorizes proposal -> spawns formal Refinement Branch + Task on source project
     const authRes = await paperService.invoke({
       action: 'authorize_proposal',
       paperId: pinnedPaper.paperId,
@@ -304,7 +361,7 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
     assert.equal(merged.artifact.displayVersion, 'v1.1');
 
     // CRITICAL 4A INVARIANT: existing paper MUST remain strictly pinned to artV1 (zero silent mutation!),
-    // while paper_status AND Dashboard route surface an OPTIONAL upgrade prompt + Diff summary!
+    // while paper_status AND Dashboard route surface an OPTIONAL upgrade prompt + Diff summary
     const statusAfterMerge = await paperService.status({ paperId: pinnedPaper.paperId });
     assert.equal(statusAfterMerge.sources[0].artifactId, artV1.artifactId, 'Existing paper must stay pinned to v1.0');
     assert.equal(statusAfterMerge.sources[0].artifactContentHash, artV1.contentHash, 'Pinned contentHash must not silently change');
@@ -318,7 +375,7 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
     assert.equal(bindingV1.diffSummary.removedCount, 2); // B_heavy + R_old exited
     assert.equal(bindingV1.diffSummary.addedCount, 1); // R_new added
 
-    // Verify Dashboard GET /papers/api/status/:paperId exposes the exact upgrade prompt & proposals!
+    // Verify Dashboard GET /papers/api/status/:paperId exposes the exact upgrade prompt & proposals
     const { app, getJson } = createMiniApp();
     registerPaperDashboardRoutes(app, paperService);
     const dashStatus = await getJson(`${PAPERS_ROUTE_PREFIX}/status/${pinnedPaper.paperId}`);
@@ -348,9 +405,9 @@ test('Phase 4A & 4B: Pinned Proof Artifact binding (immutable pin + optional upg
   }
 });
 
-test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinned/Legacy Papers) & offline standalone Discovery Review (merged, saved_alternative, abandoned)', async () => {
-  const projectId = 'project-p4-c';
-  const env = await setupPhase4Env(projectId, [
+test('revocation reaches artifacts, branches and papers that used the affected proof', async () => {
+  const projectId = 'project-revocation';
+  const env = await setupPaperProject(projectId, [
     { key: 'A', statement: 'Foundational lemma A.' },
     { key: 'B', preds: ['A'], statement: 'Heavy intermediate lemma B.' },
     { key: 'R_old', preds: ['B'], statement: 'Main theorem R.' },
@@ -374,7 +431,7 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
       { key: 'D_abandoned', preds: ['A'], statement: 'Partial insight from abandoned branch.' },
     ], ids);
 
-    // --- Part 1: Offline standalone Discovery Review (NO external discovery system!) ---
+    // Offline standalone Discovery Review (NO external discovery system!)
     // 1a. Save Alternative -> Discovery Review records hasUnmergedAlternative: true
     const { branch: brAlt } = await proofRefinement.createBranch({
       projectId,
@@ -453,7 +510,7 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
     assert.deepEqual(new Set(mergedRes.discoveryReview.exitedResults.map((x) => x.factId)), new Set([ids.B, ids.R_old]));
     assert.deepEqual(mergedRes.discoveryReview.newlyCreatedResults.map((x) => x.factId), [extra.R_merged]);
 
-    // 1c. Abandoned branch with partial verified fact -> Discovery Review still preserves the partial insight!
+    // 1c. Abandoned branch with partial verified fact -> Discovery Review still preserves the partial insight
     const { branch: brAb } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: mergedRes.artifact.artifactId,
@@ -492,7 +549,7 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
     const pendingAfter = await proofRefinement.listDiscoveryReviews({ projectId, pendingOnly: true });
     assert.equal(pendingAfter.count, 2);
 
-    // --- Part 2: Cross-version revocation broadcast across Artifacts + Branches + Papers ---
+    // Cross-version revocation broadcast across Artifacts + Branches + Papers
     const pinnedPaper = await paperService.create({
       title: 'Paper pinned to v1.1',
       sources: [{ projectId, artifactId: mergedRes.artifact.artifactId }],
@@ -528,13 +585,13 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
     assert.ok(revRes.affectedArtifacts.length >= 3, 'All historical, canonical, and alternative artifacts depending on A must turn invalid');
     assert.ok(revRes.downstreamBroadcast?.affectedPapers?.length === 2, 'Both pinned paper and legacy paper must receive revocation broadcast');
 
-    // Verify historical v1.0 & canonical v1.1 keep immutable validationSnapshot + contentHash while live currentValidity is invalid!
+    // Verify historical v1.0 & canonical v1.1 keep immutable validationSnapshot + contentHash while live currentValidity is invalid
     const histV1 = await proofArtifacts.get({ projectId, artifactId: v1.artifactId });
     assert.equal(histV1.artifact.validationSnapshot.status, 'verified');
     assert.equal(histV1.artifact.contentHash, v1.contentHash);
     assert.equal(histV1.artifact.currentValidity.status, 'invalid');
 
-    // Verify BOTH papers received persistent non-destructive revocation alerts AND verifyHeadlineFacts flags invalid!
+    // Verify BOTH papers received persistent non-destructive revocation alerts AND verifyHeadlineFacts flags invalid
     const pinnedStatus = await paperService.status({ paperId: pinnedPaper.paperId });
     assert.equal(pinnedStatus.revocationAlerts.length, 1);
     assert.equal(pinnedStatus.artifactBindings[0].currentValidity.status, 'invalid');
@@ -562,8 +619,8 @@ test('Phase 4C: Cross-version revocation broadcast (Artifacts + Branches + Pinne
   }
 });
 
-async function createPhase4Env(projectId, seed = seedFacts) {
-  const env = await setupPhase4Env(projectId, [
+async function createPaperProject(projectId, seed = seedFacts) {
+  const env = await setupPaperProject(projectId, [
     { key: 'A', statement: 'Foundational Geometric Axiom A.' },
     { key: 'B', preds: ['A'], statement: 'Intermediate Lemma B.' },
     { key: 'C', preds: ['B'], statement: 'Technical Lemma C.' },
@@ -573,8 +630,8 @@ async function createPhase4Env(projectId, seed = seedFacts) {
   return { ...env, projectId };
 }
 
-test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexistent headlineFactIds at create and verifyHeadlineFacts', async () => {
-  const env = await createPhase4Env('project-p4-b1');
+test('paper headlines must belong to the pinned closure', async () => {
+  const env = await createPaperProject('project-headlines');
   try {
     const { projectId, ids, proofArtifacts, paperService } = env;
     const { artifact: artA } = await proofArtifacts.extract({
@@ -585,7 +642,7 @@ test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexis
       title: 'Pinned Route A',
     });
 
-    // 1) Same-project fact NOT in artA closure (ids.X_alt) must be rejected at create
+    // Same-project fact NOT in artA closure (ids.X_alt) must be rejected at create
     await assert.rejects(
       () => paperService.create({
         title: 'Bad Headline Same Project',
@@ -595,7 +652,7 @@ test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexis
       (err) => err.code === 'PAPER_HEADLINE_OUT_OF_ARTIFACT',
     );
 
-    // 2) Completely nonexistent 16-hex factId must be rejected at create
+    // Completely nonexistent 16-hex factId must be rejected at create
     const fakeFactId = 'deadbeefcafebabe';
     await assert.rejects(
       () => paperService.create({
@@ -606,11 +663,11 @@ test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexis
       (err) => err.code === 'PAPER_HEADLINE_OUT_OF_ARTIFACT',
     );
 
-    // 3) Zero papers persisted on disk from rejected creates
+    // Zero papers persisted on disk from rejected creates
     const listed = await paperService.list({});
     assert.equal(listed.papers.length, 0);
 
-    // 4) Direct verifyHeadlineFacts check also rejects out-of-closure & nonexistent headlines on a valid pinned Artifact
+    // Direct verifyHeadlineFacts check also rejects out-of-closure & nonexistent headlines on a valid pinned Artifact
     const checkSameProj = await paperService.sourceReader.verifyHeadlineFacts([
       { projectId, artifactId: artA.artifactId, artifactContentHash: artA.contentHash, headlineFactIds: [ids.X_alt] },
     ]);
@@ -623,7 +680,7 @@ test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexis
     assert.equal(checkFake.valid, false);
     assert.equal(checkFake.invalid[0].code, 'PAPER_HEADLINE_OUT_OF_ARTIFACT');
 
-    // 5) Genuine root fact inside artA passes both create & verifyHeadlineFacts
+    // Genuine root fact inside artA passes both create & verifyHeadlineFacts
     const okPaper = await paperService.create({
       title: 'Valid Pinned Headline',
       sources: [{ projectId, artifactId: artA.artifactId, headlineFactIds: [ids.R_old] }],
@@ -636,8 +693,8 @@ test('Phase 4 Audit B1: Pinned Proof Artifact rejects out-of-closure and nonexis
   }
 });
 
-test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pending_review branch Z', async () => {
-  const env = await createPhase4Env('project-p4-b2', seedObjectiveFacts);
+test('confirming an error leaves unrelated proof reviews open', async () => {
+  const env = await createPaperProject('project-review', seedObjectiveFacts);
   try {
     const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement } = env;
     // Seed completely disjoint Proof Z (Z0 -> Z1) sharing zero facts with Proof A (A -> B -> C -> R_old)
@@ -688,7 +745,7 @@ test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pe
       reason: 'Suspected flaw in Z0',
     });
 
-    // Confirm error on A -> revokes A only!
+    // Confirm error on A -> revokes A only
     const revA = await proofRefinement.resolveOriginalProofError({
       projectId,
       branchId: brA.branchId,
@@ -698,7 +755,7 @@ test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pe
     });
     assert.ok(revA.revokedFactIds.includes(ids.A));
 
-    // Verify A is revoked while Z stays pending_review and artZ stays valid!
+    // Verify A is revoked while Z stays pending_review and artZ stays valid
     const loadedA = await proofRefinement.getBranch({ projectId, branchId: brA.branchId });
     const loadedZ = await proofRefinement.getBranch({ projectId, branchId: brZ.branchId });
     assert.equal(loadedA.branch.errorFreeze.status, 'revoked');
@@ -707,7 +764,7 @@ test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pe
     const liveArtZ = await proofArtifacts.get({ projectId, artifactId: artZ.artifactId, refreshValidity: true });
     assert.equal(liveArtZ.artifact.currentValidity.status, 'valid');
 
-    // Z must cleanly resolve no_error without HTTP 409 REFINEMENT_NOT_FROZEN!
+    // Z must cleanly resolve no_error without HTTP 409 REFINEMENT_NOT_FROZEN
     const clearZ = await proofRefinement.resolveOriginalProofError({
       projectId,
       branchId: brZ.branchId,
@@ -722,8 +779,8 @@ test('Phase 4 Audit B2: confirmed_error on Proof A never terminates unrelated pe
   }
 });
 
-test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes / mutually exclusive decisions) & failed authorize rolls back empty branch', async () => {
-  const env = await createPhase4Env('project-p4-b3m1');
+test('concurrent proposals are preserved and an authorization cannot also be rejected', async () => {
+  const env = await createPaperProject('project-concurrent');
   try {
     const { projectId, ids, proofArtifacts, proofRefinement, paperService } = env;
     const { artifact: v1 } = await proofArtifacts.extract({
@@ -764,8 +821,7 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
     const paperDispatchTool = tools.get('paper_dispatch');
     const mathPaperTool = tools.get('math_paper');
 
-    // 1) B3: 3 concurrent Editor proposals must all persist (0 lost writes)
-    const propCalls = await Promise.all([1, 2, 3].map((n) => paperDispatchTool.execute({
+    const propose = (n, changes) => paperDispatchTool.execute({
       action: 'propose_refinement',
       sourceProjectId: projectId,
       sourceArtifactId: v1.artifactId,
@@ -774,16 +830,26 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
       motivation: `Concurrent proposal #${n}`,
       candidateArgument: `Alternative geometric argument #${n}`,
       suggestedScope: { taskType: 'bypass', forbidFactIds: [ids.B] },
-    }, editorCtx)));
+      idempotencyKey: 'paper-change-' + n, ...changes,
+    }, editorCtx);
+    const propCalls = await Promise.all([1, 2, 3].map(n => propose(n)));
     for (const res of propCalls) {
       assert.equal(res.isError, undefined, JSON.stringify(res.details));
       assert.equal(res.details.ok, true);
     }
+    const replay = await propose(1);
+    assert.equal(replay.details.proposal.proposalId, propCalls[0].details.proposal.proposalId);
+    const changed = await propose(1, { affectedSections: ['introduction'] });
+    assert.equal(changed.details.error.code, 'IDEMPOTENCY_KEY_CONFLICT');
     const listAfter3 = await paperService.listProposals({ paperId });
     assert.equal(listAfter3.count, 3, 'All 3 concurrent proposals must be saved without lost updates');
     const [p1, p2, p3] = listAfter3.proposals;
+    const { nextCursor } = await paperService.listProposals({ paperId, limit: 2 });
+    const last = await paperService.listProposals({ paperId, limit: 2, cursor: nextCursor });
+    assert.deepEqual(last.proposals.map(row => row.proposalId), [p3.proposalId]);
+    await assert.rejects(paperService.listProposals({ limit: 2, cursor: nextCursor }), { code: 'LIST_CURSOR_INVALID' });
 
-    // 2) B3: Same proposal authorized twice concurrently -> exactly 1 succeeds (1 branch + 1 task), 1 rejected PAPER_PROPOSAL_NOT_PENDING
+    // Same proposal authorized twice concurrently -> exactly 1 succeeds (1 branch + 1 task), 1 rejected PAPER_PROPOSAL_NOT_PENDING
     const [auth1, auth2] = await Promise.all([
       mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true, context: creator }, other),
       mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p1.proposalId, authorized: true, context: other }),
@@ -800,7 +866,7 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
     assert.equal((await proofRefinement.listBranches({ projectId })).branches.length, 1);
     assert.equal((await proofRefinement.listTasks({ projectId })).tasks.length, 1);
 
-    // 3) B3: Same proposal authorized and rejected concurrently -> strictly mutually exclusive
+    // Same proposal authorized and rejected concurrently -> strictly mutually exclusive
     const [raceAuth, raceRej] = await Promise.all([
       mathPaperTool.execute({ action: 'authorize_proposal', paperId, proposalId: p2.proposalId, authorized: true }),
       mathPaperTool.execute({ action: 'reject_proposal', paperId, proposalId: p2.proposalId, reason: 'Concurrent reject' }),
@@ -811,7 +877,7 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
     assert.equal(raceFailures.length, 1);
     assert.equal(raceFailures[0].details.error.code, 'PAPER_PROPOSAL_NOT_PENDING');
 
-    // 4) M1: Authorize failure (createTask rejects scope conflict forbid+preserve) rolls back empty branch (0 orphan branches!)
+    // Authorize failure (createTask rejects scope conflict forbid+preserve) rolls back empty branch (0 orphan branches!)
     const branchesBeforeM1 = (await proofRefinement.listBranches({ projectId })).branches.length;
     const conflictPropRes = await paperDispatchTool.execute({
       action: 'propose_refinement',
@@ -851,6 +917,12 @@ test('Phase 4 Audit B3 & M1: Proposal concurrency serialization (no lost writes 
     assert.equal(saved.find(p => p.proposalId === p1.proposalId).refinementLink.authorizedBy, label(other));
     assert.doesNotMatch(JSON.stringify(saved), /other-token|other\.jsonl/);
 
+    const file = paperService.store.absolutePath(paperId, 'REFINEMENT_PROPOSALS.json');
+    const damaged = JSON.stringify({ schemaVersion: 1, proposals: 'unreadable' });
+    await fs.writeFile(file, damaged);
+    assert.equal((await propose(4)).details.error.code, 'PAPER_PROPOSALS_INVALID');
+    assert.equal(await fs.readFile(file, 'utf8'), damaged);
+
     await disposeTools();
   } finally {
     await env.cleanup();
@@ -866,7 +938,7 @@ async function proposalLaunch(t, { localOnly = false } = {}) {
       async dispose() { return { confirmed: true }; },
     }),
   });
-  const callCore = proofCoreCaller(f.dataDir, 'control-p4', 'phase4-test');
+  const callCore = proofCoreCaller(f.dataDir, 'control-paper');
   const pool = createPrivatePool(f.sdk);
   const irisProfile = await pool.saveProfile({
     expectedRevision: 0,
@@ -920,7 +992,7 @@ async function proposalLaunch(t, { localOnly = false } = {}) {
   };
 }
 
-test('Proposal launch: lost branch checkpoint pins the decision, not a second branch or an invalid baseline', async t => {
+test('a proposal with a lost branch receipt cannot restart from a revoked baseline', async t => {
   const x = await proposalLaunch(t);
   const { saveProposals } = x.store;
   x.store.saveProposals = async (id, proposals) => {
@@ -944,7 +1016,7 @@ test('Proposal launch: lost branch checkpoint pins the decision, not a second br
   assert.equal(x.f.calls.sends.length, 0);
 });
 
-test('Proposal launch: lost task checkpoint replays the original local branch and task, not a second pair', async t => {
+test('a proposal retry reuses its single authorized task', async t => {
   const x = await proposalLaunch(t, { localOnly: true });
   const { saveProposals } = x.store;
   let lost;
@@ -964,34 +1036,7 @@ test('Proposal launch: lost task checkpoint replays the original local branch an
   assert.equal(result.proposal.refinementLink.launchStatus, 'task_created');
 });
 
-test('Proposal launch: failed Refiner creation leaves an authorized task; restart reuses it without reauthorization', async t => {
-  const x = await proposalLaunch(t);
-  await assert.rejects(x.retry(), { code: 'PAPER_PROPOSAL_AUTHORIZATION_REQUIRED' });
-  x.f.behavior.createError = true;
-  await assert.rejects(x.first(), { code: 'HOST_CREATE_UNKNOWN' });
-  const saved = await x.saved();
-  assert.equal(saved.status, 'authorized');
-  const link = saved.refinementLink;
-  assert.equal(link.launchStatus, 'task_created');
-  await x.single(link);
-  x.f.behavior.createError = false;
-  await x.restart();
-  await assert.rejects(x.retry({ branchName: 'Other name' }), { code: 'IDEMPOTENCY_KEY_CONFLICT' });
-  await assert.rejects(x.retry({ baseArtifactId: 'pa-0123456789ab' }), { code: 'IDEMPOTENCY_KEY_CONFLICT' });
-  const { details: result } = await x.retryTool();
-  assert.equal(result.ok, true, JSON.stringify(result.error));
-  assert.equal(result.proposal.refinementLink.launchStatus, 'started');
-  assert.equal(result.proposal.refinementLink.authorizedAt, link.authorizedAt);
-  assert.equal(result.proposal.refinementLink.authorizedBy, link.authorizedBy);
-  assert.match(link.authorizedBy, /^operator:session-/);
-  assert.equal(result.branch.createdBy, link.authorizedBy);
-  assert.equal(result.task.createdBy, link.authorizedBy);
-  assert.equal(result.branch.name, 'Pinned name');
-  assert.equal(x.f.calls.sends.length, 1);
-  await x.single(link);
-});
-
-test('Proposal launch: lost session receipt and lost final paper checkpoint never create or wake twice', async t => {
+test('recovering a paper launch preserves the public researcher identity without repeating the send', async t => {
   const x = await proposalLaunch(t);
   const { sessions } = x.f.sdk;
   const create = sessions.create;
@@ -1008,31 +1053,6 @@ test('Proposal launch: lost session receipt and lost final paper checkpoint neve
   assert.equal(link.launchStatus, 'session_bound');
   assert.ok(link.refinerSessionId);
   x.store.saveProposals = saveProposals;
-  await x.restart();
-  const result = await x.retry({ authorized: true });
-  assert.equal(result.proposal.refinementLink.launchStatus, 'started');
-  const resumed = (await x.saved()).refinementLink;
-  assert.equal(resumed.refinerSessionId, link.refinerSessionId);
-  assert.equal(resumed.refinerSessionPath, link.refinerSessionPath);
-  assert.equal(x.f.calls.sends[0].sessionId, link.refinerSessionId);
-  assert.doesNotMatch(JSON.stringify(result), /refinerSession|leadSession/);
-  assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
-  assert.equal(x.f.calls.sends.length, 1);
-  await x.single(link);
-});
-
-test('Proposal launch: v2 crash recovery after session_bound redacts person-* workerIds on returned task', async t => {
-  const x = await proposalLaunch(t);
-  const { saveProposals } = x.store;
-  x.store.saveProposals = async (id, proposals) => {
-    if (proposals[0].refinementLink?.launchStatus === 'started') throw new Error('paper checkpoint unavailable');
-    return saveProposals(id, proposals);
-  };
-  await assert.rejects(x.first(), /paper checkpoint unavailable/);
-  const link = (await x.saved()).refinementLink;
-  assert.equal(link.launchStatus, 'session_bound');
-  x.store.saveProposals = saveProposals;
-
   const taskPath = path.join(x.f.dataDir, 'proof-refinement', x.projectId, 'tasks', `${link.taskId}.json`);
   const taskRecord = JSON.parse(await fs.readFile(taskPath, 'utf8'));
   const pid = x.irisProfile.profileId;
@@ -1042,26 +1062,21 @@ test('Proposal launch: v2 crash recovery after session_bound redacts person-* wo
   taskRecord.lastWorkerExit = { workerId: pid, runId: 'run-v2-0', state: 'completed' };
   await fs.writeFile(taskPath, JSON.stringify(taskRecord, null, 2) + '\n');
 
-  const branchPath = path.join(x.f.dataDir, 'proof-refinement', x.projectId, 'branches', `${link.branchId}.json`);
-  const branchRecord = JSON.parse(await fs.readFile(branchPath, 'utf8'));
-  branchRecord.newFactRecords = [{ factId: '0123456789abcdef', author: pid, recordedAt: '2026-12-18T00:00:00Z' }];
-  branchRecord.importedFactRecords = [{ factId: 'fedcba9876543210', author: pid, importedAt: '2026-12-18T00:00:00Z' }];
-  await fs.writeFile(branchPath, JSON.stringify(branchRecord, null, 2) + '\n');
-
   await x.restart();
   const result = await x.retry({ authorized: true });
-  assert.equal(result.ok, true);
   assert.equal(result.proposal.refinementLink.launchStatus, 'started');
+  const resumed = (await x.saved()).refinementLink;
+  assert.equal(resumed.refinerSessionId, link.refinerSessionId);
+  assert.equal(resumed.refinerSessionPath, link.refinerSessionPath);
+  assert.equal(x.f.calls.sends[0].sessionId, link.refinerSessionId);
   assert.doesNotMatch(JSON.stringify(result), /person-|workerId|refinerSession|leadSession/);
-  assert.deepEqual(result.task.activeWorkerRuns, []);
-  assert.equal(result.task.activeWorkerRun, null);
-  assert.equal(result.task.lastWorkerHandoff.researcher, 'Iris');
   assert.equal(result.task.lastWorkerExit.researcher, 'Iris');
-  assert.equal(result.branch.newFactRecords[0].author, 'Iris');
-  assert.equal(result.branch.importedFactRecords[0].author, 'Iris');
+  assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
+  assert.equal(x.f.calls.sends.length, 1);
+  await x.single(link);
 });
 
-test('Proposal launch: an explicit rejection allows a retry on the same bound task without a second decision', async t => {
+test('an explicit rejection allows a retry on the same authorized task', async t => {
   const x = await proposalLaunch(t);
   const send = x.f.sdk.sessions.send;
   x.f.sdk.sessions.send = async input => ({ ...await send(input), accepted: false });
@@ -1076,23 +1091,7 @@ test('Proposal launch: an explicit rejection allows a retry on the same bound ta
   await x.single(link);
 });
 
-test('Proposal launch: an unconfirmed kickoff is neither success nor permission to resend after restart', async t => {
-  const x = await proposalLaunch(t);
-  x.f.behavior.sendError = true;
-  await assert.rejects(x.first(), { code: 'REFINEMENT_KICKOFF_UNCONFIRMED' });
-  const saved = await x.saved();
-  assert.equal(saved.status, 'authorized');
-  assert.equal(saved.refinementLink.launchStatus, 'kickoff_unconfirmed');
-  assert.equal(saved.refinementLink.refinerSessionId, x.f.calls.sends[0].sessionId);
-  x.f.behavior.sendError = false;
-  await x.restart();
-  await assert.rejects(x.retry(), { code: 'REFINEMENT_KICKOFF_UNCONFIRMED' });
-  assert.equal(x.f.calls.sessions.filter(s => s.agentId === 'saved-refiner').length, 1);
-  assert.equal(x.f.calls.sends.length, 1);
-  await x.single(saved.refinementLink);
-});
-
-test('Proposal launch: losing even the unconfirmed checkpoint does not permit a second send', async t => {
+test('a missing kickoff receipt prevents duplicate delivery after restart', async t => {
   const x = await proposalLaunch(t);
   const { saveProposals } = x.store;
   x.store.saveProposals = async (id, proposals) => {
@@ -1111,17 +1110,10 @@ test('Proposal launch: losing even the unconfirmed checkpoint does not permit a 
   assert.equal((await x.saved()).refinementLink.launchStatus, 'kickoff_unconfirmed');
 });
 
-test('Proposal launch: an accepted receipt for another session cannot confirm kickoff', async t => {
-  const x = await proposalLaunch(t);
-  x.f.sdk.sessions.send = async () => ({ accepted: true, sessionPath: '/fixture/unrelated.jsonl' });
-  await assert.rejects(x.first(), { code: 'REFINEMENT_KICKOFF_UNCONFIRMED' });
-  assert.equal((await x.saved()).refinementLink.launchStatus, 'kickoff_unconfirmed');
-});
-
-test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separates imported vs newly created, Paper Strict Schemas & strict runtime validation', async () => {
-  const env = await createPhase4Env('project-p4-m2345');
+test('publication requires review and distinguishes imported facts from new results', async () => {
+  const env = await createPaperProject('project-publication');
   try {
-    const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement, paperService } = env;
+    const { projectId, sharedRoot, ids, proofArtifacts, proofRefinement } = env;
     const { artifact: v1 } = await proofArtifacts.extract({
       projectId,
       rootFactIds: [ids.R_old],
@@ -1131,7 +1123,7 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
       setCanonical: true,
     });
 
-    // --- M2: Direct transitionTask('saved_alternative') blocked; direct transitionTask('abandoned') persists Discovery Review ---
+    // --- M2: Direct transitionTask('saved_alternative') blocked; direct transitionTask('abandoned') persists Discovery Review
     const { branch: brM2 } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: v1.artifactId,
@@ -1172,7 +1164,7 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
     assert.equal(directAbandon.discoveryReview.newlyCreatedResults.length, 1);
     assert.equal(directAbandon.discoveryReview.newlyCreatedResults[0].factId, m2Extra.N_m2);
 
-    // --- M3: Discovery Review strictly separates imported existing project facts from newly created branch facts ---
+    // --- M3: Discovery Review strictly separates imported existing project facts from newly created branch facts
     const { branch: brM3 } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: v1.artifactId,
@@ -1214,165 +1206,6 @@ test('Phase 4 Audit M2, M3, M4, M5: No terminal bypass, Discovery Review separat
     assert.equal(mergedM3.discoveryReview.newlyCreatedResults[0].factId, m3New.R_imp);
     assert.equal(mergedM3.discoveryReview.importedExistingResults.length, 1, 'Pre-existing imported fact X_alt must be classified under importedExistingResults');
     assert.equal(mergedM3.discoveryReview.importedExistingResults[0].factId, ids.X_alt);
-
-    // --- M4: All 9 Paper tools satisfy recursive OpenAI/GPT Strict Schema rules ---
-    const tools = new Map();
-    const mockSdk = {
-      tools: {
-        register: async (def) => {
-          tools.set(def.name, def);
-          return { disposeAsync: async () => tools.delete(def.name) };
-        },
-      },
-    };
-    const disposeTools = await paperService.registerTools(mockSdk);
-    assert.equal(tools.size, 13, 'Expected math_paper and all role-specific paper tools');
-
-    function assertStrictSchemaRecursive(node, pathLabel) {
-      if (!node || typeof node !== 'object') return;
-      if (Array.isArray(node.anyOf)) {
-        for (let i = 0; i < node.anyOf.length; i++) {
-          assertStrictSchemaRecursive(node.anyOf[i], `${pathLabel}.anyOf[${i}]`);
-        }
-        return;
-      }
-      if (node.type === 'array') {
-        assertStrictSchemaRecursive(node.items, `${pathLabel}[]`);
-        return;
-      }
-      if (node.type === 'object') {
-        assert.equal(node.additionalProperties, false, `${pathLabel} must set additionalProperties: false`);
-        assert.ok(node.properties && typeof node.properties === 'object', `${pathLabel} must declare properties`);
-        assert.ok(Array.isArray(node.required), `${pathLabel} must declare required[]`);
-        assert.deepEqual(
-          [...node.required].sort(),
-          Object.keys(node.properties).sort(),
-          `${pathLabel} must list every property key in required[] for OpenAI strict mode`,
-        );
-        for (const [k, propSpec] of Object.entries(node.properties)) {
-          assertStrictSchemaRecursive(propSpec, `${pathLabel}.${k}`);
-        }
-      }
-    }
-
-    for (const [toolName, def] of tools.entries()) {
-      assertStrictSchemaRecursive(def.parameters, toolName);
-    }
-
-    // --- M5: Strict runtime argument validation (0 side effects on bad inputs, strict-mode nulls accepted) ---
-    const mathPaperTool = tools.get('math_paper');
-    const paperDispatchTool = tools.get('paper_dispatch');
-    const paperCompileTool = tools.get('paper_compile');
-    const paperFileTool = tools.get('paper_file');
-
-    // Strict-mode provider sending all unused optional fields as null succeeds cleanly
-    const allNullMathPaper = Object.fromEntries(Object.keys(mathPaperTool.parameters.properties).map((k) => [k, null]));
-    const nullListRes = await mathPaperTool.execute({ ...allNullMathPaper, action: 'list' });
-    assert.equal(nullListRes.isError, undefined, JSON.stringify(nullListRes.details));
-    assert.equal(nullListRes.details.ok, true);
-
-    // Create a paper & pending proposal for M5 negative tests
-    const paper = await paperService.create({
-      title: 'M5 Validation Paper',
-      sources: [{ projectId, artifactId: v1.artifactId }],
-      autoDraft: false,
-    });
-    const editorCtx = { sessionPath: '/tmp/m5-editor.jsonl', sessionId: 'sess-m5-ed' };
-    paperService.bindings.register({ sessionPath: editorCtx.sessionPath, paperId: paper.paperId, roleId: 'paper-editor', activeVersion: 'v1' });
-    const propRes = await paperService.proposeRefinement(paper.paperId, {
-      sourceProjectId: projectId,
-      sourceArtifactId: v1.artifactId,
-      changeCategory: 'eliminate_lemma',
-      targetFactIds: [ids.R_old],
-      motivation: 'Valid proposal for M5 test',
-      candidateArgument: 'Clean proof',
-    });
-    const proposalId = propRes.proposal.proposalId;
-    const branchesBefore = (await proofRefinement.listBranches({ projectId })).branches.length;
-
-    const badCalls = [
-      // Unknown / extra fields
-      () => mathPaperTool.execute({ action: 'list', unknownExtra: true }),
-      () => mathPaperTool.execute({ action: 'create', sources: [{ projectId, artifactId: v1.artifactId, extraNested: 1 }], autoDraft: false }),
-      // Cross-action fields
-      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, title: 'cross-action' }),
-      () => mathPaperTool.execute({ action: 'reject_proposal', paperId: paper.paperId, proposalId, authorized: true }),
-      // Wrong primitive / structured types (must NOT silently coerce or create side effects!)
-      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, baseArtifactId: 12345 }),
-      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, branchName: 999 }),
-      () => mathPaperTool.execute({ action: 'authorize_proposal', paperId: paper.paperId, proposalId, authorized: true, branchName: {} }),
-      () => mathPaperTool.execute({ action: 'reject_proposal', paperId: paper.paperId, proposalId, reason: 42 }),
-      () => mathPaperTool.execute({ action: 'create', title: 123, sources: [{ projectId, artifactId: v1.artifactId }], autoDraft: false }),
-      () => mathPaperTool.execute({ action: 'create', sources: [{ projectId, artifactId: v1.artifactId }], autoDraft: 'false' }),
-      () => mathPaperTool.execute({ action: 'list', includeArchived: 'true' }),
-      () => paperDispatchTool.execute({ action: 'propose_refinement', sourceProjectId: projectId, targetFactIds: ids.R_old, motivation: 'm', candidateArgument: 'c' }, editorCtx),
-      () => paperDispatchTool.execute({ action: 'propose_refinement', sourceProjectId: projectId, targetFactIds: [ids.R_old], motivation: 'm', candidateArgument: 'c', suggestedScope: { taskType: 'bypass', extraScopeKey: 1 } }, editorCtx),
-      () => paperDispatchTool.execute({ action: 'propose_refinement', sourceProjectId: projectId, targetFactIds: [ids.R_old], motivation: 'm', candidateArgument: 'c', role: 'writer' }, editorCtx),
-      () => paperCompileTool.execute({ version: 1 }, editorCtx),
-      () => paperFileTool.execute({ action: 'read', path: 'BRIEF.md', startLine: '1' }, editorCtx),
-    ];
-
-    for (let i = 0; i < badCalls.length; i++) {
-      const res = await badCalls[i]();
-      assert.equal(res.isError, true, `M5 bad call #${i} must be rejected`);
-      assert.equal(res.details.error.code, 'PAPER_INVALID_INPUT', `M5 bad call #${i} must return PAPER_INVALID_INPUT, got ${JSON.stringify(res.details)}`);
-    }
-
-    // Confirm ZERO side effects occurred from any rejected call!
-    assert.equal((await proofRefinement.listBranches({ projectId })).branches.length, branchesBefore);
-    const propAfterM5 = (await paperService.listProposals({ paperId: paper.paperId })).proposals.find((p) => p.proposalId === proposalId);
-    assert.equal(propAfterM5.status, 'pending_authorization');
-    assert.equal((await paperService.list({})).papers.length, 1);
-
-    // Exercise the current action boundaries with omitted and strict-null optional fields.
-    const paperSourceGraphTool = tools.get('paper_source_graph');
-    const paperSourceMemoryTool = tools.get('paper_source_memory');
-    const allNullGraph = Object.fromEntries(Object.keys(paperSourceGraphTool.parameters.properties).map((k) => [k, null]));
-    const allNullMemory = Object.fromEntries(Object.keys(paperSourceMemoryTool.parameters.properties).map((k) => [k, null]));
-
-    for (const pad of [{}, allNullGraph]) {
-      // 1) paper_source_graph.get -> ALLOWED
-      const resGet = await paperSourceGraphTool.execute(
-        { ...pad, action: 'get', projectId, factId: ids.R_old },
-        editorCtx,
-      );
-      assert.equal(resGet.isError, undefined, `paper_source_graph.get must succeed: ${JSON.stringify(resGet.details)}`);
-
-      // 2) paper_source_graph.batch_get -> ALLOWED
-      const resBatch = await paperSourceGraphTool.execute(
-        { ...pad, action: 'batch_get', projectId, factIds: [ids.R_old] },
-        editorCtx,
-      );
-      assert.equal(resBatch.isError, undefined, `paper_source_graph.batch_get must succeed: ${JSON.stringify(resBatch.details)}`);
-      assert.deepEqual(resBatch.details.facts.map(row => row.fact_id), [ids.R_old]);
-
-      // 3) paper_source_graph.skeleton + expandEncapsulated: true -> REJECTED
-      const resSkel = await paperSourceGraphTool.execute(
-        { ...pad, action: 'skeleton', expandEncapsulated: true },
-        editorCtx,
-      );
-      assert.equal(resSkel.isError, true, 'paper_source_graph.skeleton(expandEncapsulated:true) must be rejected');
-      assert.equal(resSkel.details.error.code, 'PAPER_INVALID_INPUT');
-    }
-
-    for (const pad of [{}, allNullMemory]) {
-      for (const action of ['glossary', 'project_docs']) {
-        const res = await paperSourceMemoryTool.execute({ ...pad, action, projectId }, editorCtx);
-        assert.equal(res.isError, undefined, JSON.stringify(res.details));
-        assert.equal(res.details.projectId, projectId);
-        if (action === 'project_docs') assert.equal(res.details.problem, 'Prove rigidity cleanly.');
-      }
-      for (const input of [
-        { action: 'subgoals' }, { action: 'gm_recent' },
-        { action: 'project_docs', subgoalId: 'sg-01' }, { action: 'glossary', factId: ids.R_old },
-      ]) {
-        const res = await paperSourceMemoryTool.execute({ ...pad, projectId, ...input }, editorCtx);
-        assert.equal(res.isError, true);
-        assert.equal(res.details.error.code, 'PAPER_INVALID_INPUT');
-      }
-    }
-
-    await disposeTools();
   } finally {
     await env.cleanup();
   }

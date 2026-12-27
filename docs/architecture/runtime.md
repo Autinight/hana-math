@@ -30,7 +30,7 @@ App 和测试夹具共用一条按需加载路径。启动不扫描或清理历�
 
 `math_research run` 和 `set_tool_mode` 需要核对共享协调器的历史和相关任务终态。这一步不在 App 启动或项目派工时执行。[自然结束证据](../../packages/hana-math/research/primitives.mjs)按会话类型核实：限时研究每轮开新会话，正常完成不产生中止回执；项目 Worker 还须有受控轮次及结束记录。原会话可以读回已结清的结果，不能接管历史运行。
 
-**排查启动阻塞。** 在[入口测试](../../tests/math-bootstrap.test.mjs)核对当前准备阶段。在[多项目场景](../../tests/main-goal-worker-integration.test.mjs)延迟或损坏项目 A 的历史详情，核实项目 B 能独立建项、派工和停止，首次读取 A 时能定位故障。单次 `CONTROL_TIMEOUT` 只影响对应运行，未确认终态前仍需[定向对账](../../tests/over-defensive-unit1.test.mjs)。
+**排查启动阻塞。** 在[入口测试](../../tests/math-bootstrap.test.mjs)核对当前准备阶段。在[多项目场景](../../tests/main-goal-worker-integration.test.mjs)延迟或损坏项目 A 的历史详情，核实项目 B 能独立建项、派工和停止，首次读取 A 时能定位故障。单次 `CONTROL_TIMEOUT` 只影响对应运行，未确认终态前仍需[定向对账](../../tests/reconcile-runs.test.mjs)。
 
 ## 工具声明、选择与授权
 

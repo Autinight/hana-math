@@ -6,6 +6,7 @@
 
 | 问题 | 先查 | 对照 |
 |---|---|---|
+| 哪些行为需要长期保护？ | [行为与验证依据](checklist.md#行为与验证依据) | [测试取舍](../AGENTS.md#测试取舍) · [合成项目](checklist.md#合成项目) |
 | 工具已注册，为什么调用失败？ | [启动、参数与授权](architecture/runtime.md#工具声明选择与授权) | [工具名与调用样例](prompts/catalog.md) |
 | 模型实际会收到哪些内容？ | [提示词源稿](prompts/README.md) · [角色与装配](prompts/inventory.md) | [收件检查](prompts/checks.md) |
 | 谁能建项、派工、暂停或停止？ | [项目与 Goal](architecture/projects.md) | [派工和停止](checklist.md#派工和停止) |

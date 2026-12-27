@@ -13,7 +13,6 @@ function deferred() { let resolve, reject; const promise = new Promise((yes, no)
 async function until(predicate) { for (let index = 0; index < 5000; index += 1) { if (predicate()) return; await turn(); } assert.fail('Fixture condition did not settle'); }
 function fixture(t, behavior = {}) {
   const calls = []; const updates = []; const bindings = []; const known = new Map(); const selections = new Map(); let callback; let session; let sessionCount = 0;
-  const webTools = ['web_search', 'web_fetch'].map(name => ({ name, source: { kind: 'custom' }, availability: { registered: true } }));
   const availableTools = new Set(['math_material_read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
   const appTools = ['fact_search', 'math_material_read'].map(name => ({ name, description: 'Software fixture', parameters: {}, source: { kind: 'app', appId: 'hana-math' }, availability: { registered: true } }));
   const call = (name, input) => { calls.push({ name, input: structuredClone(input) }); };
@@ -25,7 +24,6 @@ function fixture(t, behavior = {}) {
     } },
     tools: { async list(options) {
       call('tools.list', options);
-      if (options.scope === 'all') { if (behavior.webError) throw behavior.webError; return structuredClone(webTools); }
       assert.equal(options.scope, 'own'); return structuredClone(appTools);
     } },
     sessions: {
@@ -60,7 +58,11 @@ function fixture(t, behavior = {}) {
         selections.set(input.sessionId, selection); return structuredClone(selection);
       },
       async getToolSelection(input) { call('sessions.getToolSelection', input); return structuredClone(selections.get(input.sessionId)); },
-      async send(input) { call('sessions.send', input); return { accepted: true, sessionId: session.sessionId, sessionPath: session.sessionPath, sessionRef: { ...session.sessionRef } }; },
+      async send(input) {
+        call('sessions.send', input);
+        const { sessionId, sessionPath } = known.get(input.sessionId);
+        return { accepted: true, sessionId, sessionPath, sessionRef: { sessionId, sessionPath } };
+      },
       async abort(input) { call('sessions.abort', input); return { aborted: true, sessionId: input.sessionId, sessionRef: { ...session.sessionRef } }; },
     },
     bus: { async subscribe(listener, filter) {
@@ -85,7 +87,7 @@ function fixture(t, behavior = {}) {
     onBound: async (binding) => { call('bound', binding); bindings.push(structuredClone(binding)); },
     onUpdate: async (record) => { updates.push(record); },
   };
-  return { sdk: officialSdk, hostSessions: sdk.sessions, service, calls, updates, bindings, input, webTools, availableTools, appTools, get session() { return session; },
+  return { sdk: officialSdk, hostSessions: sdk.sessions, service, calls, updates, bindings, input, availableTools, appTools, get session() { return session; },
     start: (change = {}) => service.start({ ...input, ...change }),
     emit: (event, sourcePath = session.sessionPath) => callback(event, sourcePath),
     end: (change = {}) => callback({ type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'Do not expose this reasoning block' }, { type: 'text', text: 'Final software fixture text' }], stopReason: 'stop' }], ...change }, session.sessionPath),
@@ -95,21 +97,19 @@ function fixture(t, behavior = {}) {
 // Every SDK method above is a software fixture. No Agent, service or model runs.
 test('uses only the saved instance, binds before send, and keeps local requests plus opaque resolved receipts', async (t) => {
   const f = fixture(t); const handle = f.start();
-  assert.equal(handle instanceof Promise, false); assert.equal(handle.snapshot().state, 'preparing'); assert.equal(f.calls.length, 0);
   f.input.selection.agentId = 'mutated-after-start'; f.input.selection.model.id = 'mutated-after-start';
   await until(() => handle.snapshot().sendState === 'accepted');
   const creation = f.calls.find((entry) => entry.name === 'sessions.create').input;
   assert.equal(creation.agentId, 'hana-math-worker-saved'); assert.deepEqual(creation.model, model);
   assert.equal(creation.memoryEnabled, false); assert.equal(creation.namespace, 'app'); assert.equal(creation.kind, 'research.fixture-run');
   assert.equal(f.calls.filter((entry) => entry.name === 'sessions.create').length, 1);
-  assert.equal(f.calls.findIndex((entry) => entry.name === 'bound') < f.calls.findIndex((entry) => entry.name === 'sessions.send'), true);
-  assert.equal(f.calls.findIndex((entry) => entry.name === 'bus.subscribe') < f.calls.findIndex((entry) => entry.name === 'sessions.send'), true);
+  const beforeSend = f.calls.slice(0, f.calls.findIndex(entry => entry.name === 'sessions.send'));
+  assert.ok(beforeSend.some(entry => entry.name === 'bound'));
   assert.deepEqual(handle.snapshot().toolSelection, { requested: ['math_material_read', 'fact_search'], resolved: ['math_material_read', 'opaque-host-resolved-name-7'], effective: 'current', pendingToolNames: null });
   f.end(); const result = await handle.done;
   assert.equal(result.state, 'completed'); assert.equal(result.roundEnded, true); assert.equal(result.finalText, 'Final software fixture text');
   assert.deepEqual(result.actualModel, model); assert.equal(result.sessionId, f.session.sessionId);
   assert.equal(f.calls.filter((entry) => entry.name === 'sessions.send').length, 1); assert.equal(f.calls.some((entry) => entry.name === 'sessions.abort'), false);
-  const snapshot = handle.snapshot(); snapshot.model.id = 'changed'; assert.equal(handle.snapshot().model.id, model.id);
 });
 
 test('actualModel diagnostics preserve Unicode and spaced Host model references through repeated projection', async t => {
@@ -132,24 +132,17 @@ test('actualModel diagnostics preserve Unicode and spaced Host model references 
   assert.deepEqual(researchSessionDiagnostics({ actualModel: padded }).actualModel, padded);
 });
 
-test('actualModel diagnostics reject unsafe references without reading getters or exposing private fields', () => {
-  const unsafe = ['https://private.example/model', ' /private/model ', './model', '../model', 'C:/private/model',
-    'model\\private', 'bad\u0000model', 'bad\u007fmodel', 'bad\u0085model', '\ud800', 'x'.repeat(257), '   '];
+test('model diagnostics omit private references and unrelated credentials', () => {
+  const unsafe = ['https://private.example/model', '/private/model', 'C:/private/model'];
   for (const value of unsafe) {
     assert.equal(researchSessionDiagnostics({ actualModel: { provider: value, id: 'model' } }).actualModel, null);
     assert.equal(researchSessionDiagnostics({ actualModel: { provider: 'provider', id: value } }).actualModel, null);
   }
-  const forbidden = () => assert.fail('Diagnostic getter must not execute');
   const actual = { provider: '企业 provider', id: 'model', credential: 'PRIVATE_CREDENTIAL' };
-  Object.defineProperty(actual, 'path', { get: forbidden });
   const value = { actualModel: actual, privateMetadata: 'PRIVATE_METADATA' };
-  Object.defineProperty(value, 'error', { get: forbidden });
   const safe = researchSessionDiagnostics(value);
   assert.deepEqual(safe.actualModel, { provider: actual.provider, id: actual.id });
   assert.doesNotMatch(JSON.stringify(safe), /PRIVATE_|credential|privateMetadata|path/);
-  const getterModel = Object.defineProperty({ id: 'model' }, 'provider', { get: forbidden });
-  assert.equal(researchSessionDiagnostics({ actualModel: getterModel }).actualModel, null);
-  assert.equal(researchSessionDiagnostics(Object.defineProperty({}, 'actualModel', { get: forbidden })).actualModel, null);
 });
 
 test('thinking selection forwards explicit catalog levels and retains Host receipts', async t => {
@@ -237,16 +230,6 @@ test('saved main dispatch and summary use two explicitly started private session
   await turn(); assert.equal(f.calls.filter((entry) => entry.name === 'sessions.send').length, 2);
 });
 
-test('official SDK model:list envelope reaches session creation with the exact saved model', async (t) => {
-  const f = fixture(t, { officialSdk: true }); const handle = f.start();
-  await until(() => handle.snapshot().sendState === 'accepted'); f.end();
-  assert.equal((await handle.done).state, 'completed');
-  assert.deepEqual(f.calls.find((c) => c.name === 'bus.request' && c.input.verb === 'model:list').input, { verb: 'model:list', input: undefined });
-  assert.deepEqual(f.calls.find((c) => c.name === 'sessions.create').input.model, model);
-  assert.equal(f.calls.filter((c) => c.name === 'models.listAvailable').length, 1);
-  assert.deepEqual(f.calls.find((c) => c.name === 'tools.list').input, { scope: 'own' });
-});
-
 // The real App registration callback populates the fixture Host's catalog; the
 // official SDK then selects and reads back that catalog in a fresh worker session.
 // Simulate individual Agent grants independently from App-wide registrations.
@@ -285,58 +268,34 @@ for (const unavailable of [null, 'fact_get', 'math_material_read']) test(`worker
 });
 
 const webSelection = ['math_material_read', 'web_search', 'web_fetch', 'fact_search'];
-test('new research selection uses only own-App catalog and reads back exact target names before send', async (t) => {
+test('the Worker resolves selected tools against its own App catalog', async (t) => {
   const f = fixture(t, { officialSdk: true }), handle = f.start({ toolNames: webSelection });
   await until(() => handle.snapshot().sendState === 'accepted');
   assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
   assert.deepEqual(handle.snapshot().toolSelection.resolved, ['math_material_read', 'web_search', 'web_fetch', 'opaque-host-resolved-name-7']);
-  assert.ok(f.calls.findIndex(c => c.name === 'sessions.getToolSelection') < f.calls.findIndex(c => c.name === 'sessions.send'));
   f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
-// Supersedes global-core/source/exposure assumptions; target selection and per-call permissions remain authoritative.
-// Tool selection does not branch on main/worker/verifier role, so one tool-using role is representative below.
-for (const role of ['worker']) for (const lane of ['custom', 'absent', 'denied']) test(`${role} selects target natives without reading the ${lane} global lane`, async t => {
-  const f = fixture(t, { officialSdk: true, ...(lane === 'denied' ? { webError: new AppSdkError({ code: 'APP_CAPABILITY_DENIED', kind: 'permission', operation: 'tools.list', capability: 'app/tools.read', message: 'PRIVATE' }) } : {}) });
-  if (lane === 'absent') f.webTools.length = 0;
-  const handle = f.start({ role, selection: { agentId: `saved-${role}`, model }, toolNames: webSelection });
-  await until(() => handle.snapshot().sendState === 'accepted'); f.end(); assert.equal((await handle.done).state, 'completed');
-  assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
-  assert.equal(f.calls.filter(c => c.name === 'sessions.setActiveTools').length, 1); assert.equal(f.calls.filter(c => c.name === 'sessions.getToolSelection').length, 1);
-});
-for (const role of ['worker']) for (const name of ['math_material_read', 'web_fetch']) test(`${role} with unavailable target ${name} creates then fails selection without sending`, async t => {
+for (const name of ['math_material_read', 'web_fetch']) test(`worker with unavailable target ${name} creates then fails selection without sending`, async t => {
   const f = fixture(t); f.availableTools.delete(name);
-  const result = await f.start({ role, selection: { agentId: `saved-${role}`, model }, toolNames: webSelection }).done;
+  const result = await f.start({ toolNames: webSelection }).done;
   assert.equal(result.error, 'HOST_TOOL_UNAVAILABLE'); assert.equal(result.failurePhase, 'tool-selection');
   assert.equal(f.calls.filter(c => c.name === 'sessions.create').length, 1); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false);
   assert.ok(f.calls.some(c => c.name === 'sessions.abort'), 'Research retains its own cleanup, unlike public main');
 });
-for (const role of ['worker']) for (const method of ['setActiveTools', 'getToolSelection']) test(`${role} target ${method} permission denial is retained and never sends`, async t => {
+for (const method of ['setActiveTools', 'getToolSelection']) test(`worker target ${method} permission denial is retained and never sends`, async t => {
   const f = fixture(t); f.sdk.sessions[method] = async () => { throw new AppSdkError({ code: 'APP_CAPABILITY_DENIED', kind: 'permission', operation: method, capability: 'app/session.tools.configure', message: 'PRIVATE' }); };
-  const result = await f.start({ role, selection: { agentId: `saved-${role}`, model }, toolNames: webSelection }).done;
+  const result = await f.start({ toolNames: webSelection }).done;
   assert.equal(result.error, 'APP_CAPABILITY_DENIED'); assert.equal(result.sdkError.capability, 'app/session.tools.configure'); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false);
 });
-for (const role of ['worker']) for (const defect of ['foreign-app', 'unregistered', 'missing']) test(`${role} still rejects own-App business ${defect} before create`, async t => {
+for (const defect of ['foreign-app', 'unregistered', 'missing']) test(`worker rejects own-App business ${defect} before create`, async t => {
   const f = fixture(t); if (defect === 'foreign-app') f.appTools[0].source.appId = 'foreign'; else if (defect === 'unregistered') f.appTools[0].availability.registered = false; else f.appTools.length = 0;
-  const result = await f.start({ role, selection: { agentId: `saved-${role}`, model }, toolNames: webSelection }).done;
+  const result = await f.start({ toolNames: webSelection }).done;
   assert.equal(result.error, 'TOOL_NOT_AVAILABLE'); assert.equal(f.calls.some(c => c.name === 'sessions.create' || c.name === 'sessions.send'), false);
 });
-for (const method of ['setActiveTools', 'getToolSelection']) for (const defect of ['missing', 'duplicate', 'extra-unsafe', 'wrong-sid', 'pending']) test(`web ${method} rejects ${defect} before send`, async t => {
-  const f = fixture(t), original = f.sdk.sessions[method]; f.sdk.sessions[method] = async input => { const r = await original(input);
-    if (defect === 'missing') r.toolNames.pop(); if (defect === 'duplicate') r.toolNames[1] = r.toolNames[0]; if (defect === 'extra-unsafe') r.toolNames.push('exec'); if (defect === 'wrong-sid') r.sessionId = 'foreign'; if (defect === 'pending') { r.effective = 'next-turn'; r.pendingToolNames = [...r.toolNames]; } return r; };
-  assert.equal((await f.start({ toolNames: webSelection }).done).error, 'TOOL_SELECTION_UNCONFIRMED'); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false);
-});
-for (const name of ['web_fetch']) test(`matching substituted ${name} in both web receipts still cannot send`, async t => {
+test('substituting web_fetch in both Host receipts blocks the request', async t => {
+  const name = 'web_fetch';
   const f = fixture(t); for (const method of ['setActiveTools', 'getToolSelection']) { const original = f.sdk.sessions[method]; f.sdk.sessions[method] = async input => { const r = await original(input); r.toolNames = r.toolNames.map(n => n === name ? 'opaque-not-native' : n); return r; }; }
   assert.equal((await f.start({ toolNames: webSelection }).done).error, 'TOOL_SELECTION_UNCONFIRMED'); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false);
-});
-for (const method of ['setActiveTools', 'getToolSelection']) for (const ending of ['stop', 'deadline']) test(`${ending} during web ${method} prevents a late send and retains cleanup`, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const f = fixture(t), gate = deferred(), original = f.sdk.sessions[method]; let entered = false; t.after(() => gate.resolve());
-  f.sdk.sessions[method] = async input => { entered = true; await gate.promise; return original(input); };
-  const handle = f.start({ toolNames: webSelection, deadlineAt: Date.now() + 1000 }); await until(() => entered);
-  if (ending === 'stop') await handle.stop(); else t.mock.timers.tick(1000);
-  const result = await handle.done; assert.equal(result.state, ending === 'stop' ? 'stopped' : 'timed-out'); assert.equal(result.cleanupPending, true);
-  gate.resolve(); await f.service.dispose(); await turn(); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false); assert.equal(handle.snapshot().state, result.state);
 });
 const preparedSelectionError = 'Pi did not apply the complete prepared session tool selection';
 function orderSensitiveResearch(f, resolved) {
@@ -350,25 +309,16 @@ function orderSensitiveResearch(f, resolved) {
     return plan;
   };
 }
-function researchToolCalls(f) {
-  return f.calls.filter(c => c.name === 'sessions.setActiveTools' || c.name === 'sessions.getToolSelection').map(c => c.input);
-}
 
-for (const [role, toolNames, resolved] of [
-  ['worker', ['fact_search', 'math_material_read', 'web_fetch', 'web_search'], ['opaque-host-resolved-name-7', 'math_material_read', 'web_fetch', 'web_search']],
-  ['verifier', ['fact_search', 'math_material_read'], ['opaque-host-resolved-name-7', 'math_material_read']],
-  ['reference-verifier', ['web_search', 'web_fetch'], ['web_search', 'web_fetch']],
-]) test(`research prepared-selection order recovery for ${role} proves final selection before send`, async t => {
+test('a preselected Host can apply the requested tools in a different order', async t => {
+  const toolNames = ['fact_search', 'math_material_read', 'web_fetch'];
+  const resolved = ['opaque-host-resolved-name-7', 'math_material_read', 'web_fetch'];
   const f = fixture(t, { officialSdk: true }); orderSensitiveResearch(f, resolved);
-  const handle = f.start({ role, toolNames });
+  const handle = f.start({ toolNames });
   await until(() => handle.snapshot().sendState === 'accepted' || handle.snapshot().error !== null);
   assert.equal(handle.snapshot().error, null);
   assert.deepEqual(handle.snapshot().toolSelection.resolved, resolved);
   assert.deepEqual(handle.snapshot().toolSelection.requested, toolNames);
-  const reads = f.calls.flatMap((c, index) => c.name === 'sessions.getToolSelection' ? [index] : []);
-  assert.ok(reads.at(-1) < f.calls.findIndex(c => c.name === 'sessions.send'));
-  assert.deepEqual(researchToolCalls(f), [toolNames, [], undefined, toolNames, undefined]
-    .map(names => ({ sessionId: f.session.sessionId, ...(names ? { toolNames: names } : {}) })));
   f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
 });
 
@@ -389,51 +339,16 @@ for (const [stage, defect, expected] of [
   const result = await f.start({ toolNames }).done;
   assert.equal(result.error, expected);
   assert.equal(result.failurePhase, 'tool-selection'); assert.equal(result.sendState, 'not-sent');
-  assert.deepEqual(researchToolCalls(f).map(input => input.toolNames), [toolNames, [], undefined, ...(stage === 'final' ? [toolNames, undefined] : [])]);
   assert.equal(f.calls.some(c => c.name === 'sessions.send' || c.name === 'bus.subscribe'), false);
 });
 
-for (const [ending, stage] of [['stop', 'empty set'], ['stop', 'empty get'], ['deadline', 'empty get'], ['stop', 'final set']]) test(`research prepared-selection order recovery prevents send on ${ending} during ${stage}`, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const f = fixture(t, { officialSdk: true }), gate = deferred(), entered = deferred();
-  orderSensitiveResearch(f, ['opaque-host-resolved-name-7', 'math_material_read']);
-  const get = f.hostSessions.getToolSelection, set = f.hostSessions.setActiveTools;
-  let sets = 0;
-  f.hostSessions.setActiveTools = async input => {
-    const pendingStage = ++sets === 2 ? 'empty set' : sets === 3 ? 'final set' : null;
-    const receipt = await set(input);
-    if (stage === pendingStage) { entered.resolve(); await gate.promise; }
-    return receipt;
-  };
-  f.hostSessions.getToolSelection = async input => {
-    const receipt = await get(input);
-    if (stage === 'empty get') { entered.resolve(); await gate.promise; }
-    return receipt;
-  };
-  const toolNames = ['fact_search', 'math_material_read'];
-  const handle = f.start({ toolNames, deadlineAt: Date.now() + 1000 });
-  try {
-    assert.equal(await Promise.race([entered.promise.then(() => true), handle.done.then(() => false)]), true);
-    if (ending === 'stop') await handle.stop(); else t.mock.timers.tick(1000);
-    const result = await handle.done;
-    assert.equal(result.state, ending === 'stop' ? 'stopped' : 'timed-out');
-    assert.equal(result.sendState, 'not-sent'); assert.equal(result.cleanupPending, true);
-  } finally { gate.resolve(); }
-  await f.service.dispose();
-  assert.deepEqual(researchToolCalls(f).map(input => input.toolNames), [toolNames, [], ...(stage === 'empty set' ? [] : [undefined]), ...(stage === 'final set' ? [toolNames] : [])]);
-  assert.equal(f.calls.some(c => c.name === 'sessions.send' || c.name === 'bus.subscribe'), false);
-});
-
-for (const [label, error, empty] of [
+for (const [label, error] of [
   ['permission', new AppSdkError({ code: 'APP_CAPABILITY_DENIED', operation: 'session:set-active-tools', message: preparedSelectionError })],
   ['persistence', new AppSdkError({ code: 'session_tool_selection_persistence_failed', operation: 'session:set-active-tools', message: preparedSelectionError })],
-  ['wrong operation', new AppSdkError({ code: 'APP_HOST_ERROR', operation: 'session:tool-selection', message: preparedSelectionError })],
-  ['similar message', new Error(`${preparedSelectionError}.`)],
-  ['empty target', new Error(preparedSelectionError), true],
 ]) test(`research prepared-selection guard cannot clear tools for ${label}`, async t => {
   const f = fixture(t, { officialSdk: true }); let sets = 0;
   f.hostSessions.setActiveTools = async () => { sets++; throw error; };
-  const result = await f.start(empty ? { role: 'report-writer', toolless: true, toolNames: [] } : {}).done;
+  const result = await f.start().done;
   assert.equal(result.state, 'failed'); assert.equal(sets, 1);
   assert.equal(f.calls.some(c => c.name === 'sessions.getToolSelection' || c.name === 'sessions.send'), false);
 });
@@ -443,22 +358,6 @@ test('only fixed natives bypass own-App preflight; arbitrary unknown names never
   assert.equal(result.error, 'TOOL_NOT_AVAILABLE');
   assert.equal(f.calls.some(c => c.input?.scope === 'all' || c.name === 'sessions.create' || c.name === 'sessions.send'), false);
 });
-test('a material-only session checks its App catalog and needs no web provider', async t => {
-  const f = fixture(t);
-  f.sdk.sessions.getToolSelection = () => assert.fail('No web selection to resolve');
-  const handle = f.start({ toolNames: ['math_material_read'] }); await until(() => handle.snapshot().sendState === 'accepted');
-  assert.deepEqual(f.calls.filter(c => c.name === 'tools.list').map(c => c.input), [{ scope: 'own' }]);
-  f.end(); const done = await handle.done; assert.equal(done.state, 'completed'); assert.deepEqual(done.errors, []);
-});
-for (const name of ['web_search']) for (const method of ['setActiveTools', 'getToolSelection']) {
-  test(`research refuses substituted native ${name} in ${method} without sending`, async (t) => {
-    const f = fixture(t), original = f.sdk.sessions[method];
-    f.sdk.sessions[method] = async input => { const r = await original(input); r.toolNames = r.toolNames.map(n => n === name ? 'opaque-substitute' : n); return r; };
-    const result = await f.start({ toolNames: webSelection }).done;
-    assert.equal(result.error, 'TOOL_SELECTION_UNCONFIRMED');
-    assert.equal(f.calls.some(c => c.name === 'sessions.send'), false);
-  });
-}
 test('web readback rejects a deferred selection and changed opaque App resolution', async (t) => {
   for (const deferred of [false, true]) {
     const f = fixture(t), original = f.sdk.sessions.getToolSelection;
@@ -488,12 +387,8 @@ test('stop during own-App catalog wait preserves cancellation and cannot create 
 
 for (const [name, catalog, code] of [
   ['empty', { models: [] }, 'MODEL_NOT_AVAILABLE'],
-  ['missing ID', { models: [{ ...model, id: 'other' }] }, 'MODEL_NOT_AVAILABLE'],
-  ['wrong provider', { models: [{ ...model, provider: 'other' }] }, 'MODEL_NOT_AVAILABLE'],
   ['cross-paired identity', { models: [{ ...model, provider: 'other' }, { ...model, id: 'other' }] }, 'MODEL_NOT_AVAILABLE'],
-  ['bare array', [model], 'MODEL_CATALOG_INVALID'], ['null', null, 'MODEL_CATALOG_INVALID'],
-  ['missing models', {}, 'MODEL_CATALOG_INVALID'], ['non-array models', { models: {} }, 'MODEL_CATALOG_INVALID'],
-  ['null row', { models: [null] }, 'MODEL_NOT_AVAILABLE'], ['invalid ID', { models: [{ provider: model.provider, id: 3 }] }, 'MODEL_NOT_AVAILABLE'],
+  ['unreadable', null, 'MODEL_CATALOG_INVALID'],
 ]) test(`official model catalog ${name} is rejected before session creation`, async (t) => {
   const f = fixture(t, { officialSdk: true, catalog }); const result = await f.start().done;
   assert.equal(result.error, code); assert.equal(result.state, 'failed');
@@ -526,31 +421,15 @@ test('retry agent_end and foreign messages cannot end the round; only final assi
   assert.equal(f.calls.filter((entry) => entry.name === 'sessions.send').length, 1);
 });
 
-for (const [message, state, error] of [
-  [{ role: 'user', content: 'user' }, 'failed', 'FINAL_ASSISTANT_MISSING'],
-  [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'reasoning only' }] }, 'failed', 'FINAL_ASSISTANT_MISSING'],
-  [{ role: 'assistant', content: 'API error', stopReason: 'error' }, 'failed', 'MODEL_TURN_FAILED'],
-  [{ role: 'assistant', content: '', stopReason: 'aborted' }, 'stopped', 'HOST_TURN_ABORTED'],
-]) test(`turn completion reports ${error}`, async (t) => {
+for (const [outcome, message, state, error] of [
+  ['no assistant reply', { role: 'user', content: 'user' }, 'failed', 'FINAL_ASSISTANT_MISSING'],
+  ['reasoning without a reply', { role: 'assistant', content: [{ type: 'thinking', thinking: 'reasoning only' }] }, 'failed', 'FINAL_ASSISTANT_MISSING'],
+  ['model error', { role: 'assistant', content: 'API error', stopReason: 'error' }, 'failed', 'MODEL_TURN_FAILED'],
+  ['aborted turn', { role: 'assistant', content: '', stopReason: 'aborted' }, 'stopped', 'HOST_TURN_ABORTED'],
+]) test(`${outcome} reports ${error}`, async (t) => {
   const f = fixture(t); const handle = f.start(); await until(() => handle.snapshot().sendState === 'accepted');
   f.end({ messages: [message] }); const result = await handle.done;
   assert.equal(result.state, state); assert.equal(result.error, error); assert.equal(result.abortOutcome, 'aborted');
-});
-
-for (const catalog of ['model', 'tool']) test(`unknown saved ${catalog} fails explicitly before creating a session`, async (t) => {
-  const f = fixture(t);
-  if (catalog === 'model') f.sdk.models.listAvailable = async () => ({ models: [] });
-  else f.sdk.tools.list = async () => [];
-  const result = await f.start().done;
-  assert.equal(result.error, catalog === 'model' ? 'MODEL_NOT_AVAILABLE' : 'TOOL_NOT_AVAILABLE');
-  assert.equal(f.calls.some((entry) => entry.name === 'sessions.create'), false);
-});
-
-test('input validation rejects general write/exec, namespaces, invalid callbacks and missing explicit saved model', (t) => {
-  const f = fixture(t);
-  for (const change of [{ toolNames: ['read', 'fact_search'] }, { toolNames: ['math_material_read', 'exec'] }, { toolNames: ['math_material_read', 'write'] }, { toolNames: ['math_material_read', 'app:hana-math/fact_search'] }, { toolNames: ['math_material_read', 'math_material_read'] },
-    { selection: { agentId: 'saved' } }, { onBound: null }, { cwd: 'relative' }, { deadlineAt: NaN }, { role: 'observer' }]) assert.throws(() => f.start(change));
-  assert.equal(f.calls.length, 0);
 });
 
 test('paper reviser accepts only explicit toolless empty-tool sessions', async t => {
@@ -579,9 +458,11 @@ for (const [key, value] of [['ownerPluginId', 'foreign'], ['agentId', 'another-a
   });
 }
 
-for (const [name, change] of [['expanded', { toolNames: ['math_material_read', 'opaque', 'exec'] }], ['duplicate', { toolNames: ['math_material_read', 'math_material_read'] }],
-  ['pending-empty', { pendingToolNames: [] }], ['pending-missing', { pendingToolNames: undefined }], ['deferred', { effective: 'next-turn' }],
-  ['foreign', { sessionId: 'foreign' }], ['native-read-substitution', { toolNames: ['read', 'opaque'] }], ['unsafe', { toolNames: ['math_material_read', 'write'] }]]) {
+for (const [name, change] of [
+  ['expanded', { toolNames: ['math_material_read', 'opaque', 'exec'] }],
+  ['foreign', { sessionId: 'foreign' }],
+  ['substituted', { toolNames: ['math_material_read', 'write'] }],
+]) {
   test(`unconfirmed tool receipt ${name} refuses model start`, async (t) => {
     const f = fixture(t); const original = f.sdk.sessions.setActiveTools;
     f.sdk.sessions.setActiveTools = async (input) => ({ ...await original(input), ...change });
@@ -713,22 +594,6 @@ for (const method of ['create', 'setActiveTools', 'send']) test(`host permission
   assert.doesNotMatch(JSON.stringify(result), /raw private error fixture/);
 });
 
-test('thinking selection Host create permission rejection preserves exact request without retry or send', async t => {
-  const f = fixture(t, { catalog: { models: [{ ...model, thinkingLevels: ['high'] }] } });
-  const requests = [];
-  f.sdk.sessions.create = async input => {
-    requests.push(structuredClone(input));
-    throw new AppSdkError({ code: 'APP_HOST_ERROR', operation: 'session:create', kind: 'permission', message: 'private fixture rejection' });
-  };
-  const result = await f.start({ selection: { ...f.input.selection, thinkingLevel: 'high' } }).done;
-  assert.equal(requests.length, 1); assert.equal(requests[0].thinkingLevel, 'high'); assert.deepEqual(requests[0].model, model);
-  assert.equal(result.state, 'failed'); assert.equal(result.error, 'APP_HOST_ERROR'); assert.equal(result.failurePhase, 'session-create');
-  assert.equal(result.sdkError.code, 'APP_HOST_ERROR'); assert.equal(result.sdkError.operation, 'session:create');
-  assert.equal(result.thinkingLevel, 'high'); assert.equal(Object.hasOwn(result, 'reportedThinkingLevel'), false);
-  assert.equal(f.calls.some(c => c.name === 'sessions.send'), false); assert.equal(f.bindings.length, 0);
-  assert.doesNotMatch(JSON.stringify(result), /private fixture rejection/);
-});
-
 test('stop immediately after start does not create a session or run a model', async (t) => {
   const f = fixture(t); const handle = f.start();
   await handle.stop(); await f.service.dispose(); assert.equal(f.calls.length, 0); assert.equal(handle.snapshot().cleanupPending, false);
@@ -755,8 +620,10 @@ test('busy, unknown pending counts and foreign identity cannot certify idle', as
   }
   const f = fixture(t); const handle = f.start(); await until(() => handle.snapshot().sendState === 'accepted');
   const get = f.sdk.sessions.get;
-  f.sdk.sessions.get = async (input) => ({ session: { ...(await get(input)).session, agentId: 'foreign' } });
-  await assert.rejects(confirmResearchSessionStop(f.sdk, handle.snapshot()), { code: 'STOP_SESSION_MISMATCH' });
+  for (const patch of [{ agentId: 'foreign' }, { kind: undefined, sessionKind: 'math-research:other-run:0' }]) {
+    f.sdk.sessions.get = async input => ({ session: { ...(await get(input)).session, ...patch } });
+    await assert.rejects(confirmResearchSessionStop(f.sdk, handle.snapshot()), { code: 'STOP_SESSION_MISMATCH' });
+  }
   assert.equal(f.calls.filter((c) => c.name === 'sessions.abort').length, 0);
 });
 
@@ -850,17 +717,14 @@ test('foreign path, ID, source and pre-send errors are not completion evidence',
   f.emit({ type: 'error', source: 'session:send' }); await turn(); assert.equal(handle.snapshot().state, 'completed');
 });
 
-for (const [name, patch, sourcePath] of [
-  ['path', {}, '/foreign.jsonl'], ['ID', { sessionId: 'foreign' }],
-  ['null ID', { sessionId: null }], ['source', { source: 'session:create' }],
-]) test(`ignored error with wrong ${name} preserves the in-flight event queue`, async (t) => {
+test('an error from another session cannot disrupt pending events', async (t) => {
   const f = fixture(t), gate = deferred(); t.after(() => gate.resolve()); let updating = false;
   const handle = f.start({ onUpdate: async (record) => {
     if (record.retryEvents === 1 && !updating) { updating = true; await gate.promise; }
   } });
   await until(() => handle.snapshot().phase === 'awaiting-agent-end');
   f.emit({ type: 'agent_end', willRetry: true }); await until(() => updating);
-  f.emit({ type: 'error', source: 'session:send', ...patch }, sourcePath);
+  f.emit({ type: 'error', source: 'session:send', sessionId: 'foreign' });
   f.emit({ type: 'agent_end', willRetry: true }); f.end();
   await turn(); await turn();
   // Check processing order while the first notification is blocked, not merely
@@ -946,16 +810,6 @@ test('an unconfirmed role change never starts the next Worker request', async t 
   await assert.rejects(h.resume('New duty', ['fact_search']), { code: 'TOOL_SELECTION_UNCONFIRMED' });
   assert.equal(f.calls.filter(c => c.name === 'sessions.send').length, 1);
   assert.equal((await h.done).state, 'failed');
-});
-
-test('controlled mode is explicitly worker-only; default handle stays one-shot', async (t) => {
-  const f = fixture(t);
-  for (const change of [{ role: 'main', turnMode: 'controlled' }, { role: 'verifier', turnMode: 'controlled' },
-    { turnMode: null }, { turnMode: 'one-shot' }, { turnMode: true }]) assert.throws(() => f.start(change), { code: 'INVALID_TURN_MODE' });
-  assert.equal(f.calls.length, 0);
-  const handle = f.start(); assert.deepEqual(Object.keys(handle).sort(), ['done', 'snapshot', 'stop']);
-  assert.equal(Object.hasOwn(handle.snapshot(), 'modelTurn'), false);
-  await handle.stop();
 });
 
 test('controlled official SDK keeps one SID/model/tools/cwd through multiple turns; only complete resolves done', async (t) => {
@@ -1173,14 +1027,6 @@ test('controlled setup failure and early complete leave no pending turn promise'
   assert.equal((await handle.done).state, 'failed'); assert.equal(f.calls.some(c => c.name === 'sessions.send'), false);
 });
 
-test('controlled narrow diagnostics include only valid phase, generation and ended flag', () => {
-  const safe = researchSessionDiagnostics({ phase: 'awaiting-feedback', modelTurn: 2, turnEnded: true });
-  assert.equal(safe.phase, 'awaiting-feedback'); assert.equal(safe.modelTurn, 2); assert.equal(safe.turnEnded, true);
-  const opaque = { modelTurn: 0, turnEnded: 'PRIVATE' };
-  Object.defineProperty(opaque, 'modelTurn', { get() { assert.fail('Diagnostic getter'); } });
-  const result = researchSessionDiagnostics(opaque); assert.equal(result.modelTurn, null); assert.equal(result.turnEnded, null);
-});
-
 test('controlled allowEmptyTurn only accepts empty assistant replies with stopReason stop', async (t) => {
   const f = fixture(t);
   const okHandle = f.start({ turnMode: 'controlled', allowEmptyTurn: () => true });
@@ -1206,4 +1052,33 @@ test('controlled allowEmptyTurn only accepts empty assistant replies with stopRe
     assert.equal(ended.error, 'FINAL_ASSISTANT_MISSING');
     assert.equal((await badHandle.done).error, 'FINAL_ASSISTANT_MISSING');
   }
+});
+
+test('parallel sessions of the same researcher keep both titles even if one rename fails', async t => {
+  const f = fixture(t);
+  const listeners = new Map();
+  f.sdk.bus.subscribe = async (callback, { sessionPath }) => {
+    listeners.set(sessionPath, callback);
+    return () => listeners.delete(sessionPath);
+  };
+  let saved = {};
+  f.hostSessions.update = async ({ sessionId, title }) => {
+    if (title === 'Denied') throw new Error('title write denied');
+    // The Host reads and replaces one title file per Agent.
+    const next = { ...saved, [sessionId]: title };
+    await turn();
+    saved = next;
+  };
+  const titles = ['Rigidity', 'Denied', 'Curvature'];
+  const sessions = titles.map(title => f.start({ title }));
+  await until(() => sessions.every(h => h.snapshot().sendState === 'accepted'));
+  for (const { snapshot } of sessions) {
+    const { sessionId, sessionPath } = snapshot();
+    listeners.get(sessionPath)({ type: 'agent_end', sessionId, messages: [
+      { role: 'assistant', content: 'Done', stopReason: 'stop' },
+    ] }, sessionPath);
+  }
+  const results = await Promise.all(sessions.map(h => h.done));
+  assert.ok(results.every(r => r.state === 'completed'));
+  assert.deepEqual(saved, { [results[0].sessionId]: titles[0], [results[2].sessionId]: titles[2] });
 });

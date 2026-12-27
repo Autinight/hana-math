@@ -19,7 +19,7 @@ test('Objective records preserve each byte of the statement hashed for the indep
   assert.deepEqual(factSections(record, factId), { statement, proof, intuition: '' });
 });
 
-test('B15 narrative retains the whole statement without its proof', () => {
+test('narrative retains the whole statement without its proof', () => {
   assert.deepEqual(factSections(markdown), { statement, proof, intuition });
   assert.throws(() => extractCanonicalStatement({ ...fact, markdown: markdown + '\n## proof\nAmbiguous' }), { code: 'PAPER_SOURCE_INVALID_STATEMENT' });
   const options = { projectId: 'project', factIds: [factId], factStatements: { [factId]: extractCanonicalStatement(fact) } };
@@ -29,7 +29,7 @@ test('B15 narrative retains the whole statement without its proof', () => {
   assert.ok(formatResearchNarrative({ ...options, narrative }).includes(narrative));
 });
 
-test('B15 refinement by accepted ID and by complete record preserve the same sections', async () => {
+test('refinement by accepted ID and by complete record preserve the same sections', async () => {
   assert.equal(Buffer.byteLength(statement), 82);
   assert.equal(Buffer.byteLength(proof), 38);
   for (const byId of [true, false]) {

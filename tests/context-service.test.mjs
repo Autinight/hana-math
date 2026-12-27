@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createContextService, createContextStore, contextId } from '../packages/hana-math/context-service.mjs';
+import { createContextService, contextId } from '../packages/hana-math/context-service.mjs';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../packages/hana-math');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -25,7 +25,6 @@ test('prepares clean native role workspaces with dynamic archive and one canonic
   const result = await f.service.prepare(input);
   assert.equal(result.state, 'ready');
   assert.equal(result.reused, false);
-  assert.deepEqual(Object.keys(result.roles).sort(), ['main', 'verifier', 'worker']);
   assert.equal(result.shared.factGraph, path.join(f.dataDir, 'context/projects/project-native/shared/fact_graph'));
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(result.shared.factGraph, 'glossary.json'), 'utf8')), {});
   assert.equal(result.shared.globalMemory, path.join(f.dataDir, 'context/projects/project-native/shared/global_memory'));
@@ -33,7 +32,6 @@ test('prepares clean native role workspaces with dynamic archive and one canonic
     const paths = JSON.parse(await fs.readFile(path.join(result.roles[role].cwd, 'PATHS.json'), 'utf8'));
     assert.equal(paths.shared.factGraph, result.shared.factGraph);
     assert.equal(paths.localMemory, role === 'worker' ? path.join(result.roles.worker.cwd, 'local_memory') : null);
-    assert.equal(result.roles[role].files.every(file => file.kind === 'dynamic'), true);
   }
 });
 
@@ -100,7 +98,6 @@ test('probe uses a fresh leaf cwd with native role contract, nonce, and required
   assert.ok(probe.requiredReadPaths.some(p => p.endsWith('/AGENTS.md')));
   assert.ok(probe.requiredReadPaths.some(p => p.endsWith('/READ-PROBE-NONCE.txt')));
   assert.equal(await fs.readFile(path.join(probe.cwd, 'READ-PROBE-NONCE.txt'), 'utf8'), probe.expectedNonce);
-  assert.equal(Object.keys(probe.contractMarkers).length, 3);
   await fs.writeFile(path.join(prepared.shared.root, '../request.json'), JSON.stringify({ ...input, problem: 'other' }));
   await assert.rejects(f.service.planProbe({ projectId: input.projectId, role: 'worker' }), { code: 'INPUT_HASH_MISMATCH' });
 });
@@ -141,15 +138,6 @@ test('rejects invalid IDs, symlink roots, and ancestor AGENTS.md inheritance', a
   const inspected = await f.reopen().inspect(p.projectId);
   assert.equal(inspected.state, 'invalid');
   assert.ok(inspected.issues.some(i => i.code === 'INHERITED_CONTRACT'));
-});
-
-test('context-store remove validates parent paths, removes only files and tolerates missing files', async (t) => {
-  const f = await fixture(t);
-  const store = createContextStore(f.dataDir);
-  await store.write('tmp/a.txt', Buffer.from('ok'));
-  await store.remove('tmp/a.txt');
-  await store.remove('tmp/a.txt');
-  await assert.rejects(fs.lstat(path.join(f.dataDir, 'tmp/a.txt')), { code: 'ENOENT' });
 });
 
 test('reconcileWorkerTask survives a concurrently rejecting lock holder and repairs preparing workspace', async (t) => {

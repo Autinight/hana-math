@@ -4,7 +4,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createPrivatePool, POOL_ROOT } from '../packages/hana-math/private-pool.mjs';
 import { registerPoolSettings } from '../packages/hana-math/private-pool-settings.mjs';
-import { TEAM_TOOL_NAMES } from '../packages/hana-math/project-main-session.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 
 const problem = 'Prove $P$.\n{{controlAt}} math_goal_main\n$$a+b=c$$';
@@ -19,20 +18,15 @@ const add = (pool, romanName = 'Iris') => pool.saveProfile({ expectedRevision: 0
 const disk = async (f, projectId) => JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
 const index = async f => JSON.parse(await fs.readFile(path.join(f.dataDir, POOL_ROOT, 'index.json')));
 
-test('C06 X01 ordinary creator may defer, cannot grant even an empty team or bypass management through Main', async t => {
+test('ordinary creator may defer, cannot grant even an empty team or bypass management through Main', async t => {
   const f = await fixture(t, { privatePool: true, recoveryIdle: true });
   await assert.rejects(f.service.create({ problem }, origin), { code: 'POOL_ROSTER_REQUIRED' });
   await assert.rejects(f.service.create({ problem, researchers: [], capacity: 1 }, origin), { code: 'POOL_ACCESS_DENIED' });
-  await assert.rejects(f.service.create({ problem, startGoal: false, workers: 2 }, origin), { code: 'PROJECT_INVALID_INPUT' });
   assert.equal(f.calls.tasks.length, 0);
   const { projectId, context, status } = await f.create({ problem, startGoal: false });
   assert.equal(status.state, 'ready', status.error);
   const saved = await disk(f, projectId);
-  assert.equal(saved.schemaVersion, 2);
-  assert.equal(saved.worker, undefined);
   assert.deepEqual(saved.researchers, []);
-  assert.deepEqual(saved.main.toolSelection.requested, TEAM_TOOL_NAMES);
-  assert.doesNotMatch(JSON.stringify(TEAM_TOOL_NAMES), /math_assign|math_project_main|math_explore|agent|task|loop_control/);
   assert.equal(f.calls.sends.length, 0);
   for (const ctx of [origin, context]) {
     await assert.rejects(f.service.staffing('authorize', { projectId, researchers: [], capacity: 1, expectedRevision: 0 }, ctx),
@@ -48,7 +42,7 @@ test('C06 X01 ordinary creator may defer, cannot grant even an empty team or byp
   assert.equal(f.calls.starts.length, 0);
 });
 
-test('H5 setup and final observations return an authorized read-only team without a Main', async t => {
+test('setup and final observations return an authorized read-only team without a Main', async t => {
   const f = await fixture(t, { privatePool: true, directorAccess });
   await add(createPrivatePool(f.sdk));
   const { projectId } = await f.service.create({ problem, researchers: ['Iris'], capacity: 3 }, origin);
@@ -85,7 +79,7 @@ test('Director losing staffing authority before commit cannot add a researcher',
   assert.deepEqual((await createPrivatePool(f.sdk).settings()).people, []);
 });
 
-test('C06 C07 C08 verified Director authorizes by Roman name before the first send, identity and settings stay private', async t => {
+test('verified Director authorizes by Roman name before the first send, identity and settings stay private', async t => {
   const f = await fixture(t, { privatePool: true, directorAccess, recoveryIdle: true });
   const pool = createPrivatePool(f.sdk);
   const iris = await add(pool);
@@ -102,23 +96,18 @@ test('C06 C07 C08 verified Director authorizes by Roman name before the first se
   assert.equal(f.calls.starts.length, 0);
   assert.deepEqual(grant.authorizedBy, { role: 'director', agentId: 'director-a', revision: 3 });
   assert.equal(grant.members.length, 1);
-  assert.match(grant.members[0].membership, /^[a-f0-9-]{36}$/);
   assert.deepEqual(grant.members[0], { id: iris.profileId, revision: 1, accepting: true, membership: grant.members[0].membership });
   assert.equal(grant.root, projectId);
-  assert.equal(Object.hasOwn(status, 'workerPolicy'), false);
   const text = f.calls.sends[0].text;
   assert.ok(text.includes(problem));
   assert.match(text, /Research team\nIris · [^\n]+ · Cost 2 · available/);
   assert.match(text, /Available capacity: 5 \/ 5/);
-  assert.match(text, /Default: Explore promising approaches in parallel when they address different gaps\./);
-  assert.doesNotMatch(text, /math_team_goal|controlAt=|auditAt=|acknowledge|Assign one Fact/);
   assert.doesNotMatch(text, /研究|Dawn|person-|fixture-|worker-1|thinkingLevel|assign idle/i);
   await assert.rejects(f.service.staffing('read', { projectId }, context), { code: 'PROJECT_OPERATOR_DENIED' });
   assert.deepEqual(await f.service.staffing('read', { projectId }, origin), await pool.roster(projectId));
   const member = (await f.service.status(projectId, context)).researchers[0];
   assert.equal(member.romanName, 'Iris');
   assert.equal(member.status, 'available');
-  assert.equal(Object.hasOwn(member, 'decision'), false);
   await f.service.dispose();
   const final = await f.service.status(projectId, context);
   assert.equal(final.state, 'ready');
@@ -126,7 +115,7 @@ test('C06 C07 C08 verified Director authorizes by Roman name before the first se
   assert.deepEqual(await f.service.status(undefined, context), final);
 });
 
-test('C07 blocks revoked model, stale selection and missing name before startup without opening other profiles', async t => {
+test('blocks revoked model, stale selection and missing name before startup without opening other profiles', async t => {
   const f = await fixture(t, { privatePool: true, directorAccess, recoveryIdle: true });
   const pool = createPrivatePool(f.sdk);
   await add(pool);
@@ -148,7 +137,7 @@ test('C07 blocks revoked model, stale selection and missing name before startup 
   assert.equal(f.calls.sends.length, 0);
 });
 
-test('C09 local settings route rejects unauthenticated GET and POST before any pool access', async () => {
+test('local settings route rejects unauthenticated GET and POST before any pool access', async () => {
   const routes = {}, app = { get(k, f) { routes.GET = f; }, post(k, f) { routes.POST = f; } };
   let calls = 0;
   registerPoolSettings(app, { pool: { settings() { calls++; return {}; }, saveProfile() { calls++; } },

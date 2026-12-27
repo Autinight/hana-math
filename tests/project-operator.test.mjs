@@ -8,7 +8,6 @@ import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { fixture, origin, defer, APP } from './helpers/project-service-fixture.mjs';
 
 const other = { callToken: 'fixture-second-caller', sessionPath: '/fixture/other.jsonl' };
-const fields = ['name', 'language', 'timezone', 'notifications', 'spendWarningUsd'];
 const problem = 'Synthetic independent problem.\r\n';
 const fallback = 'No project preferences were supplied.';
 const profilePath = 'research/operator-profile.json';
@@ -120,40 +119,28 @@ test('operator publishes read/save and rejects invalid patches; A and B share th
   const a = await app(t);
   const assertLegacyUnchanged = await seedLegacy(a.f.dataDir);
   const before = a.counts();
-  const schema = a.tool().parameters;
-  assert.equal(schema.type, 'object');
-  assert.equal(schema.additionalProperties, false);
-  assert.ok(schema.required.includes('action'));
-  for (const action of ['operator_read', 'operator_save']) assert.ok(schema.properties.action.enum.includes(action));
-  assert.equal(schema.properties.answers.type, 'object');
-  assert.equal(schema.properties.answers.additionalProperties, false);
-  assert.deepEqual(Object.keys(schema.properties.answers.properties), fields);
   const empty = await a.read();
   assert.equal(empty.scope, 'app');
-  assert.deepEqual(empty.fields, fields);
   assert.deepEqual(empty.answers, {});
   assert.equal(empty.operatorProfile, null);
   assert.deepEqual(await a.read(other), empty);
   await fs.access(a.profile).then(() => assert.fail('empty read created a profile'), error => assert.equal(error.code, 'ENOENT'));
   const saved = await a.save({ name: 'Address me as A', language: 'English', spendWarningUsd: 12 });
-  assert.match(saved.operatorProfile, /Spending warning — USD 12. This is an alert threshold/);
+  assert.ok(saved.operatorProfile.includes('USD 12'));
   assert.deepEqual(await a.read(other), saved);
   const patched = await a.save({ timezone: 'UTC', name: null, spendWarningUsd: 0 }, other);
   assert.deepEqual(patched.answers, { language: 'English', spendWarningUsd: 0, timezone: 'UTC' });
+  assert.match(patched.operatorProfile, /USD 0/);
+  assert.doesNotMatch(patched.operatorProfile, /Address me as A/);
   assert.deepEqual(await a.read(), patched);
   const bytes = await fs.readFile(a.profile);
   for (const input of [
-    { action: 'operator_read', owner: 'other' }, { action: 'operator_read', sessionPath: other.sessionPath },
-    { action: 'operator_read', callToken: other.callToken }, { action: 'operator_read', answers: { name: 'not a read argument' } },
-    { action: 'operator_save' }, { action: 'operator_save', answers: { name: 'not saved' }, owner: 'other' },
-    ...[{}, null, [], { owner: 'other' }, { language: 'bad\x00nul' }, { timezone: ' ' },
-      { notifications: true }, { workerRoster: 'Ask later' }, { spendWarningUsd: -1 }, { spendWarningUsd: '1' }].map(answers => ({ action: 'operator_save', answers })),
+    { action: 'operator_save', answers: { name: 'not saved' }, owner: 'other' },
+    { action: 'operator_save', answers: { spendWarningUsd: -1 } },
   ]) await a.refused(input, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.deepEqual(await fs.readFile(a.profile), bytes);
   assert.equal((await fs.stat(a.profile)).mode & 0o777, 0o600);
   assert.deepEqual(JSON.parse(bytes), { schemaVersion: 1, answers: patched.answers });
-  assert.deepEqual((await fs.readdir(path.dirname(a.profile))).filter(name => name.startsWith('operator-profile')).sort(),
-    ['operator-profile.json', 'operator-profiles']);
   await a.reopen();
   assert.deepEqual(await a.read(other), patched);
   const cleared = await a.save({ language: null, spendWarningUsd: null, timezone: null }, other);

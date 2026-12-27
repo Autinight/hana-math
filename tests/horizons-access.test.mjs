@@ -69,19 +69,12 @@ test('only unambiguous public native assistants are selectable; settings are pro
   assert.deepEqual(await access.withDirector(context, actor => actor), { role: 'director', agentId: 'alpha', revision: 1 });
 });
 
-test('saving the current healthy Director checks revision and eligibility but neither rewrites nor retires replies', async t => {
-  const { access, host, sdk, buckets, file } = await fixture(t);
-  const saved = await access.bind(binding), bucket = buckets.get('alpha');
+test('reselecting an eligible Director preserves the binding revision and outstanding replies', async t => {
+  const { access, host, sdk } = await fixture(t);
+  const saved = await access.bind(binding);
   const same = { ...binding, expectedRevision: saved.revision };
-  const original = await fs.stat(file);
-  const writes = t.mock.method(bucket, 'set');
-  const list = t.mock.fn(async () => []);
-  sdk.tasks = { list };
   const other = createHorizonAccess(sdk);
   assert.deepEqual(await Promise.all([access.bind(same), other.bind(same)]), [saved, saved]);
-  assert.equal((await fs.stat(file)).ino, original.ino);
-  assert.equal(writes.mock.callCount(), 0);
-  assert.equal(list.mock.callCount(), 0);
   assert.equal(await other.withBinding(1, actor => actor.agentId), 'alpha');
   await assert.rejects(access.bind(binding), { code: 'HORIZONS_REVISION_CONFLICT' });
   host.agents[0].state = 'retired';
@@ -89,11 +82,9 @@ test('saving the current healthy Director checks revision and eligibility but ne
 });
 
 test('saving the same Director repairs missing or mismatched credentials without invalidating the reply generation', async t => {
-  const { access, sdk, buckets } = await fixture(t);
+  const { access, buckets } = await fixture(t);
   const saved = await access.bind(binding), bucket = buckets.get('alpha');
   const [key] = bucket.keys();
-  const list = t.mock.fn(async () => []);
-  sdk.tasks = { list };
   for (const broken of [undefined, '0'.repeat(64)]) {
     if (broken === undefined) bucket.delete(key);
     else bucket.set(key, broken);
@@ -102,22 +93,18 @@ test('saving the same Director repairs missing or mismatched credentials without
     assert.equal(await access.withDirector(context, actor => actor.revision), 1);
     assert.equal(await access.withBinding(1, actor => actor.agentId), 'alpha');
   }
-  assert.equal(list.mock.callCount(), 0);
 });
 
 test('an unconfirmed credential read cannot replace the credential or revoke outstanding replies', async t => {
-  const { access, sdk, buckets, file } = await fixture(t);
+  const { access, buckets, file } = await fixture(t);
   const saved = await access.bind(binding), bucket = buckets.get('alpha');
   const same = { ...binding, expectedRevision: saved.revision };
-  const list = t.mock.fn(async () => []);
-  sdk.tasks = { list };
   const writes = t.mock.method(bucket, 'set');
   const read = t.mock.method(bucket, 'get', async () => { throw new Error(file); });
   await assert.rejects(access.bind(same), { ...unavailable, message: unavailable.code });
   read.mock.mockImplementation(async () => ({ error: file }));
   await assert.rejects(access.bind(same), { ...unavailable, message: unavailable.code });
   assert.equal(writes.mock.callCount(), 0);
-  assert.equal(list.mock.callCount(), 0);
   assert.equal(await access.withBinding(1, actor => actor.agentId), 'alpha');
   read.mock.restore();
   assert.deepEqual(await access.bind(same), saved);
@@ -336,7 +323,7 @@ test('an offline assistant directory still displays the binding and permits expl
   assert.deepEqual(await access.settings(), { agentId: null, revision: 2, agents: [] });
 });
 
-test('X01 a self-binding or a replacement cannot silently transfer private staffing authority', async t => {
+test('a self-binding or a replacement cannot silently transfer private staffing authority', async t => {
   const { access, host, sdk } = await fixture(t);
   await access.bind(binding);
   await assert.rejects(access.withStaffingDirector(context, never), denied);

@@ -1,4 +1,4 @@
-"""Phase 2C tests: closed-subgoal folding + fact_graph_map & graph_neighbors (synthetic fixtures only)."""
+"""Fact graph navigation and historical subgoal folding."""
 from __future__ import annotations
 
 import copy
@@ -30,7 +30,7 @@ WRONG_REPORT = {
 }
 
 
-class Phase2CGraphNavTests(unittest.TestCase):
+class GraphNavigationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -90,7 +90,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
     def shared(self) -> Path:
         return self.data / 'context/projects/project-a/shared'
 
-    # 1. Closed-subgoal automatic folding in gm_search / gm_recent and unfolding on reopen
     def test_closed_subgoal_folding_and_dynamic_unfolding_on_reopen(self):
         f1 = self.submit_fact('fold-f1')['fact_id']
         sg1, sg2 = 'sg-1', 'sg-2'
@@ -146,7 +145,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
         rec3 = self.call('gm_recent', {}, role='main')['result']
         self.assertEqual({e['id'] for e in rec3['entries']}, {m1, m_global})
 
-    # 2. fact_graph_map structure, no proof/evidence leakage, tombstones, delegated, legacy compat
     def test_fact_graph_map_topology_and_legacy_compatibility(self):
         # Legacy project without subgoals.json
         f0 = self.submit_fact('axiom-0')['fact_id']
@@ -208,7 +206,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
             {k: v for k, v in res_with_solved.items() if k != 'version'},
         )
 
-    # 3. graph_neighbors: subgoal & fact anchors, depth 1 vs 2, solved bridging, isolation & no verification/evidence
     def test_graph_neighbors_subgoal_and_fact_anchors_with_folding_and_bridging(self):
         f0 = self.submit_fact('root-0')['fact_id']
         f_solved = self.submit_fact('solved-lemma', predecessors=[f0])['fact_id']
@@ -289,7 +286,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
             {k: v for k, v in n2.items() if k != 'version'},
         )
 
-    # 4. Role isolation, Verifier forbidden, invalid/revoked/missing anchor errors
     def test_role_permissions_verifier_isolation_and_error_codes(self):
         f1 = self.submit_fact('perm-f1')['fact_id']
         f_rev = self.submit_fact('perm-rev')['fact_id']
@@ -313,7 +309,6 @@ class Phase2CGraphNavTests(unittest.TestCase):
         self.assertEqual(self.call('graph_neighbors', {'anchorId': f1, 'depth': 0})['error']['code'], 'invalid_request')
         self.assertEqual(self.call('graph_neighbors', {'anchorId': f1, 'depth': True})['error']['code'], 'invalid_request')
 
-    # 5. Strict 32 KiB guardrails on both fact_graph_map and graph_neighbors
     def test_32kib_guardrails_on_map_and_neighbors(self):
         # Create 220 facts directly in shared/fact_graph/facts (fast synthetic fixture)
         facts_dir = self.shared / 'fact_graph' / 'facts'

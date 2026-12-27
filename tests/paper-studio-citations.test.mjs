@@ -234,7 +234,7 @@ function makeStubResearch() {
   };
 }
 
-test('Phase 1A: search_arxiv_theorems routes bound paper-citation & paper-editor sessions to Matlas and blocks other Paper roles & external chats', async () => {
+test('the editor and citation researcher can search the literature without opening it to blind roles', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-math-p2-matlas-'));
   try {
     const sdk = makeStubSdk(tmpDir);
@@ -305,7 +305,7 @@ test('Phase 1A: search_arxiv_theorems routes bound paper-citation & paper-editor
   }
 });
 
-test('Phase 1B: REFERENCE_LEDGER supports role/motivation/verifiedNote, syncs refs.bib, preserves legacy entries, and respects frozen versions', async () => {
+test('a citation record preserves its rationale and synchronizes verified references while keeping frozen files intact', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-math-p2-ledger-'));
   try {
     // Pure schema validation & legacy compatibility

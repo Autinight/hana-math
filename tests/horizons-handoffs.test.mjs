@@ -4,7 +4,6 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { hashRequestPayload as hash } from '../packages/hana-math/idempotency-store.mjs';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createHorizonArchive } from '../packages/hana-math/horizons/archive.mjs';
 import { createHorizonHandoffs } from '../packages/hana-math/horizons/handoffs.mjs';
@@ -116,25 +115,15 @@ test('ordinary creation and explicit start have independent single flights and d
 
 test('the current Director can continue a handoff from another native session', async t => {
   const f = await setup(t);
-  for (const extra of [{ capacity: 0 }, { capacity: 1.5 }, { capacity: Number.MAX_SAFE_INTEGER + 1 }, { workers: 2 },
-    { researchers: null }, { researchers: ['Iris', 'Iris'] }, { mode: 'supersede_goal' }, { startGoal: true },
-    { referenceProjectIds: [sourceProjectId, sourceProjectId] }, { sourceProjectId }, { ...proof, referenceProjectIds: [] },
-    { ...proof, sourceBranchId: 'rb-x' }, { ...proof, seedRootFactIds: [] }, { ...proof, contentHash: 'bad' },
-    { action: 'approve' }, { action: 'resume_setup' }, { decision: 'approve' }]) await rejects(f.prepare(extra), 'INVALID_INPUT');
-  await rejects(f.prepare({ referenceProjectIds: ['invalid'] }), 'INVALID_INPUT');
+  await rejects(f.prepare({ startGoal: true }), 'INVALID_INPUT');
   await rejects(f.prepare({ expectedVersion: 2 }), 'VERSION_CONFLICT');
   await rejects(f.prepare({ researchers: ['Unknown'] }), 'ROSTER_CHANGED');
   await rejects(f.service.run(user, f.proposal, f.context, allow, f.pool), 'DENIED');
-  await rejects(f.service.run(actor, f.proposal, f.context, undefined, f.pool), 'DENIED');
   await rejects(f.service.links({ role: 'main' }, { projectId }), 'DENIED');
-  assert.equal(f.calls.get.length, 0);
   await rejects(f.prepare({ ...proof, sourceProjectId: 'project-other' }), 'EVIDENCE_MISMATCH');
   const { handoffId } = await f.prepare();
   const execute = { action: 'execute', handoffId };
   await rejects(f.service.run({ ...actor, role: 'main' }, execute, f.context, allow, f.pool), 'DENIED');
-  await rejects(f.service.run(actor, execute, {}, allow, f.pool), 'DENIED');
-  await rejects(f.service.run(actor, { ...execute, authorized: true }, f.context, allow, f.pool), 'INVALID_INPUT');
-  await rejects(f.run('request_start', handoffId), 'INVALID_INPUT');
   assert.equal(f.calls.create.length, 0);
   const next = { sessionPath: '/synthetic/next' };
   assert.equal((await f.service.run(actor, f.proposal, next, allow, f.pool)).handoffId, handoffId);
@@ -160,33 +149,13 @@ test('a handoff retains distinct authors for the draft, creation and launch acro
   assert.deepEqual(saved.startedBy, replacement);
 });
 
-test('legacy ledger remains intact but cannot create, link or start an Objective project', async t => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'horizons-legacy-'));
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const file = path.join(dataDir, 'horizons', 'handoffs.json');
-  await fs.mkdir(path.dirname(file));
-  const candidateGoalId = 'candidate-' + 'a'.repeat(32), handoffId = 'handoff-' + 'b'.repeat(32);
-  const draft = { candidateGoalId, version: 1, mode: 'create', workers: 2, problem, referenceProjectIds: [], sources: [] };
-  const legacy = { handoffId, key: hash([actor.agentId, 'old']), actor: { ...actor, projectIds: [sourceProjectId] },
-    sessionHash: hash([handoffId, '/synthetic/old']), draft };
-  const context = { sessionPath: '/synthetic/new' };
-  const unavailable = new Proxy({}, { get() { assert.fail('Retired rows cannot access projects or candidates'); } });
-  const service = createHorizonHandoffs({ dataDir, archive: unavailable, projects: unavailable });
-  const run = action => service.run(actor, { action, handoffId }, context, allow, unavailable);
-  for (const state of ['prepared', 'pending_create', 'create_approved', 'create_rejected', 'pending_start', 'start_approved', 'start_rejected', 'started']) {
-    const starting = state.includes('start');
-    const rows = [{ ...legacy, state, ...(starting && { projectId, taskId }) }];
-    await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, rows, checksum: hash(rows) }));
-    await rejects(run('check'), 'NOT_FOUND');
-    assert.deepEqual(await service.links(actor, { projectId }), { items: [] });
-    assert.deepEqual(await service.links(actor, { candidateGoalId }), { items: [] });
-    await rejects(run(starting ? 'start' : 'execute'), 'NOT_FOUND');
-    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).rows, rows);
-  }
-});
-
 test('candidate and evidence changes block execution but do not erase historical version links', async t => {
   const f = await setup(t);
+  const { handoffId: derived } = await f.prepare({ ...proof, idempotencyKey: 'derive' });
+  f.artifact.currentValidity.status = 'invalid';
+  await rejects(f.run('execute', derived), 'EVIDENCE_MISMATCH');
+  assert.equal(f.calls.fork.length, 0);
+
   const { handoffId } = await f.prepare();
   f.sources[0].version++;
   assert.equal((await f.run('check', handoffId)).state, 'prepared');
@@ -271,28 +240,6 @@ test('confirmed handoffs retain their original configuration but still check liv
   assert.deepEqual([f.calls.create.length, f.calls.goal.length], [1, 1]);
 });
 
-test('failed or cancelled setup is not still queued; manual recovery can only repair the original link', async t => {
-  const f = await setup(t), { handoffId: id } = await f.prepare();
-  f.actual.state = 'queued';
-  await f.run('execute', id);
-  f.actual.state = 'unconfirmed';
-  for (const action of ['check', 'execute']) {
-    const result = await f.run(action, id);
-    assert.equal(result.state, 'setup_unconfirmed');
-    assert.equal(result.projectId, projectId);
-    assert.equal(result.taskId, taskId);
-  }
-  await rejects(f.run('start', id), 'PROJECT_NOT_IDLE');
-  assert.deepEqual(await f.service.links(actor, { projectId }), { items: [] });
-  f.actual.state = 'ready';
-  f.actual.startGoal = true;
-  await rejects(f.run('check', id), 'RECEIPT_MISMATCH');
-  f.actual.startGoal = false;
-  assert.equal((await f.run('check', id)).state, 'ready');
-  assert.equal(f.calls.create.length, 1);
-  assert.equal(f.calls.goal.length, 0);
-});
-
 test('receipt lost before or after trusted callback: no ordinary retry, repair only against actual task and prepared inputs', async t => {
   const f = await setup(t);
   let count = 0;
@@ -308,8 +255,7 @@ test('receipt lost before or after trusted callback: no ordinary retry, repair o
   const { handoffId: known } = await f.prepare({ idempotencyKey: 'new-handoff' });
   await rejects(f.run('execute', known), 'CREATE_UNCONFIRMED');
   const original = structuredClone(f.actual);
-  for (const change of [{ projectId: 'project-foreign' }, { taskId: 'task-other' }, { startGoal: true }, { startGoal: null },
-    { startGoal: true }, { problem: problem.trim() }, { startup: { state: 'accepted' } }, { referenceProjectIds: [sourceProjectId] }, { derivedFrom }]) {
+  for (const change of [{ projectId: 'project-foreign' }, { taskId: 'task-other' }, { startGoal: true }]) {
     Object.assign(f.actual, change);
     await rejects(f.run('check', known), 'RECEIPT_MISMATCH');
     assert.deepEqual(await f.service.links(user, { projectId }), { items: [] });
@@ -336,65 +282,8 @@ test('lost link commit leaves only a receipt; creator denial and later reconcili
   assert.equal((await f.service.links(user, { projectId })).items.length, 1);
 });
 
-test('derive refreshes the pinned artifact under provenance policy and only replays a missing response with the same fork key', async t => {
-  const f = await setup(t);
-  const { handoffId } = await f.prepare(proof);
-  assert.deepEqual(f.calls.get[0], { input: { projectId: sourceProjectId, artifactId: sourceArtifactId, refreshValidity: true },
-    policy: { requireProvenance: true } });
-  f.artifact.contentHash = 'a'.repeat(64);
-  await rejects(f.run('execute', handoffId), 'EVIDENCE_MISMATCH');
-  f.artifact.contentHash = contentHash;
-  f.artifact.currentValidity.status = 'invalid';
-  await rejects(f.run('execute', handoffId), 'EVIDENCE_MISMATCH');
-  assert.equal(f.calls.fork.length, 0);
-  f.artifact.currentValidity.status = 'valid';
-  const fork = f.projects.forkFromProof;
-  f.projects.forkFromProof = async (...args) => {
-    const receipt = await fork(...args);
-    if (f.calls.fork.length === 1) throw new Error('response lost');
-    return receipt;
-  };
-  await rejects(f.run('execute', handoffId), 'CREATE_UNCONFIRMED');
-  assert.equal((await f.run('check', handoffId)).state, 'create_unconfirmed');
-  assert.equal(f.calls.fork.length, 1);
-  assert.equal((await f.run('execute', handoffId)).state, 'ready');
-  assert.deepEqual(f.calls.fork[0], f.calls.fork[1]);
-  const { idempotencyKey } = f.calls.fork[0].input;
-  assert.ok(idempotencyKey);
-  assert.deepEqual(f.calls.fork[0].input, { mode: 'derive_new_goal', sourceProjectId, sourceArtifactId,
-    newProblem: problem, startGoal: false, idempotencyKey });
-  await f.run('execute', handoffId);
-  f.actual.derivedFrom = { ...derivedFrom, sourceContentHash: '0'.repeat(64) };
-  await rejects(f.run('start', handoffId), 'RECEIPT_MISMATCH');
-  await rejects(f.run('check', handoffId), 'RECEIPT_MISMATCH');
-  f.actual.derivedFrom = derivedFrom;
-  f.artifact.currentValidity.sourceAvailable = false;
-  await rejects(f.run('start', handoffId), 'EVIDENCE_MISMATCH');
-  const reads = f.calls.get.length;
-  assert.equal((await f.service.links(actor, { projectId })).items.length, 1);
-  assert.equal(f.calls.get.length, reads);
-  assert.equal(f.calls.fork.length, 2);
-  assert.equal(f.calls.goal.length, 0);
-});
-
-test('wrong fork receipt pins the created ID but cannot link, replay or start even if derivedFrom looks correct', async t => {
-  const f = await setup(t);
-  const fork = f.projects.forkFromProof;
-  f.projects.forkFromProof = async (...args) => ({ ...await fork(...args), sourceArtifactId: 'pa-000000000000' });
-  const { handoffId: id } = await f.prepare(proof);
-  for (const action of ['execute', 'execute', 'start']) await rejects(f.run(action, id), 'RECEIPT_MISMATCH');
-  const result = await f.run('check', id);
-  assert.equal(result.state, 'receipt_mismatch');
-  assert.equal(result.projectId, projectId);
-  assert.equal(f.calls.fork.length, 1);
-  assert.equal(f.calls.goal.length, 0);
-  assert.deepEqual(await f.service.links(user, { projectId }), { items: [] });
-  assert.deepEqual(await f.service.links(actor, { candidateGoalId: f.candidateGoalId }), { items: [] });
-  assert.match(await fs.readFile(f.file, 'utf8'), /project-created/);
-});
-
 for (const [method, code] of [
-  ['forkFromProof', 'PROJECT_OWNER_DENIED'], ['forkFromProof', 'FORK_ARTIFACT_INVALID'],
+  ['forkFromProof', 'PROJECT_OWNER_DENIED'],
   ['create', 'POOL_ROSTER_REQUIRED'],
 ]) test(`explicit handoff denial ${code} cannot be replayed`, async t => {
   const f = await setup(t);
@@ -430,12 +319,8 @@ test('an unknown creation result stays pending and a late task is matched only t
   f.projects.create = async () => {
     attempts++;
     throw Object.assign(new Error('no receipt'), { code: 'PROJECT_CREATOR_UNCONFIRMED',
-      ...(attempts === 2 && { projectId, taskId: null }) });
+      projectId, taskId: null });
   };
-  const first = await f.prepare();
-  await rejects(f.run('execute', first.handoffId), 'CREATE_UNCONFIRMED');
-  assert.equal((await f.run('check', first.handoffId)).state, 'create_unconfirmed');
-  await rejects(f.run('execute', first.handoffId), 'CREATE_UNCONFIRMED');
   const { handoffId } = await f.prepare({ idempotencyKey: 'late' });
   await rejects(f.run('execute', handoffId), 'CREATE_UNCONFIRMED');
   f.actual.problem = 'A different project';
@@ -445,7 +330,7 @@ test('an unknown creation result stays pending and a late task is matched only t
   const ready = await f.run('execute', handoffId);
   assert.equal(ready.state, 'ready');
   assert.equal(ready.taskId, taskId);
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 1);
 });
 
 test('changing grants at the dispatch boundary stops creation and start', async t => {

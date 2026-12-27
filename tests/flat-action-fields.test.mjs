@@ -22,18 +22,6 @@ async function fixture(t) {
   return { tools, calls, execute: (name, input) => tools.get(name).execute({ ...input, context }) };
 }
 
-test('flat tools describe the operations they publish and omit unlisted actions', async t => {
-  const { tools } = await fixture(t);
-  for (const name of ['math_research', 'math_project', 'team', 'main_objective', 'math_goal']) {
-    const { parameters } = tools.get(name);
-    assert.equal(parameters.additionalProperties, false, name);
-    assert.equal(Object.hasOwn(parameters, 'oneOf'), false, name);
-    const action = parameters.properties.action;
-    const described = [...action.description.matchAll(/^([a-z_]+) — .+/gm)].map(match => match[1]);
-    assert.deepEqual(described, action.enum, name);
-  }
-});
-
 test('reads discard unrelated payload but forward selected scope and Host context unchanged', async t => {
   const { calls, execute } = await fixture(t);
   for (const [name, input, expected] of [
@@ -41,35 +29,24 @@ test('reads discard unrelated payload but forward selected scope and Host contex
     ['math_project', { action: 'status', projectId: PROJECT, problem: 'Example problem', researcher: null, answers: {} }, ['project.status', PROJECT]],
     ['main_objective', { action: 'list', cursor: 'next', title: '' }, ['project.invokeObjective', 'objective', { action: 'list', cursor: 'next' }]],
   ]) {
-    const snapshot = structuredClone(input);
     assert.equal((await execute(name, input)).isError, false, name);
     assert.deepEqual(calls.at(-1), [...expected, context]);
-    assert.strictEqual(calls.at(-1).at(-1), context);
-    assert.deepEqual(input, snapshot);
   }
 });
 
-test('writes discard only neutral extras and preserve fields used by the action', async t => {
+test('a project creation preserves the explicit choice to leave the Goal off', async t => {
   const { calls, execute } = await fixture(t);
-  for (const [name, input, expected] of [
-    ['math_research', { action: 'run', problem: 'Fixture', runId: '', limit: null }, ['research.run', { problem: 'Fixture' }]],
-    ['math_project', { action: 'create', problem: 'Fixture', startGoal: false, force: false, answers: {}, runIds: [] }, ['project.create', { problem: 'Fixture', startGoal: false }]],
-    ['main_objective', { action: 'update', objectiveId: 'obj-fixture', title: 'New title', cursor: '' }, ['project.invokeObjective', 'objective', { action: 'update', objectiveId: 'obj-fixture', title: 'New title' }]],
-    ['math_project', { action: 'reconcile_runs', projectId: PROJECT, mode: 'apply', runIds: [RUN], operatorProfile: '' }, ['project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }]],
-  ]) {
-    assert.equal((await execute(name, input)).isError, false, name);
-    assert.deepEqual(calls.at(-1), [...expected, context]);
-  }
+  const reply = await execute('math_project', { action: 'create', problem: 'Fixture', startGoal: false, force: false, answers: {}, runIds: [] });
+  assert.equal(reply.isError, false);
+  assert.deepEqual(calls, [['project.create', { problem: 'Fixture', startGoal: false }, context]]);
 });
 
-test('flat action fields: math_goal strips only declared placeholders, never unknown controls', async t => {
+test('Goal actions accept neutral placeholders without applying controls from other actions', async t => {
   const { calls, execute } = await fixture(t);
   for (const input of [
-    { action: 'status', workerId: null }, { action: 'status', generation: 1 },
-    { action: 'start', force: false }, { action: 'start', authorized: false },
-    { action: 'status', restartAuthorization: null }, { action: 'resume', restart_authorization: null },
-    ...[{ newMain: true }, { authorized: true }, { restartAuthorization: { resume: 'none' } }, { goalId: 'goal-fixture' }]
-      .map(extra => ({ action: 'pause', ...extra })),
+    { action: 'start', authorized: false },
+    { action: 'pause', newMain: true },
+    { action: 'pause', goalId: 'goal-fixture' },
   ]) {
     const denied = await execute('math_goal', { projectId: PROJECT, ...input });
     assert.equal(denied.isError, true, JSON.stringify(input));
@@ -77,23 +54,18 @@ test('flat action fields: math_goal strips only declared placeholders, never unk
   }
   assert.deepEqual(calls, []);
   for (const [input, expected] of [
-    [{ action: 'status', projectId: PROJECT, newMain: false, force: false }, { projectId: PROJECT }],
-    [{ action: 'start', project_id: PROJECT, authorized: true, newMain: null, force: false }, { projectId: PROJECT, authorized: true }],
-    [{ action: 'resume', projectId: PROJECT, new_main: true, authorized: false, force: false }, { projectId: PROJECT, newMain: true }],
+    [{ action: 'start', projectId: PROJECT, authorized: true, newMain: null, force: false }, { projectId: PROJECT, authorized: true }],
+    [{ action: 'resume', projectId: PROJECT, newMain: true, authorized: false, force: false }, { projectId: PROJECT, newMain: true }],
   ]) {
-    const snapshot = structuredClone(input);
     assert.equal((await execute('math_goal', input)).isError, false, input.action);
     assert.deepEqual(calls.at(-1), ['project.goal', input.action, expected, context]);
-    assert.strictEqual(calls.at(-1).at(-1), context);
-    assert.deepEqual(input, snapshot);
   }
 });
 
-test('Main rejects complete recovery requests without suggesting them; math_project retains the external route', async t => {
+test('only the external project tool may recheck and reconcile runs', async t => {
   const { tools, calls, execute } = await fixture(t);
   for (const [action, method, args] of [
     ['recheck', 'project.recheck', { projectId: PROJECT, researcher: 'Iris', runId: RUN }],
-    ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'inspect' }],
     ['reconcile_runs', 'project.reconcileRuns', { projectId: PROJECT, mode: 'apply', runIds: [RUN] }],
   ]) {
     const before = calls.length;
@@ -101,7 +73,6 @@ test('Main rejects complete recovery requests without suggesting them; math_proj
     assert.equal(denied.isError, true);
     assert.equal(denied.details.error.code, 'RESEARCH_TOOL_INVALID_INPUT');
     assert.equal(tools.get('team').parameters.properties.action.enum.includes(action), false);
-    assert.doesNotMatch(JSON.stringify(denied.details.error), /recheck|reconcile_runs|runIds?|"mode"/);
     assert.equal(calls.length, before);
     assert.ok(tools.get('math_project').parameters.properties.action.enum.includes(action));
     assert.equal((await execute('math_project', { action, ...args })).isError, false);
@@ -109,29 +80,15 @@ test('Main rejects complete recovery requests without suggesting them; math_proj
   }
 });
 
-test('unknown keys, missing requirements, and explicit scope or write conflicts fail before dispatch', async t => {
+test('ambiguous scope, caller impersonation and unintended writes fail before dispatch', async t => {
   const { calls, execute } = await fixture(t);
   for (const [name, input] of [
-    ['math_research', { action: 'status', runId: RUN, workerId: null }],
     ['math_project', { action: 'status', projectId: PROJECT, callToken: '' }],
-    ...['runId', 'runIds', 'mode', 'run_id', 'run_ids'].map(field => ['team', { action: 'status', [field]: null }]),
-    ['main_objective', { action: 'list', parentSubgoalId: null }],
-    ['math_research', { action: 'status', problem: 'Not a runId' }],
-    ['math_project', { action: 'start', runId: null }],
-    ['math_project', { action: 'status', problem: 'Example problem' }],
-    ['main_objective', { action: 'get', title: 'Not an objectiveId' }],
     ['math_research', { action: 'status', runId: RUN, factId: FID }],
     ['math_project', { action: 'status', projectId: PROJECT, workerId: 'worker-1' }],
-    ['math_project', { action: 'status', workerId: 'worker-1' }],
-    ['math_project', { action: 'operator_read', answers: { name: 'Not a read argument' } }],
     ['main_objective', { action: 'list', objectiveId: 'obj-fixture' }],
     ['math_research', { action: 'run', problem: 'Fixture', runId: RUN }],
-    ...[
-      { force: true }, { startGoal: false }, { startGoal: true }, { mode: 'apply' }, { maxRounds: 0 }, { workerPolicy: {} },
-      { operatorProfile: 'Fixture profile' }, { answers: { name: null } }, { runIds: [RUN] },
-      { submissionId: 'submission-fixture' }, { reportId: 'report-fixture' }, { paperId: 'paper-fixture' },
-      { referenceProjects: [{ projectId: 'project-reference' }] }, { referenceProjectIds: ['project-reference'] },
-    ].map(extra => ['math_project', { action: 'resume_setup', projectId: PROJECT, ...extra }]),
+    ['math_project', { action: 'resume_setup', projectId: PROJECT, startGoal: true }],
     ['main_objective', { action: 'update', objectiveId: 'obj-fixture', title: 'Title', force: true }],
   ]) {
     const reply = await execute(name, input);

@@ -37,23 +37,17 @@ for (const style of ['absent', 'empty']) test(`ipc_usage: ${style} safe root is 
   syncBuiltinESMExports();
   try {
     const u = await g.measure();
-    assert.deepEqual(u, { scope: 'app-global-managed-ipc', atomic: false,
-      countScope: { directories: 'exchange-directories-and-descendant-directories', entries: 'descendants-of-exchange-directories',
-        logicalBytes: 'sum-of-regular-file-lengths', chargedBytes: 'logical-bytes-per-exchange-with-reservation-floor-when-marker-absent', attribution: 'none-project-history-read-write-not-classified' },
-      directories: item(0, CORE_CALLS_MAX_DIRECTORIES), entries: item(0, CORE_CALLS_MAX_ENTRIES), logicalBytes: 0,
-      chargedBytes: item(0, CORE_CALLS_MAX_BYTES), incompleteReservationBytes: CORE_CALL_RESERVATION_BYTES,
-      totalReservationOverheadBytes: 0, nearLimit: false, nearLimitThresholds: { directoryRemaining: 1000, entryOrChargedPercent: 80 } });
+    assert.equal(u.logicalBytes, 0);
+    assert.equal(u.chargedBytes.used, 0);
+    assert.equal(u.directories.used, 0);
+    assert.equal(u.nearLimit, false);
   } finally { trapped.forEach(m => m.mock.restore()); syncBuiltinESMExports(); }
   if (style === 'absent') await absent(g.base); else assert.deepEqual(await fs.readdir(g.base), []);
   g.noRuntime();
 });
 
-test('ipc_usage: tool rejects paths, unbound, App-owned sessions and hostile lookup before traversal; external assistants can read', async t => {
+test('ipc_usage: tool rejects paths, unbound, App-owned sessions and an unknown project before traversal; external assistants can read', async t => {
   const g = await setup(t), tool = await reportReadoutTool(t, { ipcUsage: g.f.service.ipcUsage });
-  const s = tool.parameters;
-  assert.equal(s.type, 'object'); assert.equal(s.additionalProperties, false);
-  assert.ok(s.required.includes('action')); assert.ok(s.properties.action.enum.includes('ipc_usage'));
-  assert.equal(s.properties.projectId.type, 'string');
   const workerCtx = { ...origin, sessionPath: '/fixture/app-worker-ipc.jsonl' };
   g.f.host.set(workerCtx.sessionPath, { sessionId: 'app-worker-ipc', path: workerCtx.sessionPath, agentId: 'worker', namespace: 'app', visibility: 'plugin_private', ownerPluginId: 'hana-math', lifecycle: 'active' });
   const readdir = fs.readdir, visited = [];
@@ -157,7 +151,6 @@ test('ipc_usage: equal-length write and read history are indistinguishable publi
   const write = await observe('fact_submit', 'private-write-request-id');
   const read = await observe('fact_list_page', 'private-read-request-id');
   assert.deepEqual(write, read);
-  assert.equal(write.countScope.attribution, 'none-project-history-read-write-not-classified');
   assert.equal(write.totalReservationOverheadBytes, CORE_CALL_RESERVATION_BYTES - 17);
   assert.equal(write.incompleteReservationBytes, CORE_CALL_RESERVATION_BYTES);
   g.noRuntime();

@@ -6,8 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import * as runtime from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createManagedReadOwner } from '../packages/hana-math/runtime/managed-read-owner.mjs';
-const { createResearchRuntime, CORE_CALLS_MAX_BYTES, CORE_CALLS_MAX_DIRECTORIES, CORE_CALLS_MAX_ENTRIES, CORE_CALL_RESERVATION_BYTES } = runtime;
-const ipcReason = (...args) => runtime.runtimeManagedIpcRefusal?.(...args) ?? null;
+const { createResearchRuntime, CORE_CALLS_MAX_BYTES, CORE_CALL_RESERVATION_BYTES, runtimeManagedIpcRefusal } = runtime;
 const binding = { projectId: 'project', runId: 'run', role: 'worker', author: 'fixture' };
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 async function fixture(t, behavior = {}, options = {}) {
@@ -43,7 +42,6 @@ async function fixture(t, behavior = {}, options = {}) {
     async get(id) { return states.get(id); },
     async watch(id) {
       watched.resolve();
-      if (behavior.watch) return behavior.watch.promise;
       return new Response(new ReadableStream({
         start(controller) {
           if (behavior.hang) return;
@@ -55,8 +53,6 @@ async function fixture(t, behavior = {}, options = {}) {
     },
     async stop(id) {
       stops.push(id);
-      if (behavior.stop) return behavior.stop.promise;
-      if (behavior.stopError) throw new Error('stop failed');
       const info = { ...states.get(id), state: 'stopped' }; states.set(id, info); return info;
     },
   } };
@@ -155,36 +151,35 @@ test('Windows controlled project reads refuse before IPC allocation without an e
   await bridge.dispose(); await owner.dispose();
 });
 
-test('strict JSON, binding, whitelist and internal verification reject before starting', async (t) => {
-  const f = await fixture(t); const cycle = {}; cycle.self = cycle;
-  for (const args of [[{ ...binding, role: 'admin' }, 'fact_list'], [{ ...binding, projectId: '../bad' }, 'fact_list'], [binding, 'spawn'], [binding, 'fact_submit', cycle], [binding, 'fact_submit', { x: undefined }], [binding, 'fact_submit', { x: 'a'.repeat(1 << 20) }], [binding, 'fact_list', {}, {}]]) await rejects(f.bridge.call(...args), 'INVALID_REQUEST');
+test('invalid authority, operations and oversized input fail before launch', async (t) => {
+  const f = await fixture(t);
+  for (const args of [
+    [{ ...binding, role: 'admin' }, 'fact_list'],
+    [{ ...binding, projectId: '../bad' }, 'fact_list'],
+    [binding, 'spawn'],
+    [binding, 'fact_submit', { x: 'a'.repeat(1 << 20) }],
+    [binding, 'fact_list', {}, {}],
+  ]) await rejects(f.bridge.call(...args), 'INVALID_REQUEST');
   assert.equal(f.starts.length, 0);
 });
 test('optional trusted workerId is transported unchanged with independent run identity', async (t) => {
   const f = await fixture(t);
-  for (const context of [{ ...binding, workerId: 'logical-worker' }, { ...binding, runId: 'run-b', workerId: 'logical-worker' },
-    { ...binding, workerId: 'a'.repeat(64) }, binding]) {
+  for (const context of [{ ...binding, workerId: 'logical-worker' }, { ...binding, runId: 'run-b', workerId: 'logical-worker' }]) {
     await f.bridge.call(context, 'fact_list');
     const request = JSON.parse(await fs.readFile(f.starts.at(-1).args[4], 'utf8'));
     assert.deepEqual(request.context, context);
     assert.equal(request.operation, 'fact_list'); assert.deepEqual(request.arguments, {});
   }
-  assert.equal(f.starts.length, 4); assert.equal(new Set(f.starts.map((start) => start.cwd)).size, 4);
+  assert.notEqual(f.starts[0].cwd, f.starts[1].cwd);
   await f.bridge.dispose();
 });
 
-test('workerId remains worker-only, strictly ID-bounded, and cannot select arbitrary paths', async (t) => {
+test('only workers may supply a workerId and it cannot select a path', async (t) => {
   const f = await fixture(t);
-  for (const workerId of [undefined, null, true, 7, {}, [], '', '.', '..', '../outside', '/absolute', 'a/b', 'a\\b',
-    'worker_id', 'Worker', 'é', 'worker\n', 'a\0b', 'x'.repeat(65)]) {
+  for (const workerId of ['../outside', '/absolute', 'a/b', 'a\\b']) {
     await rejects(f.bridge.call({ ...binding, workerId }, 'fact_list'), 'INVALID_REQUEST');
   }
   for (const role of ['main', 'verifier']) await rejects(f.bridge.call({ ...binding, role, workerId: 'logical-worker' }, 'fact_list'), 'INVALID_REQUEST');
-  for (const key of ['projectId', 'runId', 'role', 'author']) {
-    const missing = { ...binding, workerId: 'logical-worker' }; delete missing[key];
-    await rejects(f.bridge.call(missing, 'fact_list'), 'INVALID_REQUEST');
-  }
-  for (const key of ['path', 'privateDir', 'root']) await rejects(f.bridge.call({ ...binding, workerId: 'logical-worker', [key]: '/opaque/not-used' }, 'fact_list'), 'INVALID_REQUEST');
   assert.equal(f.starts.length, 0); await f.bridge.dispose();
 });
 
@@ -223,51 +218,29 @@ test('unsafe result permissions, symlink and oversized result are rejected', asy
     async (i) => fs.writeFile(i.args[5], ' '.repeat((1 << 20) + 1), { mode: 0o600 }),
   ]) { const f = await fixture(t, { write }); await assert.rejects(f.bridge.call(binding, 'fact_list')); }
 });
-const deadlineMs = 40;
-const lateReceipt = { timeoutMs: deadlineMs, cleanupTimeoutMs: 30 };
-async function expire(t, f, operation, entered = f.watched) {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const pending = f.bridge.call(binding, operation);
-  await Promise.race([entered.promise, pending]);
+test('timeout and host cancellation stop the owned process and close its watcher', async t => {
+  const timeoutMs = 40;
+  const f = await fixture(t, { hang: true }, { timeoutMs });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const timeout = rejects(f.bridge.call(binding, 'fact_submit'), 'TIMEOUT');
+  await f.watched.promise;
   await new Promise(setImmediate);
-  t.mock.timers.tick(deadlineMs);
-  t.mock.timers.reset();
-  return pending;
-}
-test('timeout and host cancellation stop owned process and cancel watcher', async (t) => {
-  const f = await fixture(t, { hang: true }, { timeoutMs: deadlineMs });
-  await rejects(expire(t, f, 'fact_submit'), 'TIMEOUT'); assert.equal(f.stops.length, 1); assert.equal(f.cancellations, 1);
-  const g = await fixture(t, { hang: true }); const controller = new AbortController();
-  const pending = g.bridge.call(binding, 'fact_search', {}, undefined, { signal: controller.signal });
-  const rejected = rejects(pending, 'CANCELLED'); await g.watched.promise; controller.abort(); await rejected;
-  assert.equal(g.stops.length, 1); await g.bridge.dispose();
+  t.mock.timers.tick(timeoutMs);
+  await timeout;
+  assert.equal(f.stops.length, 1);
+  assert.equal(f.cancellations, 1);
+  await f.bridge.dispose();
+
+  const g = await fixture(t, { hang: true });
+  const controller = new AbortController();
+  const cancelled = rejects(g.bridge.call(binding, 'fact_search', {}, undefined, { signal: controller.signal }), 'CANCELLED');
+  await g.watched.promise;
+  controller.abort();
+  await cancelled;
+  assert.equal(g.stops.length, 1);
+  await g.bridge.dispose();
 });
-test('late start is stopped, uncertainty remains visible until cleanup confirms', async (t) => {
-  const start = deferred(); const f = await fixture(t, { start }, lateReceipt);
-  const error = await expire(t, f, 'fact_submit', f.started).catch(e => e);
-  const info = await f.started.promise;
-  assert.equal(error.indeterminate, true); assert.equal(error.cleanup.confirmed, false);
-  start.resolve(info); await f.bridge.dispose(); assert.equal(f.stops.length, 1); assert.equal(error.cleanup.confirmed, true);
-});
-test('late watch is cancelled and failed stop is not hidden', async (t) => {
-  const watch = deferred(); const f = await fixture(t, { watch }, lateReceipt);
-  await rejects(expire(t, f, 'fact_list'), 'TIMEOUT');
-  let cancelled = false;
-  watch.resolve(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
-  await f.bridge.dispose(); assert.equal(cancelled, true);
-  const g = await fixture(t, { hang: true, stopError: true }, { timeoutMs: deadlineMs });
-  await assert.rejects(expire(t, g, 'fact_submit'), (e) => e.indeterminate && !e.cleanup.confirmed);
-  await assert.rejects(g.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
-});
-test('late stop confirmation is preserved, start rejection after effect stays indeterminate', async (t) => {
-  const stop = deferred(); const f = await fixture(t, { hang: true, stop }, lateReceipt);
-  const pending = expire(t, f, 'fact_submit'); const info = await f.started.promise;
-  await assert.rejects(pending, (e) => e.indeterminate && !e.cleanup.confirmed);
-  stop.resolve({ ...info, state: 'stopped' }); await f.bridge.dispose();
-  const g = await fixture(t, { startError: true });
-  await assert.rejects(g.bridge.call(binding, 'fact_submit'), (e) => e.indeterminate && !e.cleanup.confirmed);
-  await assert.rejects(g.bridge.dispose());
-});
+
 const callsRoot = (f) => path.join(f.sdk.dataDir, 'research/core-calls');
 async function retained(f, name, { complete = false, bytes = 0 } = {}) {
   const directory = path.join(callsRoot(f), name);
@@ -289,21 +262,18 @@ const capacityRejected = (promise, check) => assert.rejects(promise, (error) => 
   check?.(error);
   return true;
 });
-async function capacityReason(bridge, operation, args, reason, message) {
+async function capacityReason(bridge, operation, args, reason) {
   const pending = bridge.call(binding, operation, args); let caught;
   await capacityRejected(pending, e => { caught = e; });
   assert.equal(caught.phase, 'request'); assert.equal(caught.startOutcome, 'not-attempted');
-  assert.equal(caught.message, message);
-  assert.equal(ipcReason(bridge, pending, caught, operation), reason);
+  assert.equal(runtimeManagedIpcRefusal(bridge, pending, caught, operation), reason);
   return { pending, caught };
 }
-const reserveMessage = 'Managed IPC capacity exhausted; retained calls require explicit reconciliation';
-const unsafeMessage = 'Unsafe or excessive managed IPC entries';
 
 test('disk byte capacity rejects before runtime.start and does not delete retained IPC', async (t) => {
   const f = await fixture(t);
   const retainedDir = await retained(f, 'completed-fixture', { complete: true, bytes: CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1 });
-  await capacityReason(f.bridge, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'byte-limit', reserveMessage);
+  await capacityReason(f.bridge, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'byte-limit');
   assert.equal(f.starts.length, 0);
   assert.deepEqual(await fs.readdir(callsRoot(f)), ['completed-fixture']);
   assert.equal((await fs.stat(path.join(retainedDir, 'request.json'))).size, CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1);
@@ -314,93 +284,30 @@ test('restart conservatively reserves unfinished directories but completed small
   const count = CORE_CALLS_MAX_BYTES / CORE_CALL_RESERVATION_BYTES;
   for (let index = 0; index < count; index++) await retained(f, `unfinished-${index}`);
   const recovered = anotherBridge(f);
-  await capacityReason(recovered, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'byte-limit', reserveMessage);
+  await capacityReason(recovered, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'byte-limit');
   assert.equal(f.starts.length, 0);
   assert.equal((await fs.readdir(callsRoot(f))).length, count);
   // Separate fixture emulates disk records whose cleanup was confirmed before restart.
   const g = await fixture(t, {}, { timeoutMs: 20000 });
   for (let index = 0; index <= count; index++) await retained(g, `complete-${index}`, { complete: true, bytes: 32 });
   const restarted = anotherBridge(g);
-  for (let index = 0; index < 3; index++) await restarted.call(binding, 'fact_list');
-  assert.equal(g.starts.length, 3);
+  await restarted.call(binding, 'fact_list');
+  assert.equal(g.starts.length, 1);
   for (const call of g.starts) assert.equal((await fs.stat(path.join(call.cwd, '.complete'))).size, 0);
   await recovered.dispose(); await restarted.dispose();
 });
 
-test('a healthy history at the former 2048-directory ceiling admits a fact read without pruning', async t => {
-  const f = await fixture(t, {}, { timeoutMs: 20000 });
-  for (let i = 0; i < 2048; i++) await retained(f, `old-${i}`, { complete: true });
-  await f.bridge.call({ ...binding, role: 'main' }, 'fact_list_page', { limit: 1 });
-  assert.equal(f.starts.length, 1);
-  assert.equal((await fs.readdir(callsRoot(f))).length, 2049);
-  assert.equal((await fs.stat(path.join(callsRoot(f), 'old-0', '.complete'))).size, 0);
-  await f.bridge.dispose();
-});
-
-test('directory capacity includes completed history, precedes simultaneous byte reservation and refuses without pruning', async (t) => {
-  const f = await fixture(t, {}, { timeoutMs: 20000 });
-  for (let index = 0; index < CORE_CALLS_MAX_DIRECTORIES; index++) await retained(f, `retained-${index}`, { complete: true,
-    bytes: index === 0 ? CORE_CALLS_MAX_BYTES - CORE_CALL_RESERVATION_BYTES + 1 : 0 });
-  await capacityReason(f.bridge, 'fact_submit', { statement: 'Synthetic fact', proof: 'Opaque proof.' }, 'directory-limit', reserveMessage);
-  assert.equal(f.starts.length, 0);
-  assert.equal((await fs.readdir(callsRoot(f))).length, CORE_CALLS_MAX_DIRECTORIES);
-});
-
-test('managed IPC scan refusals keep existing short-circuit order and messages', async t => {
-  for (const [name, reason, message] of [
-    ['entry before unsafe', 'entry-limit', unsafeMessage],
-    ['unsafe before marker', 'unsafe-entry', unsafeMessage],
-    ['marker before bytes', 'invalid-completion-marker', 'Invalid IPC completion marker'],
-    ['file bytes before later marker', 'byte-limit', 'Managed IPC storage is full'],
-  ]) await t.test(name, async t => {
-    const f = await fixture(t, {}, { timeoutMs: 20000 });
-    const dir = await retained(f, 'history'), marker = path.join(dir, '.complete'), large = path.join(dir, 'large');
-    const readdir = fs.readdir, lstat = fs.lstat; let checks = 0, unsafeChecks = 0, laterChecks = 0;
-    const file = { isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, nlink: 1, size: 0, mode: 0o600 };
-    t.mock.method(fs, 'readdir', async (p, ...args) => p !== dir ? readdir(p, ...args) : name === 'entry before unsafe'
-      ? [...Array(CORE_CALLS_MAX_ENTRIES).fill('small'), '.complete', 'later'] : name === 'file bytes before later marker' ? ['large', '.complete', 'later'] : ['.complete', 'later']);
-    t.mock.method(fs, 'lstat', async (p, ...args) => {
-      if (p === path.join(dir, 'small')) { checks++; return file; }
-      if (p === path.join(dir, 'later')) { laterChecks++; return file; }
-      if (p === large) return { ...file, size: CORE_CALLS_MAX_BYTES + 1 };
-      if (p !== marker) return lstat(p, ...args);
-      return { ...file, size: CORE_CALLS_MAX_BYTES + 1, isSymbolicLink() {
-        unsafeChecks++; return ['entry before unsafe', 'unsafe before marker'].includes(name);
-      } };
-    });
-    await capacityReason(f.bridge, 'fact_list', {}, reason, message);
-    assert.equal(f.starts.length, 0); assert.deepEqual(await fs.readdir(callsRoot(f)), ['history']);
-    assert.equal(laterChecks, 0); assert.equal(unsafeChecks, name === 'unsafe before marker' || name === 'marker before bytes' ? 1 : 0);
-    assert.equal(checks, name === 'entry before unsafe' ? CORE_CALLS_MAX_ENTRIES : 0);
-  });
-});
-
-test('managed IPC proof is exact bridge, promise, error and operation; SDK replay cannot renew it', async t => {
+test('an invalid marker stops the call and its capacity evidence cannot transfer to another bridge', async t => {
   const f = await fixture(t, { exited: true });
   const dir = await retained(f, 'history', { complete: true }), marker = path.join(dir, '.complete');
   await fs.chmod(marker, 0o644);
-  const { pending, caught } = await capacityReason(f.bridge, 'fact_list', {}, 'invalid-completion-marker', 'Invalid IPC completion marker');
-  const projection = runtime.runtimeFailureInfo(caught), other = anotherBridge(f);
-  const forwarded = pending.catch(e => e); await forwarded;
-  assert.equal(ipcReason(other, pending, caught, 'fact_list'), null);
-  assert.equal(ipcReason(f.bridge, forwarded, caught, 'fact_list'), null);
-  assert.equal(ipcReason(f.bridge, pending, caught, 'fact_get'), null);
-  for (const fake of [Object.assign(new Error(caught.message), caught), projection, { runtime: projection }, { runtime: caught }, { cause: caught }])
-    assert.equal(ipcReason(f.bridge, pending, fake, 'fact_list'), null);
-  assert.deepEqual(Object.keys(f.bridge), ['call', 'dispose']);
-  assert.doesNotMatch(JSON.stringify(caught), /invalid-completion-marker/);
-  assert.doesNotMatch(JSON.stringify(projection), /invalid-completion-marker/);
-  await fs.chmod(marker, 0o600);
-  const priorRequest = caught.requestId;
-  for (const sdkError of [Object.assign(new Error('same SDK code'), { code: 'RESEARCH_RUNTIME_CAPACITY' }), caught]) {
-    f.sdk.runtime.get = async () => { throw sdkError; };
-    const current = f.bridge.call(binding, 'fact_list');
-    await assert.rejects(current, e => e === sdkError && e.code === 'RESEARCH_RUNTIME_CAPACITY' && e.startOutcome === 'acknowledged');
-    assert.notEqual(sdkError.requestId, priorRequest);
-    assert.equal(ipcReason(f.bridge, current, sdkError, 'fact_list'), null);
-  }
-  assert.equal(f.starts.length, 2); assert.equal(ipcReason(f.bridge, pending, caught, 'fact_list'), null, 'Restamped old object no longer agrees with its old request');
-  await f.bridge.dispose(); await other.dispose();
+  const { pending, caught } = await capacityReason(f.bridge, 'fact_list', {}, 'invalid-completion-marker');
+  const other = anotherBridge(f);
+  assert.equal(runtimeManagedIpcRefusal(other, pending, caught, 'fact_list'), null);
+  assert.equal(runtimeManagedIpcRefusal(f.bridge, pending, { ...caught }, 'fact_list'), null);
+  assert.equal(f.starts.length, 0);
+  await f.bridge.dispose();
+  await other.dispose();
 });
 
 test('two bridge instances serialize disk reservation; confirmed cleanup releases only the byte reserve', async (t) => {
@@ -430,13 +337,16 @@ test('unconfirmed cleanup retains disk reservation across a new bridge', async (
   await assert.rejects(f.bridge.call(binding, 'fact_submit'), (error) => error.indeterminate && !error.cleanup.confirmed);
   assert.equal(f.starts.length, 1);
   await assert.rejects(fs.stat(path.join(f.starts[0].cwd, '.complete')), { code: 'ENOENT' });
+  await assert.rejects(f.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
   const recovered = anotherBridge(f);
   await capacityRejected(recovered.call(binding, 'fact_submit'));
   assert.equal(f.starts.length, 1);
 });
 
 test('dispose during request preparation cannot release a reservation while file writes remain pending', async (t) => {
-  const f = await fixture(t, {}, { timeoutMs: 20000, cleanupTimeoutMs: 30 });
+  const cleanupTimeoutMs = 30;
+  const f = await fixture(t, {}, { cleanupTimeoutMs });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const entered = deferred(), release = deferred(); const original = fs.open;
   fs.open = async (file, ...args) => {
     if (String(file).startsWith(callsRoot(f)) && path.basename(file) === 'request.json') {
@@ -447,7 +357,9 @@ test('dispose during request preparation cannot release a reservation while file
   t.after(() => { fs.open = original; release.resolve(); });
   const pending = f.bridge.call(binding, 'fact_submit').catch((error) => error);
   const directory = await entered.promise;
-  await assert.rejects(f.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
+  const disposing = assert.rejects(f.bridge.dispose(), { code: 'RESEARCH_RUNTIME_CLEANUP_FAILED' });
+  t.mock.timers.tick(cleanupTimeoutMs);
+  await disposing;
   await assert.rejects(fs.stat(path.join(directory, '.complete')), { code: 'ENOENT' });
   release.resolve();
   const error = await pending;

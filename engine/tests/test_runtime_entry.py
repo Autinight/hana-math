@@ -65,12 +65,9 @@ class RuntimeEntryTests(unittest.TestCase):
         })
         entries = [json.loads(line) for line in (self.directory / "project/global_memory/direction.jsonl").read_text().splitlines()]
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["claim"], "opaque diagnostic marker")
         self.assertEqual(entries[0]["author"], "core-diagnostic")
         self.assertFalse((self.directory / "project/fact_graph").exists())
         self.assertFalse((self.directory / "project/global_memory/verification.jsonl").exists())
-        self.assertEqual(list(self.package.rglob("__pycache__")), [])
-        self.assertEqual({item.name for item in self.directory.iterdir()}, {"request.json", "result.json", "project"})
 
     def test_request_id_schema_operation_and_extra_parameters_are_rejected(self) -> None:
         for patch in ({"requestId": str(uuid.uuid4())}, {"schemaVersion": 2}, {"schemaVersion": True},

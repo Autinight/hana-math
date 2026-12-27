@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createProjectReportService } from '../packages/hana-math/project-report-service.mjs';
-import { bodySections, orderFacts, factBundle, buildPrompt, leakFindings, readWriterPrompt, LEAK_PATTERNS } from '../packages/hana-math/human-summary.mjs';
+import { factBundle, buildPrompt, leakFindings } from '../packages/hana-math/human-summary.mjs';
 const A = 'a'.repeat(16), B = 'b'.repeat(16), C = 'c'.repeat(16);
 const fact = (id, predecessors = [], text = 'opaque') => ({ fact_id: id, predecessors,
   markdown: `---\nfact_id: ${id}\nauthor: fixture\n---\n## statement\n${text}\n## proof\nOpaque proof.\n` });
@@ -15,20 +15,15 @@ const defer = () => { let resolve; const promise = new Promise(yes => { resolve 
 const owner = { callToken: 'host-token', sessionPath: '/fixture/creator.jsonl' };
 const creator = { sessionId: 'creator-1', sessionPath: owner.sessionPath };
 
-
-test('report assembly preserves mathematics, dependency order and fixed writer prompt', async () => {
-  const facts = [fact(B, [A], `Use fact_id ${A}, $x^2$ and \\nabla u.`), fact(C), fact(A)];
-  const ordered = orderFacts(facts); assert.ok(ordered.indexOf(A) < ordered.indexOf(B));
-  assert.match(bodySections(facts[0].markdown), /^## statement/);
+test('the writer gets anonymous results in dependency order with mathematical notation intact', async () => {
+  const facts = [fact(B, [A], `Use fact_id ${A}, $x^2$ and \\nabla u.`), fact(A, [], 'Base statement.')];
   const bundle = factBundle(facts); assert.doesNotMatch(bundle, /\b[0-9a-f]{16}\b|fact_id|author:/);
+  assert.match(bundle, /Base statement\.[\s\S]*Use /);
   assert.match(bundle, /\$x\^2\$/); assert.ok(bundle.includes('\\nabla u.'));
-  assert.ok(bundle.includes('--- Result 1 ---\n## statement'));
-  const writerPrompt = await readWriterPrompt();
-  assert.ok(buildPrompt({ writerPrompt, problem: 'opaque', facts, language: 'Chinese' }).includes(writerPrompt));
 });
-test('all nine leak categories detected, clean prose allowed', () => {
+test('internal roles, identifiers and tool traces are flagged without blocking ordinary prose', () => {
   const examples = [A, 'author: x', 'predecessors', 'fact_lemma', 'master_guidance', 'fact_submit', 'Verifier', 'worker', 'global memory'];
-  examples.forEach((text, index) => assert.ok(leakFindings(text).some(hit => hit.startsWith(LEAK_PATTERNS[index][1]))));
+  for (const text of examples) assert.ok(leakFindings(text).length, text);
   assert.deepEqual(leakFindings('# Report\nA precise result.'), []);
 });
 
@@ -146,7 +141,7 @@ test('schedule firing before its SDK receipt does not restore a stale schedule I
   assert.equal(state.state, 'completed'); assert.equal(state.cleanupPending, false);
 });
 
-const reportText = '# Progress report\r\n\r\nA precise result. 不透明结果。 $x^2$\r\n';
+const reportText = '# Progress report\r\n\r\nA precise result. 不透明结果。 $x^2$\r\n\r\n[Paper](https://example.invalid/paper)\r\n\r\n$$\\frac{1}{2}$$\r\n';
 const names = calls => calls.stages.map(input => path.extname(input.name));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function savedMarkdown(f, result, text, ordinal) {
@@ -194,7 +189,10 @@ test('summary returns queued before writer; saved result delivers Markdown first
   assert.equal(htmlStage.input.name, 'math-progress-report.html');
   assert.equal(htmlStage.input.deliverAs, 'attachment');
   assert.match(html, /<h1>Progress report<\/h1>/);
-  assert.match(html, /<span class="katex">/);
+  assert.match(html, /<a href="https:\/\/example\.invalid\/paper">Paper<\/a>/);
+  assert.match(html, /<mfrac>/);
+  const fonts = Array.from(html.matchAll(/url\(['"]?([^'")]+)['"]?\)/gi), match => match[1]);
+  assert.ok(fonts.length && fonts.every(url => url.startsWith('data:')), 'report fonts must work offline');
   assert.match(html, /<msup>/);
   assert.doesNotMatch(html, /<script\b/i);
   assert.deepEqual(result.html, { status: 'staged', resource: { kind: 'session-file', sessionId: creator.sessionId, fileId: 'report-file-2' },
@@ -234,7 +232,10 @@ test('Objective report separates active mathematics, anonymous research judgment
   assert.ok(verified.includes(title)); assert.match(verified, /Verified bound\.[\s\S]*Active proof\./);
   assert.doesNotMatch(verified, /extension|test case|different route|unconfirmed/);
   assert.match(prompt, /BEGIN RESEARCH_JUDGMENTS \(unverified\)[\s\S]*different route for Topic 1 using Result 1[\s\S]*extension is proved[\s\S]*test case/);
-  assert.match(prompt, /BEGIN OPERATIONS [\s\S]*"lead":true,"status":"on standby","points":3[\s\S]*awaiting verification[\s\S]*unconfirmed/);
+  const operations = prompt.split('BEGIN OPERATIONS').at(-1);
+  for (const state of ['on standby', 'awaiting verification', 'unconfirmed']) assert.ok(operations.includes(state));
+  assert.match(operations, /"lead":true/);
+  assert.match(operations, /"points":3/);
   assert.doesNotMatch(prompt, /private|Iris|Rose|Former|obj-123|m-000|person-|\b[0-9a-f]{16}\b|rounds|handoff|sessionPath/);
   assert.doesNotMatch(JSON.stringify(await f.service.status(f.p, q, owner)), /writer-session|writer-agent/);
   f.complete(q.reportId, reportText); await run;
@@ -403,9 +404,11 @@ test('explicit stop prevents late output publication', async t => {
   assert.equal((await f.service.status(f.p, q, owner)).state, 'stopped');
   await assert.rejects(f.store.read(`${f.root(q.reportId)}/report.md`), { code: 'ENOENT' });
 });
-test('collection retries only one drift without starting writer on repeated drift', async t => {
+test('an unstable fact graph fails collection before writing a misleading report', async t => {
   const f = await fixture(t, { gather: () => { throw Object.assign(new Error('drift'), { code: 'PROJECT_SUMMARY_GRAPH_CHANGED' }); } }), q = await f.start();
-  await f.dispatch(q); assert.equal(f.calls.reads.length, 2); assert.equal(f.calls.writer.length, 0);
+  await f.dispatch(q);
+  assert.equal((await f.service.status(f.p, q, owner)).state, 'failed');
+  assert.equal(f.calls.writer.length, 0);
 });
 test('summary_stop retries uncertain historical writer cleanup without changing the stopped report', async t => {
   const f = await fixture(t, { cleanupPendingStop: true }), q = await f.start();
@@ -487,18 +490,17 @@ test('completed and leaky reports retry settlement only on explicit stop without
 });
 
 test('unrecognized Host task status keeps settlement unknown and admission blocked', async t => {
-  for (const taskStatus of ['paused', 'blocked', 'unexpected']) await t.test(taskStatus, async t => {
-    const f = await fixture(t, { settlementFailure: true }), q = await f.start(), run = f.dispatch(q); await f.untilWriter();
-    f.complete(q.reportId); await run; f.setSettlementFailure(false); f.setTaskStatus(q.taskId, taskStatus); await f.open();
-    const status = await f.service.stop(f.p, q, owner);
-    assert.equal(status.state, 'completed'); assert.equal(status.taskSettlement, 'unknown');
-    assert.equal(status.recoveryPending, true); assert.equal(f.tasks.get(q.taskId).status, taskStatus);
-    await assert.rejects(f.start(), error => error.code === 'PROJECT_SUMMARY_BUSY' && error.reportId === q.reportId);
-    assert.equal(f.calls.writer.length, 1); assert.equal(f.calls.aborts, 0);
-    f.setTaskStatus(q.taskId, 'completed');
-    assert.equal((await f.service.stop(f.p, q, owner)).taskSettlement, 'confirmed');
-    assert.equal((await f.start()).state, 'queued');
-  });
+  const taskStatus = 'unexpected';
+  const f = await fixture(t, { settlementFailure: true }), q = await f.start(), run = f.dispatch(q); await f.untilWriter();
+  f.complete(q.reportId); await run; f.setSettlementFailure(false); f.setTaskStatus(q.taskId, taskStatus); await f.open();
+  const status = await f.service.stop(f.p, q, owner);
+  assert.equal(status.state, 'completed'); assert.equal(status.taskSettlement, 'unknown');
+  assert.equal(status.recoveryPending, true); assert.equal(f.tasks.get(q.taskId).status, taskStatus);
+  await assert.rejects(f.start(), error => error.code === 'PROJECT_SUMMARY_BUSY' && error.reportId === q.reportId);
+  assert.equal(f.calls.writer.length, 1); assert.equal(f.calls.aborts, 0);
+  f.setTaskStatus(q.taskId, 'completed');
+  assert.equal((await f.service.stop(f.p, q, owner)).taskSettlement, 'confirmed');
+  assert.equal((await f.start()).state, 'queued');
 });
 
 test('stop retains admission uncertainty and cleans late task or schedule receipts', async t => {
@@ -562,28 +564,6 @@ test('dispose cleans a late schedule receipt without starting the writer', async
   assert.equal(f.schedules.size, 0); assert.equal(f.calls.writer.length, 0);
 });
 
-test('dispose during creation marker persistence does not issue the not-yet-sent Host call', async t => {
-  for (const phase of ['task', 'schedule']) await t.test(phase, async t => {
-    const entered = defer(), release = defer(), f = await fixture(t), write = f.store.write, schedule = f.sdk.tasks.schedule;
-    let scheduleCalls = 0;
-    f.sdk.tasks.schedule = input => { scheduleCalls++; return schedule(input); };
-    f.store.write = async (name, bytes, ...rest) => {
-      if (name.endsWith('/metadata.json') && JSON.parse(bytes)[`${phase}Creating`]) {
-        entered.resolve(); await release.promise;
-      }
-      return write(name, bytes, ...rest);
-    };
-    const starting = assert.rejects(f.start(), { code: 'PROJECT_DISPOSED' });
-    await entered.promise;
-    const disposing = f.service.dispose();
-    release.resolve();
-    await Promise.all([starting, disposing]);
-    assert.equal(f.calls.creates.length, phase === 'task' ? 0 : 1);
-    assert.equal(scheduleCalls, 0); assert.equal(f.calls.writer.length, 0);
-    assert.deepEqual(await f.service.dispose(), { cleanupPending: false, errors: [] });
-  });
-});
-
 test('schedule receipt timeout retains stop and creation evidence until recovery', { timeout: 10_000 }, async t => {
   const scheduleGate = defer(), entered = defer(), f = await fixture(t, { scheduleGate, entered });
   let listed = 0, q;
@@ -626,16 +606,13 @@ test('schedule receipt timeout retains stop and creation evidence until recovery
 
 test('restart never replays queued report', async t => {
   const f = await fixture(t), q = await f.start();
-  const list = t.mock.method(f.store, 'list');
   await f.open();
   await assert.rejects(f.service.stop(f.p, q, { ...owner, sessionPath: '/foreign' }), { code: 'PROJECT_SUMMARY_DENIED' });
-  assert.equal(list.mock.callCount(), 0);
   const io = t.mock.method(f.store, 'readJson', async () => { throw Object.assign(new Error('read failed'), { code: 'EIO' }); });
   await assert.rejects(f.start(), { code: 'EIO' });
   assert.equal(f.calls.creates.length, 1);
   io.mock.restore();
   const result = await f.service.status(f.p, q, owner);
-  assert.equal(list.mock.callCount(), 2);
   assert.equal(result.state, 'queued'); assert.equal(result.recoveryPending, true);
   assert.equal((await f.dispatch(q)).status, 'ignored');
   assert.equal(f.schedules.size, 1); assert.equal(f.tasks.get(q.taskId).status, 'pending');

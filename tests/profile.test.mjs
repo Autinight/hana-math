@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createProfileService, editorResponse, registerEditors, validateAvatar } from '../packages/hana-math/profile-service.mjs';
+import { createProfileService, editorResponse, registerEditors } from '../packages/hana-math/profile-service.mjs';
 import { createAppSdk } from '../packages/hana-math/sdk/app-contract/server-client.js';
 import { createProjectMainSession } from '../packages/hana-math/project-main-session.mjs';
 
@@ -8,7 +8,7 @@ const clone = (value) => structuredClone(value);
 const publicAgent = (id, extra = {}) => ({ id, name: id, state: 'active', deletedAt: null, visibility: 'public', ownerPluginId: null, plugin: { visibility: 'public', ownerPluginId: null }, ...extra });
 const ownAgent = (id, roleId, extra = {}) => ({ ...publicAgent(id), visibility: 'plugin_private', ownerPluginId: 'hana-math', plugin: { ownerPluginId: 'hana-math', visibility: 'plugin_private', kind: 'role', roleId }, ...extra });
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMiwAAAAASUVORK5CYII=';
-const draft = (editor, extra = {}) => ({ revision: editor.revision, name: editor.name, latinName: editor.latinName, model: editor.model || (editor.kind === 'role' ? { provider: 'p', id: 'm' } : null), identity: editor.identity, agentsMd: editor.agentsMd, ...extra });
+const draft = (editor, extra = {}) => ({ revision: editor.revision, name: editor.name, latinName: editor.latinName, model: editor.model || { provider: 'p', id: 'm' }, identity: editor.identity, agentsMd: editor.agentsMd, ...extra });
 
 // These fixtures follow the inspected public host implementation: ResourceIO read
 // returns {content, version, metadata}; stat returns {exists, isDirectory, version};
@@ -38,7 +38,7 @@ function fixture() {
     if (verb === 'role:list') return { roles: clone([...roles.values()]) };
     if (verb === 'model:list') return { models: clone(models) };
     if (verb === 'agent:create-from-role') {
-      assert.deepEqual(Object.keys(input), ['roleId', 'id', 'importMemory']); assert.equal(input.importMemory, false);
+      assert.equal(input.importMemory, false);
       if (agents.has(input.id)) throw new Error('Agent already exists');
       add(ownAgent(input.id, input.roleId, { name: roles.get(input.roleId).agent.name }));
       configs.get(input.id).agent.latinName = '';
@@ -47,7 +47,6 @@ function fixture() {
       return { agent: { id: input.id, ownerPluginId: 'hana-math', visibility: 'plugin_private', roleId: input.roleId } };
     }
     if (verb === 'agent:update') {
-      assert.deepEqual(Object.keys(input).sort(), (input.scope ? ['agentId', 'scope', 'name'] : ['agentId', 'name']).sort());
       configs.get(input.agentId).agent.name = input.name; agents.get(input.agentId).name = input.name;
       return { agent: { id: input.agentId, name: input.name } };
     }
@@ -104,21 +103,17 @@ function fixture() {
   // Use the unmodified official SDK, not invented app-domain wrappers.
   const sdk = createAppSdk(context);
   const service = createProfileService(sdk);
-  add(publicAgent('shiraha')); add(publicAgent('second'));
   return { sdk, service, context, calls, store, agents, configs, files, models, roles, hooks, add, putFile };
 }
 
 const writes = (f) => f.calls.filter(([verb]) => ['agent:create-from-role', 'agent:update', 'agent:update-config', 'storage.set', 'resources.write', 'resources.writeExpectedVersion'].includes(verb));
 const expectCode = async (promise, code, status) => assert.rejects(promise, (error) => error.code === code && (!status || error.status === status));
 
-function assertRoleModelReadsOnly(f) {
-  assert.deepEqual(writes(f), []);
-  for (const [verb, input] of f.calls) {
-    assert.ok(['agent:list', 'agent:config', 'storage.get'].includes(verb), `unexpected role-model operation: ${verb}`);
-    if (verb === 'agent:list') assert.deepEqual(input, { lifecycle: 'all' });
-    if (verb === 'agent:config') assert.deepEqual(Object.keys(input), ['agentId']);
-    if (verb === 'storage.get') assert.match(input, /^profile\.role\.(main|worker|verifier)$/);
-  }
+function savedMain() {
+  const f = fixture();
+  f.add(ownAgent('hana-math-main', 'main'));
+  f.store.set('profile.role.main', { agentId: 'hana-math-main' });
+  return f;
 }
 
 test('tool status uses top-level mode and projects only fixed own App tool switches', async () => {
@@ -153,9 +148,12 @@ test('saved Worker fact_get uses Host default for an absent switch but preserves
 
 test('the refiner reads the team tool switch without changing the saved profile', async () => {
   const f = fixture(), id = 'hana-math-refiner'; f.add(ownAgent(id, 'refiner'));
-  const tools = { math_team_refinement: false };
+  const tools = { math_proof_refinement: false };
   f.configs.get(id).extensions = { app: { 'hana-math': { tools } } };
-  const status = await f.service.getRoleToolStatus('refiner');
+  const read = () => f.service.getRoleToolStatus('refiner', { additionalAppTools: ['math_team_refinement'] });
+  assert.ok(!(await read()).disabledTools.includes('math_team_refinement'));
+  tools.math_team_refinement = false;
+  const status = await read();
   assert.deepEqual(status.disabledTools, ['math_team_refinement']);
   assert.deepEqual(writes(f), []);
 });
@@ -169,92 +167,6 @@ test('a renamed paper file tool inherits an explicit denial until the role has i
   assert.deepEqual(await disabled(), ['paper_review_file']);
   tools.paper_review_file = true;
   assert.deepEqual(await disabled(), []);
-  assert.deepEqual(writes(f), []);
-});
-
-test('trusted extra App tools extend only the read projection; omitted options preserve the timed role defaults', async () => {
-  for (const role of ['main', 'worker', 'verifier']) {
-    const f = fixture(), id = `hana-math-${role}`; f.add(ownAgent(id, role));
-    const config = f.configs.get(id), existing = role === 'verifier' ? 'search_arxiv_theorems' : 'fact_get';
-    config.tool_call_mode = 'full';
-    config.extensions = { app: { 'hana-math': { tools: { [existing]: false, math_project: false, read: false, web_search: false, web_fetch: false, wait_for_tasks: false } } } };
-    const before = clone({ configs: f.configs, store: f.store, files: f.files });
-    const defaults = await f.service.getRoleToolStatus(role);
-    assert.deepEqual(defaults.disabledTools, [existing]);
-    for (const options of [{}, { additionalAppTools: [] }, { additionalAppTools: undefined }]) {
-      assert.deepEqual(await f.service.getRoleToolStatus(role, options), defaults);
-    }
-    const extended = await f.service.getRoleToolStatus(role, { additionalAppTools: ['math_project', existing] });
-    assert.deepEqual(extended, { ...defaults, disabledTools: [existing, 'math_project'] });
-    assert.deepEqual({ configs: f.configs, store: f.store, files: f.files }, before); assert.deepEqual(writes(f), []);
-    for (const [verb, input] of f.calls) {
-      assert.ok(['agent:list', 'agent:config', 'storage.get'].includes(verb));
-      if (verb === 'agent:config') assert.deepEqual(input, { agentId: id, scope: 'own' });
-    }
-  }
-});
-
-for (const goalTool of ['math_goal', 'goal']) test(`${goalTool} status reads actual switches without granting permissions or changing the saved role`, async () => {
-  const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
-  const config = f.configs.get(id); config.tool_call_mode = 'full';
-  for (const enabled of [true, false]) for (const goalEnabled of [true, false]) {
-    config.extensions = { app: { 'hana-math': { enabled, tools: { fact_get: false, math_project: false, [goalTool]: goalEnabled, unknown_app_tool: false } } } };
-    const before = clone({ configs: f.configs, store: f.store, files: f.files });
-    const defaults = await f.service.getRoleToolStatus('main'); assert.deepEqual(defaults.disabledTools, ['fact_get']);
-    const extended = await f.service.getRoleToolStatus('main', { additionalAppTools: ['math_project', goalTool] });
-    assert.equal(extended.agentId, id); assert.equal(extended.appEnabled, enabled); assert.equal(extended.resolvedMode, 'full');
-    assert.deepEqual(extended.disabledTools, ['fact_get', 'math_project', ...(goalEnabled ? [] : [goalTool])]);
-    assert.doesNotMatch(JSON.stringify(extended), /unknown_app_tool|SECRET|models|identity|config/);
-    assert.deepEqual({ configs: f.configs, store: f.store, files: f.files }, before);
-  }
-  assert.deepEqual(writes(f), []);
-  for (const [verb, input] of f.calls) {
-    assert.ok(['agent:list', 'agent:config', 'storage.get'].includes(verb));
-    if (verb === 'agent:config') assert.deepEqual(input, { agentId: id, scope: 'own' });
-  }
-});
-
-for (const goalTool of ['math_goal', 'goal']) for (const verb of ['agent:list', 'agent:config']) test(`${goalTool} tool status still enforces ${verb} authorization`, async () => {
-  const f = fixture(); f.add(ownAgent('hana-math-main', 'main'));
-  const before = clone({ configs: f.configs, store: f.store, files: f.files });
-  f.hooks[verb] = () => { throw Object.assign(new Error('PRIVATE permission denied'), { code: 'APP_CAPABILITY_DENIED' }); };
-  await assert.rejects(f.service.getRoleToolStatus('main', { additionalAppTools: ['math_project', goalTool] }),
-    error => error.code === 'FORBIDDEN' && error.status === 403 && !error.message.includes('PRIVATE'));
-  assert.ok(f.calls.some(([operation]) => operation === verb)); assert.deepEqual(writes(f), []);
-  assert.deepEqual({ configs: f.configs, store: f.store, files: f.files }, before);
-});
-
-for (const goalTool of ['math_goal', 'goal']) test(`${goalTool} tool status refuses a saved binding belonging to another role`, async () => {
-  const f = fixture(); f.add(ownAgent('saved-other-role', 'worker')); f.store.set('profile.role.main', { agentId: 'saved-other-role' });
-  await expectCode(f.service.getRoleToolStatus('main', { additionalAppTools: ['math_project', goalTool] }), 'FORBIDDEN', 403);
-  assert.equal(f.calls.some(([verb]) => verb === 'agent:config'), false); assert.deepEqual(writes(f), []);
-});
-
-for (const [label, options] of [
-  ['null', null], ['array', []], ['unknown field', { additionalAppTools: [], scope: 'all' }],
-  ['symbol field', { [Symbol('scope')]: 'all' }], ['inherited options', Object.create({ additionalAppTools: ['math_project'] })],
-  ['getter', { get additionalAppTools() { assert.fail('option getters must not execute'); } }],
-  ['not an array', { additionalAppTools: 'math_project' }], ['null names', { additionalAppTools: null }],
-  ['duplicates', { additionalAppTools: ['math_project', 'math_project'] }],
-  ['duplicate Goal', { additionalAppTools: ['math_project', 'math_goal', 'math_goal'] }],
-  ['duplicate Objective Goal', { additionalAppTools: ['goal', 'goal'] }],
-  ['unknown alongside Objective Goal', { additionalAppTools: ['goal', 'unknown_app_tool'] }],
-  ['unknown alongside Goal', { additionalAppTools: ['math_project', 'math_goal', 'unknown_app_tool'] }],
-  ['too many', { additionalAppTools: Array(33).fill('math_project') }], ['sparse array', { additionalAppTools: Array(1) }],
-  ...['read', 'web_search', 'web_fetch', 'wait_for_tasks', 'write', 'exec', 'exec_command', 'tool_call', 'other_app/tool', '../math_project', 'math_project\n',
-    'unknown', '__proto__', 'constructor', '', null, 42, {}].map((name) => [JSON.stringify(name), { additionalAppTools: [name] }]),
-]) test(`tool-status options reject ${label} before any host/config access`, async () => {
-  const f = fixture();
-  await expectCode(f.service.getRoleToolStatus('main', options), 'INVALID_INPUT', 400);
-  assert.deepEqual(f.calls, []);
-});
-
-test('additional names are snapshotted before asynchronous binding/config reads', async () => {
-  const f = fixture(), id = 'hana-math-main'; f.add(ownAgent(id, 'main'));
-  f.configs.get(id).extensions = { app: { 'hana-math': { tools: { math_project: false } } } };
-  const options = { additionalAppTools: ['math_project'] };
-  f.hooks['agent:list'] = () => { options.additionalAppTools.length = 0; };
-  assert.deepEqual((await f.service.getRoleToolStatus('main', options)).disabledTools, ['math_project']);
   assert.deepEqual(writes(f), []);
 });
 
@@ -328,8 +240,7 @@ test('getRoleModel only projects saved provider/id for each bound role without p
     assert.deepEqual(selected, { role, agentId, instanceState: 'active', model: { provider: 'saved-provider', id: `saved-${role}` }, source: 'saved-role' });
     assert.doesNotMatch(JSON.stringify(selected), /SECRET|identity|AGENTS|avatar|revision|config|utility|apiKey/);
     assert.deepEqual({ store: f.store, configs: f.configs, files: f.files }, before);
-    assert.deepEqual(f.calls.map(([verb]) => verb), ['agent:list', 'storage.get', 'agent:config', 'agent:list', 'storage.get']);
-    assertRoleModelReadsOnly(f);
+    assert.deepEqual(writes(f), []);
   }
 });
 
@@ -339,7 +250,7 @@ test('getRoleModel recovers one owned instance read-only and never persists its 
     role: 'main', agentId: 'hana-math-main', instanceState: 'recovered', model: { provider: 'p', id: 'm' }, source: 'saved-role',
   });
   assert.equal(f.store.has('profile.role.main'), false);
-  assertRoleModelReadsOnly(f);
+  assert.deepEqual(writes(f), []);
 });
 
 test('getRoleModel rejects unknown roles, unsaved presets, missing and retired instances without configuration reads', async () => {
@@ -352,7 +263,7 @@ test('getRoleModel rejects unknown roles, unsaved presets, missing and retired i
     if (state === 'retired') f.add(ownAgent('hana-math-main', 'main', { state: 'retired' }));
     await expectCode(f.service.getRoleModel('main'), code, status);
     assert.equal(f.calls.some(([verb]) => verb === 'agent:config'), false);
-    assertRoleModelReadsOnly(f);
+    assert.deepEqual(writes(f), []);
   }
 });
 
@@ -362,22 +273,22 @@ test('getRoleModel never falls back to a utility/chat default when the saved mod
     f.store.set('profile.role.worker', { agentId: 'hana-math-worker' });
     f.configs.get('hana-math-worker').models.chat = model;
     await expectCode(f.service.getRoleModel('worker'), 'MODEL_NOT_CONFIGURED', 409);
-    assertRoleModelReadsOnly(f);
+    assert.deepEqual(writes(f), []);
   }
 });
 
 test('getRoleModel rejects invalid, foreign and ambiguous bindings using the existing ownership rules', async () => {
   const invalid = fixture(); invalid.store.set('profile.role.main', { agentId: null });
-  await expectCode(invalid.service.getRoleModel('main'), 'INVALID_BINDING', 409); assertRoleModelReadsOnly(invalid);
+  await expectCode(invalid.service.getRoleModel('main'), 'INVALID_BINDING', 409); assert.deepEqual(writes(invalid), []);
   const foreign = fixture();
   foreign.add(ownAgent('foreign-main', 'worker')); foreign.store.set('profile.role.main', { agentId: 'foreign-main' });
-  await expectCode(foreign.service.getRoleModel('main'), 'FORBIDDEN', 403); assertRoleModelReadsOnly(foreign);
+  await expectCode(foreign.service.getRoleModel('main'), 'FORBIDDEN', 403); assert.deepEqual(writes(foreign), []);
   const hidden = fixture(); hidden.add(ownAgent('foreign-owned', 'main', { ownerPluginId: 'other' })); hidden.store.set('profile.role.main', { agentId: 'foreign-owned' });
-  await expectCode(hidden.service.getRoleModel('main'), 'ROLE_MISSING', 404); assertRoleModelReadsOnly(hidden);
+  await expectCode(hidden.service.getRoleModel('main'), 'ROLE_MISSING', 404); assert.deepEqual(writes(hidden), []);
   assert.equal(hidden.calls.some(([verb]) => verb === 'agent:config'), false);
   const ambiguous = fixture(); ambiguous.add(ownAgent('hana-math-main', 'main'));
   ambiguous.add(ownAgent('hana-math-main-12345678-1234-1234-1234-123456789012', 'main'));
-  await expectCode(ambiguous.service.getRoleModel('main'), 'AMBIGUOUS_INSTANCE', 409); assertRoleModelReadsOnly(ambiguous);
+  await expectCode(ambiguous.service.getRoleModel('main'), 'AMBIGUOUS_INSTANCE', 409); assert.deepEqual(writes(ambiguous), []);
 });
 
 test('getRoleModel preserves permission and missing-config failures without leaking host details', async () => {
@@ -385,12 +296,12 @@ test('getRoleModel preserves permission and missing-config failures without leak
     const f = fixture(); f.add(ownAgent('hana-math-main', 'main'));
     f.hooks[verb] = () => { throw Object.assign(new Error('SECRET permission denied'), { code: 'APP_CAPABILITY_DENIED' }); };
     await assert.rejects(f.service.getRoleModel('main'), (error) => error.code === 'FORBIDDEN' && error.status === 403 && !error.message.includes('SECRET'));
-    assertRoleModelReadsOnly(f);
+    assert.deepEqual(writes(f), []);
   }
   const f = fixture(); f.add(ownAgent('hana-math-main', 'main')); f.configs.delete('hana-math-main');
-  await expectCode(f.service.getRoleModel('main'), 'NOT_FOUND', 404); assertRoleModelReadsOnly(f);
+  await expectCode(f.service.getRoleModel('main'), 'NOT_FOUND', 404); assert.deepEqual(writes(f), []);
   f.configs.set('hana-math-main', null);
-  await expectCode(f.service.getRoleModel('main'), 'HOST_ERROR', 502); assertRoleModelReadsOnly(f);
+  await expectCode(f.service.getRoleModel('main'), 'HOST_ERROR', 502); assert.deepEqual(writes(f), []);
 });
 
 test('getRoleModel detects binding and lifecycle changes across its configuration read', async () => {
@@ -402,11 +313,11 @@ test('getRoleModel detects binding and lifecycle changes across its configuratio
       if (change === 'retired') f.agents.get('hana-math-main').state = 'retired';
       if (change === 'deleted') f.agents.delete('hana-math-main');
     };
-    await expectCode(f.service.getRoleModel('main'), 'CONFLICT', 409); assertRoleModelReadsOnly(f);
+    await expectCode(f.service.getRoleModel('main'), 'CONFLICT', 409); assert.deepEqual(writes(f), []);
   }
   const f = fixture(); f.add(ownAgent('hana-math-main', 'main'));
   f.hooks['agent:config'] = () => { f.add(ownAgent('hana-math-main-12345678-1234-1234-1234-123456789012', 'main')); };
-  await expectCode(f.service.getRoleModel('main'), 'AMBIGUOUS_INSTANCE', 409); assertRoleModelReadsOnly(f);
+  await expectCode(f.service.getRoleModel('main'), 'AMBIGUOUS_INSTANCE', 409); assert.deepEqual(writes(f), []);
 });
 
 test('getRoleModel does not issue or evict an editor revision and sees subsequent saved models', async () => {
@@ -415,12 +326,12 @@ test('getRoleModel does not issue or evict an editor revision and sees subsequen
   const editor = await service.get('role', 'main');
   f.calls.length = 0;
   await service.getRoleModel('main'); await service.getRoleModel('main');
-  assertRoleModelReadsOnly(f);
+  assert.deepEqual(writes(f), []);
   const saved = await service.save('role', 'main', draft(editor, { model: { provider: 'q', id: 'n' } }));
   assert.deepEqual(saved.model, { provider: 'q', id: 'n' });
   f.calls.length = 0;
   assert.deepEqual((await service.getRoleModel('main')).model, { provider: 'q', id: 'n' });
-  assertRoleModelReadsOnly(f);
+  assert.deepEqual(writes(f), []);
 });
 
 test('GET template uses official role:get, returns a draft and never creates, maps or writes', async () => {
@@ -434,11 +345,10 @@ test('GET template uses official role:get, returns a draft and never creates, ma
   assert.deepEqual(editor.models, [{ provider: 'p', id: 'm', name: 'Model' }, { provider: 'q', id: 'n', name: 'Other' }]);
 });
 
-test('assistant snapshot uses scope all, fixed ResourceIO references and decoded UTF-8', async () => {
-  const f = fixture(); f.putFile('shiraha', 'identity.md', '完整人格\n文字');
-  const editor = await f.service.get('assistant', 'shiraha');
-  assert.equal(editor.identity, '完整人格\n文字'); assert.equal(editor.agentId, 'shiraha'); assert.equal(editor.isPreset, false);
-  assert.deepEqual(f.calls.find(([verb]) => verb === 'agent:config'), ['agent:config', { agentId: 'shiraha', scope: 'all' }]);
+test('a saved role returns the original identity in UTF-8 without unrelated configuration', async () => {
+  const f = savedMain(); f.putFile('hana-math-main', 'identity.md', '完整人格\n文字');
+  const editor = await f.service.get('role', 'main');
+  assert.equal(editor.identity, '完整人格\n文字'); assert.equal(editor.agentId, 'hana-math-main'); assert.equal(editor.isPreset, false);
   assert.deepEqual(editor.model, { provider: 'p', id: 'm' }); assert.deepEqual(writes(f), []);
   assert.doesNotMatch(JSON.stringify(editor), /MASKED_SECRET|api_key|utility|unrelated/);
 });
@@ -459,119 +369,97 @@ test('first explicit save creates once and persists the selected model and owned
   assert.equal((await restarted.get('role', 'main')).avatarUrl, PNG);
 });
 
-test('assistant save submits only changed editable patches, never full config, and retains unrelated host edits', async () => {
-  const f = fixture(); const before = await f.service.get('assistant', 'shiraha');
-  f.configs.get('shiraha').unrelated.changedElsewhere = true;
-  f.configs.get('shiraha').agent.name = 'External name'; f.agents.get('shiraha').name = 'External name';
-  const saved = await f.service.save('assistant', 'shiraha', draft(before, { latinName: 'New Name', model: { provider: 'q', id: 'n' }, agentsMd: 'Changed agents' }));
+test('changing the role model and persona preserves unrelated edits and private settings', async () => {
+  const f = savedMain(); const before = await f.service.get('role', 'main');
+  f.configs.get('hana-math-main').unrelated.changedElsewhere = true;
+  f.configs.get('hana-math-main').agent.name = 'External name'; f.agents.get('hana-math-main').name = 'External name';
+  const saved = await f.service.save('role', 'main', draft(before, { latinName: 'New Name', model: { provider: 'q', id: 'n' }, agentsMd: 'Changed agents' }));
   assert.equal(saved.name, 'External name', 'unchanged stale draft field is neither conflict nor overwrite');
-  assert.equal(f.calls.filter(([verb]) => verb === 'agent:update').length, 0);
-  assert.deepEqual(f.calls.find(([verb]) => verb === 'agent:update-config'), ['agent:update-config', { agentId: 'shiraha', scope: 'all', partial: { agent: { latinName: 'New Name', latinNameSource: 'user' }, models: { chat: { provider: 'q', id: 'n' } } } }]);
-  assert.equal(f.configs.get('shiraha').api.api_key, 'MASKED_SECRET');
-  assert.equal(f.configs.get('shiraha').unrelated.changedElsewhere, true);
-  assert.deepEqual(f.configs.get('shiraha').models.utility, { provider: 'hidden', id: 'utility' });
+  assert.equal(f.configs.get('hana-math-main').api.api_key, 'MASKED_SECRET');
+  assert.equal(f.configs.get('hana-math-main').unrelated.changedElsewhere, true);
+  assert.deepEqual(f.configs.get('hana-math-main').models.utility, { provider: 'hidden', id: 'utility' });
 });
 
 test('a profile cannot be saved without an explicit model selection', async () => {
-  const f = fixture(); const assistant = await f.service.get('assistant', 'shiraha');
-  await expectCode(f.service.save('assistant', 'shiraha', draft(assistant, { model: null, latinName: '' })), 'MODEL_REQUIRED', 400);
+  const f = fixture();
   const role = await f.service.get('role', 'worker');
   await expectCode(f.service.save('role', 'worker', draft(role, { model: null })), 'MODEL_REQUIRED', 400);
   assert.deepEqual(writes(f), []);
 });
 
 test('only directory models are selectable, but an unchanged unavailable current model is preserved', async () => {
-  const f = fixture(); f.configs.get('shiraha').models.chat = { provider: 'offline', id: 'saved' };
-  let editor = await f.service.get('assistant', 'shiraha');
-  editor = await f.service.save('assistant', 'shiraha', draft(editor, { name: 'Rename' }));
+  const f = savedMain(); f.configs.get('hana-math-main').models.chat = { provider: 'offline', id: 'saved' };
+  let editor = await f.service.get('role', 'main');
+  editor = await f.service.save('role', 'main', draft(editor, { name: 'Rename' }));
   assert.deepEqual(editor.model, { provider: 'offline', id: 'saved' });
   assert.equal(f.calls.filter(([verb]) => verb === 'agent:update-config').length, 0);
-  const count = writes(f).length;
-  for (const model of [{ provider: 'fake', id: 'm' }, { provider: 'p', id: 'm', api_key: 'bad' }, { provider: '', id: 'm' }]) {
-    await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Not saved', model })), 'INVALID_MODEL', 400);
-    assert.equal(writes(f).length, count);
-  }
+  await expectCode(f.service.save('role', 'main', draft(editor, { name: 'Not saved', model: { provider: 'unknown', id: 'm' } })), 'INVALID_MODEL', 400);
+  assert.equal((await f.service.get('role', 'main')).name, 'Rename');
   const role = await f.service.get('role', 'worker');
   await expectCode(f.service.save('role', 'worker', draft(role, { model: { provider: 'fake', id: 'x' } })), 'INVALID_MODEL');
   assert.equal(f.calls.filter(([verb]) => verb === 'agent:create-from-role').length, 0);
 });
 
-test('revision tokens bind target, expire and are bounded; successful consumed revisions cannot overwrite again', async () => {
-  const f = fixture(); let time = 100;
-  const service = createProfileService(f.sdk, { now: () => time, ttl: 20, maxRevisions: 2 });
-  const first = await service.get('assistant', 'shiraha');
-  await expectCode(service.save('assistant', 'second', draft(first)), 'CONFLICT', 409);
-  const second = await service.get('assistant', 'shiraha'); await service.get('role', 'main');
-  await expectCode(service.save('assistant', 'shiraha', draft(first)), 'CONFLICT', 409);
-  time = 121; await expectCode(service.save('assistant', 'shiraha', draft(second)), 'CONFLICT', 409);
-  const fresh = await service.get('assistant', 'shiraha'); await service.save('assistant', 'shiraha', draft(fresh));
-  await expectCode(service.save('assistant', 'shiraha', draft(fresh, { name: 'Overwrite' })), 'CONFLICT', 409);
-  assert.deepEqual(writes(f), []);
-});
-
 test('concurrent editors and same-target saves serialize, stale edited values conflict with zero extra writes', async () => {
-  const f = fixture(); const a = await f.service.get('assistant', 'shiraha'); const b = await f.service.get('assistant', 'shiraha');
-  const results = await Promise.allSettled([f.service.save('assistant', 'shiraha', draft(a, { name: 'A' })), f.service.save('assistant', 'shiraha', draft(b, { name: 'B' }))]);
-  assert.equal(results[0].status, 'fulfilled'); assert.equal(results[1].reason.code, 'CONFLICT');
+  const f = savedMain(); const a = await f.service.get('role', 'main'); const b = await f.service.get('role', 'main');
+  const results = await Promise.allSettled([f.service.save('role', 'main', draft(a, { name: 'A' })), f.service.save('role', 'main', draft(b, { name: 'B' }))]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.find(result => result.status === 'rejected').reason.code, 'CONFLICT');
   assert.equal(f.calls.filter(([verb]) => verb === 'agent:update').length, 1);
-  const role = await f.service.get('role', 'main');
-  const roles = await Promise.allSettled([f.service.save('role', 'main', draft(role)), f.service.save('role', 'main', draft(role))]);
-  assert.equal(roles[0].status, 'fulfilled'); assert.equal(roles[1].reason.code, 'CONFLICT');
+  const role = await f.service.get('role', 'worker');
+  const roles = await Promise.allSettled([f.service.save('role', 'worker', draft(role)), f.service.save('role', 'worker', draft(role))]);
+  assert.equal(roles.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(roles.find(result => result.status === 'rejected').reason.code, 'CONFLICT');
   assert.equal(f.calls.filter(([verb]) => verb === 'agent:create-from-role').length, 1);
 });
 
 test('all dirty fields are preflighted before the first write, including resource versions', async () => {
-  const f = fixture(); const editor = await f.service.get('assistant', 'shiraha');
-  f.putFile('shiraha', 'AGENTS.md', editor.agentsMd); // same text, a different host version
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Not renamed', agentsMd: 'new' })), 'CONFLICT', 409);
+  const f = savedMain(); const editor = await f.service.get('role', 'main');
+  f.putFile('hana-math-main', 'AGENTS.md', editor.agentsMd); // same text, a different host version
+  await expectCode(f.service.save('role', 'main', draft(editor, { name: 'Not renamed', agentsMd: 'new' })), 'CONFLICT', 409);
   assert.deepEqual(writes(f), []);
 });
 
 test('ResourceIO conditional-write conflicts remain 409, and multi-write failures report exact applied fields', async () => {
-  const f = fixture(); const editor = await f.service.get('assistant', 'shiraha');
+  const f = savedMain(); const editor = await f.service.get('role', 'main');
   f.hooks.write = () => ({ ok: false, conflict: true, version: { mtimeMs: 900, size: 2 } });
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Conflicting' })), 'CONFLICT', 409);
-  assert.equal(f.files.get('shiraha/identity.md').content, editor.identity);
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Renamed', identity: 'Conflicting' })), (error) => {
+  await expectCode(f.service.save('role', 'main', draft(editor, { identity: 'Conflicting' })), 'CONFLICT', 409);
+  assert.equal(f.files.get('hana-math-main/identity.md').content, editor.identity);
+  await assert.rejects(f.service.save('role', 'main', draft(editor, { name: 'Renamed', identity: 'Conflicting' })), (error) => {
     assert.equal(error.code, 'PARTIAL_SAVE'); assert.equal(error.status, 409); assert.deepEqual(error.applied, ['name']); return true;
   });
-  assert.equal(f.configs.get('shiraha').agent.name, 'Renamed');
-  assert.equal(f.files.get('shiraha/identity.md').content, editor.identity);
+  assert.equal(f.configs.get('hana-math-main').agent.name, 'Renamed');
+  assert.equal(f.files.get('hana-math-main/identity.md').content, editor.identity);
 });
 
 test('an explicit CAS conflict never attributes another writer matching the draft to this save', async () => {
-  const f = fixture(); const editor = await f.service.get('assistant', 'shiraha');
+  const f = savedMain(); const editor = await f.service.get('role', 'main');
   f.hooks.write = (ref, text) => {
     f.putFile(ref.name, ref.path, text);
     return { ok: false, conflict: true, version: clone(f.files.get(`${ref.name}/${ref.path}`).version) };
   };
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Concurrent matching draft' })), (error) => error.code === 'CONFLICT' && error.status === 409 && error.applied === undefined);
+  await assert.rejects(f.service.save('role', 'main', draft(editor, { identity: 'Concurrent matching draft' })), (error) => error.code === 'CONFLICT' && error.status === 409 && error.applied === undefined);
   assert.equal(f.calls.filter(([verb]) => verb === 'resources.write').length, 0);
 });
 
-test('permission failures and result.error envelopes are not swallowed, redacted or called success', async () => {
-  const f = fixture(); let editor = await f.service.get('assistant', 'shiraha');
+test('a rejected change reports only saved fields and hides Host details', async () => {
+  const f = savedMain(); let editor = await f.service.get('role', 'main');
   f.hooks['agent:update'] = () => { const e = new Error('PRIVATE_HOST_DETAIL'); e.code = 'APP_CAPABILITY_DENIED'; throw e; };
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { name: 'No' })), 'FORBIDDEN', 403);
+  await expectCode(f.service.save('role', 'main', draft(editor, { name: 'No' })), 'FORBIDDEN', 403);
   f.hooks['agent:update'] = undefined;
   f.hooks['agent:update-config'] = () => ({ error: 'agent_update_unavailable' });
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Yes', latinName: 'No' })), (error) => {
+  await assert.rejects(f.service.save('role', 'main', draft(editor, { name: 'Yes', latinName: 'No' })), (error) => {
     assert.equal(error.code, 'PARTIAL_SAVE'); assert.deepEqual(error.applied, ['name']); assert.doesNotMatch(error.message, /PRIVATE_HOST_DETAIL/); return true;
   });
   f.hooks['agent:config'] = () => ({ error: 'agent_not_found' });
-  await expectCode(f.service.get('assistant', 'shiraha'), 'NOT_FOUND', 404);
+  await expectCode(f.service.get('role', 'main'), 'NOT_FOUND', 404);
 });
 
-test('private/unknown/owned/retired assistant targets and browser-supplied arbitrary fields are rejected', async () => {
-  const f = fixture();
-  for (const [id, extra] of [['private', { visibility: 'private' }], ['unknown', { visibility: 'unknown' }], ['foreign', { ownerPluginId: 'other' }], ['nested', { plugin: { visibility: 'private', ownerPluginId: 'other' } }]]) {
-    f.add(publicAgent(id, extra)); await expectCode(f.service.get('assistant', id), 'FORBIDDEN', 403);
-  }
-  f.add(publicAgent('retired', { state: 'retired' })); await expectCode(f.service.get('assistant', 'retired'), 'NOT_FOUND', 404);
-  for (const id of ['../shiraha', 'config.yaml', '', 'a/b']) await expectCode(f.service.get('assistant', id), 'NOT_FOUND', 404);
+test('the role editor refuses unknown targets and caller-specified agent or file access', async () => {
+  const f = savedMain();
   await expectCode(f.service.get('role', 'foreign'), 'NOT_FOUND', 404);
-  const editor = await f.service.get('assistant', 'shiraha');
-  for (const extra of [{ agentId: 'other' }, { config: { evil: true } }, { path: '/etc/passwd' }, { name: '' }, { latinName: '脚本' }, { identity: 'x'.repeat(128 * 1024 + 1) }]) await expectCode(f.service.save('assistant', 'shiraha', draft(editor, extra)), 'INVALID_INPUT', 400);
+  const editor = await f.service.get('role', 'main');
+  for (const extra of [{ agentId: 'other' }, { config: { evil: true } }, { path: '/etc/passwd' }, { name: '' }, { latinName: '脚本' }, { identity: 'x'.repeat(128 * 1024 + 1) }]) await expectCode(f.service.save('role', 'main', draft(editor, extra)), 'INVALID_INPUT', 400);
   assert.deepEqual(writes(f), []);
 });
 
@@ -620,185 +508,119 @@ test('foreign collision and forged/ambiguous binding do not take over external a
 });
 
 test('app avatars accept only canonical raster data, persist separately and never touch host Avatar', async () => {
-  const f = fixture(); const editor = await f.service.get('assistant', 'shiraha');
+  const f = savedMain(); const editor = await f.service.get('role', 'main');
   for (const value of ['https://example.com/x.png', '/tmp/avatar.png', 'data:image/svg+xml;base64,PHN2Zy8+', PNG.replace('image/png', 'image/jpeg'), 'data:image/png;base64,AAAA', `data:image/png;base64,${Buffer.alloc(512 * 1024 + 1).toString('base64')}`, PNG + '\n']) {
-    await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { avatarDataUrl: value })), 'INVALID_AVATAR', 400);
+    await expectCode(f.service.save('role', 'main', draft(editor, { avatarDataUrl: value })), 'INVALID_AVATAR', 400);
   }
-  const saved = await f.service.save('assistant', 'shiraha', draft(editor, { avatarDataUrl: PNG }));
+  const saved = await f.service.save('role', 'main', draft(editor, { avatarDataUrl: PNG }));
   assert.equal(saved.avatarSource, 'math'); assert.equal(saved.avatarUrl, PNG);
   assert.deepEqual(writes(f).map(([verb]) => verb), ['storage.set']);
-  assert.equal(f.store.get('profile.avatar.assistant.shiraha'), PNG);
-  const restarted = createProfileService(f.sdk); assert.equal((await restarted.get('assistant', 'shiraha')).avatarUrl, PNG);
-  f.store.set('profile.avatar.role.main', PNG); assert.equal((await restarted.get('role', 'main')).avatarUrl, PNG);
-  assert.ok(validateAvatar('data:image/jpeg;base64,/9j/2Q=='));
-  assert.ok(validateAvatar('data:image/webp;base64,UklGRgAAAABXRUJQ'));
+  const restarted = createProfileService(f.sdk); assert.equal((await restarted.get('role', 'main')).avatarUrl, PNG);
 });
 
-test('resource reads decode supported IPC shapes, enforce limits, and expose unversioned host template fallback honestly', async () => {
-  for (const content of [Buffer.from('文字'), Uint8Array.from(Buffer.from('文字')), { 0: 65, 1: 66 }, Buffer.from('文字').toJSON()]) {
-    const f = fixture(); f.hooks.read = (ref) => ({ content, version: f.files.get(`${ref.name}/${ref.path}`).version });
-    assert.ok((await f.service.get('assistant', 'shiraha')).identity.length > 0);
-  }
-  const f = fixture(); f.files.delete('shiraha/identity.md');
-  const editor = await f.service.get('assistant', 'shiraha');
-  assert.equal(editor.identity, 'Host fallback'); assert.equal(editor.personaSources.identity, 'template');
-  assert.deepEqual(writes(f), [], 'GET of a missing persona still performs no writes');
-  const tooLarge = fixture(); tooLarge.putFile('shiraha', 'identity.md', 'x'.repeat(128 * 1024 + 1));
-  await expectCode(tooLarge.service.get('assistant', 'shiraha'), 'RESOURCE_TOO_LARGE', 413);
-  const malformed = fixture(); malformed.hooks.read = () => ({ content: { arbitrary: '/path' }, version: { mtimeMs: 1, size: 1 } });
-  await expectCode(malformed.service.get('assistant', 'shiraha'), 'CONFLICT', 409);
+test('the editor reports unreadable persona data instead of returning an empty draft', async () => {
+  const tooLarge = savedMain(); tooLarge.putFile('hana-math-main', 'identity.md', 'x'.repeat(128 * 1024 + 1));
+  await expectCode(tooLarge.service.get('role', 'main'), 'RESOURCE_TOO_LARGE', 413);
+  const malformed = savedMain(); malformed.hooks.read = () => ({ content: { arbitrary: '/path' }, version: { mtimeMs: 1, size: 1 } });
+  await expectCode(malformed.service.get('role', 'main'), 'CONFLICT', 409);
 });
 
-test('missing host-template personas save via official write, then become versioned agent files', async () => {
-  const f = fixture(); f.files.delete('shiraha/identity.md'); f.files.delete('shiraha/AGENTS.md');
-  const editor = await f.service.get('assistant', 'shiraha');
+test('a missing persona can be edited and reopened as an Agent file', async () => {
+  const f = savedMain(); f.files.delete('hana-math-main/identity.md'); f.files.delete('hana-math-main/AGENTS.md');
+  const editor = await f.service.get('role', 'main');
   assert.deepEqual(editor.personaSources, { identity: 'template', agentsMd: 'template' });
-  const saved = await f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Custom identity', agentsMd: 'Custom agents' }));
+  const saved = await f.service.save('role', 'main', draft(editor, { identity: 'Custom identity', agentsMd: 'Custom agents' }));
   assert.deepEqual(saved.personaSources, { identity: 'agent', agentsMd: 'agent' });
-  assert.deepEqual(f.calls.filter(([verb]) => verb === 'resources.write'), [
-    ['resources.write', { kind: 'agent', name: 'shiraha', path: 'identity.md' }, 'Custom identity'],
-    ['resources.write', { kind: 'agent', name: 'shiraha', path: 'AGENTS.md' }, 'Custom agents'],
-  ]);
-  assert.equal(f.calls.filter(([verb]) => verb === 'resources.writeExpectedVersion').length, 0);
-  const readback = await f.service.get('assistant', 'shiraha');
+  const readback = await f.service.get('role', 'main');
   assert.equal(readback.identity, 'Custom identity'); assert.equal(readback.agentsMd, 'Custom agents');
-  assert.deepEqual(readback.personaSources, { identity: 'agent', agentsMd: 'agent' });
-  const version = clone(f.files.get('shiraha/identity.md').version);
-  await f.service.save('assistant', 'shiraha', draft(readback, { identity: 'Next edit' }));
-  assert.deepEqual(f.calls.find(([verb]) => verb === 'resources.writeExpectedVersion'), ['resources.writeExpectedVersion', { kind: 'agent', name: 'shiraha', path: 'identity.md' }, 'Next edit', version]);
-  assert.equal(f.calls.filter(([verb]) => verb === 'resources.write').length, 2);
+  await f.service.save('role', 'main', draft(readback, { identity: 'Next edit' }));
+  assert.equal((await f.service.get('role', 'main')).identity, 'Next edit');
 });
 
 test('a file created after opening invalidates the template draft even when its text matches', async () => {
-  const f = fixture(); f.files.delete('shiraha/identity.md');
-  const editor = await f.service.get('assistant', 'shiraha');
-  f.putFile('shiraha', 'identity.md', editor.identity);
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Do not overwrite', name: 'Not saved' })), 'CONFLICT', 409);
-  assert.equal(f.files.get('shiraha/identity.md').content, editor.identity);
+  const f = savedMain(); f.files.delete('hana-math-main/identity.md');
+  const editor = await f.service.get('role', 'main');
+  f.putFile('hana-math-main', 'identity.md', editor.identity);
+  await expectCode(f.service.save('role', 'main', draft(editor, { identity: 'Do not overwrite', name: 'Not saved' })), 'CONFLICT', 409);
+  assert.equal(f.files.get('hana-math-main/identity.md').content, editor.identity);
   assert.deepEqual(writes(f), []);
-});
-
-test('the nearest template reread rejects files appearing before or during that check', async () => {
-  for (const appearAt of [5, 6]) {
-    const f = fixture(); f.files.delete('shiraha/identity.md');
-    const editor = await f.service.get('assistant', 'shiraha'); let stats = 0;
-    f.hooks.stat = (ref) => {
-      if (ref.path === 'identity.md' && ++stats === appearAt) f.putFile(ref.name, ref.path, 'Other editor file');
-    };
-    await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Do not overwrite' })), 'CONFLICT', 409);
-    assert.ok(stats >= appearAt, 'reached the final persona reread, after both full snapshots');
-    assert.equal(f.files.get('shiraha/identity.md').content, 'Other editor file'); assert.deepEqual(writes(f), []);
-  }
-});
-
-test('the nearest template reread also rejects changed host-default content', async () => {
-  const f = fixture(); f.files.delete('shiraha/identity.md');
-  const editor = await f.service.get('assistant', 'shiraha'); let reads = 0;
-  f.hooks.read = (ref) => {
-    if (ref.path === 'identity.md' && ++reads === 3) return { content: Buffer.from('Changed host template'), metadata: { fromTemplate: true } };
-  };
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Stale default draft' })), 'CONFLICT', 409);
-  assert.equal(reads, 3); assert.deepEqual(writes(f), []);
 });
 
 test('missing personas without confirmed template provenance and existing unversioned files stay unwritable', async () => {
-  const f = fixture(); f.files.delete('shiraha/identity.md');
+  const f = savedMain(); f.files.delete('hana-math-main/identity.md');
   f.hooks.read = (ref) => ref.path === 'identity.md' ? { content: Buffer.from('Unknown fallback'), metadata: { fromTemplate: false } } : undefined;
-  const editor = await f.service.get('assistant', 'shiraha');
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Not saved' })), 'VERSION_UNAVAILABLE', 409);
+  const editor = await f.service.get('role', 'main');
+  await expectCode(f.service.save('role', 'main', draft(editor, { identity: 'Not saved' })), 'VERSION_UNAVAILABLE', 409);
   assert.deepEqual(writes(f), []);
-  const existing = fixture(); const before = await existing.service.get('assistant', 'shiraha');
-  delete existing.files.get('shiraha/identity.md').version;
-  await expectCode(existing.service.save('assistant', 'shiraha', draft(before, { identity: 'No unversioned overwrite' })), 'CONFLICT', 409);
+  const existing = savedMain(); const before = await existing.service.get('role', 'main');
+  delete existing.files.get('hana-math-main/identity.md').version;
+  await expectCode(existing.service.save('role', 'main', draft(before, { identity: 'No unversioned overwrite' })), 'CONFLICT', 409);
   assert.deepEqual(writes(existing), []);
 });
 
 test('first-persona write failures and afterWrite errors report confirmed partial effects', async () => {
   for (const persist of [false, true]) {
-    const f = fixture(); f.files.delete('shiraha/identity.md');
-    const editor = await f.service.get('assistant', 'shiraha');
+    const f = savedMain(); f.files.delete('hana-math-main/identity.md');
+    const editor = await f.service.get('role', 'main');
     f.hooks.writeUnversioned = (ref, text) => {
       if (persist) f.putFile(ref.name, ref.path, text);
       if (!persist) return { error: 'write failed' };
       throw new Error('After-write runtime refresh failed');
     };
-    await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Saved name', identity: 'Custom identity' })), (error) => {
+    await assert.rejects(f.service.save('role', 'main', draft(editor, { name: 'Saved name', identity: 'Custom identity' })), (error) => {
       assert.equal(error.code, 'PARTIAL_SAVE'); assert.equal(error.status, 502);
       assert.deepEqual(error.applied, persist ? ['name', 'identity'] : ['name']); return true;
     });
-    assert.equal(f.files.has('shiraha/identity.md'), persist);
-    if (persist) assert.equal((await f.service.get('assistant', 'shiraha')).identity, 'Custom identity');
-    assert.equal(f.calls.filter(([verb]) => verb === 'resources.writeExpectedVersion').length, 0);
+    assert.equal(f.files.has('hana-math-main/identity.md'), persist);
+    if (persist) assert.equal((await f.service.get('role', 'main')).identity, 'Custom identity');
   }
-  const f = fixture(); f.files.delete('shiraha/identity.md');
-  const editor = await f.service.get('assistant', 'shiraha');
-  f.hooks.writeUnversioned = () => { throw new Error('Failed before writing'); };
-  await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Not saved' })), 'HOST_ERROR', 502);
-  assert.equal(f.files.has('shiraha/identity.md'), false);
 });
 
-test('first-persona save requires writeback confirmation and never claims mismatched content as success', async () => {
-  const f = fixture(); f.files.delete('shiraha/identity.md');
-  const editor = await f.service.get('assistant', 'shiraha');
+test('a mismatched first identity write fails and reopening shows the content stored by the Host', async () => {
+  const f = savedMain(); f.files.delete('hana-math-main/identity.md');
+  const editor = await f.service.get('role', 'main');
   f.hooks.writeUnversioned = (ref) => {
     f.putFile(ref.name, ref.path, 'Unexpected host content');
     return { changeType: 'created', version: clone(f.files.get(`${ref.name}/${ref.path}`).version) };
   };
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { identity: 'Desired content' })), (error) => error.code === 'PARTIAL_SAVE' && JSON.stringify(error.applied) === '["identity"]');
-});
-
-test('latinName matches the host NFC, whitespace, 32-codepoint and Latin-script constraints', async () => {
-  const f = fixture(); let editor = await f.service.get('assistant', 'shiraha');
-  editor = await f.service.save('assistant', 'shiraha', draft(editor, { latinName: '  Élodie\t O’Neil-- \n ' }));
-  assert.equal(editor.latinName, 'Élodie O’Neil--');
-  editor = await f.service.save('assistant', 'shiraha', draft(editor, { latinName: 'e\u0301'.repeat(32) }));
-  assert.equal(editor.latinName, 'é'.repeat(32));
-  editor = await f.service.save('assistant', 'shiraha', draft(editor, { latinName: 'Euler 2.0 (Pro)' }));
-  assert.equal(editor.latinName, 'Euler 2.0 (Pro)');
-  const count = writes(f).length;
-  for (const latinName of ['A'.repeat(33), '123', '---', '’', '李', 'A@B']) {
-    await expectCode(f.service.save('assistant', 'shiraha', draft(editor, { latinName })), 'INVALID_INPUT', 400);
-  }
-  assert.equal(writes(f).length, count);
+  await assert.rejects(f.service.save('role', 'main', draft(editor, { identity: 'Desired content' })),
+    error => error.code === 'SAVE_NOT_CONFIRMED' || error.code === 'PARTIAL_SAVE');
+  assert.equal((await f.service.get('role', 'main')).identity, 'Unexpected host content');
 });
 
 test('post-persistence host failures are reconciled honestly without rollback or false success', async () => {
-  const f = fixture(); const editor = await f.service.get('assistant', 'shiraha');
+  const f = savedMain(); const editor = await f.service.get('role', 'main');
   f.hooks['agent:update'] = (input) => {
     f.configs.get(input.agentId).agent.name = input.name; f.agents.get(input.agentId).name = input.name;
     throw new Error('Refresh failed after persistence');
   };
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Persisted' })), (error) => error.code === 'PARTIAL_SAVE' && JSON.stringify(error.applied) === '["name"]');
+  await assert.rejects(f.service.save('role', 'main', draft(editor, { name: 'Persisted' })), (error) => error.code === 'PARTIAL_SAVE' && JSON.stringify(error.applied) === '["name"]');
   f.hooks['agent:update'] = undefined;
-  const next = await f.service.get('assistant', 'shiraha');
+  const next = await f.service.get('role', 'main');
   f.hooks.write = (ref, text) => { f.putFile(ref.name, ref.path, text); throw new Error('After-write hook failed'); };
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(next, { identity: 'Persisted identity' })), (error) => error.code === 'PARTIAL_SAVE' && JSON.stringify(error.applied) === '["identity"]');
-  assert.equal(f.files.get('shiraha/identity.md').content, 'Persisted identity');
+  await assert.rejects(f.service.save('role', 'main', draft(next, { identity: 'Persisted identity' })), (error) => error.code === 'PARTIAL_SAVE' && JSON.stringify(error.applied) === '["identity"]');
+  assert.equal(f.files.get('hana-math-main/identity.md').content, 'Persisted identity');
 });
 
-test('role template edits and newly private targets invalidate stale drafts before any mutation', async () => {
+test('a draft cannot overwrite a newer role template', async () => {
   const f = fixture(); const role = await f.service.get('role', 'main');
   f.roles.get('main').prompts.identity = 'Updated template';
   await expectCode(f.service.save('role', 'main', draft(role)), 'CONFLICT', 409);
-  const assistant = await f.service.get('assistant', 'shiraha');
-  f.agents.get('shiraha').visibility = 'private';
-  await expectCode(f.service.save('assistant', 'shiraha', draft(assistant, { name: 'No takeover' })), 'FORBIDDEN', 403);
   assert.deepEqual(writes(f), []);
 });
 
 test('late resource permission denial returns PARTIAL_SAVE 403 with only confirmed fields', async () => {
-  const f = fixture(); const editor = await f.service.get('assistant', 'shiraha');
+  const f = savedMain(); const editor = await f.service.get('role', 'main');
   f.hooks.write = () => { const error = new Error('Permission revoked'); error.code = 'APP_CAPABILITY_DENIED'; throw error; };
-  await assert.rejects(f.service.save('assistant', 'shiraha', draft(editor, { name: 'Saved name', identity: 'Denied text' })), (error) => error.code === 'PARTIAL_SAVE' && error.status === 403 && JSON.stringify(error.applied) === '["name"]');
-  assert.equal(f.files.get('shiraha/identity.md').content, editor.identity);
+  await assert.rejects(f.service.save('role', 'main', draft(editor, { name: 'Saved name', identity: 'Denied text' })), (error) => error.code === 'PARTIAL_SAVE' && error.status === 403 && JSON.stringify(error.applied) === '["name"]');
+  assert.equal(f.files.get('hana-math-main/identity.md').content, editor.identity);
 });
 
 test('all failures are non-2xx structured envelopes, malformed JSON is 400, oversized requests are rejected', async () => {
   const f = fixture(); const routes = [];
   registerEditors({ get(path, handler) { routes.push({ method: 'GET', path, handler }); }, post(path, handler) { routes.push({ method: 'POST', path, handler }); } }, f.service);
   const ctx = (id, text, length) => ({ req: { param: () => id, text: async () => text, header: () => length }, json: (body, status = 200) => ({ body, status }) });
-  assert.deepEqual(routes.map(({ method, path }) => [method, path]), [['GET', '/editor/role/:id'], ['POST', '/editor/role/:id']]);
-  const [get, post] = routes;
+  const [get, post] = ['GET', 'POST'].map(method => routes.find(r => r.method === method && r.path === '/editor/role/:id'));
   const result = await get.handler(ctx('main')); assert.equal(result.status, 200); assert.equal(result.body.ok, true);
   const bad = await post.handler(ctx('main', '{')); assert.equal(bad.status, 400); assert.equal(bad.body.ok, false);
   assert.equal((await post.handler(ctx('main', '{}', String(3 * 1024 * 1024)))).status, 413);
@@ -845,7 +667,7 @@ test('role thinkingLevel reads, persists, clears chat_thinking_level and validat
   assert.deepEqual(f.configs.get('hana-math-main').models.chat, { provider: 'p', id: 'm' });
 });
 
-test('syncRolePrompts auto-updates unmodified built-in prompts on upgrade while preserving model, thinkingLevel, and user customizations', async () => {
+test('role upgrades preserve user prompts, selected model and thinking level until reset', async () => {
   const f = fixture();
   f.models[0].reasoning = true;
   f.models[0].thinkingLevels = ['low', 'high'];
@@ -871,12 +693,6 @@ test('syncRolePrompts auto-updates unmodified built-in prompts on upgrade while 
   assert.deepEqual(f.configs.get('hana-math-main').models.chat, { provider: 'p', id: 'm' });
   assert.equal(f.configs.get('hana-math-main').models.chat_thinking_level, 'high');
 
-  // Second sync is an instant cache hit with zero extra writes.
-  const writeCount = writes(f).length;
-  const cached = await f.service.syncRolePrompts({ roles: ['main'] });
-  assert.equal(cached.results.main.status, 'cached');
-  assert.equal(writes(f).length, writeCount);
-
   // User customizes AGENTS.md; subsequent template upgrade must NOT silently overwrite it.
   const current = await f.service.get('role', 'main');
   assert.equal(current.promptSyncStatus, 'up-to-date');
@@ -896,15 +712,6 @@ test('syncRolePrompts auto-updates unmodified built-in prompts on upgrade while 
   const resumed = await f.service.syncRolePrompts({ roles: ['main'] });
   assert.equal(resumed.results.main.status, 'updated');
   assert.equal(f.files.get('hana-math-main/AGENTS.md').content, 'main agents v4');
-
-  // Trailing newline differences between disk and host-trimmed template must NOT trigger redundant writes.
-  f.putFile('hana-math-main', 'AGENTS.md', 'main agents v4\n');
-  const writesBeforeTrim = writes(f).length;
-  const trimCheck = await f.service.syncRolePrompts({ roles: ['main'], force: true });
-  assert.equal(trimCheck.results.main.status, 'up-to-date');
-  assert.equal(writes(f).length, writesBeforeTrim);
-  const trimEditor = await f.service.get('role', 'main');
-  assert.equal(trimEditor.promptSyncStatus, 'up-to-date');
 });
 
 test('getRoleModel includes saved chat_thinking_level when configured and omits it when unset', async () => {

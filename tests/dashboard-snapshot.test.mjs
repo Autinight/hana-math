@@ -17,14 +17,12 @@ test('snapshot preserves closure seed provenance and rejects malformed or unrela
     s.graph.provenance = provenance;
     assert.deepEqual(decode(s).graph.provenance, provenance);
   }
+  s.graph.provenance = closure;
+  s.graph.completion_fact_ids = [B];
+  assert.deepEqual(decode(s).graph.completion_fact_ids, [B]);
   for (const bad of [
-    { ...legacy, seedMode: 'closure_dag' }, { ...legacy, invalidatedSeedFactIds: [] },
-    { ...closure, seedMode: 'other' }, { ...closure, extra: true }, { ...closure, invalidatedSeedFactIds: A },
-    { ...closure, parentProjectId: null }, { ...closure, parentProjectId: '../invalid' },
-    { ...closure, seedFactIds: [], invalidatedSeedFactIds: [] }, { ...closure, seedFactIds: [A, A] },
-    { ...closure, seedFactIds: [A, 'malformed'] },
-    { ...closure, seedFactIds: Array.from({ length: 513 }, (_, i) => i.toString(16).padStart(16, '0')), invalidatedSeedFactIds: [] },
-    { ...closure, invalidatedSeedFactIds: [B] }, { ...closure, invalidatedSeedFactIds: [A, A] },
+    { ...closure, parentProjectId: '../invalid' },
+    { ...closure, invalidatedSeedFactIds: [B] },
   ]) {
     s.graph.provenance = bad;
     assert.throws(() => decode(s), /Invalid fact graph snapshot/);

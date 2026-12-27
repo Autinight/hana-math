@@ -111,11 +111,11 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
 
     const { request } = makeRouteHarness(paperService, texCompiler);
 
-    // 1. Foreign / unauthenticated surface stamp is refused with 403
+    // Foreign / unauthenticated surface stamp is refused with 403
     const denied = await request('/papers/api/list', { stamp: null });
     assert.equal(denied.status, 403);
 
-    // 2. List returns created paper
+    // List returns created paper
     const listRes = await request('/papers/api/list');
     assert.equal(listRes.status, 200);
     const listJson = await listRes.json();
@@ -123,7 +123,7 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
     assert.equal(listJson.papers[0].paperId, 'paper-dash-1');
     assert.equal(listJson.papers[0].pdfPages, 4);
 
-    // 3. Status returns versions, sections, ledger entries, and artifact availability
+    // Status returns versions, sections, ledger entries, and artifact availability
     const statusRes = await request('/papers/api/status/paper-dash-1');
     assert.equal(statusRes.status, 200);
     const stJson = await statusRes.json();
@@ -138,14 +138,14 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
     assert.deepEqual(stJson.versions[0].latestDiagnosis.untouchedSections, ['sections/01-intro.tex']);
     assert.equal(stJson.versions[0].latestReviews.legacyAuditor.verdict, 'accept');
 
-    // 4. Artifact PDF returns inline PDF bytes
+    // Artifact PDF returns inline PDF bytes
     const pdfRes = await request('/papers/api/artifact/paper-dash-1/v1/pdf');
     assert.equal(pdfRes.status, 200);
     assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
     const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
     assert.ok(pdfBuf.equals(MINIMAL_PDF));
 
-    // 5. Artifact ZIP packages on demand with PK signature
+    // Artifact ZIP packages on demand with PK signature
     const zipRes = await request('/papers/api/artifact/paper-dash-1/v1/zip');
     assert.equal(zipRes.status, 200);
     assert.equal(zipRes.headers.get('content-type'), 'application/zip');
@@ -157,7 +157,7 @@ test('paper dashboard routes enforce App-surface auth and serve list, status, PD
     assert.equal(rebuilt.status, 200);
     assert.ok(!Buffer.from(await rebuilt.arrayBuffer()).includes('main.bbl'), 'do not republish a stale bibliography');
 
-    // 6. Invalid ID / kind rejected with 400
+    // Invalid ID / kind rejected with 400
     assert.equal((await request('/papers/api/status/BAD_ID')).status, 400);
     assert.equal((await request('/papers/api/artifact/paper-dash-1/v1/evil')).status, 400);
   } finally {

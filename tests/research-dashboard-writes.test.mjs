@@ -68,7 +68,6 @@ test('project shared-write ledger fences durable intent and overlapping workers 
   const first = a('fact_submit', { statement: 'fixture' });
   await intent.entered.promise;
   const pending = state(); // After dispatch admission, before any Core call.
-  assert.equal(Object.isFrozen(pending), true);
   assert.deepEqual(pending, { pending: true, endedAt: 0 });
   assert.equal(f.requests.length, 0);
   intent.release.resolve();

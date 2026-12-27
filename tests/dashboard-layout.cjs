@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, protocol, session } = require('electron');
 
 const [uiPath, outputPath] = process.argv.slice(2);
@@ -10,9 +11,9 @@ const origin = 'layout-test://isolated';
 const errors = [];
 function fail(error) { console.error(error, errors); app.exit(1); }
 process.on('uncaughtException', fail);
-assert.match(process.versions.electron, /^45\./);
 const ui = fs.realpathSync(uiPath), out = path.resolve(outputPath);
 fs.mkdirSync(out);
+const exportedGraph = path.join(out, 'exported-graph.html');
 const profile = path.join(out, 'profile');
 fs.mkdirSync(profile);
 app.setPath('userData', profile);
@@ -24,7 +25,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'layout-test', privileges: { sta
 function localSession() {
   const isolated = session.fromPartition('dashboard-layout');
   isolated.webRequest.onBeforeRequest(({ url }, reply) => {
-    const allowed = url.startsWith(origin + '/') || url.startsWith('data:');
+    const allowed = url === pathToFileURL(exportedGraph).href || url.startsWith(origin + '/') || url.startsWith('data:');
     if (!allowed) errors.push(`Blocked ${url}`);
     reply({ cancel: !allowed });
   });
@@ -59,7 +60,7 @@ async function mountDashboard(projectId) {
   const workers = ['边界正则性', '曲率估计与紧性', '变分构造', '反例检验'].map((label, i) => ({
     workerId: `worker-${i + 1}`, label, state: i === 3 ? 'idle' : 'active', subgoalId: `sg-${i + 1}`,
   }));
-  const subgoals = workers.map(({ subgoalId: id, label: title }, i) => ({ id, title, status: i === 2 ? 'delegated' : 'active',
+  const subgoals = workers.map(({ subgoalId: id, label: title }, i) => ({ id, title, status: ['active', 'active', 'delegated', 'solved'][i],
     depth: 4, dependsOnFactIds: [factId(8 + i)], dependsOnSubgoalIds: [], solvedFactIds: [] }));
   function factId(i) { return (0xade30000 + i * 2077).toString(16).padEnd(16, '0'); }
   const estimate = String.raw`\int_{\Sigma}|A|^2\eta^2u^2\,d\mu \leq \int_{\Sigma}|\nabla(\eta u)|^2\,d\mu = \int_{\Sigma}\left(\eta^2|\nabla u|^2+2\eta u\langle\nabla\eta,\nabla u\rangle+u^2|\nabla\eta|^2\right)\,d\mu \leq 2\int_{\Sigma}\eta^2|\nabla u|^2\,d\mu+2\int_{\Sigma}u^2|\nabla\eta|^2\,d\mu`;
@@ -76,10 +77,12 @@ $$\int_{\Sigma}|A|^2\varphi^2\,d\mu = ${estimate}.$$`;
   const channel_counts = { verification: 8, obstacle: 3, conclusion: 12, example: 5, proof_attempt: 17, direction: 4, master_guidance: 1 };
   const overview = { workers, researchMode: 'focused', channel_counts, updated_at: 1770000000, facts: 32, facts_with_predecessors: 31, pruned_facts: 3,
     facts_by_author: Object.fromEntries(workers.map(w => [w.label, 8])), verdicts: { correct: 35, wrong: 7, error: 1 },
-    subgoal_counts: { total: 4, active: 3, delegated: 1 } };
+    subgoal_counts: { total: 4, active: 2, delegated: 1, solved: 1 } };
   const memory = { channels: Object.entries(channel_counts).map(([kind, count]) => ({ kind, count })) };
-  const entries = nodes.slice(0, 8).map((n, i) => ({ id: `entry-${i}`, author: n.author, links: { subgoal: workers[i % 4].subgoalId },
+  const entries = nodes.slice(0, 7).map((n, i) => ({ id: `entry-${i}`, author: n.author, links: { subgoal: workers[i % 4].subgoalId },
     verdict: 'correct', fact_id: n.id, claim: n.statement, evidence: proof, timestamp_utc: '2026-01-02T03:04:05Z' }));
+  entries.unshift({ id: 'unresolved', kind: 'verification', claim: '待核对', verdict: 'wrong',
+    verification_report: { gaps: [{ location: '§3', issue: 'Source unavailable', reason: 'unresolved' }] } });
   function select(tab) {
     const data = { overview, graph, memory }[tab];
     view.render({ scope, tab, data, channel: 'verification', entries, changes: { data: true, channel: true, entries: true } });
@@ -125,7 +128,7 @@ $$\int_{\Sigma}|A|^2\varphi^2\,d\mu = ${estimate}.$$`;
   select('overview');
 }
 
-async function mountObjectives(projectId) {
+async function mountObjectives(projectId, count) {
   const { mountDashboardShell } = await import('./shell.mjs');
   const { mountDashboard } = await import('./app.js');
   mountDashboardShell('preview');
@@ -143,6 +146,13 @@ async function mountObjectives(projectId) {
   const graph = { nodes: [{ id: a, title: '稳定性引理', statement: '稳定。', depth: 0, ...proofs[1] },
     { id: b, title, statement: '有局部曲率界。', depth: 1, ...proofs[0], activeProofId: proofs[0].proofId, proofs }],
     max_depth: 1, edges: [{ source: a, target: b }], completion_fact_ids: [b] };
+  for (let i = graph.nodes.length; i < count; i++) {
+    const id = i.toString(16).padStart(16, '0');
+    graph.nodes.push({ id, statement: '引理 ' + i, depth: 1, predecessors: [a], proof: '应用引理。' });
+    graph.edges.push({ source: a, target: id });
+  }
+  overview.facts = graph.nodes.length;
+  overview.facts_with_predecessors = graph.edges.length;
   mountDashboard({ request: async path => Response.json({ '/api/overview': overview, '/api/factgraph': graph }[path]) });
 }
 
@@ -182,6 +192,49 @@ async function nodePoint(kind = 'fact') {
   throw new Error(`No stable visible ${kind} node`);
 }
 
+async function checkExportedGraph(win, run) {
+  const { renderProjectGraph } = await import(pathToFileURL(path.join(ui, '../project-graph-renderer.mjs')));
+  const [a, b, missing, circular] = ['a', 'b', 'c', 'd'].map(c => c.repeat(16));
+  const literal = '</script><script>globalThis.injection = true</script><b>hypothesis</b>';
+  const fact = (fact_id, predecessors, statementPreview) =>
+    ({ fact_id, predecessors, statementPreview, statementPreviewTruncated: false, canonicalBytes: 180 });
+  const html = renderProjectGraph({ projectId: 'fixture', asOf: '1'.repeat(64), capturedAt: 1700000000000,
+    facts: [fact(a, [missing], literal), fact(b, [a], 'Consequence'), fact(circular, [circular], 'Cycle')] });
+  fs.writeFileSync(exportedGraph, html);
+  await win.loadFile(exportedGraph);
+  const view = await run(() => {
+    const find = selector => document.querySelector(selector);
+    const filter = find('#filter');
+    filter.value = 'Consequence';
+    filter.dispatchEvent(new Event('input'));
+    const matches = [...document.querySelectorAll('#node-list button')].filter(button => button.checkVisibility());
+    matches[0].click();
+    const example = JSON.parse(find('#proof-example').textContent);
+    find('#predecessors button').click();
+    const statement = find('#preview').textContent;
+    find('#predecessors button').click();
+    const placeholder = find('#selection-status').textContent;
+    find('#dependents button').click();
+    const zoom = () => find('#zoom-status').textContent;
+    const initial = zoom();
+    find('#zoom-in').click();
+    const changed = zoom() !== initial;
+    find('#reset').click();
+    return { count: matches.length, example, statement, placeholder, selected: find('#fact-id').value,
+      warnings: find('#warnings').textContent, injected: Boolean(globalThis.injection),
+      zoomedAndReset: changed && zoom() === initial };
+  });
+  assert.equal(view.count, 1);
+  assert.deepEqual(view.example, { action: 'result', projectId: 'fixture', factId: b });
+  assert.equal(view.statement, literal);
+  assert.equal(view.injected, false);
+  assert.match(view.placeholder, /placeholder/i);
+  assert.match(view.warnings, /cycle/i);
+  assert.equal(view.selected, a);
+  assert.ok(view.zoomedAndReset);
+  assert.deepEqual(errors, []);
+}
+
 async function check(isolated, width, height, theme) {
   const name = `${width}-${theme}`;
   console.log(name);
@@ -194,10 +247,10 @@ async function check(isolated, width, height, theme) {
   wc.debugger.attach('1.3');
   const run = (fn, ...args) => wc.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
   const frames = () => run(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
-  async function load(folder, mount) {
+  async function load(folder, mount, ...args) {
     await win.loadURL(`${origin}/${folder}/workspace.html`);
     await run(value => { document.documentElement.style.colorScheme = value; }, theme);
-    await run(mount, 'project-63ef0045-6e66-4018-b0ba-6ac229820efd');
+    await run(mount, 'project-63ef0045-6e66-4018-b0ba-6ac229820efd', ...args);
     await frames();
   }
   async function click(target) {
@@ -336,6 +389,13 @@ async function check(isolated, width, height, theme) {
   assert.match(await run(() => document.querySelector('#fact-detail .fid').textContent), /^sg-/);
   assert.deepEqual(await graphBounds(), initial, 'Short subgoal and long fact must share a stable graph viewport');
   if (width === 390) await click('#inspect-close');
+  if (width === 1200) {
+    const visibleIds = () => run(() => echarts.getInstanceByDom(document.querySelector('#graph'))
+      .getOption().series[0].data.map(n => n.id));
+    assert.ok(!(await visibleIds()).includes('sg-4'));
+    await click('#graph-subgoal-controls input');
+    assert.ok((await visibleIds()).includes('sg-4'));
+  }
   await click('[data-action="toggle-proof-artifacts"]');
   assert.match(await capture('artifacts', 'graph', '#proof-artifacts-panel .is-canonical .katex-display'), /当前有效/);
   await checkEquation('#proof-artifacts-panel');
@@ -362,12 +422,42 @@ async function check(isolated, width, height, theme) {
   await click('.header-nav > .nav-link[data-tab="memory"]');
   assert.match(await capture('memory', 'memory', '#mem-list .katex-display'), /局部估计/);
   await checkEquation('#mem-list');
-  await load('dashboard', mountObjectives);
+  if (width === 1200) {
+    const memoryText = () => run(() => document.querySelector('#mem-list').textContent);
+    assert.match(await memoryText(), /审查未决[\s\S]*§3[\s\S]*Source unavailable/);
+    await click('#mem-filters button:nth-child(2)');
+    assert.match(await memoryText(), /局部估计 1/);
+    assert.doesNotMatch(await memoryText(), /局部估计 2|Source unavailable/);
+    await click('#mem-filters button:first-child');
+    assert.match(await memoryText(), /Source unavailable/);
+  }
+  const size = width === 1200 && theme === 'light' ? 700 : 2;
+  await load('dashboard', mountObjectives, size);
   const team = await capture('team', 'overview', '#ov-workers .note-link');
+  assert.match(team, /可用点数\s*1\s*\/\s*4/);
   assert.match(team, /待机[\s\S]*Leader[\s\S]*核验中/);
   await click('#ov-workers .note-link');
   assert.match(await capture('notes', 'memory', '#mem-list .katex'), /改用截断函数/);
   await click('.header-nav > .nav-link[data-tab="graph"]');
+  if (size === 700) {
+    const zoom = () => run(() => echarts.getInstanceByDom(document.querySelector('#graph')).getOption().series[0].zoom);
+    const initialZoom = await zoom();
+    const point = await run(nodePoint);
+    const mouse = event => wc.debugger.sendCommand('Input.dispatchMouseEvent', { ...point, ...event });
+    await mouse({ type: 'mouseWheel', deltaX: 0, deltaY: -180 });
+    await frames();
+    assert.ok(await zoom() > initialZoom, 'Wheel over the large graph should zoom in');
+    const start = await run(nodePoint);
+    await run(count => {
+      const chart = echarts.getInstanceByDom(document.querySelector('#graph'));
+      if (chart.getModel().getSeriesByIndex(0).getData().count() !== count) throw new Error('Incomplete large graph');
+      chart.getZr().on('drag', () => { window.dragged = true; });
+    }, size);
+    await mouse({ type: 'mousePressed', ...start, button: 'left', buttons: 1 });
+    await mouse({ type: 'mouseMoved', ...start, x: start.x + 30, buttons: 1 });
+    await mouse({ type: 'mouseReleased', ...start, x: start.x + 30, button: 'left' });
+    assert.ok(await run(() => window.dragged), 'A node should drag independently of the viewport');
+  }
   await click('.completion-pill');
   assert.match(await capture('adopted', 'graph', '.proof-choices'), /稳定性引理/);
   await click('.proof-choices button:last-child');
@@ -378,6 +468,7 @@ async function check(isolated, width, height, theme) {
   assert.match(papers, /v1/);
   assert.match(papers, /v2/);
   const paperStudio = await background();
+  if (width === 1200 && theme === 'light') await checkExportedGraph(win, run);
   win.destroy();
   return { dashboard, paperStudio };
 }

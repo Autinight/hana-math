@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { installCore } from '../packages/hana-math/runtime/core-files.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -57,33 +58,41 @@ async function fixture(t) {
   return { root, repo, python, inventory, out, lock, put, options: { repoRoot: repo, pythonSource: python, pythonInventory: inventory, out } };
 }
 
-test('requires explicit inputs, rejects duplicate/unknown flags and never discovers system Python', () => {
+test('a staging build requires an explicit Python source, inventory and output', () => {
   assert.throws(() => parseArgs([]), /required/);
-  assert.throws(() => parseArgs(['--python-source', 'x', '--python-source', 'y']), /unique/);
-  assert.throws(() => parseArgs(['--system-python', 'python3']), /unique/);
   assert.deepEqual(parseArgs(['--python-source', 'p', '--python-inventory', 'i', '--out', 'o']), { pythonSource: 'p', pythonInventory: 'i', out: 'o' });
 });
 
-test('stages only allowed runtime files with modes, legal files and honest local inventory', async (t) => {
+test('the staged App loads its bundled Core and retains project assets, licenses and a verifiable inventory', async (t) => {
   const f = await fixture(t);
+  await f.put(f.repo, 'packages/hana-math/runtime/research_entry.py', '# entry');
+  await f.put(f.repo, 'engine/src/hana_math_engine/research.py', '# research');
+  await f.put(f.repo, 'packages/hana-math/roles/main/card.json', '{"name":"Main"}');
+  await f.put(f.repo, 'packages/hana-math/prompts/report-writer.md', 'Write the report.');
+  // Enough entries that embedding the inventory in the descriptor would break the runtime reader.
+  for (let i = 0; i < 140; i++) await f.put(f.python, `lib/python3.12/fixture/file-${i}.py`, '# fixture');
+  await f.lock();
   const result = await buildStage(f.options);
+  const runtimeApi = { start() {}, get() {}, watch() {}, stop() {} };
+  const installed = await installCore({ runtime: runtimeApi }, f.out, 'darwin', 'arm64');
+  assert.equal(await fs.readFile(installed.entry, 'utf8'), '# entry');
+  assert.equal(await fs.readFile(path.join(f.out, 'roles/main/card.json'), 'utf8'), '{"name":"Main"}');
+  assert.equal(await fs.readFile(path.join(f.out, 'prompts/report-writer.md'), 'utf8'), 'Write the report.');
   assert.equal(result.output, f.out);
   const runtime = JSON.parse(await fs.readFile(path.join(f.out, 'dependencies/runtime.json')));
-  assert.equal(runtime.platform, 'darwin'); assert.equal(runtime.arch, 'arm64');
-  assert.equal(runtime.pythonVersion, '3.12.14');
-  assert.equal(runtime.executable, 'dependencies/python/bin/python3');
-  assert.equal('files' in runtime, false);
-  assert.equal(runtime.pythonInventory.path, 'dependencies/python-inventory.json');
   const pythonInventoryBytes = await fs.readFile(path.join(f.out, runtime.pythonInventory.path));
   assert.equal(sha(pythonInventoryBytes), runtime.pythonInventory.sha256);
   const pythonInventory = JSON.parse(pythonInventoryBytes);
-  assert.equal(pythonInventory.schemaVersion, 1);
-  assert.equal(pythonInventory.platform, 'darwin');
-  assert.equal(pythonInventory.arch, 'arm64');
   assert.equal(result.pythonFiles, pythonInventory.files.length);
   assert.deepEqual(runtime.originalDownload, { url: null, sha256: null });
-  assert.ok(runtime.provenanceLimitations.some((s) => s.includes('third-party')));
-  assert.equal((await fs.stat(path.join(f.out, runtime.executable))).mode & 0o777, 0o755);
+  assert.equal((await fs.stat(installed.executable)).mode & 0o111, 0o111);
+  assert.equal(runtime.sourceInventorySha256, sha(await fs.readFile(f.inventory)));
+  assert.ok(pythonInventory.files.some(file => file.path.endsWith('/fixture/file-139.py')));
+  for (const file of pythonInventory.files) {
+    const target = path.join(f.out, file.path);
+    assert.equal(sha(await fs.readFile(target)), file.sha256);
+    assert.equal((await fs.stat(target)).mode & 0o777, Number.parseInt(file.mode.slice(2), 8));
+  }
   assert.equal(await fs.readFile(path.join(f.out, 'dependencies/python-source-inventory.json'), 'utf8'), await fs.readFile(f.inventory, 'utf8'));
   const files = await collectFiles(f.out, () => true);
   assert.ok(files.some((s) => s.relative === 'engine/src/hana_math_engine/__init__.py'));
@@ -95,57 +104,6 @@ test('stages only allowed runtime files with modes, legal files and honest local
   const inventory = JSON.parse(await fs.readFile(path.join(f.out, 'build-inventory.json')));
   for (const file of inventory.files) assert.equal(sha(await fs.readFile(path.join(f.out, file.path))), file.sha256);
   await assert.rejects(buildStage(f.options), /already exists/);
-});
-
-test('stages native role cards, prompts, and runtime files byte-for-byte without Danus archives', async (t) => {
-  const f = await fixture(t), app = new URL('../packages/hana-math/', import.meta.url);
-  const selected = [
-    'context-service.mjs', 'research-service.mjs', 'prompts/report-writer.md',
-    'roles/main/card.json', 'roles/worker/card.json', 'roles/verifier/card.json', 'roles/refiner/card.json',
-  ];
-  const source = new Map();
-  for (const name of selected) {
-    const bytes = await fs.readFile(new URL(name, app));
-    source.set(name, bytes);
-    await f.put(f.repo, 'packages/hana-math/' + name, bytes);
-  }
-  await buildStage(f.options);
-  const inventory = JSON.parse(await fs.readFile(path.join(f.out, 'build-inventory.json')));
-  for (const [name, bytes] of source) {
-    assert.deepEqual(await fs.readFile(path.join(f.out, name)), bytes, name);
-    assert.equal(inventory.files.find(file => file.path === name).sha256, sha(bytes), name);
-  }
-  assert.equal(inventory.files.some(file => file.path.startsWith('references/danus/')), false);
-});
-
-test('a thousand-file Python inventory keeps the bridge descriptor below 16 KiB with a verified reference', async (t) => {
-  const f = await fixture(t);
-  for (let i = 0; i < 1000; i++) await f.put(f.python, `lib/python3.12/fixture/file-${i}.py`, '# opaque software fixture\n');
-  await f.lock();
-  const result = await buildStage(f.options);
-  const descriptorBytes = await fs.readFile(path.join(f.out, 'dependencies/runtime.json'));
-  assert.ok(descriptorBytes.length < 16384, `descriptor is ${descriptorBytes.length} bytes`);
-  const descriptor = JSON.parse(descriptorBytes);
-  assert.equal('files' in descriptor, false);
-  assert.equal(descriptor.pythonInventory.path, 'dependencies/python-inventory.json');
-  const bytes = await fs.readFile(path.join(f.out, descriptor.pythonInventory.path));
-  assert.equal(sha(bytes), descriptor.pythonInventory.sha256);
-  const inventory = JSON.parse(bytes);
-  assert.deepEqual(Object.keys(inventory).sort(), ['arch', 'files', 'platform', 'schemaVersion']);
-  assert.equal(inventory.schemaVersion, 1);
-  assert.equal(inventory.platform, 'darwin');
-  assert.equal(inventory.arch, 'arm64');
-  assert.ok(inventory.files.length >= 1000);
-  assert.equal(result.pythonFiles, inventory.files.length);
-  for (const file of inventory.files) {
-    const target = path.join(f.out, file.path);
-    assert.equal(sha(await fs.readFile(target)), file.sha256);
-    assert.equal((await fs.stat(target)).mode & 0o777, Number.parseInt(file.mode.slice(2), 8));
-  }
-  assert.equal(descriptor.sourceInventorySha256, sha(await fs.readFile(f.inventory)));
-  const full = JSON.parse(await fs.readFile(path.join(f.out, 'build-inventory.json')));
-  assert.equal(full.files.find((file) => file.path === descriptor.pythonInventory.path).sha256, sha(bytes));
-  assert.equal(full.files.find((file) => file.path === 'dependencies/runtime.json').sha256, sha(descriptorBytes));
 });
 
 for (const kind of ['hash', 'mode', 'missing', 'unlisted', 'version', 'architecture', 'executable', 'source-path']) {

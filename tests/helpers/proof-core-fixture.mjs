@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -89,9 +90,10 @@ json.dump(ids, sys.stdout)
 `, { sharedRoot, projectId, specs });
 }
 
-export function proofCoreCaller(dataDir, runId, author = 'refinement-test') {
-  return async (projectId, operation, args = {}) => {
-    const { ok, result, error } = runPython(`
+function dispatch(dataDir, {
+  projectId, operation, args = {}, role = 'main', runId = 'run-fixture', author = 'saved-main', workerId, verification,
+}) {
+  return runPython(`
 import json, sys
 from pathlib import Path
 from hana_math_engine.research import dispatch
@@ -99,10 +101,62 @@ from hana_math_engine.research import dispatch
 req = json.load(sys.stdin)
 json.dump(dispatch(Path(req['dataDir']), req['request']), sys.stdout, ensure_ascii=False)
 `, { dataDir, request: {
-      schemaVersion: 1, requestId: randomUUID(), operation, arguments: args,
-      context: { projectId, runId, author, role: 'main' },
-    } });
-    if (!ok) throw Object.assign(new Error(error?.message || error?.code || 'core_error'), { code: error?.code, coreError: error });
+    schemaVersion: 1, requestId: randomUUID(), operation, arguments: args,
+    context: { projectId, runId, author, role, workerId }, verification,
+  } });
+}
+
+export function proofCoreCaller(dataDir, runId, author = 'refinement-test') {
+  return async (projectId, operation, args = {}) => {
+    const { ok, result, error } = dispatch(dataDir, { projectId, operation, runId, author, args });
+    if (!ok) throw Object.assign(new Error(error.message), { code: error.code, coreError: error });
     return result;
   };
+}
+
+// The App bridge wraps Core errors, unlike a direct Python caller.
+export async function dispatchRealCore(dataDir, request) {
+  const { ok, result, error } = dispatch(dataDir, request);
+  if (!ok) throw Object.assign(new Error(error.message), {
+    code: 'RESEARCH_RUNTIME_REJECTED', operation: request.operation, coreCode: error.code, coreError: error,
+  });
+  return result;
+}
+
+export function proofCore(dataDir) {
+  return {
+    call: (binding, operation, args) => dispatchRealCore(dataDir, { ...binding, operation, args }),
+    dispose: async () => ({ confirmed: true }),
+  };
+}
+
+export async function submitProof(dataDir, projectId, {
+  statement, proof = 'Complete synthetic proof.', predecessors = [], objectiveId,
+  glossary_introduces = {}, external_refs = [], author = 'worker-1', workerId = 'worker-1',
+}) {
+  const args = {
+    statement, proof, predecessors, external_refs, intuition: '',
+    ...(objectiveId ? { objective_id: objectiveId, title: statement } : { glossary_introduces }),
+  };
+  const binding = { projectId, args, role: 'worker', author, workerId, runId: `run-${randomUUID()}` };
+  const prep = await dispatchRealCore(dataDir, { ...binding, operation: 'prepare_submission' });
+  const result = await dispatchRealCore(dataDir, {
+    ...binding, operation: 'fact_submit',
+    verification: {
+      candidateDigest: prep.candidateDigest, predecessorDigests: prep.predecessorDigests,
+      verifierSessionId: 'verifier-fixture',
+      report: {
+        verdict: 'correct',
+        verification_report: { summary: 'Synthetic review.', critical_errors: [], gaps: [] },
+        repair_hints: '',
+      },
+    },
+  });
+  assert.ok(result.accepted && result.fact_id);
+  if (objectiveId) assert.ok(result.proof_id);
+  return result;
+}
+
+export async function submitVerifiedFact(dataDir, projectId, args) {
+  return (await submitProof(dataDir, projectId, args)).fact_id;
 }

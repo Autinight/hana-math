@@ -36,6 +36,6 @@
 ## 从工作树复查
 
 - 修改英文源稿后运行 `node scripts/sync-prompt-library.mjs`，再用 `node scripts/sync-prompt-library.mjs --check` 核实源稿与包内模板一致。
-- 按[开发环境](../development.md#首次准备开发环境)配置 `NODE26` 和 `HANA_SERVER`。运行 `"$NODE26" scripts/check-model-tool-arguments.mjs "$HANA_SERVER" packages/hana-math`，离线校验研究注册器及其样例。
+- 按[开发环境](../development.md#首次准备开发环境)配置 `NODE26` 和 `HANA_SERVER`。运行 `"$NODE26" scripts/check-model-tool-arguments.mjs "$HANA_SERVER" packages/hana-math`，用配套宿主离线校验[各注册工具的输入](calls.md)和随包 Skill 的 JSON 示例。服务执行和权限另用合成项目验证。
 - `node scripts/check-docs.mjs` 核对文档链接及篇幅。工具目录和[角色映射](inventory.md#普通持久研究的工具)须与当前注册结果相符。
 - 验收范围、环境和未验证项分开记录。实机收件以相应会话和回执为准。

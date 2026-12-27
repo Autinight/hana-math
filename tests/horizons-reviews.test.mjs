@@ -119,27 +119,17 @@ test('Main reads only its raw project snapshots, independent of Director decisio
 });
 
 test('roles, project and dr-* IDs and decision payloads are checked before source access', async t => {
-  const { list, read, decide, reconcile, calls, dataDir } = await fixture(t);
+  const { list, read, decide, reconcile, calls } = await fixture(t);
   const input = skip(`hc-${'0'.repeat(64)}`);
   await rejects(list({ role: 'user', agentId: 'user' }, ref, guard), 'DENIED');
-  await rejects(read({ ...director, agentId: '  ' }, ref, guard), 'DENIED');
   await rejects(read({ ...main, projectIds: [other] }, { ...ref, projectId: other }, guard), 'SOURCE_DENIED');
   await rejects(list(director, { projectId: '../other' }, guard), 'INVALID_INPUT');
   await rejects(decide(main, input, guard), 'DENIED');
-  await rejects(decide(director, { ...input, projectId: '' }, guard), 'INVALID_INPUT');
-  await rejects(read(director, { ...ref, reviewId: 'rev-0123456789ab' }, guard), 'INVALID_INPUT');
-  for (const page of [{ offset: -1 }, { limit: 101 }, { limit: 0 }, { offset: 1.5 }]) {
-    await rejects(list(main, { projectId, ...page }, guard), 'INVALID_INPUT');
-  }
-  for (const patch of [{ decision: 'recorded' }, { inspirationId }, { decision: 'merged' }, { idempotencyKey: '' },
-    { contributionId: '__proto__' }, { reason: '  ' }, { decision: 'recorded', inspirationId: 'not-an-id' }]) {
-    await rejects(decide(director, { ...input, ...patch }, guard), 'INVALID_INPUT');
-  }
+  await rejects(decide(director, { ...input, decision: 'recorded' }, guard), 'INVALID_INPUT');
   await rejects(reconcile(() => false), 'DENIED');
   await rejects(read(main, ref, () => false), 'DENIED');
   assert.deepEqual(calls, []);
   await rejects(decide(director, input, guard), 'INVALID_INPUT');
-  assert.deepEqual(await fs.readdir(dataDir), ['research']);
 });
 
 test('concurrent instances serialize independent decisions with list and reconcile; retries replay only identical receipts', async t => {

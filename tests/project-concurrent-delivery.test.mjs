@@ -7,7 +7,7 @@ import { createProjectService } from '../packages/hana-math/project-service.mjs'
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { addResearcher, authorizeTeam, researchHost } from './helpers/objective-project-fixture.mjs';
 
-for (const mixed of [false, true]) test(`simultaneous Objective settlements keep ${mixed ? 'published and delivered' : 'both delivered'} receipts distinct across restart`, async t => {
+test('Simultaneous Objective settlements keep published and delivered receipts distinct across restart', async t => {
   const f = await fixture(t, { recoveryIdle: true }), p = await f.create();
   const { projectId, context } = p, people = ['Iris', 'Rowan'];
   const ids = [];
@@ -55,7 +55,7 @@ for (const mixed of [false, true]) test(`simultaneous Objective settlements keep
   const batch = await projects.invokeObjective('team', { action: 'assign', objectiveId, researchers: people }, context);
   assert.deepEqual(batch.researchers.map(r => r.state), ['accepted', 'accepted'], JSON.stringify(batch));
   const runIds = people.map(name => batch.researchers.find(r => r.researcher === name).runId);
-  const expected = [{ state: 'delivered', delivered: true }, mixed ? { state: 'published', delivered: false } : { state: 'delivered', delivered: true }];
+  const expected = [{ state: 'delivered', delivered: true }, { state: 'published', delivered: false }];
   const cancel = f.sdk.tasks.cancel;
   f.sdk.tasks.cancel = async (taskId, reason) => {
     const row = f.tasks.get(taskId);

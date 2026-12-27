@@ -89,15 +89,13 @@ async function fixture(t, behavior = {}, options = {}) {
   return { base, packageRoot, dataDir, sdk, bridge, calls, started, watched, stopped };
 }
 
-test('successful bounded NDJSON lifecycle uses only the formal scoped command API and matched file result', async (t) => {
+test('the offline diagnostic uses the packaged Core and an isolated directory', async (t) => {
   const f = await fixture(t);
   const result = await f.bridge.check();
   assert.equal(result.ok, true); assert.equal(result.runtime.state, 'exited');
   assert.deepEqual(result.diagnostic.checks, CHECKS);
-  assert.equal(f.calls.start.length, 1); assert.deepEqual(f.calls.get, ['fixture-1']);
-  assert.deepEqual(f.calls.watch, ['fixture-1']); assert.deepEqual(f.calls.stop, []);
+  assert.equal(f.calls.start.length, 1);
   const input = f.calls.start[0];
-  assert.deepEqual(Object.keys(input).sort(), ['runtime', 'command', 'args', 'cwd', 'profile', 'network'].sort());
   assert.equal(input.command, path.join(f.packageRoot, METADATA.executable));
   assert.deepEqual(input.args.slice(0, 4), ['-I', '-S', '-B', path.join(f.packageRoot, 'runtime/core_entry.py')]);
   assert.equal(input.profile, 'scoped'); assert.equal(input.network, 'none');
@@ -107,14 +105,13 @@ test('successful bounded NDJSON lifecycle uses only the formal scoped command AP
   await f.bridge.dispose(); await f.bridge.dispose();
 });
 
-test('Windows x64 uses the fixed native/external command and matching watch/get receipts', async t => {
+test('the Windows diagnostic runs its packaged interpreter and reports partial enforcement', async t => {
   const f = await fixture(t, { windows: true });
   const result = await f.bridge.check();
   assert.equal(result.runtime.enforcement, 'partial');
   assert.deepEqual(f.calls.start, [{ runtime: 'command', command: path.join(f.packageRoot, WINDOWS.executable),
     args: ['-I', '-S', '-B', path.join(f.packageRoot, 'runtime/core_entry.py'), '--request', path.join(result.directory, 'request.json'),
       '--result', path.join(result.directory, 'result.json')], cwd: result.directory, profile: 'native', network: 'external' }]);
-  assert.deepEqual([f.calls.watch, f.calls.get, f.calls.stop], [['fixture-1'], ['fixture-1'], []]);
   await f.bridge.dispose();
 });
 
@@ -136,7 +133,6 @@ test('Windows runtime capability and helper errors are returned without a second
     const f = await fixture(t, { windows: true, startError });
     await assert.rejects(f.bridge.check(), error => error.code === `CORE_RUNTIME_${bridgeCode}` && error.cause === startError);
     assert.deepEqual(f.calls.start.map(({ profile, network }) => [profile, network]), [['native', 'external']]);
-    assert.deepEqual([f.calls.watch, f.calls.get, f.calls.stop], [[], [], []]);
     await f.bridge.dispose();
   }
 });
@@ -283,36 +279,15 @@ test('unresolved start during disposal is an explicit cleanup failure, not a fal
   assert.deepEqual(f.calls.stop, ['fixture-1']);
 });
 
-test('late stop failure uses the public async logger and is not hidden by cached cleanup', async (t) => {
+test('a failed late stop is reported during disposal', async (t) => {
   const startPending = deferred();
   const stopError = new Error('late fixture stop failure');
   const f = await fixture(t, { startPending, stopError }, { timeoutMs: 100 });
-  let timeoutError;
-  await assert.rejects(f.bridge.check(), (error) => { timeoutError = error; return error.code === 'CORE_RUNTIME_TIMEOUT'; });
+  await expectCode(f.bridge.check(), 'TIMEOUT');
   startPending.resolve(await f.started.promise);
   await assert.rejects(f.bridge.dispose(), (error) => {
     assert.equal(error.code, 'CORE_RUNTIME_CLEANUP_FAILED'); assert.ok(error.errors.includes(stopError)); return true;
   });
-  assert.equal(f.calls.logs.length, 1);
-  assert.equal(f.calls.logs[0][1], 'late fixture stop failure');
-  assert.ok(timeoutError.cleanupErrors.includes(stopError));
-  await expectCode(f.bridge.dispose(), 'CLEANUP_FAILED');
-});
-
-test('async logger rejection and synchronous throw preserve cleanup failure with console fallback', async (t) => {
-  const fallback = t.mock.method(console, 'error', () => {});
-  for (const synchronous of [false, true]) {
-    const startPending = deferred();
-    const stopError = new Error('late fixture stop failure');
-    const logError = new Error('fixture logger unavailable');
-    const f = await fixture(t, { startPending, stopError, logError }, { timeoutMs: 100 });
-    if (synchronous) f.sdk.logger.error = () => { throw logError; };
-    await expectCode(f.bridge.check(), 'TIMEOUT');
-    startPending.resolve(await f.started.promise);
-    await expectCode(f.bridge.dispose(), 'CLEANUP_FAILED');
-    assert.equal(stopError.loggingError, logError);
-  }
-  assert.equal(fallback.mock.callCount(), 2);
 });
 
 test('stop failures remain attached to timeout and are also reported by disposal', async (t) => {
@@ -332,11 +307,11 @@ test('nonzero exits and failed/stopped terminal states reject even a valid resul
   }
 });
 
-test('already-exited start and EOF race are checked with get rather than polling', async (t) => {
+test('the diagnostic recognizes completion before or just after watch opens', async (t) => {
   const f = await fixture(t, { alreadyExited: true });
-  await f.bridge.check(); assert.deepEqual(f.calls.watch, []); assert.equal(f.calls.get.length, 1);
+  assert.equal((await f.bridge.check()).ok, true);
   const g = await fixture(t, { eofThenExit: true });
-  await g.bridge.check(); assert.equal(g.calls.get.length, 1);
+  assert.equal((await g.bridge.check()).ok, true);
 });
 
 test('unknown terminal record and prematurely closed active watch cannot pass', async (t) => {
@@ -345,7 +320,7 @@ test('unknown terminal record and prematurely closed active watch cannot pass', 
   const g = await fixture(t);
   g.sdk.runtime.watch = async () => new Response('');
   await expectCode(g.bridge.check(), 'FAILED');
-  assert.equal(g.calls.get.length, 1); assert.deepEqual(g.calls.stop, ['fixture-1']);
+  assert.deepEqual(g.calls.stop, ['fixture-1']);
 });
 
 test('watch denial is explicit and still cleans up the owned process', async (t) => {

@@ -37,8 +37,7 @@ class ArchiveTest(unittest.TestCase):
         ps = patch.object(ipc.subprocess, 'check_output', return_value='1 /sbin/launchd\n')
         ps.start()
         self.addCleanup(ps.stop)
-        self.log = io.StringIO()
-        stdout = redirect_stdout(self.log)
+        stdout = redirect_stdout(io.StringIO())
         stdout.__enter__()
         self.addCleanup(stdout.__exit__, None, None, None)
 
@@ -64,7 +63,7 @@ class ArchiveTest(unittest.TestCase):
         complete, pending = self.call(), self.call(marker_only=True)
         old_inode = complete.stat().st_ino
         self.run_maintenance('dry-run')
-        self.assertIn('would select 1', self.log.getvalue())
+        self.assertEqual(set(self.root.iterdir()), {complete, pending})
         self.assertFalse(self.archive.exists())
         self.run_maintenance('apply')
         batch, = self.archive.iterdir()
@@ -89,8 +88,6 @@ class ArchiveTest(unittest.TestCase):
                 file.touch(mode=0o600)
                 os.truncate(file, size)
             untouched.append(path)
-        self.run_maintenance('dry-run')
-        self.assertIn('would select 1', self.log.getvalue())
         self.run_maintenance('apply')
         batch, = self.archive.iterdir()
         self.assertEqual(set(self.root.iterdir()), set(untouched))

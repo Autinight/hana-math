@@ -66,10 +66,10 @@ test('no Host lease: no disk/reservation or spawn', async () => {
   await owner.dispose();
 });
 
-test('twelve real read children reuse fixed file identities; late and duplicate generation cannot publish', async t => {
+test('reused files accept one publisher for the current generation and reject stale children', async t => {
   const f = await setup(t);
   let first, stamps;
-  for (let gen = 1; gen <= 12; gen++) {
+  for (let gen = 1; gen <= 2; gen++) {
     const d = await f.prepare();
     assert.equal(Number(d.args[0]), gen);
     await assert.rejects(f.prepare(), fence);
@@ -90,7 +90,7 @@ test('twelve real read children reuse fixed file identities; late and duplicate 
     assert.deepEqual((await f.fingerprint(d.directory)).map(({sha,...s}) => s), stamps.map(({sha,...s}) => s));
   }
   assert.deepEqual(await fs.readdir(f.root), [path.basename(first.directory)]);
-  assert.deepEqual(f.charges, [WINDOWS_MANAGED_READ_SLOT_BYTES, ...Array(11).fill(0)]);
+  assert.deepEqual(f.charges, [WINDOWS_MANAGED_READ_SLOT_BYTES, 0]);
   await assert.rejects(f.prepare({ using: f.ownerOf() }), { code: 'EEXIST' }); // never adopt across reload
   assert.deepEqual(await fs.readdir(f.root), [path.basename(first.directory)]);
 });

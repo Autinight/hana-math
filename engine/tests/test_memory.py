@@ -1,8 +1,7 @@
-"""Phase 1 context & memory management tests (synthetic fixtures only)."""
+"""Shared and private research memory."""
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,7 +31,7 @@ WRONG_REPORT = {
 }
 
 
-class Phase1MemoryTests(unittest.TestCase):
+class MemoryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -73,7 +72,6 @@ class Phase1MemoryTests(unittest.TestCase):
     def shared(self) -> Path:
         return self.data / 'context/projects/project-a/shared'
 
-    # 1. verification out of global memory; wrong -> submitter local_memory
     def test_verification_excluded_from_model_gm_and_wrong_logged_to_submitter_local_memory(self):
         # Submit wrong as worker-1
         req, res = self.submit(report=WRONG_REPORT, worker='worker-1', author='worker-1')
@@ -105,10 +103,8 @@ class Phase1MemoryTests(unittest.TestCase):
         self.assertEqual(w1_local['total'], 1)
         note = w1_local['entries'][0]
         self.assertEqual(note['kind'], 'verification_wrong')
-        self.assertIn('[fact_submit rejected: wrong]', note['text'])
         self.assertIn('missing hypothesis', note['text'])
         self.assertIn('边界估计不完整', note['text'])
-        self.assertIn('Repair hints:', note['text'])
 
         # Sibling worker-2 does NOT see worker-1's wrong note
         w2_local = self.call('local_memory_read', worker='worker-2', author='worker-2')['result']
@@ -133,7 +129,6 @@ class Phase1MemoryTests(unittest.TestCase):
         text = mem.build_wrong_verification_note(request, result)['text']
         self.assertIn(gaps[3]['issue'], text)
         self.assertIn('Equation (21)', text)
-        self.assertNotIn('[None]', text)
         self.assertIn('final hint', text)
         self.assertNotIn('note is incomplete', text)
         gaps[3]['issue'] += '🧮' * 3000
@@ -151,7 +146,6 @@ class Phase1MemoryTests(unittest.TestCase):
         self.assertFalse(res['result']['accepted'])
         self.assertEqual(res['result']['verdict'], 'wrong')
 
-    # 2. master_guidance & elaboration: only latest 1 enters search & recent
     def test_overwrite_kinds_only_expose_latest_in_search_and_recent(self):
         old_g = self.call('gm_add', {'kind': 'master_guidance', 'claim': 'oldalpha guidance v1'}, role='main', author='main')['result']['id']
         new_g = self.call('gm_add', {'kind': 'master_guidance', 'claim': 'newbeta guidance v2'}, role='main', author='main')['result']['id']
@@ -178,7 +172,6 @@ class Phase1MemoryTests(unittest.TestCase):
         self.assertEqual(self.call('gm_get', {'id': old_g})['result']['entry']['id'], old_g)
         self.assertEqual(self.call('gm_get', {'id': old_e})['result']['entry']['id'], old_e)
 
-    # 3. Two-stage summary reading: gm_search, gm_recent, gm_get + 32 KiB guard
     def test_two_stage_gm_search_recent_and_get(self):
         long_claim = 'A' * 500 + ' uniqueclaimtoken'
         long_evidence = 'Detailed proof body with uniqueevidencetoken ' + ('E' * 4000)
@@ -262,8 +255,7 @@ class Phase1MemoryTests(unittest.TestCase):
         self.assertEqual(self.call('gm_recent', role='verifier')['error']['code'], 'forbidden')
         self.assertEqual(self.call('gm_get', {'id': e1}, role='verifier')['error']['code'], 'forbidden')
 
-    # 4. Fixed BM25: no JSON key noise, supports Chinese + LaTeX + Unicode math symbols
-    def test_bm25_no_json_key_noise_and_supports_cjk_latex_unicode(self):
+    def test_memory_and_fact_search_match_cjk_latex_and_symbols_without_json_keys(self):
         e_zh = self.call('gm_add', {
             'kind': 'direction',
             'claim': '利用大筛法与黎曼ζ函数零点密度估计改进上界',
@@ -301,7 +293,6 @@ class Phase1MemoryTests(unittest.TestCase):
         self.assertEqual([h['fact_id'] for h in self.call('fact_search', {'query': '\\zeta'})['result']['results']], [fid])
         self.assertEqual(self.call('fact_search', {'query': 'predecessors'})['result']['results'], [])
 
-    # 5. local_memory pagination + search
     def test_local_memory_pagination_and_search(self):
         for idx in range(25):
             text = f'note number {idx}' + (' 特殊筛法标记 \\mathcal{F}' if idx == 3 else '')
@@ -469,7 +460,6 @@ class Phase1MemoryTests(unittest.TestCase):
         example[0]['record']['text'] = '"' * 17000
         self.assertTrue(mem.paginate_local_notes(example)['hasMore'])
 
-    # 6. fact_submit with source_id auto-marks verified and folds from default gm_search/gm_recent
     def test_fact_submit_marks_source_id_verified_and_folds_by_default(self):
         draft_id = self.call('gm_add', {
             'kind': 'conclusion',

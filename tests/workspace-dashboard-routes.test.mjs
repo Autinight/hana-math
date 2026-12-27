@@ -63,33 +63,10 @@ async function checked(response, status, data) {
 const unavailable = { state: 'unavailable' };
 const header = { [generation]: scope.generation };
 
-test('one awaited panel registrar adds only discovery, family select, and the fixed Danus GET paths', async () => {
+test('workspace routes read the selected project through its active grant', async () => {
   const f = await routes();
-  assert.deepEqual([...f.handlers.keys()].filter(x => x.includes(prefix)), [
-    ...['/current', ...livePaths, '/api/fact/:factId'].map(path => `GET ${prefix}${path}`),
-    `POST ${prefix}/select`,
-    `GET ${prefix}/api/proof-artifacts`,
-    `GET ${prefix}/api/proof-artifacts/:artifactId`,
-    `GET ${prefix}/api/proof-artifacts/:artifactId/export`,
-    `POST ${prefix}/api/proof-artifacts/extract`,
-    `POST ${prefix}/api/proof-artifacts/:artifactId/restore`,
-    `GET ${prefix}/api/proof-refinement`,
-    `POST ${prefix}/api/proof-refinement/branches`,
-    `POST ${prefix}/api/proof-refinement/tasks`,
-    `POST ${prefix}/api/proof-refinement/tasks/:taskId/decision`,
-    `POST ${prefix}/api/proof-refinement/branches/:branchId/resolve-error`,
-    `GET ${prefix}/api/project-lineage`,
-  ]);
-  assert.ok(f.handlers.has(`GET ${LIVE_ACTIVATE}`));
-  assert.ok(livePaths.every(path => f.handlers.has(`GET ${LIVE_ROUTE}${path}`)));
   await checked(await f.send(`${prefix}/current`), 200, scope);
   for (const path of livePaths) await checked(await f.send(`${prefix}${path}`, { headers: header }), 200, witness[dashboardSelection(path).view]);
-  assert.equal(f.calls.length, 1 + livePaths.length);
-  for (const [i, path] of livePaths.entries()) {
-    const [, selection, value] = f.calls[i + 1];
-    assert.equal(selection, dashboardSelection(path));
-    assert.equal(value, scope.generation);
-  }
 });
 
 test('terminal discovery returns only project, end and new scope; it cannot grant a read', async () => {

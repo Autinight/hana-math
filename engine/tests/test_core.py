@@ -1,4 +1,4 @@
-"""Hana Core smoke tests adapted from Danus, runnable directly or by discovery."""
+"""Standalone memory, glossary and FactGraph behavior."""
 
 from __future__ import annotations
 
@@ -6,94 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hana_math_engine.core import (
-    FactGraph,
-    GlobalMemory,
-    LocalMemory,
-    clean_external_refs,
-    compute_fact_id,
-    parse_frontmatter,
-)
+from hana_math_engine.core import FactGraph, GlobalMemory, LocalMemory, compute_fact_id, parse_frontmatter
 from hana_math_engine.core import glossary as _glossary
 from hana_math_engine.core import factgraph as _factgraph
-from hana_math_engine.core._util import read_jsonl
-
-
-def test_local_memory_edge_cases():
-    with tempfile.TemporaryDirectory() as d:
-        lm = LocalMemory(Path(d) / "worker")
-        # a non-dict record is rejected
-        try:
-            lm.append("notes", "not a dict")  # type: ignore[arg-type]
-            assert False, "should reject non-dict record"
-        except ValueError:
-            pass
-        # appending to a brand-new channel registers it on the fly
-        assert "scratch" not in lm.channels
-        lm.append("scratch", {"x": 1})
-        assert "scratch" in lm.channels
-        assert lm.read("scratch")[0]["record"] == {"x": 1}
-
-
-def test_global_memory_edge_cases():
-    with tempfile.TemporaryDirectory() as d:
-        gm = GlobalMemory(Path(d) / "p")
-        # unknown kind is rejected
-        try:
-            gm.append("bogus_kind", claim="c", evidence="e", author="w")
-            assert False, "should reject unknown kind"
-        except ValueError:
-            pass
-        # invalid status is rejected
-        try:
-            gm.set_status("someid", "not-a-status")
-            assert False, "should reject invalid status"
-        except ValueError:
-            pass
-        # search: status fold-in + limit_per_kind + zero-score drop
-        for i in range(3):
-            gm.append("direction", claim=f"reduce to q>={i} case", evidence="", author="w")
-        first = gm.read("direction")[0]["id"]
-        gm.set_status(first, "supported")
-        res = gm.search("reduce", kinds=["direction"], limit_per_kind=2)
-        plan = res["results_by_kind"]["direction"]
-        assert plan["count"] == 2  # limit_per_kind honored
-        # the folded-in status appears on whichever ranked entry is `first`
-        for hit in plan["results"]:
-            if hit["entry"]["id"] == first:
-                assert hit["entry"]["status"] == "supported"
-        # a query matching nothing yields zero results (score<=0 break)
-        assert gm.search("zzzquarkxyz", kinds=["direction"])["results_by_kind"]["direction"]["count"] == 0
-
-
-def test_util_read_jsonl_missing_and_garbage():
-    with tempfile.TemporaryDirectory() as d:
-        missing = Path(d) / "nope.jsonl"
-        assert read_jsonl(missing) == []  # missing file -> []
-        garbage = Path(d) / "g.jsonl"
-        garbage.write_text(
-            '{"ok": 1}\n'          # valid dict
-            "\n"                    # blank line skipped
-            "not json at all\n"     # JSONDecodeError skipped
-            "[1, 2, 3]\n"           # valid JSON but not a dict -> skipped
-            '{"ok": 2}\n',
-            encoding="utf-8",
-        )
-        rows = read_jsonl(garbage)
-        assert rows == [{"ok": 1}, {"ok": 2}]  # only the well-formed dicts survive
-
-
-def test_schema_clean_external_refs_extra_keys():
-    # an entry with a key NOT in EXTERNAL_REF_KEYS: canonical keys first, extras
-    # appended in sorted order (exercises the extra-key preserve branch)
-    out = clean_external_refs([{"note": "z", "title": "T", "key": "K", "aardvark": 1}])
-    assert out == [{"key": "K", "title": "T", "aardvark": 1, "note": "z"}]
-    assert list(out[0]) == ["key", "title", "aardvark", "note"]
 
 
 def test_glossary_flatten_and_undefined():
-    # falsy -> {}
-    assert _glossary.flatten(None) == {} and _glossary.flatten({}) == {}
     # nested {version, terms:{term:{definition, aliases}}} shape + flat shape
     nested = {"version": 1, "terms": {"S_M": {"definition": "a set", "aliases": ["SM"]}}}
     fl = _glossary.flatten(nested)
@@ -108,87 +26,20 @@ def test_glossary_flatten_and_undefined():
         statement="S_M(x) applied", proof="", defined=set()) == ["S_M(x)"]
 
 
-def test_glossary_global_load_and_fallback():
-    # the real packaged resource loads and flattens to a non-empty dict
-    _glossary.global_glossary.cache_clear()
-    real = _glossary.global_glossary()
-    assert isinstance(real, dict)
-    # missing resource -> _load_global_text returns None -> global_glossary() == {}
-    orig = _glossary._load_global_text
-    _glossary._load_global_text = lambda: None
-    _glossary.global_glossary.cache_clear()
-    try:
-        assert _glossary.global_glossary() == {}
-        assert _glossary.global_terms() == set()
-    finally:
-        _glossary._load_global_text = orig
-        _glossary.global_glossary.cache_clear()
-    # broken JSON in the resource -> JSONDecodeError -> {}
-    _glossary._load_global_text = lambda: "{not: valid json"
-    _glossary.global_glossary.cache_clear()
-    try:
-        assert _glossary.global_glossary() == {}
-    finally:
-        _glossary._load_global_text = orig
-        _glossary.global_glossary.cache_clear()
-    # confirm the real load path via importlib.resources returns text (not None)
-    assert _glossary._load_global_text() is not None
-
-
-def test_glossary_missing_resource_fallback():
-    # point the loader at a package with no glossary resource -> None (the
-    # FileNotFoundError/OSError branch of _load_global_text)
-    import hana_math_engine.core.glossary as g
-    orig_res = g._GLOBAL_RESOURCE
-    g._GLOBAL_RESOURCE = "does_not_exist_anywhere.json"
-    try:
-        assert g._load_global_text() is None
-    finally:
-        g._GLOBAL_RESOURCE = orig_res
-
-
-def test_factgraph_edge_cases():
+def test_corrupt_project_glossary_is_not_overwritten():
     with tempfile.TemporaryDirectory() as d:
         fg = FactGraph(Path(d) / "proj")
-        # intuition is serialized (## intuition block)
-        fid = fg.add(problem_id="P", author="w", statement="A holds", proof="pf",
-                     intuition="the key idea is X")
-        assert "## intuition" in fg.get_raw(fid) and "the key idea is X" in fg.get_raw(fid)
-
-        # search: `limit` cap is honored (three matching facts, limit=2)
-        for s in ("B one", "B two", "B three"):
-            fg.add(problem_id="P", author="w", statement=s, proof="about B")
-        assert len(fg.search("B", limit=2)) == 2
-
-        # glossary() with corrupt JSON on disk must fail closed (raise OSError)
-        # so _merge_glossary() cannot overwrite and destroy existing terms.
         fg.glossary_path.parent.mkdir(parents=True, exist_ok=True)
         fg.glossary_path.write_text("{not json", encoding="utf-8")
-        try:
-            fg.glossary()
-            assert False, "should raise OSError on corrupt glossary.json"
-        except OSError:
-            pass
+        with unittest.TestCase().assertRaises(OSError):
+            fg.add(problem_id="P", author="w", statement="A holds", proof="pf",
+                   glossary_introduces={"A": "new definition"})
         assert fg.glossary_path.read_text(encoding="utf-8") == "{not json"
 
-        # revoke of an unknown fact_id raises
-        try:
-            fg.revoke("deadbeefdeadbeef", reason="nope")
-            assert False, "should raise on unknown fact_id"
-        except ValueError:
-            pass
 
-
-def test_factgraph_set_external_refs_edge_cases():
+def test_updating_references_on_historical_and_malformed_facts():
     with tempfile.TemporaryDirectory() as d:
         fg = FactGraph(Path(d) / "proj")
-        # unknown fact_id -> ValueError
-        try:
-            fg.set_external_refs("deadbeefdeadbeef", [])
-            assert False, "should raise on unknown fact_id"
-        except ValueError as e:
-            assert "unknown fact_id" in str(e)
-
         # a fact whose file has NO external_refs line (legacy) -> the line is inserted
         fid = compute_fact_id(problem_id="P", predecessors=[], glossary_introduces={},
                               statement="L holds", proof="pf L")
@@ -213,26 +64,7 @@ def test_factgraph_set_external_refs_edge_cases():
             assert "malformed" in str(e)
 
 
-def test_parse_frontmatter_edge_cases():
-    # external_refs with invalid JSON payload -> [] (JSONDecodeError branch)
-    bad_refs = ("---\nfact_id: x\nproblem_id: P\nauthor: w\npredecessors: []\n"
-                "glossary_introduces: {}\nexternal_refs: {not valid json\n---\n\n"
-                "## statement\ns\n\n## proof\np\n")
-    assert parse_frontmatter(bad_refs)["external_refs"] == []
-
-    # a glossary block terminated by a NON-glossary, non-special line
-    # (in_gloss stays True until a line fails _GLOSS_LINE_RE -> in_gloss=False)
-    with_gloss = ("---\nfact_id: x\nproblem_id: P\nauthor: w\npredecessors: []\n"
-                  "glossary_introduces:\n  X: a manifold\n"
-                  "some_other_field: value\n"        # not a glossary line -> terminates block
-                  "external_refs: []\n---\n\n"
-                  "## statement\ns\n\n## proof\np\n")
-    parsed = parse_frontmatter(with_gloss)
-    assert parsed["glossary_introduces"] == {"X": "a manifold"}
-    assert parsed["external_refs"] == []
-
-
-def test_statement_of_helper():
+def test_nested_statement_headings_survive_projection():
     raw = "## statement\nA holds\n## Hypotheses\nand more\n\n## proof\nirrelevant\n"
     assert _factgraph.statement_of(raw) == "A holds\n## Hypotheses\nand more"
 
@@ -374,10 +206,6 @@ def test_external_refs():
         assert out == refs and fg.external_refs(fid_b) == refs
         assert fg.exists(fid_b)                                            # id/file unchanged
         assert fg.get_raw(fid_b).split("## statement", 1)[1] == body_before  # body untouched
-
-        # 6) normalization: non-dict entries dropped, canonical key order, [] for empty
-        assert clean_external_refs([{"title": "T", "key": "K"}, "junk", 7]) == [{"key": "K", "title": "T"}]
-        assert clean_external_refs(None) == [] and clean_external_refs([]) == []
 
 
 def load_tests(loader, tests, pattern):

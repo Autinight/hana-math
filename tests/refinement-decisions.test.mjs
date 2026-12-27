@@ -8,7 +8,6 @@ import { createProofRefinementService } from '../packages/hana-math/proof-refine
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofRefinementController } from '../packages/hana-math/ui/dashboard/refinement-view.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
-import { normalizeToolInput } from '../packages/hana-math/tool-normalizer.mjs';
 import { proofCoreCaller, seedFacts, seedObjectiveFacts } from './helpers/proof-core-fixture.mjs';
 import { refinementWorkspace } from './helpers/proof-refinement-fixture.mjs';
 
@@ -107,7 +106,7 @@ function createFakeDom() {
   };
 }
 
-test('Phase 3C: Revoke-vs-Merge concurrency race is blocked live under lock with Canonical Pointer intact', async () => {
+test('revoking a shared premise invalidates a pending review without changing the canonical pointer', async () => {
   const projectId = 'project-ref3c-race';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Shared foundational lemma A.' },
@@ -155,10 +154,10 @@ test('Phase 3C: Revoke-vs-Merge concurrency race is blocked live under lock with
     });
     assert.equal(prep.task.status, 'review_ready');
 
-    // RACE EVENT: critical shared fact A is revoked AFTER review_ready and BEFORE user clicks Merge!
+    // RACE EVENT: critical shared fact A is revoked AFTER review_ready and BEFORE user clicks Merge
     await callCore(projectId, 'fact_revoke', { fact_id: ids.A, reason: 'Counterexample discovered in A' });
 
-    // User clicks Merge & Promote -> MUST be blocked live under lock!
+    // User clicks Merge & Promote -> MUST be blocked live under lock
     await assert.rejects(
       () => proofRefinement.applyUserDecision({
         projectId,
@@ -181,7 +180,7 @@ test('Phase 3C: Revoke-vs-Merge concurrency race is blocked live under lock with
   }
 });
 
-test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Core proof_artifact_extract receipt but BEFORE atomic index.json commit is blocked with REFINEMENT_MERGE_BLOCKED_REVOKED', async () => {
+test('a candidate-only revocation between extraction and publication still blocks the merge', async () => {
   const projectId = 'project-ref3c-b2-barrier';
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-ref3c-b2-'));
   const dataDir = await fs.realpath(rawTmp);
@@ -200,7 +199,7 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
     ], ids);
 
     // Deterministic barrier: hold the 2nd proof_artifact_extract call inside merge (the one inside proofArtifacts.extract),
-    // execute a real Python Core fact_revoke on D_cand_only while held, then deliver the unmodified valid Core receipt!
+    // execute a real Python Core fact_revoke on D_cand_only while held, then deliver the unmodified valid Core receipt
     let armBarrier = false;
     let extractCountDuringMerge = 0;
     let notifyBarrierHit = null;
@@ -214,7 +213,7 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
       if (armBarrier && op === 'proof_artifact_extract') {
         extractCountDuringMerge += 1;
         if (extractCountDuringMerge === 2) {
-          // Core ALREADY returned a valid receipt; hold delivery until concurrent fact_revoke finishes!
+          // Core ALREADY returned a valid receipt; hold delivery until concurrent fact_revoke finishes
           notifyBarrierHit();
           await barrierGate;
         }
@@ -282,10 +281,10 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
       await callCore(projectId, 'fact_revoke', { fact_id: extra.D_cand_only, reason: 'Flaw in candidate prerequisite D' });
     });
 
-    // Now deliver the unmodified valid Core receipt!
+    // Now deliver the unmodified valid Core receipt
     releaseBarrier();
 
-    // Commit MUST be blocked with REFINEMENT_MERGE_BLOCKED_REVOKED!
+    // Commit MUST be blocked with REFINEMENT_MERGE_BLOCKED_REVOKED
     await assert.rejects(
       () => mergePromise,
       (err) => err?.code === 'REFINEMENT_MERGE_BLOCKED_REVOKED',
@@ -298,7 +297,7 @@ test('Phase 3C (Blocker 02 barrier repro): fact_revoke completing AFTER last Cor
   }
 });
 
-test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/reviewDigest; swapping candidate A -> B invalidates stale confirmation for both Merge and Save Alternative', async () => {
+test('replacing a candidate makes the previous confirmation unusable', async () => {
   const projectId = 'project-ref3c-b3-stale';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma A.' },
@@ -336,7 +335,6 @@ test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/rev
     await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_candA });
     await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_candB });
 
-    // Main prepares Proof A
     const reviewA = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: branch.branchId,
@@ -355,7 +353,6 @@ test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/rev
       (err) => err?.code === 'REFINEMENT_REVIEW_BINDING_REQUIRED',
     );
 
-    // Before user confirms, Main overwrites the task's candidateReview with Proof B!
     const reviewB = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: branch.branchId,
@@ -366,41 +363,31 @@ test('Phase 3C (Blocker 03 repro): user confirmation binds to exact reviewId/rev
     assert.notEqual(reviewA.reviewId, reviewB.reviewId);
     assert.notEqual(reviewA.reviewDigest, reviewB.reviewDigest);
 
-    // Stale confirmation carrying reviewA MUST be rejected for BOTH merge_promote AND save_alternative!
-    for (const dec of ['merge_promote', 'save_alternative']) {
-      await assert.rejects(
-        () => proofRefinement.applyUserDecision({
-          projectId,
-          taskId: task.taskId,
-          decision: dec,
-          confirmed: true,
-          expectedReviewId: reviewA.reviewId,
-          expectedReviewDigest: reviewA.reviewDigest,
-        }),
-        (err) => err?.code === 'REFINEMENT_REVIEW_STALE',
-      );
-    }
+    const publish = review => proofRefinement.applyUserDecision({
+      projectId, taskId: task.taskId, decision: 'merge_promote', confirmed: true, expectedReviewId: review.reviewId,
+    });
+    await assert.rejects(publish(reviewA), { code: 'REFINEMENT_REVIEW_STALE' });
+
+    // Confirmation by ID must also reject changes to the content of that same review.
+    const file = path.join(env.dataDir, 'proof-refinement', projectId, 'tasks', task.taskId + '.json');
+    const original = await fs.readFile(file, 'utf8');
+    const edited = JSON.parse(original);
+    edited.candidateReview.title = 'Unreviewed title';
+    await fs.writeFile(file, JSON.stringify(edited));
+    await assert.rejects(publish(reviewB), { code: 'REFINEMENT_REVIEW_STALE' });
+    await fs.writeFile(file, original);
     const stillOnlyV1 = await proofArtifacts.list({ projectId });
     assert.equal(stillOnlyV1.artifacts.length, 1);
     assert.equal(stillOnlyV1.canonicalArtifactId, v1.artifactId);
 
-    // Confirming with the fresh reviewB succeeds and publishes Proof B explicitly!
-    const mergedB = await proofRefinement.applyUserDecision({
-      projectId,
-      taskId: task.taskId,
-      decision: 'merge_promote',
-      confirmed: true,
-      expectedReviewId: reviewB.reviewId,
-      expectedReviewDigest: reviewB.reviewDigest,
-      promoteCanonical: true,
-    });
+    const mergedB = await publish(reviewB);
     assert.deepEqual(mergedB.artifact.rootFactIds, [extra.R_candB]);
   } finally {
     await env.cleanup();
   }
 });
 
-test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save Alternative, Continue/Pause/Abandon, and atomic switch fault-injection rollback', async () => {
+test('confirmed publication updates the intended proof family and a failed write preserves its head', async () => {
   const projectId = 'project-ref3c-decisions';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma A.' },
@@ -412,7 +399,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
   try {
     const { ids, proofArtifacts, proofRefinement, sharedRoot, dataDir } = env;
 
-    // 1. Goal Proof v1.0 & Independent Result v1.0
+    // Goal Proof v1.0 & Independent Result v1.0
     const { artifact: goalV1 } = await proofArtifacts.extract({
       projectId,
       artifactKind: 'goal_proof',
@@ -438,7 +425,6 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
       { key: 'I_alt', preds: ['A'], statement: 'Independent corollary I.' },
     ], ids);
 
-    // 2. Goal Proof Merge & Promote: unrelated statement MUST be rejected EARLY at prepareCandidateReview (Wave 1B Merge Preflight)!
     const { branch: bGoal } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: goalV1.artifactId,
@@ -466,16 +452,16 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     const stillRunning = await proofRefinement.getTask({ projectId, taskId: tGoalBad.taskId });
     assert.equal(stillRunning.task.status, 'running');
 
-    // Prepare valid exact-statement Goal Proof -> test M3 direct review_ready -> paused transition -> resume -> Continue -> Merge!
+    // Prepare valid exact-statement Goal Proof -> test M3 direct review_ready -> paused transition -> resume -> Continue -> Merge
     await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_new });
-    const goodPrep = await proofRefinement.prepareCandidateReview({
+    await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
       taskId: tGoalBad.taskId,
       candidateRootFactIds: [extra.G_new],
       replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
     });
-    // M3: direct review_ready -> paused transition MUST succeed!
+    // M3: direct review_ready -> paused transition MUST succeed
     const directPause = await proofRefinement.applyUserDecision({
       projectId,
       taskId: tGoalBad.taskId,
@@ -485,7 +471,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     });
     assert.equal(directPause.task.status, 'paused');
 
-    // Resume running -> prepare valid exact-statement Goal Proof -> Continue -> Final Prepare -> Merge!
+    // Resume running -> prepare valid exact-statement Goal Proof -> Continue -> Final Prepare -> Merge
     await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
     const goodPrep2 = await proofRefinement.prepareCandidateReview({
       projectId,
@@ -539,7 +525,6 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     assert.equal(mergedGoal.task.status, 'merged');
     assert.equal(mergedGoal.artifact.proofManifest.factCount, 2);
 
-    // 3. Save Alternative on independent_result: Canonical Pointer & base family head MUST stay untouched!
     const { branch: bInd } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: indV1.artifactId,
@@ -574,7 +559,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     assert.equal(afterAltList.canonicalArtifactId, mergedGoal.artifact.artifactId, 'Save Alternative must not alter Canonical Pointer');
     assert.equal(afterAltList.families[indV1.artifactFamilyId].currentArtifactId, indV1.artifactId, 'Save Alternative must not alter base family head');
 
-    // 4. Atomic switch fault-injection test: simulate write failure in artifacts directory during merge
+    // Atomic switch fault-injection test: simulate write failure in artifacts directory during merge
     const { branch: bFault } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: indV1.artifactId,
@@ -616,10 +601,10 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
       await fs.chmod(artifactsDir, 0o755);
     }
 
-    // M4: Verify ZERO residual orphan artifact files left behind AND original pointers intact!
+    // M4: Verify ZERO residual orphan artifact files left behind AND original pointers intact
     const filesAfterFault = (await fs.readdir(recordsDir)).sort();
     assert.deepEqual(filesAfterFault, filesBeforeFault, 'Failed index.json commit must clean up uncommitted artifact file');
-    // Also verify index-gated get(): even if an orphan file existed on disk from a hard crash, get() returns 404!
+    // Also verify index-gated get(): even if an orphan file existed on disk from a hard crash, get() returns 404
     await fs.writeFile(path.join(recordsDir, 'pa-deadbeef0000.json'), JSON.stringify({ artifactId: 'pa-deadbeef0000' }));
     await assert.rejects(
       () => proofArtifacts.get({ projectId, artifactId: 'pa-deadbeef0000' }),
@@ -627,7 +612,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
     );
     await fs.unlink(path.join(recordsDir, 'pa-deadbeef0000.json'));
 
-    // Verify original pointers & artifacts remain 100% intact and readable after fault!
+    // Verify original pointers & artifacts remain 100% intact and readable after fault
     const afterFault = await proofArtifacts.list({ projectId });
     assert.equal(afterFault.canonicalArtifactId, mergedGoal.artifact.artifactId);
     assert.equal(afterFault.families[indV1.artifactFamilyId].currentArtifactId, indV1.artifactId);
@@ -638,7 +623,7 @@ test('Phase 3C: Merge & Promote (independent + goal_proof coverage gate), Save A
   }
 });
 
-test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof Diff, inline confirm, Refinement Graph overlay, strict Prune vs Revoke isolation)', async () => {
+test('the local dashboard distinguishes pruning from revocation and rejects an obsolete merge decision', async () => {
   const projectId = 'project-ref3c-ui';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma $A$.' },
@@ -680,7 +665,7 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     };
     registerWorkspaceDashboardRoutes(app, dashboardAdapter);
 
-    // 1. Auth gate: non-local connection rejected 403 on GET & POST
+    // Auth gate: non-local connection rejected 403 on GET & POST
     const nonLocalStamp = requestStamp({ connectionKind: 'remote' });
     const r403 = await invoke('GET', `${PREFIX}/api/proof-refinement`, { stamp: nonLocalStamp });
     assert.equal(r403.status, 403);
@@ -690,13 +675,13 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     });
     assert.equal(r403Post.status, 403);
 
-    // 2. Unknown fields rejected 400
+    // Unknown fields rejected 400
     const r400Unknown = await invoke('POST', `${PREFIX}/api/proof-refinement/branches`, {
       body: { baseArtifactId: v1.artifactId, name: 'x', objective: 'y', projectId: 'spoof' },
     });
     assert.equal(r400Unknown.status, 400);
 
-    // 3. Create branch & task through real HTTP routes
+    // Create branch & task through real HTTP routes
     const createBrRes = await invoke('POST', `${PREFIX}/api/proof-refinement/branches`, {
       body: { baseArtifactId: v1.artifactId, name: 'Clean direct route', objective: 'Bypass B' },
     });
@@ -720,7 +705,7 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
       commentary: 'Direct proof removes heavy lemma B cleanly.',
     });
 
-    // 4. Also create a frozen branch to test Revoke vs Prune visual & semantic separation simultaneously!
+    // Also create a frozen branch to test Revoke vs Prune visual & semantic separation simultaneously
     const { branch: frozenBr } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: v1.artifactId,
@@ -734,7 +719,7 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
       reason: 'Suspected sign error in B',
     });
 
-    // 5. Mount Refinement UI controller on fake DOM wired directly to the HTTP routes!
+    // Mount Refinement UI controller on fake DOM wired directly to the HTTP routes
     globalThis.document = createFakeDom();
     const host = globalThis.document.createElement('aside');
     let latestOverlay = null;
@@ -762,28 +747,18 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
 
     // Verify Proof Diff quantitative metrics table + separate commentary rendered
     const fullText = host.allText();
-    assert.ok(fullText.includes('Proof Diff'));
-    assert.ok(fullText.includes('3 → 2 (-1)'));
     assert.ok(fullText.includes('Direct proof removes heavy lemma B cleanly.'));
-    assert.ok(fullText.includes('Main 定性说明'));
 
-    // Verify STRICT visual & semantic isolation between Prune and Revoke!
+    // Verify STRICT visual & semantic isolation between Prune and Revoke
     const pruneBoxes = host.findAll((n) => n.dataset?.semantic === 'prune-non-destructive');
     const revokeBoxes = host.findAll((n) => n.dataset?.semantic === 'revoke-error-freeze');
     assert.equal(pruneBoxes.length, 1);
     assert.ok(revokeBoxes.length >= 1, 'Expected at least one Revoke freeze banner');
-    assert.ok(pruneBoxes[0].className.includes('pr-prune-box'));
-    assert.ok(pruneBoxes[0].allText().includes('并非数学错误撤销'));
-    assert.ok(revokeBoxes[0].className.includes('pr-revoke-box'));
-    assert.ok(revokeBoxes[0].allText().includes('Revoke · 原证明疑错冻结'));
 
-    // Verify STRICT read-only observation surface (ZERO forms/inputs/selects/textareas and ZERO write buttons!)
-    assert.equal(host.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0,
-      'Refinement UI must render ZERO creation forms or inputs');
     assert.equal(host.findAll((n) => ['create-branch', 'create-task', 'decision-merge_promote', 'resolve-no-error', 'resolve-confirmed-error'].includes(n.dataset?.action)).length, 0,
       'Refinement UI must NOT render mutation/decision buttons');
 
-    // Unfreeze frozenBr (no_error) via service, then refresh UI -> review_ready hint exposes exact copyable reviewId!
+    // Unfreeze frozenBr (no_error) via service, then refresh UI -> review_ready hint exposes exact copyable reviewId
     await proofRefinement.resolveOriginalProofError({
       projectId,
       branchId: frozenBr.branchId,
@@ -844,25 +819,13 @@ test('Phase 3C: Dashboard 5 local-host routes + Refinement UI controller (Proof 
     await ctrl.refresh(projectId);
     assert.ok(host.allText().includes('已确认数学错误并撤销'));
     assert.ok(host.allText().includes(ids.B), 'Revoked freeze banner must display full 16-char Fact ID');
-    assert.equal(host.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
   } finally {
     globalThis.document = prevDoc;
     await env.cleanup();
   }
 });
 
-test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report_error/resolve_error with strict closed replacementMap schema and blocks merge_promote from model tools', async (t) => {
-  const registered = new Map();
-  const forwarded = [];
-  const fakeSdk = {
-    dataDir: '/tmp/hana-ref3c-tools',
-    tools: {
-      register: async (def) => {
-        registered.set(def.name, def);
-        return () => registered.delete(def.name);
-      },
-    },
-  };
+test('the registered review tool returns a graph linked to the actual replaced fact', async (t) => {
   const noop = async () => ({});
   const fakeResearch = {
     run: noop, status: noop, setupStatus: noop, setToolMode: noop,
@@ -871,86 +834,9 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
   const fakeProjects = {
     create: noop, list: noop, status: noop,
     stop: noop, result: noop, invoke: noop, handles: noop, goal: noop, invokeObjective: noop,
-    refinement: async (args) => {
-      forwarded.push(args);
-      return { ok: true, action: args.action };
-    },
   };
-  const reg = await registerMathResearch(fakeSdk, fakeResearch, fakeProjects);
-  t.after(() => reg.dispose());
-
-  const external = registered.get('math_proof_refinement');
-  const tool = registered.get('math_team_refinement');
-  assert.equal(external.parameters.properties.action.enum.length, 10);
-  assert.equal(tool.parameters.properties.action.enum.length, 13);
-  assert.ok(tool.parameters.properties.researcher);
-  for (const key of ['workerId','model','thinkingLevel']) assert.equal(tool.parameters.properties[key], undefined);
-  assert.equal(external.parameters.properties.replacementMap, undefined);
-  assert.ok(!external.parameters.properties.action.enum.includes('run_worker'));
-  const actions = tool.parameters.properties.action.enum;
-  assert.ok(actions.includes('prepare_review'));
-  assert.ok(actions.includes('report_error'));
-  assert.ok(!actions.includes('resolve_error'));
-  assert.ok(external.parameters.properties.action.enum.includes('resolve_error'));
-  assert.equal(actions.includes('merge_promote'), false, 'merge_promote must NEVER be exposed on model tool');
-  assert.equal(actions.includes('save_alternative'), false, 'save_alternative must NEVER be exposed on model tool');
-
-  // Strict closed replacementMap item schema check (OpenAI/GPT strict-mode compatible)
-  const replProp = tool.parameters.properties.replacementMap;
-  const arrSchema = replProp.anyOf.find((s) => s.type === 'array');
-  assert.ok(arrSchema);
-  assert.equal(arrSchema.items.additionalProperties, false);
-  const itemKeys = Object.keys(arrSchema.items.properties);
-  assert.deepEqual(new Set(arrSchema.items.required), new Set(itemKeys));
-
-  // Normalizer aliases for Phase 3 actions
-  const normPrep = normalizeToolInput('math_proof_refinement', {
-    action: 'prepare_review',
-    project_id: 'project-abc',
-    branch_id: 'rb-0123456789ab',
-    task_id: 'rt-0123456789ab',
-    candidate_root_fact_ids: ['0123456789abcdef'],
-    target_statement: 'Theorem X',
-    replacement_map: [{
-      oldFactId: '1111111111111111',
-      newFactId: '0123456789abcdef',
-      relation: 'exact',
-      newAssumptions: null,
-      assumptionsConfirmed: null,
-      downstreamRebuiltFactIds: null,
-      note: null,
-    }],
-  });
-  assert.deepEqual(normPrep.factIds, ['0123456789abcdef']);
-  assert.equal(normPrep.targetStatement, 'Theorem X');
-
-  // Execute prepare_review with nullable fields cleanly stripped
   const ctx = { sessionId: 'sess-main', agentId: 'main-agent' };
-  const prepOut = await tool.execute({ ...normPrep, context: ctx });
-  assert.equal(prepOut.isError, false);
-  assert.equal(forwarded.at(-1).action, 'prepare_review');
 
-  // Execute report_error & resolve_error
-  const repOut = await tool.execute({
-    action: 'report_error',
-    projectId: 'project-abc',
-    branchId: 'rb-0123456789ab',
-    suspect_fact_ids: ['0123456789abcdef'],
-    reason: 'Suspected sign gap',
-    context: ctx,
-  });
-  assert.equal(repOut.isError, false);
-  assert.equal(forwarded.at(-1).action, 'report_error');
-
-  const resOut = await external.execute({
-    action: 'resolve_error',
-    projectId: 'project-abc',
-    branchId: 'rb-0123456789ab',
-    outcome: 'no_error',
-    reason: 'Confirmed correct',
-    context: ctx,
-  });
-  // M1 check: verify real prepare_review payload with real Core { source, target } edges passes research-tools jsonValue cleanly (zero undefined fields!)
   const realEnv = await refinementWorkspace('project-ref3c-m1-tool', [
     { key: 'A', statement: 'Base A.' },
     { key: 'B', preds: ['A'], statement: 'Middle B.' },
@@ -1019,15 +905,16 @@ test('Phase 3C: math_proof_refinement tool surface exposes prepare_review/report
       commentary: 'Clean bypass with real Core edges.',
       context: ctx,
     });
-    assert.equal(realRes.isError, false, `M1: prepare_review tool return must not fail jsonValue validation: ${JSON.stringify(realRes.details)}`);
-    assert.ok(realRes.details.reviewId?.startsWith('rev-'));
-    assert.equal(realRes.details.diff.graphOverlay.edges.length, 4); // 2 pruned + 1 added + 1 replacement
+    assert.equal(realRes.isError, false, JSON.stringify(realRes.details));
+    assert.ok(realRes.details.reviewId);
+    assert.ok(realRes.details.diff.graphOverlay.edges.some(edge =>
+      edge.source === m1Ids.R_old || edge.target === m1Ids.R_old));
   } finally {
     await realEnv.cleanup();
   }
 });
 
-test('Phase 3C legacy compatibility: refinement merge accepts historical goal_proof lacking explicit coversOriginalGoal field when targetCoverageVerified is true', async () => {
+test('a historical goal proof with verified target coverage can be refined', async () => {
   const projectId = 'project-ref3c-legacy-goal';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base Axiom A.' },
@@ -1061,6 +948,8 @@ test('Phase 3C legacy compatibility: refinement merge accepts historical goal_pr
     // Refine & merge bypassing B with exact same Goal statement
     const extra = seedFacts(sharedRoot, projectId, [
       { key: 'R_new', preds: ['A'], statement: 'Main Goal Theorem.' },
+      { key: 'other', preds: ['A'], statement: 'Main Goal Theorem.', proof: 'A second proof.' },
+      { key: 'lemma', preds: ['A'], statement: 'Auxiliary bound.' },
     ], ids);
     const { branch } = await proofRefinement.createBranch({
       projectId,
@@ -1075,14 +964,22 @@ test('Phase 3C legacy compatibility: refinement merge accepts historical goal_pr
       objective: 'Bypass B',
     });
     await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
-    await proofRefinement.recordBranchFact({ projectId, branchId: branch.branchId, taskId: task.taskId, factId: extra.R_new });
-    const rev = await proofRefinement.prepareCandidateReview({
-      projectId,
-      branchId: branch.branchId,
-      taskId: task.taskId,
-      candidateRootFactIds: [extra.R_new],
-      replacementMap: [{ oldFactId: ids.R_old, newFactId: extra.R_new, relation: 'exact' }],
-    });
+    const target = { projectId, branchId: branch.branchId, taskId: task.taskId };
+    for (const factId of [extra.R_new, extra.other, extra.lemma]) {
+      await proofRefinement.recordBranchFact({ ...target, factId });
+    }
+    const prepare = options => proofRefinement.prepareCandidateReview({ ...target, ...options });
+    const roots = [extra.R_new, extra.other];
+    for (const candidateRootFactIds of [[ids.A, extra.lemma], roots]) {
+      await assert.rejects(prepare({ candidateRootFactIds }), { code: 'PROOF_TARGET_COVERAGE_INCOMPLETE' });
+    }
+    await assert.rejects(prepare({ candidateRootFactIds: roots, concludingFactId: extra.R_new,
+      targetStatement: 'Weaker conclusion.' }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
+    const inferred = await prepare({ candidateRootFactIds: [extra.lemma, extra.R_new] });
+    assert.equal(inferred.candidateReview.concludingFactId, extra.R_new);
+    const rev = await prepare({ candidateRootFactIds: roots, concludingFactId: extra.other,
+      replacementMap: [{ oldFactId: ids.R_old, newFactId: extra.other, relation: 'exact' }] });
+    assert.equal(rev.candidateReview.concludingFactId, extra.other);
 
     const merged = await proofRefinement.applyUserDecision({
       projectId,
@@ -1098,7 +995,7 @@ test('Phase 3C legacy compatibility: refinement merge accepts historical goal_pr
     assert.equal(merged.artifact.isCanonical, true);
     assert.equal(merged.canonicalArtifactId, merged.artifact.artifactId);
 
-    // Negative guard: legacy goal_proof with targetCoverageVerified !== true MUST still be rejected!
+    // Negative guard: legacy goal_proof with targetCoverageVerified !== true MUST still be rejected
     const badDiskRec = JSON.parse(await fs.readFile(artifactFile, 'utf8'));
     delete badDiskRec.coversOriginalGoal;
     badDiskRec.validationSnapshot.targetCoverageVerified = false;

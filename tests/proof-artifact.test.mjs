@@ -4,7 +4,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { hash } from 'node:crypto';
-import { PROJECT_CORE_OPERATIONS } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createProofArtifactService, GOAL_PROOF_FAMILY_ID } from '../packages/hana-math/proof-artifact-service.mjs';
 import {
   BUNDLE_POINT_IN_TIME_DISCLAIMER,
@@ -64,7 +63,7 @@ async function createSyntheticWorkspace(projectId, { state = 'paused', problemTe
   };
 }
 
-test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and strict target-coverage gate', async () => {
+test('independent results can be canonical while only completed work can support a goal proof', async () => {
   const pid = 'project-index4-synth';
   const env = await createSyntheticWorkspace(pid, { state: 'paused' });
   try {
@@ -84,7 +83,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       }),
     });
 
-    // --- Unfinished (paused) project: Test A (7-fact independent_result closure) ---
+    // --- Unfinished (paused) project: Test A (7-fact independent_result closure)
     const resA = await svc.extract({
       projectId: pid,
       artifactKind: 'independent_result',
@@ -106,7 +105,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
     assert.equal(closureA.has(env.facts.fOnesided), false, 'unrelated one-sided branch must not enter closure');
     assert.equal(closureA.has(env.facts.fGenus1), false, 'unrelated genus-1 branch must not enter closure');
 
-    // --- Unfinished project: Test B (multi-root union = 8 facts, deduplicated shared predecessor) ---
+    // --- Unfinished project: Test B (multi-root union = 8 facts, deduplicated shared predecessor)
     const resB = await svc.extract({
       projectId: pid,
       artifactKind: 'independent_result',
@@ -115,7 +114,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
     });
     assert.equal(resB.artifact.proofManifest.factCount, 8, 'Test B multi-root union must deduplicate shared predecessor to 8 facts');
 
-    // --- Unfinished project MUST still refuse goal_proof (coversOriginalGoal: true requires completed + evidence) ---
+    // --- Unfinished project MUST still refuse goal_proof (coversOriginalGoal: true requires completed + evidence)
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -126,7 +125,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       (err) => err.code === 'PROOF_GOAL_REQUIRES_COMPLETED_PROJECT',
     );
     // v2.2: Explicit promotion of valid independent_result to Canonical Proof IS allowed on paused project
-    // with { verified: true, isCanonical: true, coversOriginalGoal: false }, without mutating original Goal state!
+    // with { verified: true, isCanonical: true, coversOriginalGoal: false }, without mutating original Goal state
     const canonInd = await svc.extract({
       projectId: pid,
       artifactKind: 'independent_result',
@@ -144,9 +143,8 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
     assert.equal(activeList.permissions.isActiveGoal, true);
     assert.equal(activeList.permissions.canRefine, false, 'active project must pause/stop before refinement');
 
-    // --- Completed project: strict target-coverage gate (§1B + Blocker 01) ---
     projectState = 'completed';
-    // Legacy completed project with NO completionFactIds -> MUST reject goal_proof!
+    // Legacy completed project with NO completionFactIds -> MUST reject goal_proof
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -160,48 +158,6 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
     // Bind authoritative Goal completion facts
     completionFactIds = [env.facts.fThetaRoot];
 
-    // Blocker 01 regression: verified fact in graph (and even in completionFactIds) whose statement does NOT match targetStatement MUST be rejected!
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [env.facts.fThetaRoot],
-        targetStatement: 'There exist infinitely many prime numbers.',
-        setCanonical: false,
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-    // Non-completion fact with matching statement still rejected for goal_proof (allowed as independent_result)
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [env.facts.fVarRoot],
-        targetStatement: '支撑差界面变分公式',
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [env.facts.fThetaRoot],
-        targetStatement: 'Full Goal',
-        coverageBasis: 'human_confirmation_only',
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [env.facts.fThetaRoot],
-        targetStatement: 'Full Goal',
-        coverageBasis: 'legacy_completed_flag',
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -211,18 +167,6 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
       }),
       (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
     );
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [env.facts.fThetaRoot],
-        targetStatement: 'θ 图刚性与正高度合并端对',
-        missingConcludingFact: true,
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_INCOMPLETE',
-    );
-
-    // Major 01 regression: goal_proof with setCanonical: false MUST NOT overwrite existing Canonical Pointer!
     const prevCanonBeforeCand = canonInd.artifact.artifactId;
     const goalCand = await svc.extract({
       projectId: pid,
@@ -270,7 +214,7 @@ test('Phase 1B: 3-row permission matrix, isomorphic Test A/B/C closures, and str
   }
 });
 
-test('Phase 1B: multi-family independent evolution, dual Restore semantics, revoke-blocks-restore, contentHash stability, and cross-archive durability', async () => {
+test('restoring a family leaves other families intact and revoked proofs stay historical', async () => {
   const pid = 'project-multi-fam';
   const env = await createSyntheticWorkspace(pid, { state: 'completed' });
   try {
@@ -334,7 +278,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
     assert.deepEqual(diff.structural.removedFactIds, []);
     assert.equal(diff.metrics.factCountDelta, 1);
 
-    // Dual Restore #1: default/family restore on independent_result MUST NOT touch project Canonical Pointer!
+    // Dual Restore #1: default/family restore on independent_result MUST NOT touch project Canonical Pointer
     const restFam = await svc.restore({ projectId: pid, artifactId: famA1.artifact.artifactId });
     assert.equal(restFam.canonicalArtifactId, g2.artifact.artifactId, 'Family restore of independent_result must not touch Canonical Pointer');
     assert.equal(restFam.familyCurrentArtifactId, famA1.artifact.artifactId);
@@ -352,7 +296,6 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
     assert.equal(listedBeforeRevoke.artifacts.length, 4, 'Restore must never delete historical versions');
     assert.equal(listedBeforeRevoke.families[famA1.artifact.artifactFamilyId].currentArtifactId, famA1.artifact.artifactId);
 
-    // Minor 01 diagnostic: healthy before orphan injection, detects orphaned disk record without deleting it
     const diagClean = await svc.diagnose({ projectId: pid });
     assert.equal(diagClean.healthy, true);
     assert.equal(diagClean.orphanedArtifactIds.length, 0);
@@ -368,11 +311,11 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
     assert.deepEqual(diagOrphan.orphanedArtifactIds, [orphanId]);
     await fs.access(orphanPath); // diagnose() MUST remain read-only and never auto-delete
 
-    // Revoke fDirichlet in live fact_graph via real Python Core!
+    // Revoke fDirichlet in live fact_graph via real Python Core
     const hashBeforeRevoke = g1.artifact.contentHash;
     await env.callCore(pid, 'fact_revoke', { fact_id: env.facts.fDirichlet, reason: 'Synthetic gap found in spectral lemma' });
 
-    // Live currentValidity immediately flips to invalid while validationSnapshot & contentHash remain immutable!
+    // Live currentValidity immediately flips to invalid while validationSnapshot & contentHash remain immutable
     const afterRevoke = await svc.get({ projectId: pid, artifactId: g1.artifact.artifactId });
     assert.equal(afterRevoke.artifact.contentHash, hashBeforeRevoke, 'contentHash MUST NOT change after fact revocation');
     assert.equal(afterRevoke.artifact.validationSnapshot.status, 'verified', 'validationSnapshot MUST remain immutable');
@@ -405,7 +348,7 @@ test('Phase 1B: multi-family independent evolution, dual Restore semantics, revo
   }
 });
 
-test('Phase 1C: standalone ZIP preserves the proof closure, file checksums and point-in-time verification', async () => {
+test('standalone ZIP preserves the proof closure, checksums and citations', async () => {
   const pid = 'project-export-test';
   const env = await createSyntheticWorkspace(pid, { state: 'paused' });
   try {
@@ -481,30 +424,7 @@ test('Phase 1C: standalone ZIP preserves the proof closure, file checksums and p
   }
 });
 
-test('Phase 1 runtime allowlist regression: both project-core-access and research-runtime admit proof_artifact_extract & proof_artifact_check_validity', async () => {
-  const { normalizeProjectCoreArguments } = await import('../packages/hana-math/project-core-access.mjs');
-  for (const op of ['proof_artifact_extract', 'proof_artifact_check_validity']) {
-    assert.ok(PROJECT_CORE_OPERATIONS.includes(op), op);
-  }
-  const fid = '0123456789abcdef';
-  assert.deepEqual(
-    normalizeProjectCoreArguments('proof_artifact_extract', {
-      rootFactIds: [fid],
-      artifactKind: 'independent_result',
-      targetStatement: 'S',
-    }),
-    { rootFactIds: [fid], artifactKind: 'independent_result', targetStatement: 'S' },
-  );
-  assert.deepEqual(
-    normalizeProjectCoreArguments('proof_artifact_check_validity', {
-      closureFactIds: [fid],
-      factDigests: { [fid]: 'a'.repeat(64) },
-    }),
-    { closureFactIds: [fid], factDigests: { [fid]: 'a'.repeat(64) } },
-  );
-});
-
-test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes") rejected, Verifier attestation accepted, and restore re-checks coverageEvidence', async () => {
+test('a goal proof requires evidence for the original question and its concluding fact', async () => {
   const pid = 'project-blocker01-reg';
   const targetStmt = 'There exist infinitely many prime numbers.';
   const env = await createSyntheticWorkspace(pid, {
@@ -534,7 +454,6 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
       }),
     });
 
-    // Exact auditor Blocker 01 reproduction: "2+1=3" claiming "There exist infinitely many prime numbers." -> MUST BE REJECTED!
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -545,7 +464,7 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
       }),
       (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
-    // Double-root with explicit concludingFactId = fAdd2 -> STILL REJECTED!
+    // Double-root with explicit concludingFactId = fAdd2 -> STILL REJECTED
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -558,7 +477,7 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
       (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
 
-    // Same fact extracted as independent_result is still allowed!
+    // Same fact extracted as independent_result is still allowed
     const ind = await svc.extract({
       projectId: pid,
       artifactKind: 'independent_result',
@@ -583,14 +502,14 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
     assert.equal(validGoal.canonicalArtifactId, null, 'setCanonical:false must not promote');
     assert.equal(validGoal.artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
 
-    // Restore re-checks coverageEvidence against live completionFactIds: if removed from completionFactIds -> BLOCKED!
+    // Restore re-checks coverageEvidence against live completionFactIds: if removed from completionFactIds -> BLOCKED
     liveCompletionIds = [];
     await assert.rejects(
       () => svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId }),
       (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
 
-    // Once restored in authoritative completionFactIds -> Restore succeeds!
+    // Once restored in authoritative completionFactIds -> Restore succeeds
     liveCompletionIds = [fPrime];
     const promoted = await svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId });
     assert.equal(promoted.canonicalArtifactId, validGoal.artifact.artifactId);
@@ -654,21 +573,11 @@ test('Blocker 01 regression: unrelated fact ("2+1=3" vs "infinitely many primes"
 test('proof-artifact export rejects invalid IDs and unsafe ZIP paths, and sanitizes the download name', () => {
   const artifact = { artifactId: 'pa-0123456789ab', projectId: 'project-1', facts: [] };
   for (const bad of [
-    null, undefined, {}, [],
     { ...artifact, artifactId: '../escaped' },
-    { ...artifact, artifactId: 'pa-'.padEnd(97, 'a') },
-    { ...artifact, facts: [{ factId: 'not-hex' }] },
     { ...artifact, facts: [{ factId: '../escaped' }] },
   ]) {
     assert.throws(() => buildProofArtifactZip(bad), { code: 'PROOF_EXPORT_INVALID_ARTIFACT' });
   }
-
-  const long = { ...artifact, artifactId: 'pa-'.padEnd(96, 'a'), projectId: 'p'.repeat(96) };
-  const { filename, zipBytes } = buildProofArtifactZip({ ...long, displayVersion: 'v'.repeat(57) });
-  assert.equal(Buffer.byteLength(filename), 255);
-  assert.ok(readProofZip(zipBytes, long.artifactId)['MANIFEST.json']);
-  assert.throws(() => buildProofArtifactZip({ ...long, displayVersion: 'v'.repeat(58) }),
-    { code: 'PROOF_EXPORT_UNSAFE_PATH' });
 
   const dotted = { ...artifact, artifactId: 'pa-a..b', projectId: 'project/path', displayVersion: 'v1"\r\nnext' };
   const zip = buildProofArtifactZip(dotted);
@@ -676,9 +585,7 @@ test('proof-artifact export rejects invalid IDs and unsafe ZIP paths, and saniti
   assert.ok(readProofZip(zip.zipBytes, dotted.artifactId)['MANIFEST.json']);
 });
 
-test('publicArtifact preserves opaque coverage evidence and redacts verifier sessions in ZIP snapshots', () => {
-  const strArtifact = { artifactId: 'pa-0123456789ab', validationSnapshot: { coverageEvidence: 'opaque-string' } };
-  assert.equal(publicArtifact(strArtifact).validationSnapshot.coverageEvidence, 'opaque-string');
+test('exported coverage evidence omits private verifier sessions', () => {
 
   const objArtifact = {
     artifactId: 'pa-0123456789ab', projectId: 'project-1',

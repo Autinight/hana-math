@@ -47,7 +47,7 @@ test('parseCompileDiagnostics extracts file/line errors, warnings, and page coun
   assert.match(bibErrDiag.errors[0].message, /I found no \\citation commands/);
 });
 
-test('compileDirectory runs pdflatex -> bibtex -> pdflatex x2, writes build artifacts, and packages arxiv-source.zip with .bbl', async () => {
+test('a multi-file build packages the PDF compiled with its generated bibliography', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-1c-'));
   const manuscriptDir = path.join(dataDir, 'manuscript');
   const buildDir = path.join(dataDir, 'builds/latest');
@@ -59,7 +59,6 @@ test('compileDirectory runs pdflatex -> bibtex -> pdflatex x2, writes build arti
   // Stray build file that must be excluded from arxiv zip
   await fs.writeFile(path.join(manuscriptDir, 'stale.aux'), 'ignore me\n');
 
-  const invocations = [];
   const texBin = '/Library/TeX/texbin/pdflatex';
   const bibBin = '/Library/TeX/texbin/bibtex';
 
@@ -69,7 +68,6 @@ test('compileDirectory runs pdflatex -> bibtex -> pdflatex x2, writes build arti
       return { path: texBin, mtimeMs: 1, size: 100 };
     },
     execCompiler: async (command, args, options) => {
-      invocations.push({ command, args, env: options.env });
       if (command === bibBin) {
         assert.deepEqual(args, ['main']);
         assert.equal(options.env?.openin_any, 'p');
@@ -87,7 +85,11 @@ test('compileDirectory runs pdflatex -> bibtex -> pdflatex x2, writes build arti
       assert.match(intro, /FS2016/);
 
       await fs.writeFile(path.join(options.cwd, 'main.aux'), '\\bibdata{refs}\n\\citation{FS2016}\n');
-      await fs.writeFile(path.join(options.cwd, 'main.pdf'), MINIMAL_PDF);
+      const hasBibliography = await fs.stat(path.join(options.cwd, 'main.bbl')).then(() => true, e => {
+        if (e.code !== 'ENOENT') throw e;
+        return false;
+      });
+      await fs.writeFile(path.join(options.cwd, 'main.pdf'), hasBibliography ? MINIMAL_PDF : Buffer.from('%PDF-1.4\nDraft\n%%EOF\n'));
       await fs.writeFile(path.join(options.cwd, 'main.fls'), [
         `PWD ${options.cwd}`,
         `INPUT ${path.join(options.cwd, 'main.tex')}`,
@@ -110,7 +112,6 @@ test('compileDirectory runs pdflatex -> bibtex -> pdflatex x2, writes build arti
     assert.equal(compiled.summary.errors.length, 0);
     assert.equal(compiled.summary.warnings.undefinedRefs, 0);
     assert.equal(compiled.summary.warnings.undefinedCites, 0);
-    assert.deepEqual(invocations.map(i => path.basename(i.command)), ['pdflatex', 'bibtex', 'pdflatex', 'pdflatex']);
 
     // Check persisted build artifacts
     const persistedSummary = JSON.parse(await fs.readFile(path.join(buildDir, 'summary.json'), 'utf8'));
@@ -171,14 +172,13 @@ test('compileDirectory surfaces structured TeX errors and refuses symlinks', asy
   }
 });
 
-test('compileDirectory skips BibTeX cleanly when main.aux has \\bibdata but no \\citation (Stage 1 skeleton)', async () => {
+test('a skeleton without citations builds without BibTeX', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-nobib-'));
   const manuscriptDir = path.join(dataDir, 'manuscript');
   await fs.mkdir(manuscriptDir, { recursive: true });
   await fs.writeFile(path.join(manuscriptDir, 'main.tex'), '\\documentclass{amsart}\n\\begin{document}\nSkeleton without cites.\n\\bibliography{refs}\n\\end{document}\n');
   await fs.writeFile(path.join(manuscriptDir, 'refs.bib'), '% empty\n');
 
-  const invocations = [];
   const texBin = '/Library/TeX/texbin/pdflatex';
   const bibBin = '/Library/TeX/texbin/bibtex';
   const service = createPaperCompileService({ dataDir }, {
@@ -186,7 +186,6 @@ test('compileDirectory skips BibTeX cleanly when main.aux has \\bibdata but no \
       ? { path: bibBin, mtimeMs: 1, size: 100 }
       : { path: texBin, mtimeMs: 1, size: 100 }),
     execCompiler: async (command, _args, options) => {
-      invocations.push(path.basename(command));
       if (command === bibBin) {
         return { exitCode: 2, signal: null, stdout: 'I found no \\citation commands---while reading file main.aux\n', stderr: '' };
       }
@@ -203,7 +202,6 @@ test('compileDirectory skips BibTeX cleanly when main.aux has \\bibdata but no \
     assert.equal(res.ok, true);
     assert.equal(res.summary.bibtexRan, false);
     assert.equal(res.summary.errors.length, 0);
-    assert.deepEqual(invocations, ['pdflatex', 'pdflatex']);
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }

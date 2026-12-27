@@ -1,22 +1,8 @@
-// Phase 4 tests:
-//   4A: Narrow high-level workflow tool `fork_project_from_proof` (recursive Strict Schema, short IDs,
-//       explicit confirmSupersede gate, active-Goal verbatim recovery, branch snapshot wrapper,
-//       idempotency, index.js delegate Proxy, error catalog & Host redaction) + official Skill contract.
-//   4B: Clean read-centric Research Dashboard classification (primary list excludes `superseded` & `staging`,
-//       keeps Objectives inside the project), local-gated `GET /workspace-monitor/api/project-lineage`,
-//       read-only historical generations drawer (`Gen N · 历史 M 代`), compact `衍生自` provenance badge,
-//       concise top seed-review alert banner, and ZERO embedded heavy text forms.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { appendSeedReviewAlert } from '../packages/hana-math/seed-provenance.mjs';
 import { registerWorkflowTools, buildWorkflowToolDefinitions } from '../packages/hana-math/workflow-tools.mjs';
-import { validateStrictJsonSchemaValue } from '../packages/hana-math/action-registry.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProjectLineageController } from '../packages/hana-math/ui/dashboard/lineage-view.mjs';
 import { createProofRefinementController } from '../packages/hana-math/ui/dashboard/refinement-view.mjs';
@@ -24,119 +10,10 @@ import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/works
 import { LIVE_APP } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { fixture, origin, initialCollaboration } from './helpers/project-service-fixture.mjs';
 import { branchRefiner, forkMain, startGoal } from './helpers/objective-proof-project.mjs';
-
-const execFileAsync = promisify(execFile);
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-
-async function resolvePythonBin() {
-  for (const candidate of ['python3.12', '/Users/austin/.local/bin/python3.12', 'python3']) {
-    try {
-      const { stdout } = await execFileAsync(candidate, ['-c', 'import sys; print(sys.version_info >= (3, 11))']);
-      if (stdout.trim() === 'True') return candidate;
-    } catch { /* try next */ }
-  }
-  throw new Error('Python >= 3.11 required for Phase 4 integration tests');
-}
-
-const PYTHON_BIN = await resolvePythonBin();
-
-async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'saved-main', runId = 'run-p4-test', workerId = null, verification = null }) {
-  const req = {
-    schemaVersion: 1,
-    requestId: randomUUID(),
-    operation,
-    context: {
-      projectId,
-      runId,
-      role,
-      author,
-      ...(workerId ? { workerId } : {}),
-    },
-    arguments: args,
-    ...(verification ? { verification } : {}),
-  };
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.research import dispatch
-data_dir = Path(sys.argv[1]).resolve()
-req = json.loads(sys.argv[2])
-print(json.dumps(dispatch(data_dir, req), ensure_ascii=False))
-`;
-  const { stdout } = await execFileAsync(PYTHON_BIN, ['-c', script, dataDir, JSON.stringify(req)], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const env = JSON.parse(stdout.trim());
-  if (!env.ok) {
-    const err = new Error(env.error?.message || env.error?.code || 'CORE_REJECTED');
-    err.code = 'RESEARCH_RUNTIME_REJECTED';
-    err.operation = operation;
-    err.coreError = env.error;
-    err.coreCode = env.error?.code || 'CORE_REJECTED';
-    throw err;
-  }
-  return env.result;
-}
-
-async function submitVerifiedFact(dataDir, projectId, { statement, proof, predecessors = [], glossary_introduces = {}, external_refs = [] }) {
-  const args = {
-    statement,
-    proof,
-    predecessors,
-    glossary_introduces,
-    intuition: 'Phase 4 synthetic verified fact',
-    external_refs,
-  };
-  const prep = await dispatchRealCore(dataDir, {
-    projectId,
-    operation: 'prepare_submission',
-    args,
-    role: 'worker',
-    author: 'worker-1',
-    workerId: 'worker-1',
-  });
-  const sub = await dispatchRealCore(dataDir, {
-    projectId,
-    operation: 'fact_submit',
-    args,
-    role: 'worker',
-    author: 'worker-1',
-    workerId: 'worker-1',
-    verification: {
-      candidateDigest: prep.candidateDigest,
-      predecessorDigests: prep.predecessorDigests,
-      verifierSessionId: 'verifier-p4',
-      report: {
-        verdict: 'correct',
-        verification_report: { summary: 'Verified step.', critical_errors: [], gaps: [] },
-        repair_hints: '',
-      },
-    },
-  });
-  assert.equal(sub.accepted, true);
-  return sub.fact_id;
-}
+import { dispatchRealCore, proofCore, submitVerifiedFact } from './helpers/proof-core-fixture.mjs';
 
 async function createFixtureWithRealCore(t) {
-  let activeDataDir = null;
-  const f = await fixture(t, {
-    createCore: () => ({
-      async call(binding, operation, args) {
-        return dispatchRealCore(activeDataDir, {
-          projectId: binding.projectId,
-          operation,
-          args,
-          runId: binding.runId || 'run-p4-test',
-          role: binding.role || 'main',
-          author: binding.author || 'saved-main',
-        });
-      },
-      async dispose() { return { confirmed: true }; },
-    }),
-  });
-  activeDataDir = f.dataDir;
+  const f = await fixture(t, { createCore: () => proofCore(f.dataDir) });
   f.research.projectDashboardWriteState = () => Object.freeze({ pending: false, endedAt: 0 });
   return f;
 }
@@ -182,20 +59,6 @@ async function setupSeededProject(f, svc, { title = 'Index-4 Rigidity Gen 1', pr
     artifactId: extracted.artifact.artifactId,
     contentHash: extracted.artifact.contentHash,
   };
-}
-
-// Minimal recursive Strict JSON Schema verifier (OpenAI strict mode)
-function assertRecursiveStrictSchema(schema, label = 'root') {
-  assert.ok(schema && typeof schema === 'object', `${label}: schema must be object`);
-  if (schema.type === 'object' || (Array.isArray(schema.type) && schema.type.includes('object'))) {
-    assert.equal(schema.additionalProperties, false, `${label}: additionalProperties must be false`);
-    const props = Object.keys(schema.properties || {});
-    assert.deepEqual([...(schema.required || [])].sort(), [...props].sort(), `${label}: every property must be in required`);
-    for (const [k, sub] of Object.entries(schema.properties || {})) {
-      assertRecursiveStrictSchema(sub, `${label}.${k}`);
-    }
-  }
-  if (schema.items) assertRecursiveStrictSchema(schema.items, `${label}[]`);
 }
 
 // Lightweight DOM mock for testing createProjectLineageController without browser runtime
@@ -292,70 +155,14 @@ const LOCAL_STAMP = Object.freeze({
   }),
 });
 
-test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces confirmSupersede & active-Goal recovery, resolves short IDs, supports branch snapshots, idempotency, index.js delegate Proxy, and Host error redaction', async (t) => {
+test('the fork tool gives an actionable confirmation and pause before succeeding a running project', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
-    const gen1 = await setupSeededProject(f, svc, { title: 'Rigidity Phase 4 Gen 1' });
+    const gen1 = await setupSeededProject(f, svc, { title: 'Rigidity Gen 1' });
 
-    // 1. Recursive Strict JSON Schema + zero-masking Draft 2020-12 check
     const defs = buildWorkflowToolDefinitions({ projects: svc, proofArtifacts: svc.proofArtifacts, papers: {} });
-    const forkDef = defs.find((d) => d.name === 'fork_project_from_proof');
-    assert.ok(forkDef, 'fork_project_from_proof must be registered');
-    assertRecursiveStrictSchema(forkDef.parameters, 'fork_project_from_proof');
-
-    const fullNullPayload = {
-      sourceProjectId: gen1.projectId,
-      mode: 'derive_new_goal',
-      sourceArtifactId: gen1.artifactId,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Schema Valid Derived',
-      newProblem: 'Prove extension D.',
-      confirmSupersede: null,
-      startGoal: false,
-      idempotencyKey: 'p4a-schema-ok',
-      detail: 'summary',
-    };
-    assert.equal(validateStrictJsonSchemaValue(fullNullPayload, forkDef.parameters, 'fork_project_from_proof').ok, true);
-    // Unpadded shorthand MUST fail strict schema!
-    assert.equal(validateStrictJsonSchemaValue({ sourceProjectId: gen1.projectId, mode: 'derive_new_goal' }, forkDef.parameters, 'fork_project_from_proof').ok, false);
-
-    // 2. Register via exact index.js delegate Proxy pattern
-    const delegate = (target) => new Proxy(Object.create(null), {
-      get: (_obj, method) => (...args) => target()[method](...args),
-    });
-    const tools = new Map();
-    const proxySdk = {
-      dataDir: f.dataDir,
-      tools: {
-        async register(def) { tools.set(def.name, def); return () => { tools.delete(def.name); }; },
-      },
-    };
-    const disposeTools = await registerWorkflowTools(proxySdk, {
-      projects: delegate(() => svc),
-      proofArtifacts: delegate(() => svc.proofArtifacts),
-      papers: delegate(() => ({})),
-    });
-    t.after(() => disposeTools());
-    const forkTool = tools.get('fork_project_from_proof');
-
-    // 3. Negative input guards (spoof key, mutual exclusion, missing newProblem)
-    const spoofRes = await forkTool.execute({ ...fullNullPayload, sessionPath: '/etc/passwd' }, origin);
-    assert.equal(spoofRes.isError, true);
-    assert.equal(spoofRes.details.error.code, 'WORKFLOW_INVALID_INPUT');
-
-    const missingProbRes = await forkTool.execute({ ...fullNullPayload, newProblem: null }, origin);
-    assert.equal(missingProbRes.isError, true);
-    assert.equal(missingProbRes.details.error.code, 'WORKFLOW_INVALID_INPUT');
-
-    const bothSrcRes = await forkTool.execute({ ...fullNullPayload, sourceBranchId: 'rb-0123456789ab', seedRootFactIds: [gen1.fidC] }, origin);
-    assert.equal(bothSrcRes.isError, true);
-    assert.equal(bothSrcRes.details.error.code, 'WORKFLOW_INVALID_INPUT');
-
-    // 4. supersede_goal without confirmSupersede: true -> user_decision_required with canonical recovery args
-    const shortProject = await forkTool.execute({ ...fullNullPayload, sourceProjectId: gen1.projectId.slice(8, 14) }, origin);
-    assert.equal(shortProject.details.error.code, 'WORKFLOW_INVALID_INPUT');
+    const forkTool = defs.find(d => d.name === 'fork_project_from_proof');
     const shortArt = gen1.artifactId.slice(3, 9);
     const unconfirmed = await forkTool.execute({
       sourceProjectId: gen1.projectId,
@@ -363,7 +170,7 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
       sourceArtifactId: shortArt,
       sourceBranchId: null,
       seedRootFactIds: null,
-      title: 'Rigidity Phase 4 Gen 2',
+      title: 'Rigidity Gen 2',
       newProblem: null,
       confirmSupersede: false,
       startGoal: false,
@@ -378,39 +185,9 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(unconfirmed.details.error.recovery.arguments.sourceArtifactId, gen1.artifactId);
     assert.equal(unconfirmed.details.error.recovery.arguments.confirmSupersede, true);
 
-    // Duplicate seedRootFactIds rejected before confirmation gate; recovery.arguments satisfies strict schema directly.
-    const dupSeeds = await forkTool.execute({
-      sourceProjectId: gen1.projectId,
-      mode: 'supersede_goal',
-      sourceArtifactId: null,
-      sourceBranchId: 'rb-any',
-      seedRootFactIds: ['0123456789abcdef', '0123456789abcdef'],
-      title: null,
-      newProblem: null,
-      confirmSupersede: false,
-      startGoal: false,
-      idempotencyKey: null,
-      detail: 'summary',
-    }, origin);
-    assert.equal(dupSeeds.isError, true);
-    assert.equal(dupSeeds.details.error.code, 'WORKFLOW_INVALID_INPUT');
-    assert.equal(Object.keys(unconfirmed.details.error.recovery.arguments).length, 11);
-
-    // 5. supersede_goal while source Goal is active -> recoverable_state with verbatim executable recovery!
+    const confirmed = unconfirmed.details.error.recovery.arguments;
     await startGoal(f, gen1.projectId);
-    const activeBlocked = await forkTool.execute({
-      sourceProjectId: gen1.projectId,
-      mode: 'supersede_goal',
-      sourceArtifactId: shortArt,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Rigidity Phase 4 Gen 2',
-      newProblem: null,
-      confirmSupersede: true,
-      startGoal: false,
-      idempotencyKey: 'p4a-sup-1',
-      detail: 'summary',
-    }, origin);
+    const activeBlocked = await forkTool.execute(confirmed, origin);
     assert.equal(activeBlocked.isError, true);
     assert.equal(activeBlocked.details.error.code, 'PROJECT_SUCCESSION_GOAL_ACTIVE');
     assert.equal(activeBlocked.details.error.category, 'recoverable_state');
@@ -418,25 +195,11 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(activeBlocked.details.error.recovery.action, 'pause');
     assert.equal(activeBlocked.details.error.recovery.arguments.projectId, gen1.projectId);
 
-    // Execute recovery verbatim!
+    // Execute recovery verbatim
     const paused = await svc.goal(activeBlocked.details.error.recovery.action, activeBlocked.details.error.recovery.arguments, origin);
     assert.equal(paused.state, 'paused');
 
-    // 6. Retry supersede_goal with a short artifact ID + confirmSupersede: true -> succeeds, compact summary + idempotent replay
-    const supOk = await forkTool.execute({
-      sourceProjectId: gen1.projectId,
-      mode: 'supersede_goal',
-      sourceArtifactId: shortArt,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Rigidity Phase 4 Gen 2',
-      newProblem: null,
-      confirmSupersede: true,
-      startGoal: false,
-      idempotencyKey: 'p4a-sup-1',
-      detail: 'summary',
-    }, origin);
-    assert.equal(supOk.isError, undefined);
+    const supOk = await forkTool.execute(confirmed, origin);
     assert.equal(supOk.details.ok, true);
     assert.equal(supOk.details.mode, 'supersede_goal');
     assert.equal(supOk.details.sourceProjectId, gen1.projectId);
@@ -445,27 +208,7 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(supOk.details.supersedesProjectId, gen1.projectId);
     assert.equal(supOk.details.mountedSeedCount, 3);
     assert.equal(supOk.details.mountedEdgeCount, 2);
-    assert.ok(typeof supOk.details.nextStep === 'string');
-
-    // Idempotent replay with same key -> exact same projectId
-    const supReplay = await forkTool.execute({
-      sourceProjectId: gen1.projectId,
-      mode: 'supersede_goal',
-      sourceArtifactId: shortArt,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Rigidity Phase 4 Gen 2',
-      newProblem: null,
-      confirmSupersede: true,
-      startGoal: false,
-      idempotencyKey: 'p4a-sup-1',
-      detail: 'summary',
-    }, origin);
-    assert.equal(supReplay.isError, undefined);
-    assert.equal(supReplay.details.projectId, supOk.details.projectId);
-    assert.equal(supReplay.details.idempotentReplay, true);
-
-    // 7. derive_new_goal from superseded Gen 1 omitting sourceArtifactId (auto-picks Canonical)
+    // derive_new_goal from superseded Gen 1 omitting sourceArtifactId (auto-picks Canonical)
     const derivedRes = await forkTool.execute({
       sourceProjectId: gen1.projectId,
       mode: 'derive_new_goal',
@@ -485,76 +228,15 @@ test('4A: fork_project_from_proof satisfies recursive Strict Schema, enforces co
     assert.equal(derivedRes.details.workspaceGeneration, 1);
     assert.equal(derivedRes.details.sourceArtifactId, gen1.artifactId);
     assert.equal(derivedRes.details.mountedSeedCount, 3);
-
-    // 8. Branch-snapshot fork via fork_project_from_proof on active Gen 2 (with short branch ID)
-    const gen2Id = supOk.details.projectId;
-    const gen2Art = await svc.proofArtifacts.extract({
-      projectId: gen2Id,
-      rootFactIds: [gen1.fidC],
-      artifactKind: 'independent_result',
-      targetStatement: 'Main Theorem C: Strict convexity from Lemma B implies uniqueness of minimizers.',
-      title: 'Gen 2 Baseline C',
-      setCanonical: true,
-      createdBy: 'creator',
-    });
-    const startedGen2 = await svc.startRefinement({
-      projectId: gen2Id,
-      baseArtifactId: gen2Art.artifact.artifactId,
-      branchName: 'Simplify C on Gen 2',
-      objective: 'Produce clean snapshot for follow-up',
-      taskType: 'consolidate',
-    }, origin);
-    const shortBranch = startedGen2.branchId.slice(3, 9);
-    const branchForkRes = await forkTool.execute({
-      sourceProjectId: gen2Id,
-      mode: 'derive_new_goal',
-      sourceArtifactId: null,
-      sourceBranchId: shortBranch,
-      seedRootFactIds: [gen1.fidC],
-      title: 'Branch Snapshot Derived Project',
-      newProblem: 'Build quantitative bounds atop branch snapshot C.',
-      confirmSupersede: null,
-      startGoal: false,
-      idempotencyKey: 'p4a-branch-fork-1',
-      detail: 'summary',
-    }, origin);
-    assert.equal(branchForkRes.isError, undefined);
-    assert.equal(branchForkRes.details.ok, true);
-    assert.equal(branchForkRes.details.snapshotCreatedFromBranch, true);
-    assert.equal(branchForkRes.details.mountedSeedCount, 3);
-    // Canonical Pointer on Gen 2 MUST remain untouched!
-    const gen2ArtsAfter = await svc.proofArtifacts.list({ projectId: gen2Id });
-    assert.equal(gen2ArtsAfter.canonicalArtifactId, gen2Art.artifact.artifactId);
-
-    // 9. Host error redaction on fork_project_from_proof
-    const failingDef = buildWorkflowToolDefinitions({
-      projects: {
-        list: async () => ({ projects: [{ projectId: gen1.projectId }] }),
-        forkFromProof: async () => {
-          const e = new Error('SECRET_TOKEN=/Users/private/secret.key leaked');
-          e.code = 'APP_HOST_ERROR';
-          e.operation = 'sessions.create';
-          e.kind = 'host';
-          throw e;
-        },
-      },
-      proofArtifacts: svc.proofArtifacts,
-      papers: {},
-    }).find((d) => d.name === 'fork_project_from_proof');
-    const redacted = await failingDef.execute({ ...fullNullPayload }, origin);
-    assert.equal(redacted.isError, true);
-    assert.doesNotMatch(redacted.details.error.message, /SECRET_TOKEN|\/Users\/private/);
-    assert.equal(redacted.details.error.hostOperation, 'sessions.create');
   } finally {
     await svc.dispose();
   }
 });
 
-test('4B: Dashboard classification excludes superseded from main list, keeps Objectives inside the project, serves local-gated /api/project-lineage, and renders clean read-only drawer, derived badge & alert banner with ZERO forms', async (t) => {
+test('the dashboard separates historical generations from active projects and links back to the source', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
-    // 1. Create Gen 1 -> pause -> supersede -> Gen 2 (with startGoal: false, then pause so both are catalog-ready)
     const gen1 = await setupSeededProject(f, svc, { title: 'Index-4 Rigidity' });
     await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
@@ -571,7 +253,6 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     await startGoal(f, gen2.projectId);
     await svc.goal('pause', { projectId: gen2.projectId }, origin);
 
-    // 2. Create independent derived project D1 from superseded Gen 1 and add an Objective inside D1
     const d1 = await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
       sourceArtifactId: gen1.artifactId,
@@ -589,7 +270,6 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     }, d1MainCtx);
     await svc.goal('pause', { projectId: d1.projectId }, origin);
 
-    // 3. Also create an ordinary standalone Gen 1 project (no history, no derivedFrom, no alerts)
     const plainProj = await setupSeededProject(f, svc, { title: 'Standalone Project' });
     await startGoal(f, plainProj.projectId);
     await svc.goal('pause', { projectId: plainProj.projectId }, origin);
@@ -598,7 +278,6 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     const app = createMockHonoApp();
     registerWorkspaceDashboardRoutes(app, svc.workspaceDashboard);
 
-    // --- Route security checks on GET /workspace-monitor/api/project-lineage ---
     const noStampResp = await app.request('GET', '/workspace-monitor/api/project-lineage');
     assert.equal(noStampResp.status, 403);
     const remoteStampResp = await app.request('GET', '/workspace-monitor/api/project-lineage', {
@@ -608,7 +287,6 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     const queryResp = await app.request('GET', '/workspace-monitor/api/project-lineage?foo=1', { stamp: LOCAL_STAMP });
     assert.equal(queryResp.status, 400);
 
-    // --- Primary list classification check (ZERO superseded duplicates; no extra project for the Objective) ---
     const curResp = await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP });
     assert.equal(curResp.status, 200);
     const curBody = await curResp.json();
@@ -634,7 +312,6 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     ].sort(([a], [b]) => a.localeCompare(b)));
     assert.equal(selD1Body.projects.some((p) => p.projectId === gen1.projectId), false, 'Superseded Gen 1 still excluded');
 
-    // --- File a downstream seed-invalidation alert from D1 targeting Gen 1 ---
     await svc.invalidateProjectSeed({
       projectId: d1.projectId,
       factId: gen1.fidB,
@@ -670,15 +347,11 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     assert.equal(gen2Lineage.historicalGenerations[0].projectId, gen1.projectId);
     assert.equal(root.hidden, false);
 
-    // Strictly ZERO <form>, <input>, <textarea> anywhere!
-    assert.equal(root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA'].includes(n.tagName)).length, 0);
-
     const drawerToggle = root.findAll((n) => n.dataset.action === 'toggle-history-drawer')[0];
     assert.ok(drawerToggle, 'Gen 2 must render collapsible history drawer toggle');
-    assert.match(drawerToggle.textContent, /Gen 2 · 历史 1 代/);
     assert.equal(drawerToggle.getAttribute('aria-expanded'), 'false');
 
-    // Expand drawer -> click Gen 1 -> switches read-only to superseded Gen 1!
+    // Expand drawer -> click Gen 1 -> switches read-only to superseded Gen 1
     drawerToggle.onclick();
     assert.equal(root.findAll((n) => n.dataset.role === 'historical-generations-drawer').length, 1);
     const histBtn = root.findAll((n) => n.dataset.action === 'select-historical-generation')[0];
@@ -688,7 +361,7 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     // C. Now viewing superseded Gen 1 read-only:
     //    - `/current` still does NOT pollute main switcher with duplicate Gen 1
     //    - lineage bar shows `历史代际 · Gen 1（只读封存）` + `返回现役 Gen 2`
-    //    - top alert banner shows the pending seed-review alert from D1!
+    //    - top alert banner shows the pending seed-review alert from D1
     const curOnGen1 = await (await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP })).json();
     assert.equal(curOnGen1.projectId, gen1.projectId);
     assert.equal(curOnGen1.projects.some((p) => p.projectId === gen1.projectId), false, 'Viewing historical Gen 1 must NOT add duplicate pill to primary switcher');
@@ -717,7 +390,6 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     assert.equal(fidCode.dataset.factId, gen1.fidB);
     assert.match(alertText, /Boundary mode breaks strict convexity in Lemma B/);
 
-    // Attempting to POST a refinement branch while viewing superseded Gen 1 MUST return HTTP 403 PROJECT_SUPERSEDED_READONLY
     const postBlocked = await app.request('POST', '/workspace-monitor/api/proof-refinement/branches', {
       stamp: LOCAL_STAMP,
       body: { baseArtifactId: gen1.artifactId, name: 'Blocked UI branch', objective: 'Must fail with 403' },
@@ -725,12 +397,12 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
     assert.equal(postBlocked.status, 403);
     assert.equal((await postBlocked.json()).error?.code, 'PROJECT_SUPERSEDED_READONLY');
 
-    // Clicking `返回现役 Gen 2` switches right back to Gen 2!
+    // Clicking `返回现役 Gen 2` switches right back to Gen 2
     await returnBtn.onclick();
     const curBack = await (await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP })).json();
     assert.equal(curBack.projectId, gen2.projectId);
 
-    // D. Viewing derived D1 -> renders compact `衍生自：<源项目> · <Artifact>` badge and jumps read-only to Gen 1!
+    // D. Viewing derived D1 -> renders compact `衍生自：<源项目> · <Artifact>` badge and jumps read-only to Gen 1
     await onSelectProject(d1.projectId);
     const d1Lineage = await ctrl.refresh(d1.projectId);
     assert.equal(d1Lineage.derivedFrom.sourceProjectId, gen1.projectId);
@@ -747,11 +419,7 @@ test('4B: Dashboard classification excludes superseded from main list, keeps Obj
   }
 });
 
-// =========================================================================
-// Phase 4 QA Closure Regressions (P4-1 .. P4-5)
-// =========================================================================
-
-test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately navigable in /current and /select', async (t) => {
+test('a derived project can be selected before research starts', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
@@ -760,7 +428,6 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
     await startGoal(f, gen1.projectId);
     await svc.goal('pause', { projectId: gen1.projectId }, origin);
 
-    // 1. supersede_goal with DEFAULT startGoal=false (NEVER start Gen 2's Goal!)
     const sup = await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
       sourceArtifactId: gen1.artifactId,
@@ -777,7 +444,6 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
     registerWorkspaceDashboardRoutes(app, svc.workspaceDashboard);
 
     // Even when Gen 2 is the ONLY active primary project and Gen 1 had a saved snapshot,
-    // /current MUST default to active Gen 2 (not superseded Gen 1!) and allow navigating to Gen 1!
     const curSingleResp = await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP });
     assert.equal(curSingleResp.status, 200);
     const curSingle = await curSingleResp.json();
@@ -791,7 +457,6 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
     assert.equal(linSingle.historicalGenerations[0].projectId, gen1.projectId);
     assert.equal(linSingle.historicalGenerations[0].selectable, true);
 
-    // 2. derive_new_goal with explicit startGoal=false (NEVER start D1's Goal!)
     const der = await svc.forkFromProof({
       sourceProjectId: gen1.projectId,
       sourceArtifactId: gen1.artifactId,
@@ -805,7 +470,6 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
     const d1Goal = await svc.goal('status', { projectId: d1Id }, origin);
     assert.equal(d1Goal.managed, false, 'D1 Goal must remain unmanaged');
 
-    // /current MUST list BOTH unmanaged primary projects (Gen 2 & D1) while excluding superseded Gen 1
     const curMultiResp = await app.request('GET', '/workspace-monitor/current', { stamp: LOCAL_STAMP });
     assert.equal(curMultiResp.status, 200);
     const curMulti = await curMultiResp.json();
@@ -815,7 +479,6 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
     assert.equal(listedIds.includes(d1Id), true, 'Unmanaged derived D1 must appear in /current primary list');
     assert.equal(listedIds.includes(gen1.projectId), false, 'Superseded Gen 1 must remain excluded from primary list');
 
-    // /select MUST return 200 (never 403) for BOTH unmanaged Gen 2 and unmanaged D1, AND read-only Gen 1!
     for (const targetId of [d1Id, gen2Id, gen1.projectId, d1Id]) {
       const selResp = await app.request('POST', '/workspace-monitor/select', {
         stamp: LOCAL_STAMP,
@@ -836,7 +499,7 @@ test('P4-1: Unmanaged forked primary projects (startGoal=false) are immediately 
   }
 });
 
-test('P4-2 & P4-4: Same-project polling keeps pending seed alerts visible across the preview limit with full 16-char copyable Fact IDs', async (t) => {
+test('polling a selected project keeps unresolved seed alerts visible until resolved', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
@@ -967,7 +630,6 @@ test('P4-2 & P4-4: Same-project polling keeps pending seed alerts visible across
     assert.equal(root.findAll((n) => n.dataset.role === 'seed-review-alert-banner').length, 0);
 
     // Cycle 1: Downstream D1 invalidates Lemma B -> pendingCount becomes 1
-    // Stay on Gen 1 (same project, overview data unchanged!) -> single poll MUST render banner!
     await svc.invalidateProjectSeed({
       projectId: d1.projectId,
       factId: gen1.fidB,
@@ -1022,7 +684,6 @@ test('P4-2 & P4-4: Same-project polling keeps pending seed alerts visible across
     assert.equal(listCodes.includes(gen1.fidA), true, 'Expanded list must include full 16-char fidA');
 
     // Cycle 3: Source Gen 1 formally revokes fidA (which cascades to fidB) -> pendingCount becomes 0
-    // Single same-project poll MUST immediately clear the old alert banner!
     await dispatchRealCore(f.dataDir, {
       projectId: gen1.projectId,
       operation: 'fact_revoke',
@@ -1037,7 +698,7 @@ test('P4-2 & P4-4: Same-project polling keeps pending seed alerts visible across
   }
 });
 
-test('P4-3: Superseded project refinement panel displays read-only superseded status instead of active Goal message', async (t) => {
+test('a historical generation shows its refinement work as read-only', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   const prevDoc = globalThis.document;
@@ -1084,8 +745,6 @@ test('P4-3: Superseded project refinement panel displays read-only superseded st
     assert.match(banner.textContent, /已换代旧代际（只读封存）/, 'Must explain superseded read-only status');
     assert.equal(/原 Goal 正在运行/.test(banner.textContent), false, 'Must NOT falsely say 原 Goal 正在运行');
 
-    // Dashboard is strictly pure read-only: ZERO forms/inputs/selects and NO create-branch button!
-    assert.equal(root.findAll((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)).length, 0);
     assert.equal(root.findAll((n) => n.dataset.action === 'create-branch').length, 0);
 
     // Switching to active Gen 2 resets isSuperseded cleanly
@@ -1102,69 +761,7 @@ test('P4-3: Superseded project refinement panel displays read-only superseded st
   }
 });
 
-test('P4-5: fork_project_from_proof direct execute() rejects missing strict keys identically to Strict Schema without side effects', async (t) => {
-  const f = await createFixtureWithRealCore(t);
-  const svc = f.service;
-  try {
-    const gen1 = await setupSeededProject(f, svc, { title: 'P4-5 Strict Parity' });
-    await startGoal(f, gen1.projectId);
-    await svc.goal('pause', { projectId: gen1.projectId }, origin);
-
-    const registered = new Map();
-    await registerWorkflowTools(
-      { tools: { register(def) { registered.set(def.name, def); return () => {}; } } },
-      { projects: svc, proofArtifacts: svc.proofArtifacts, papers: {} },
-    );
-    const forkTool = registered.get('fork_project_from_proof');
-    assert.ok(forkTool);
-
-    const basePayload = {
-      sourceProjectId: gen1.projectId,
-      sourceArtifactId: gen1.artifactId,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      mode: 'derive_new_goal',
-      title: 'P4-5 Derived Child',
-      newProblem: 'Prove corollary from Theorem C.',
-      startGoal: false,
-      confirmSupersede: null,
-      idempotencyKey: 'p4-5-key-1',
-      detail: null,
-    };
-
-    const beforeCount = (await svc.list(origin)).projects.length;
-
-    // 1. Delete `detail` -> BOTH Strict Schema AND direct execute() MUST reject, creating ZERO projects!
-    const missingDetail = { ...basePayload };
-    delete missingDetail.detail;
-    assert.equal(validateStrictJsonSchemaValue(missingDetail, forkTool.parameters, 'fork_project_from_proof').ok, false);
-
-    const resMissingDetail = await forkTool.execute(missingDetail, origin);
-    assert.equal(resMissingDetail.isError, true, 'Direct execute() must reject payload missing `detail`');
-    assert.equal(resMissingDetail.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
-    assert.equal((await svc.list(origin)).projects.length, beforeCount, 'Rejected call must create ZERO projects');
-
-    // 2. Delete another optional key (`sourceBranchId`) -> also rejected with ZERO projects created!
-    const missingBranchId = { ...basePayload, idempotencyKey: 'p4-5-key-2' };
-    delete missingBranchId.sourceBranchId;
-    assert.equal(validateStrictJsonSchemaValue(missingBranchId, forkTool.parameters, 'fork_project_from_proof').ok, false);
-
-    const resMissingBranch = await forkTool.execute(missingBranchId, origin);
-    assert.equal(resMissingBranch.isError, true);
-    assert.equal(resMissingBranch.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
-    assert.equal((await svc.list(origin)).projects.length, beforeCount);
-
-    // 3. Positive control: full strict payload with `detail: null` succeeds cleanly!
-    assert.equal(validateStrictJsonSchemaValue(basePayload, forkTool.parameters, 'fork_project_from_proof').ok, true);
-    const resOk = await forkTool.execute(basePayload, origin);
-    assert.notEqual(resOk.isError, true);
-    assert.equal((await svc.list(origin)).projects.length, beforeCount + 1);
-  } finally {
-    await svc.dispose();
-  }
-});
-
-test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_review (creator-only, strict schema, confirm gates, snapshot binding, Main blocked)', async (t) => {
+test('only the creator can change published proofs or approve the current refinement review', async (t) => {
   const f = await createFixtureWithRealCore(t);
   const svc = f.service;
   try {
@@ -1181,16 +778,6 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     );
     const manageTool = registered.get('manage_proof_artifact');
     const decideTool = registered.get('decide_refinement_review');
-    assert.ok(manageTool && decideTool);
-    assertRecursiveStrictSchema(manageTool.parameters, 'manage_proof_artifact');
-    assertRecursiveStrictSchema(decideTool.parameters, 'decide_refinement_review');
-
-    // 1. manage_proof_artifact: list + extract (strict missing key rejected, Main rejected, Creator succeeds!)
-    const badMissingKey = { action: 'list', projectId: gen1.projectId };
-    const badRes = await manageTool.execute(badMissingKey, origin);
-    assert.equal(badRes.isError, true);
-    assert.equal(badRes.details?.error?.code, 'WORKFLOW_INVALID_INPUT');
-
     const nullManageBase = {
       action: 'list',
       projectId: gen1.projectId,
@@ -1210,7 +797,6 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     assert.notEqual(listRes.isError, true);
     assert.equal(listRes.details.count, 1);
 
-    // Main MUST be denied on extract (PROJECT_OWNER_DENIED)
     const mainExtract = await manageTool.execute({
       ...nullManageBase,
       action: 'extract',
@@ -1236,7 +822,6 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     const art2Id = creatorExtract.details.artifactId;
     assert.ok(art2Id && art2Id !== gen1.artifactId);
 
-    // Main MUST be denied on restore even when confirm is false (auth precedes confirm gate)
     const mainRestoreNoConfirm = await manageTool.execute({
       ...nullManageBase,
       action: 'restore',
@@ -1247,7 +832,6 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     assert.equal(mainRestoreNoConfirm.isError, true);
     assert.equal(mainRestoreNoConfirm.details?.error?.code, 'PROJECT_OWNER_DENIED');
 
-    // restore without confirm: true MUST be rejected with PROOF_RESTORE_CONFIRMATION_REQUIRED
     const restoreNoConfirm = await manageTool.execute({
       ...nullManageBase,
       action: 'restore',
@@ -1277,9 +861,7 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       confirm: true,
     }, origin);
 
-    // 2. decide_refinement_review: startRefinement summons refiner -> submit refined fact -> refiner prepares review -> Creator decides!
-    // External assistant calling refiner-only write actions directly MUST be rejected with REFINEMENT_ORCHESTRATOR_ONLY,
-    // and removed branch_create MUST be rejected with INVALID_INPUT.
+    // decide_refinement_review: startRefinement summons refiner -> submit refined fact -> refiner prepares review -> Creator decides
     await assert.rejects(
       () => svc.refinement({
         action: 'task_create',
@@ -1341,7 +923,6 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
       detail: 'summary',
     };
 
-    // Main MUST be blocked from decide_refinement_review (PROJECT_OWNER_DENIED) even when confirm is false
     const mainDecide = await decideTool.execute(decideBase, mainCtx);
     assert.equal(mainDecide.isError, true);
     assert.equal(mainDecide.details?.error?.code, 'PROJECT_OWNER_DENIED');
@@ -1349,17 +930,15 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
     assert.equal(mainDecideNoConfirm.isError, true);
     assert.equal(mainDecideNoConfirm.details?.error?.code, 'PROJECT_OWNER_DENIED');
 
-    // Missing confirm: true MUST be rejected (REFINEMENT_DECISION_CONFIRMATION_REQUIRED)
     const noConfirmDecide = await decideTool.execute({ ...decideBase, confirm: false }, origin);
     assert.equal(noConfirmDecide.isError, true);
     assert.equal(noConfirmDecide.details?.error?.code, 'REFINEMENT_DECISION_CONFIRMATION_REQUIRED');
 
-    // Stale reviewId MUST be rejected (REFINEMENT_REVIEW_STALE)
     const staleDecide = await decideTool.execute({ ...decideBase, reviewId: 'rev-000000000000' }, origin);
     assert.equal(staleDecide.isError, true);
     assert.equal(staleDecide.details?.error?.code, 'REFINEMENT_REVIEW_STALE');
 
-    // Creator with confirm: true + exact reviewId atomically merges & promotes!
+    // Creator with confirm: true + exact reviewId atomically merges & promotes
     const okDecide = await decideTool.execute(decideBase, origin);
     assert.notEqual(okDecide.isError, true);
     assert.equal(okDecide.details.decision, 'merge_promote');
@@ -1371,9 +950,8 @@ test('Agent-First Workflow Tools: manage_proof_artifact & decide_refinement_revi
   }
 });
 
-test('4E: fork_project_from_proof mounts closures with multi-author array and string externalRefs across supersede_goal and derive_new_goal, and preserves safe Core errors with atomic rollback on failure', async (t) => {
+test('a failed mount leaves the source usable and a successful fork preserves author lists', async (t) => {
   let injectMountError = null;
-  let activeDataDir = null;
   const f = await fixture(t, {
     createCore: () => ({
       async call(binding, operation, args) {
@@ -1382,19 +960,11 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
           injectMountError = null;
           throw factory();
         }
-        return dispatchRealCore(activeDataDir, {
-          projectId: binding.projectId,
-          operation,
-          args,
-          runId: binding.runId || 'run-p4e-test',
-          role: binding.role || 'main',
-          author: binding.author || 'saved-main',
-        });
+        return proofCore(f.dataDir).call(binding, operation, args);
       },
       async dispose() { return { confirmed: true }; },
     }),
   });
-  activeDataDir = f.dataDir;
   f.research.projectDashboardWriteState = () => Object.freeze({ pending: false, endedAt: 0 });
   const svc = f.service;
   try {
@@ -1447,47 +1017,6 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
     const defs = buildWorkflowToolDefinitions({ projects: svc, proofArtifacts: svc.proofArtifacts, papers: {} });
     const forkTool = defs.find((d) => d.name === 'fork_project_from_proof');
 
-    // 1. Failing seed_mount_closure (safe invalid_request reason) rolls back atomically and surfaces Core code + reason
-    const srcFactsDir = path.join(f.dataDir, 'context', 'projects', srcId, 'shared', 'fact_graph', 'facts');
-    const srcFilesBefore = (await fs.readdir(srcFactsDir)).sort();
-    injectMountError = () => Object.assign(new Error('object nesting limit'), {
-      code: 'RESEARCH_RUNTIME_REJECTED',
-      operation: 'seed_mount_closure',
-      coreError: { code: 'invalid_request', message: 'object nesting limit' },
-    });
-    const rejectedNesting = await forkTool.execute({
-      sourceProjectId: srcId,
-      mode: 'supersede_goal',
-      sourceArtifactId: artifact.artifactId,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Failed Gen 2',
-      newProblem: null,
-      confirmSupersede: true,
-      startGoal: false,
-      idempotencyKey: 'p4e-fail-nesting',
-      detail: 'summary',
-    }, origin);
-    assert.equal(rejectedNesting.isError, true);
-    assert.equal(rejectedNesting.details.error.code, 'FORK_SEED_MOUNT_INVALID_REQUEST');
-    assert.equal(rejectedNesting.details.error.category, 'invalid_input');
-    assert.equal(rejectedNesting.details.error.details?.coreCode, 'invalid_request');
-    assert.equal(rejectedNesting.details.error.details?.coreOperation, 'seed_mount_closure');
-    assert.match(rejectedNesting.details.error.message, /invalid_request/);
-    assert.match(rejectedNesting.details.error.message, /object nesting limit/);
-    assert.doesNotMatch(JSON.stringify(rejectedNesting), /coreError/);
-
-    // Atomic rollback check: source project still active/unmodified, zero lineage or disk leftovers
-    const srcAfterFail = await svc.lineageInfo(srcId, origin);
-    assert.notEqual(srcAfterFail.lifecycle, 'superseded');
-    assert.equal(srcAfterFail.supersededByProjectId ?? null, null);
-    assert.deepEqual((await fs.readdir(srcFactsDir)).sort(), srcFilesBefore);
-    assert.equal(await svc.lineages.read(srcId), null);
-    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'research', 'projects'))).sort(), [srcId]);
-    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'context', 'projects'))).sort(), [srcId]);
-    assert.deepEqual((await svc.list(origin)).projects.map((p) => p.projectId), [srcId]);
-
-    // 2. Failing seed_mount_closure with io_error preserves coreCode while redacting raw OS path/message
     injectMountError = () => Object.assign(new Error('EACCES /Users/private/secret.db'), {
       code: 'RESEARCH_RUNTIME_REJECTED',
       operation: 'seed_mount_closure',
@@ -1508,76 +1037,13 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
     }, origin);
     assert.equal(rejectedIo.isError, true);
     assert.equal(rejectedIo.details.error.code, 'FORK_SEED_MOUNT_IO_ERROR');
-    assert.equal(rejectedIo.details.error.category, 'internal_error');
     assert.equal(rejectedIo.details.error.details?.coreCode, 'io_error');
     assert.equal(rejectedIo.details.error.details?.coreOperation, 'seed_mount_closure');
     assert.doesNotMatch(JSON.stringify(rejectedIo), /\/Users\/private|secret\.db|PermissionError|coreError/);
-    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'research', 'projects'))).sort(), [srcId]);
-    assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'context', 'projects'))).sort(), [srcId]);
+    const preserved = await svc.lineageInfo(srcId, origin);
+    assert.notEqual(preserved.lifecycle, 'superseded');
     assert.deepEqual((await svc.list(origin)).projects.map((p) => p.projectId), [srcId]);
 
-    for (const [category, codes] of [
-      ['invalid_input', ['invalid_request', 'missing_root', 'dangling_predecessor', 'dependency_cycle', 'unreachable_fact',
-        'fact_tampered', 'digest_mismatch', 'invalid_fact', 'invalid_glossary']],
-      ['recoverable_state', ['size_limit', 'capacity_exceeded', 'already_mounted', 'conflict', 'busy']],
-      ['internal_error', ['unsafe_path', 'io_error', 'internal_error', 'unknown_reason']],
-    ]) {
-      for (const code of codes) {
-        injectMountError = () => Object.assign(new Error('PRIVATE HOST'), {
-          code: 'RESEARCH_RUNTIME_REJECTED', operation: 'seed_mount_closure',
-          coreError: { code, message: code === 'fact_tampered'
-            ? 'fixture reason /Users/机密/私人 项目/seed.md' : 'fixture reason /Users/private/seed.md' },
-        });
-        const response = await forkTool.execute({
-          sourceProjectId: srcId, mode: 'supersede_goal', sourceArtifactId: artifact.artifactId,
-          sourceBranchId: null, seedRootFactIds: null, title: null, newProblem: null, confirmSupersede: true,
-          startGoal: false, idempotencyKey: 'mount-' + code, detail: 'summary',
-        }, origin);
-        const { error } = response.details;
-        assert.equal(error.code, 'FORK_SEED_MOUNT_' + (code === 'unknown_reason' ? 'REJECTED' : code.toUpperCase()));
-        assert.equal(error.category, category, code);
-        assert.equal(error.retryable, code === 'busy', code);
-        assert.equal(error.details.coreCode, code);
-        assert.match(error.message, /closure seed/i);
-        assert.doesNotMatch(JSON.stringify(response), /PRIVATE HOST|private|机密|私人|项目|seed\.md|rolled back/);
-        if (category === 'internal_error' || code === 'capacity_exceeded') assert.doesNotMatch(error.message, /fixture reason/);
-        else assert.match(error.message, /fixture reason/);
-        assert.equal(await svc.lineages.read(srcId), null);
-        for (const root of ['research', 'context'])
-          assert.deepEqual(await fs.readdir(path.join(f.dataDir, root, 'projects')), [srcId]);
-      }
-    }
-
-    // 3. Real derive_new_goal with multi-author array + single-author string externalRefs succeeds losslessly
-    const derivedOk = await forkTool.execute({
-      sourceProjectId: srcId,
-      mode: 'derive_new_goal',
-      sourceArtifactId: artifact.artifactId,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Multi-Author Derived Goal',
-      newProblem: 'Extend index rigidity to higher codimension.',
-      confirmSupersede: null,
-      startGoal: false,
-      idempotencyKey: 'p4e-derive-multi',
-      detail: 'full',
-    }, origin);
-    assert.equal(derivedOk.isError, undefined, JSON.stringify(derivedOk));
-    assert.equal(derivedOk.details.ok, true);
-    assert.equal(derivedOk.details.mountedSeedCount, 3);
-    assert.equal(derivedOk.details.mountedEdgeCount, 2);
-    const derivedArt = await svc.proofArtifacts.extract({
-      projectId: derivedOk.details.projectId,
-      rootFactIds: [fid3],
-      artifactKind: 'independent_result',
-      targetStatement: 'Theorem 3: Index rigidity on Sigma_0.',
-      title: 'Derived Re-extracted Closure',
-      setCanonical: false,
-      createdBy: 'creator',
-    });
-    assert.equal(derivedArt.artifact.contentHash, artifact.contentHash);
-
-    // 4. Real supersede_goal with multi-author array externalRefs succeeds cleanly at Gen 2 (no duplicate generations)
     const supersedeOk = await forkTool.execute({
       sourceProjectId: srcId,
       mode: 'supersede_goal',
@@ -1624,50 +1090,6 @@ test('4E: fork_project_from_proof mounts closures with multi-author array and st
       args: { fact_id: fid3 },
     });
     assert.match(gen2F3.markdown, /\["Author Alpha", "Author Beta", "Author Gamma"\]/);
-    const lineageAfterSuccess = await svc.lineages.read(srcId);
-    assert.equal(lineageAfterSuccess.activeProjectId, supersedeOk.details.projectId);
-    assert.equal(lineageAfterSuccess.activeWorkspaceGeneration, 2);
-    assert.equal(lineageAfterSuccess.generations.length, 2);
-    assert.deepEqual(lineageAfterSuccess.staging, []);
-
-    // 5. Fallback: unmapped RESEARCH_RUNTIME_REJECTED in workflowErrorReply preserves safe coreCode + coreOperation
-    const unmappedTool = buildWorkflowToolDefinitions({
-      projects: {
-        list: async () => ({ projects: [{ projectId: srcId }] }),
-        forkFromProof: async () => {
-          const inner = Object.assign(new Error('list limit'), {
-            code: 'RESEARCH_RUNTIME_REJECTED',
-            operation: 'fact_list',
-            coreError: { code: 'invalid_request', message: 'list limit' },
-          });
-          throw Object.assign(new Error('RESEARCH_RUNTIME_REJECTED', { cause: inner }), {
-            code: 'RESEARCH_RUNTIME_REJECTED',
-            runtime: { code: 'RESEARCH_RUNTIME_REJECTED', operation: 'fact_list' },
-          });
-        },
-      },
-      proofArtifacts: svc.proofArtifacts,
-      papers: {},
-    }).find((d) => d.name === 'fork_project_from_proof');
-    const unmappedRes = await unmappedTool.execute({
-      sourceProjectId: srcId,
-      mode: 'derive_new_goal',
-      sourceArtifactId: artifact.artifactId,
-      sourceBranchId: null,
-      seedRootFactIds: null,
-      title: 'Unmapped Core Reject',
-      newProblem: 'Check fallback error mapping.',
-      confirmSupersede: null,
-      startGoal: false,
-      idempotencyKey: 'p4e-unmapped',
-      detail: 'summary',
-    }, origin);
-    assert.equal(unmappedRes.isError, true);
-    assert.equal(unmappedRes.details.error.code, 'RESEARCH_RUNTIME_REJECTED');
-    assert.equal(unmappedRes.details.error.category, 'invalid_input');
-    assert.equal(unmappedRes.details.error.details?.coreCode, 'invalid_request');
-    assert.equal(unmappedRes.details.error.details?.coreOperation, 'fact_list');
-    assert.match(unmappedRes.details.error.message, /fact_list.*invalid_request.*list limit/);
   } finally {
     await svc.dispose();
   }

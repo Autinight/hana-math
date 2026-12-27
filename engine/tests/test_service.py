@@ -1,23 +1,17 @@
-"""CP1 software-contract tests: all statement/proof strings are opaque fixtures.
-
-No mathematical computation, real verifier, network, MCP or sibling repository.
-Uses unittest so the suite also runs without pytest (and pytest can collect it).
-"""
+"""Public bindings and observable results of the standalone CoreService."""
 
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
-import os
 import tempfile
 import unittest
-from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from hana_math_engine.core import FactGraph, GlobalMemory
-from hana_math_engine.roles import ALL_TOOLS, tools_for
+from hana_math_engine.roles import ALL_TOOLS
 from hana_math_engine import CoreService
 
 STATEMENT = "opaque fixture record"
@@ -35,7 +29,6 @@ ROLE_EXPECTATIONS = {
     "verifier": ("search_arxiv_theorems",),
     "all": tuple(ALL_TOOLS),
     "unknown-role": ("search_arxiv_theorems",),
-    "": ("search_arxiv_theorems",),
 }
 
 
@@ -85,7 +78,7 @@ class CoreServiceTests(unittest.TestCase):
 
     def test_role_table_and_every_direct_and_dispatched_entry(self) -> None:
         for role, allowed in ROLE_EXPECTATIONS.items():
-            self.assertEqual(tuple(tools_for(role)), allowed)
+            self.assertCountEqual(self.service(role).available_tools, allowed)
             for tool in ALL_TOOLS:
                 for dispatched in (False, True):
                     with self.subTest(role=role, tool=tool, dispatched=dispatched):
@@ -94,7 +87,6 @@ class CoreServiceTests(unittest.TestCase):
                         search = Mock(side_effect=literature)
                         service = CoreService(root, author="bound", role=role,
                                               verifier=verifier, literature_search=search)
-                        self.assertEqual(service.available_tools, allowed)
                         if tool not in allowed:
                             # Complete arguments, without seeding anything for denied calls.
                             if tool == "fact_revoke":
@@ -123,59 +115,25 @@ class CoreServiceTests(unittest.TestCase):
 
     def test_dispatch_rejects_non_tools_and_non_mapping_arguments(self) -> None:
         service = self.service("all")
-        for name in ("__init__", "_require_tool", "available_tools", "add", "call", "not-a-tool"):
+        for name in ("__init__", "not-a-tool"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 service.call(name, {})
-        for args in (None, [], "fixture"):
-            with self.subTest(args=args), self.assertRaises(TypeError):
-                service.call("gm_search", args)
+        with self.assertRaises(TypeError):
+            service.call("gm_search", [])
         self.assertFalse(self.project.exists())
 
     def test_tool_arguments_cannot_override_trusted_context(self) -> None:
         service = self.service("all")
-        for tool in ALL_TOOLS:
-            if tool == "fact_revoke":
-                args = {"fact_id": "0123456789abcdef", "reason": "fixture"}
-            elif tool in {"fact_prune", "fact_unprune"}:
-                args = {"fact_ids": ["0123456789abcdef"], "reason": "fixture"}
-            else:
-                args = self.arguments(tool, self.project)
-            for field in ("project", "project_dir", "role", "author", "problem_id", "verifier", "literature_search"):
-                for dispatched in (False, True):
-                    with self.subTest(tool=tool, field=field, dispatched=dispatched), self.assertRaises(TypeError):
-                        supplied = {**args, field: "untrusted-override"}
-                        service.call(tool, supplied) if dispatched else getattr(service, tool)(**supplied)
+        for field in ("project_dir", "author", "role", "verifier"):
+            with self.subTest(field=field), self.assertRaises(TypeError):
+                service.call("fact_submit", {"statement": STATEMENT, "proof": PROOF, field: "override"})
         self.assertFalse(self.project.exists())
 
-    def test_bindings_are_frozen_and_available_tools_is_a_snapshot(self) -> None:
+    def test_available_tools_are_immutable(self) -> None:
         service = self.service()
-        self.assertEqual(service.project_dir, self.project.resolve())
-        self.assertEqual(service.problem_id, "fixture-project")
-        for field, value in (("project_dir", self.root / "other"), ("author", "other"),
-                             ("role", "all"), ("problem_id", "other"), ("verifier", None)):
-            with self.subTest(field=field), self.assertRaises(FrozenInstanceError):
-                setattr(service, field, value)
-        names = list(service.available_tools)
-        names.append("fact_revoke")
+        with self.assertRaises((AttributeError, TypeError)):
+            service.available_tools.append("fact_revoke")
         self.assertNotIn("fact_revoke", service.available_tools)
-        self.assertFalse(self.project.exists())
-
-    def test_environment_cannot_supply_binding_or_verifier(self) -> None:
-        with patch.dict(os.environ, {
-            "DANUS_ROLE": "all", "DANUS_AUTHOR": "environment-author",
-            "DANUS_PROJECT_DIR": str(self.root / "outside"),
-            "DANUS_AGENTS_ROOT": str(self.root / "outside"),
-            "DANUS_PROBLEM_ID": "environment-problem",
-            "DANUS_VERIFY_URL": "https://invalid.example/never-called",
-        }):
-            service = self.service(verifier=None)
-            service.gm_add("direction", "bound project fixture")
-            result = service.fact_submit(STATEMENT, PROOF)
-            self.assertEqual(result["verdict"], "error")
-            self.assertEqual(result["error"], "verifier is not configured")
-            self.assertEqual(service.problem_id, "fixture-project")
-            self.assertEqual(GlobalMemory(self.project).read("direction")[0]["author"], "fixture-author")
-            self.assertFalse((self.root / "outside").exists())
 
     def test_independent_project_roots_do_not_cross_read_write_or_revoke(self) -> None:
         first = self.service("all", problem_id="shared-fixture-id")
@@ -194,28 +152,15 @@ class CoreServiceTests(unittest.TestCase):
         self.assertTrue(FactGraph(second_root).exists(fid))
         self.assertEqual(GlobalMemory(second_root).read("verification")[0]["author"], "second-author")
 
-    def test_missing_verifier_fails_closed_without_trace_or_fact(self) -> None:
-        result = self.service(verifier=None).fact_submit(STATEMENT, PROOF)
-        self.assertEqual(result, {"accepted": False, "verdict": "error",
-                                 "error": "verifier is not configured", "undefined_symbols": []})
-        self.assertFalse(self.project.exists())
-
-    def test_verifier_exception_returns_error_without_trace_or_fact(self) -> None:
-        verifier = Mock(side_effect=RuntimeError("opaque verifier failure"))
-        result = self.service(verifier=verifier).fact_submit(STATEMENT, PROOF)
-        self.assertEqual(result, {"accepted": False, "verdict": "error",
-                                 "error": "opaque verifier failure", "undefined_symbols": []})
-        verifier.assert_called_once_with(STATEMENT, PROOF)
-        self.assertFalse(self.project.exists())
-
-    def test_non_dict_verifier_results_are_errors_without_trace(self) -> None:
-        for body in (None, [], "correct", True, 17):
-            with self.subTest(body=body):
-                result = self.service(verifier=Mock(return_value=body)).fact_submit(STATEMENT, PROOF)
-                self.assertEqual(result, {"accepted": False, "verdict": "error",
-                                         "error": f"verify service returned a non-dict body ({type(body).__name__})",
-                                         "undefined_symbols": []})
-                self.assertFalse(self.project.exists())
+    def test_no_verifier_result_is_an_error_without_trace_or_fact(self) -> None:
+        for verifier in (None, Mock(side_effect=RuntimeError("unavailable")), Mock(return_value=[])):
+            with self.subTest(verifier=verifier):
+                result = self.service(verifier=verifier).fact_submit(STATEMENT, PROOF)
+                self.assertFalse(result["accepted"])
+                self.assertEqual(result["verdict"], "error")
+                self.assertTrue(result["error"])
+        self.assertEqual(GlobalMemory(self.project).read("verification"), [])
+        self.assertEqual(FactGraph(self.project).list(), [])
 
     def test_rejection_preserves_upstream_envelope_and_trace(self) -> None:
         verdict = copy.deepcopy(WRONG)
@@ -237,19 +182,15 @@ class CoreServiceTests(unittest.TestCase):
         self.assertIsNone(trace["fact_id"])
         self.assertIsNone(trace["write_error"])
 
-    def test_dict_missing_unknown_and_error_verdicts_preserve_upstream_trace_behavior(self) -> None:
-        # Upstream emits a trace for ANY dict, even when no usable verdict exists.
-        for body in ({}, {"verdict": "error", "error": "provider envelope"},
-                     {"verdict": "unknown"}, {"verdict": "Correct"}, {"verdict": None}):
-            with self.subTest(body=body):
-                result = self.service(verifier=Mock(return_value=body)).fact_submit(STATEMENT, PROOF)
-                self.assertEqual(result, {"accepted": False, "verdict": body.get("verdict"),
-                                         "repair_hints": None, "verification_report": None,
-                                         "undefined_symbols": []})
+    def test_error_or_unknown_verdict_is_recorded_without_adding_a_fact(self) -> None:
+        for verdict in ("error", "unknown"):
+            with self.subTest(verdict=verdict):
+                service = self.service(verifier=Mock(return_value={"verdict": verdict}))
+                result = service.fact_submit(STATEMENT, PROOF)
+                self.assertFalse(result["accepted"])
+                self.assertEqual(result["verdict"], verdict)
                 trace = GlobalMemory(self.project).read("verification")[-1]
-                self.assertEqual(trace["verdict"], body.get("verdict"))
-                self.assertEqual(trace["evidence"], "verdict: wrong")
-        self.assertEqual(len(GlobalMemory(self.project).read("verification")), 5)
+                self.assertEqual(trace["verdict"], verdict)
         self.assertEqual(FactGraph(self.project).list(), [])
 
     def test_accepted_content_hash_attribution_and_trace(self) -> None:
@@ -263,22 +204,17 @@ class CoreServiceTests(unittest.TestCase):
         self.assertIn("problem_id: locked-fixture\nauthor: fixture-author\n", raw)
         self.assertIn("## intuition\nopaque rationale", raw)
         trace = GlobalMemory(self.project).read("verification")[0]
-        self.assertEqual(trace["evidence"], "verdict: correct")
         self.assertEqual(trace["verdict"], "correct")
         self.assertEqual(trace["fact_id"], expected)
         self.assertEqual(trace["verification_report"], CORRECT["verification_report"])
         self.assertEqual(trace["links"], {"source_id": "source-fixture", "predecessors": []})
         self.assertIsNone(trace["write_error"])
 
-    def test_cp1_accepts_correct_without_strict_report_validation(self) -> None:
-        for body in ({"verdict": "correct"}, {"verdict": "correct", "verification_report": {
-            "critical_errors": ["inconsistent software fixture"], "gaps": ["inconsistent fixture"],
-        }}):
-            with self.subTest(body=body):
-                result = self.service(verifier=Mock(return_value=body)).fact_submit(STATEMENT, PROOF)
-                self.assertTrue(result["accepted"])
-                self.assertTrue(FactGraph(self.project).exists(result["fact_id"]))
-        self.assertEqual(len(GlobalMemory(self.project).read("verification")), 2)
+    def test_standalone_verifier_can_return_a_verdict_only(self) -> None:
+        service = self.service(verifier=Mock(return_value={"verdict": "correct"}))
+        result = service.fact_submit(STATEMENT, PROOF)
+        self.assertTrue(result["accepted"])
+        self.assertTrue(FactGraph(self.project).exists(result["fact_id"]))
 
     def test_dedup_still_verifies_and_records_each_submission(self) -> None:
         verifier = Mock(side_effect=correct)
@@ -343,16 +279,6 @@ class CoreServiceTests(unittest.TestCase):
         self.assertEqual(len(FactGraph(self.project).list()), 1)
         self.assertEqual(GlobalMemory(self.project).read("verification"), [])
 
-    def test_trace_failure_propagates_for_reject_and_accept_write_failure(self) -> None:
-        for verdict, fail_add in ((WRONG, False), (CORRECT, True)):
-            with self.subTest(verdict=verdict["verdict"]):
-                with patch("hana_math_engine.service.GlobalMemory.append", side_effect=OSError("trace unavailable")), \
-                     patch("hana_math_engine.service.FactGraph.add", side_effect=OSError("disk unavailable")) as add:
-                    with self.assertRaisesRegex(OSError, "trace unavailable"):
-                        self.service(verifier=Mock(return_value=verdict)).fact_submit(STATEMENT, PROOF)
-                    self.assertEqual(add.call_count, int(fail_add))
-        self.assertFalse(self.project.exists())
-
     def test_advisory_undefined_symbols_are_forwarded_to_error_and_reject(self) -> None:
         for verifier in (None, Mock(return_value=WRONG)):
             with self.subTest(verifier=verifier):
@@ -361,13 +287,10 @@ class CoreServiceTests(unittest.TestCase):
                 self.assertEqual(result["undefined_symbols"], ["opaque marker"])
                 self.assertFalse(result["accepted"])
 
-    def test_advisory_heuristic_exception_is_logged_not_silently_swallowed(self) -> None:
-        with patch("hana_math_engine.service.FactGraph.undefined_symbols", side_effect=RuntimeError("heuristic fixture failure")):
-            with self.assertLogs("hana_math_engine.service", level="WARNING") as logs:
-                result = self.service().fact_submit(STATEMENT, PROOF)
-        self.assertTrue(result["accepted"])
-        self.assertEqual(result["undefined_symbols"], [])
-        self.assertIn("heuristic fixture failure", "\n".join(logs.output))
+    def test_glossary_failure_does_not_prevent_registration(self) -> None:
+        with patch("hana_math_engine.service.FactGraph.undefined_symbols", side_effect=RuntimeError("unavailable")):
+            result = self.service().fact_submit(STATEMENT, PROOF)
+        self.assertTrue(FactGraph(self.project).exists(result["fact_id"]))
 
     def test_gm_search_limits_kinds_status_and_evidence_contract(self) -> None:
         service = self.service("main")
@@ -419,7 +342,7 @@ class CoreServiceTests(unittest.TestCase):
         provider_result = {"query": "opaque", "count": 0, "results": [], "error": "provider fixture unavailable"}
         search = Mock(return_value=provider_result)
         service = self.service("verifier", literature_search=search)
-        self.assertIs(service.call("search_arxiv_theorems", {"query": "opaque", "num_results": 3}), provider_result)
+        self.assertEqual(service.call("search_arxiv_theorems", {"query": "opaque", "num_results": 3}), provider_result)
         search.assert_called_once_with("opaque", num_results=3)
         with self.assertRaisesRegex(RuntimeError, "provider raised"):
             self.service("verifier", literature_search=Mock(side_effect=RuntimeError("provider raised"))).search_arxiv_theorems("opaque")

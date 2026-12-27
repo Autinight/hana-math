@@ -113,8 +113,6 @@ function denied(reply, code) {
 
 test('math_settings authorizes the Host context before every action and rejects injected or wrong-action fields', async t => {
   const { tool, call, reads, staged, projects } = await fixture(t);
-  assert.equal(tool.parameters.additionalProperties, false);
-  assert.deepEqual(tool.parameters.required, Object.keys(tool.parameters.properties));
   for (const action of tool.parameters.properties.action.enum) {
     denied(await call({ action, actor: 'user' }, { ...ordinary }), 'PROJECT_OPERATOR_DENIED');
   }

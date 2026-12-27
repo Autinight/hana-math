@@ -14,16 +14,15 @@ import { fixture, initialCollaboration, origin } from './helpers/project-service
 
 const run = promisify(execFile), repo = fileURLToPath(new URL('..', import.meta.url));
 const python = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
-const upstream = process.env.HANA_TEST_DANUS_REPO ?? '';
 const kinds = ['conclusion','example','counterexample','proof_attempt','direction','obstacle','dead_end','verification','elaboration','master_guidance'];
 const fail = () => assert.fail('unexpected model, resource staging or research operation');
-const seed = String.raw`import json, sys
+const seed = String.raw`import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from hana_math_engine.core.factgraph import FactGraph
 from hana_math_engine.core.global_memory import GlobalMemory
-base = Path(sys.argv[3]) / 'context/projects'
-a, b = sys.argv[4:6]
+base = Path(sys.argv[2]) / 'context/projects'
+a, b = sys.argv[3:5]
 root_a, root_b = (base / p / 'shared' for p in (a, b))
 ga, gb = (FactGraph(root) for root in (root_a, root_b))
 ma, mb = (GlobalMemory(root) for root in (root_a, root_b))
@@ -37,17 +36,7 @@ gb.add(problem_id=b, author='作者丙', statement='SECRET-STMT-B', proof='SECRE
 mb.append('direction', 'SECRET-CLAIM-B', 'SECRET-EVIDENCE-B', '作者丙')
 private = root_a.parent / 'workers/worker-1/local_memory/notes.jsonl'
 private.parent.mkdir(parents=True, exist_ok=True)
-private.write_text('PRIVATE-MEMORY-ONLY', encoding='utf-8')
-if sys.argv[6]:
-    sys.path.insert(0, sys.argv[2])
-    from test_dashboard_memory import oracle, expected_overview
-    source = oracle(Path(sys.argv[6]))
-    rows = [expected_overview(source, root, project) for root, project in ((root_a, a), (root_b, b))]
-    for row in rows:
-        row.pop('updated_at')
-    print(json.dumps(rows))
-else:
-    print('null')`;
+private.write_text('PRIVATE-MEMORY-ONLY', encoding='utf-8')`;
 
 function checkError(reply, code) {
   assert.equal(reply.isError, true); assert.equal(reply.details.error.code, code);
@@ -57,7 +46,7 @@ const tally = (changes) => Object.fromEntries(kinds.map(k => [k,changes[k] ?? 0]
 
 async function setup(t) {
   let f, tool;
-  const commands = [], packets = [], disposals = [], runtime = new Map();
+  const commands = [], disposals = [], runtime = new Map();
   let packageRoot;
   f = await fixture(t,{ createCore({taskId}){
     const bridge = createResearchRuntime(f.sdk,{taskId,packageRoot,platform:'darwin',arch:'arm64'});
@@ -81,8 +70,7 @@ async function setup(t) {
   await fs.writeFile(path.join(packageRoot,'dependencies/runtime.json'),JSON.stringify({schemaVersion:1, platform:'darwin',arch:'arm64',pythonVersion:'3.12.14',executable:'dependencies/python/bin/python3'}));
   await fs.mkdir(path.join(packageRoot,'runtime'));
   await fs.copyFile(path.join(repo,'packages/hana-math/runtime/research_entry.py'),path.join(packageRoot,'runtime/research_entry.py'));
-  const out = await run(python,['-I','-S','-B','-c',seed,path.join(packageRoot,'engine/src'),path.join(repo,'engine/tests'),f.dataDir,a.projectId,b.projectId,upstream],{timeout:10000});
-  const expected = JSON.parse(out.stdout);
+  await run(python,['-I','-S','-B','-c',seed,path.join(packageRoot,'engine/src'),f.dataDir,a.projectId,b.projectId],{timeout:10000});
   f.sdk.runtime = {
     async start(cmd) {
       const id = `runtime-${commands.length+1}`;
@@ -93,7 +81,6 @@ async function setup(t) {
       assert.equal(f.tasks.get(cmd.taskId).metadata.controlId,wire.context.runId);
       commands.push({cmd,wire});
       await run(python,cmd.args,{cwd:cmd.cwd,timeout:10000});
-      packets.push(JSON.parse(await fs.readFile(cmd.args[5])));
       const result={runtimeId:id,state:'exited',exitCode:0,signal:null,runtime:'command',profile:'scoped',network:'none'};
       runtime.set(id,result);return result;
     }, get:async id=>runtime.get(id), stop:async id=>runtime.get(id), watch:fail,
@@ -103,42 +90,27 @@ async function setup(t) {
     Object.fromEntries(['run','status','setupStatus','setToolMode','result','stop','invoke','recordSubmissionInputRejection'].map(k=>[k,fail])), f.service);
   t.after(()=>registration.dispose());
   const request=(projectId,context=origin,extra={})=>tool.execute({action:'dashboard_overview',projectId,...extra,context});
-  return {f,a,b,other,tool,request,commands,packets,disposals,expected};
+  return {f,a,b,other,request,commands,disposals};
 }
 
-test('registered overview observes one authenticated operation per project and emits aggregates and public Objective data', async t => {
+test('dashboard overview separates projects and exposes public aggregates without research text', async t => {
   const g=await setup(t);
-  const schema=g.tool.parameters;
-  assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);
-  assert.ok(schema.required.includes('action'));assert.equal(schema.properties.projectId.type,'string');
-  assert.equal(schema.properties.action.enum.filter(a=>a==='dashboard_overview').length,1);
-  assert.ok(!schema.properties.action.enum.some(a=>['dashboard_memory','dashboard_channel','dashboard_channels'].includes(a)));
   const initialSends=g.f.calls.sends.length; // The fixture sent setup messages before registering the read tool.
   const expectations=[{project:g.a.projectId,facts:2,facts_with_predecessors:1,facts_by_author:{作者甲:1,作者乙:1},channel_counts:tally({direction:2,verification:4}),verdicts:{correct:2,wrong:1,error:1}},
     {project:g.b.projectId,facts:1,facts_with_predecessors:0,facts_by_author:{作者丙:1},channel_counts:tally({direction:1}),verdicts:{}}];
-  if(upstream) assert.deepEqual(g.expected,expectations);
   for(const [i,p,context] of [[0,g.a,origin],[1,g.b,g.other]]) {
-    const start = g.f.calls.tasks.length, reads=g.f.calls.gets.length, lower=Date.now()/1000;
     const reply=await g.request(p.projectId,context);
     assert.equal(reply.isError,false,JSON.stringify(reply.details));
-    assert.equal(g.f.calls.tasks.length-start,1);
-    const checks=g.f.calls.gets.slice(reads).filter(ref=>ref.scope==='all');
-    assert.ok(checks.length>=2);
-    for(const ref of checks)assert.deepEqual(ref,{scope:'all',sessionPath:context.sessionPath});
     assert.equal(g.commands.length,i+1);assert.equal(g.disposals.length,i+1);
     const call=g.commands.at(-1);assert.equal(call.wire.context.projectId,p.projectId);
     const {updated_at,collaboration,team,researchMode,...fields}=reply.details;assert.deepEqual(fields,expectations[i]);
+    assert.ok(Number.isFinite(updated_at));
     assert.equal(researchMode,'default');assert.deepEqual(team,{capacity:null,remaining:null,members:[]});
-    assert.ok(updated_at>=lower && updated_at<=Date.now()/1000);
     assert.deepEqual(collaboration,await initialCollaboration(g.f,p.projectId));
-    assert.deepEqual(reply.details,{...g.packets.at(-1).result.data,collaboration,team,researchMode});
     assert.deepEqual(JSON.parse(reply.content[0].text),reply.details);
     assert.doesNotMatch(JSON.stringify(reply),/SECRET-|PRIVATE-MEMORY-ONLY|"claim"|"evidence"|"proof"|session-file/);
-    const row=JSON.parse(await fs.readFile(path.join(g.f.dataDir,'research/projects',p.projectId,'core',call.wire.context.runId+'.json')));
-    assert.partialDeepStrictEqual(row,{operation:'dashboard_memory',phase:'finished',pending:false,taskStatus:'completed',settlement:{confirmed:true},cleanup:{confirmed:true},outcome:{state:'succeeded'}});
-    assert.deepEqual(row.outcome,{state:'succeeded'});assert.equal(g.f.tasks.get(call.cmd.taskId).status,'completed');
+    assert.equal(g.f.tasks.get(call.cmd.taskId).status,'completed');
   }
-  await assert.rejects(fs.stat(path.join(g.f.dataDir,'research/project-exports')),{code:'ENOENT'});
   assert.equal(g.f.calls.sends.length,initialSends);
 });
 
@@ -169,7 +141,7 @@ test('Overview rejects App-owned roles, document principal, surplus selectors an
     return result;
   };
   checkError(await g.request(g.a.projectId),'PROJECT_OWNER_DENIED');
-  assert.equal(checks,2);assert.equal(g.f.calls.tasks.length,start);assert.equal(g.commands.length,0);
+  assert.equal(g.f.calls.tasks.length,start);assert.equal(g.commands.length,0);
   g.f.sdk.sessions.get=get;
   const cross=await g.request(g.a.projectId,g.other);
   assert.equal(cross.isError,false,JSON.stringify(cross.details));

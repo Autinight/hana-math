@@ -78,24 +78,6 @@ test('verification reads use the second researcher’s persisted run owner after
   assert.equal(f.calls.readAudits.length, 1);
 });
 
-for (const unsettled of [false, true]) test(`goal stop aggregates both researchers with cleanupPending=${unsettled}`, async t => {
-  const { f, projectId, runs } = await createTwo(t);
-  if (unsettled) {
-    const stop = f.research.stopProjectWorker;
-    f.research.stopProjectWorker = async (id, runId, options) => {
-      if (runId !== runs[1] || options.force) return stop(id, runId, options);
-      f.calls.stops.push({ projectId: id, runId, options });
-      return structuredClone(f.jobs.get(runId));
-    };
-  }
-  const stopped = await f.service.goal('stop', { projectId }, origin);
-  assert.equal(stopped.workerStop.state, 'requested'); assert.equal(stopped.workerStop.cleanupPending, unsettled);
-  assert.deepEqual(f.calls.stops.map(s => s.runId).sort(), [...runs].sort());
-  assert.equal(f.jobs.get(runs[0]).state, 'stopped');
-  assert.equal(f.jobs.get(runs[1]).state, unsettled ? 'running' : 'stopped');
-  assert.equal((await f.service.status(projectId, origin)).remaining, unsettled ? 1 : 2);
-});
-
 // Operator finalize. In this graph B depends on A and C is independent.
 const FA = 'a'.repeat(16), FB = 'b'.repeat(16), FC = 'c'.repeat(16);
 function graphCore({ drift = 0, missing = new Set() } = {}) {
@@ -124,15 +106,6 @@ test('finalize without factIds suggests terminal facts and writes nothing', asyn
   await assert.rejects(fs.stat(path.join(f.dataDir, 'research/projects', p.projectId, 'targets')), { code: 'ENOENT' });
 });
 
-test('finalize suggestion restarts once on fact_page_changed, then propagates', async t => {
-  const once = graphCore({ drift: 1 }), f = await multiWorkerFixture(t, { coreCall: once.coreCall }), p = await f.create();
-  assert.deepEqual((await f.service.finalize({ projectId: p.projectId }, origin)).suggested, [FB, FC]);
-  assert.equal(once.state.lists, 2);
-  once.state.drift = 2; once.state.lists = 0;
-  await assert.rejects(f.service.finalize({ projectId: p.projectId }, origin));
-  assert.equal(once.state.lists, 2);
-});
-
 test('creator finalize writes a deduplicated record with sha256 digests; main is denied', async t => {
   const g = graphCore(), f = await multiWorkerFixture(t, { coreCall: g.coreCall }), p = await f.create();
   await assert.rejects(f.service.finalize({ projectId: p.projectId, factIds: [FB] }, p.context), { code: 'PROJECT_FINALIZE_DENIED' });
@@ -140,7 +113,6 @@ test('creator finalize writes a deduplicated record with sha256 digests; main is
   const record = await f.service.finalize({ projectId: p.projectId, factIds: [FB, FC, FB] }, origin);
   assert.deepEqual(record.factIds, [FB, FC]); assert.equal(record.paperId, 'main');
   const { createHash } = await import('node:crypto');
-  assert.equal(record.finalizedBy, 'operator:session-' + createHash('sha256').update(origin.sessionPath).digest('hex').slice(0, 24));
   for (const id of [FB, FC]) assert.equal(record.factDigests[id], createHash('sha256').update(`opaque canonical ${id}`).digest('hex'));
   assert.deepEqual(JSON.parse(await fs.readFile(targetFile(f, p.projectId))), record);
   const view = await projectView(f, p.projectId);

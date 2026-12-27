@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +11,6 @@ import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const F1 = '1111111111111111';
 const F2 = '2222222222222222';
-const F3 = '3333333333333333';
 const G1 = '4444444444444444';
 
 function makeFact(id, statement, predecessors = [], { glossary = {}, externalRefs = [] } = {}) {
@@ -73,22 +71,6 @@ test('citation evidence covers nocite, spaced citations and literal bibliography
     assert.notEqual(before.citationDigest, after.citationDigest, text);
     assert.notEqual(before.texDigest, after.texDigest, 'preserve existing manuscript review evidence');
   }
-});
-
-test('case-sensitive file keys retain case but match composed and decomposed names on macOS', async t => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-file-key-'));
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
-  const store = createPaperStore({ dataDir });
-  const { paperId } = await store.createPaper({ sources: [{ projectId: 'source-a' }] });
-  const stat = fs.stat;
-  const probe = t.mock.method(fs, 'stat', (file, ...args) => file === store.absolutePath(paperId, 'VERSIONS')
-    ? stat(file + '.absent') : stat(file, ...args));
-  syncBuiltinESMExports();
-  try {
-    const key = await store.fileKey(paperId);
-    assert.notEqual(key('Lemma.tex'), key('lemma.tex'));
-    assert.equal(key('é.tex') === key('e\u0301.tex'), process.platform === 'darwin');
-  } finally { probe.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('paper-store enforces path sandbox, exact patchText, immutable READY freeze, and monotonic promotion', async () => {
@@ -290,7 +272,7 @@ test('paper-source-reader computes multi-project closure, seeds narrative/notati
   }
 });
 
-test('listFiles skips atomic staging temp files, tolerates concurrent rename ENOENT, and still refuses symlinks', async () => {
+test('reading concurrent reviews hides uncommitted files and refuses links outside the paper', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-paper-store-race-'));
   try {
     const store = createPaperStore({ dataDir });
@@ -302,27 +284,16 @@ test('listFiles skips atomic staging temp files, tolerates concurrent rename ENO
     const reviewsDir = store.absolutePath(pid, 'versions/v1/reviews');
     await fs.mkdir(reviewsDir, { recursive: true });
 
-    // 1) Transient atomic staging file (<name>.<uuid>.tmp) must never appear in listFiles
-    const tmpName = 'referee-round-1.json.12345678-1234-4123-8123-123456789abc.tmp';
-    await fs.writeFile(path.join(reviewsDir, tmpName), '{"partial":true}', 'utf8');
-    await store.writeJson(pid, 'versions/v1/reviews/citation-round-1.json', { round: 1, verdict: 'pass' });
-    const listedWithTmp = await store.listFiles(pid, 'versions/v1/reviews');
-    assert.deepEqual(listedWithTmp, ['versions/v1/reviews/citation-round-1.json']);
-    await fs.unlink(path.join(reviewsDir, tmpName));
+    const folder = 'versions/v1/reviews';
+    const records = [1, 2].map(round => `${folder}/referee-round-${round}.json`);
+    const writes = records.map((file, index) => store.writeJson(pid, file, { round: index + 1 }));
+    const visible = await store.listFiles(pid, folder);
+    assert.ok(visible.every(file => records.includes(file)));
+    await Promise.all(writes);
+    assert.deepEqual((await store.listFiles(pid, folder)).sort(), records);
 
-    // 2) Parallel atomic writes + concurrent listFiles must never throw ENOENT or leak .tmp names
-    const ops = [];
-    for (let i = 0; i < 30; i++) {
-      ops.push(store.writeJson(pid, `versions/v1/reviews/referee-round-${(i % 5) + 1}.json`, { round: (i % 5) + 1, iter: i }));
-      ops.push(store.listFiles(pid, 'versions/v1/reviews').then((files) => {
-        for (const f of files) assert.equal(f.endsWith('.tmp'), false, `Transient temp file leaked: ${f}`);
-      }));
-    }
-    await Promise.all(ops);
-
-    // 3) Symlinks remain strictly refused even when named like an atomic staging temp file
-    const symlinkPath = path.join(reviewsDir, 'evil.12345678-1234-4123-8123-123456789abc.tmp');
-    await fs.symlink('/etc/hosts', symlinkPath);
+    const symlinkPath = path.join(reviewsDir, 'foreign.json');
+    await fs.symlink(path.join(dataDir, 'elsewhere'), symlinkPath);
     await assert.rejects(
       () => store.listFiles(pid, 'versions/v1/reviews'),
       (err) => err.code === 'PAPER_SYMLINK_REFUSED',

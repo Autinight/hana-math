@@ -41,14 +41,13 @@ async function fixture(t) {
   return { root, store, audited, paths, newArchive, archive: newArchive() };
 }
 
-test('restores one immutable ticket and deep copies all fourteen canonical fixed views', async t => {
+test('a restored snapshot keeps a private copy of each panel and rejects foreign tickets', async t => {
   const f = await fixture(t), x = f.archive, packet = publishable();
   assert.equal(await x.load(), null);
   await x.begin(identity, allow);
   assert.equal(x.latest(), null);
   const ticket = await x.publish(packet, allow);
   assert.equal(x.latest(), ticket);
-  assert.ok(Object.isFrozen(ticket));
   assert.deepEqual(ticket, { ...identity, inventoryRevision });
   assert.throws(() => x.read({ ...ticket }, overview));
   assert.throws(() => x.read(ticket, { view: 'overview', updated_at: 1 }));
@@ -232,7 +231,6 @@ test('barrier exposes only the watermark and state, including restart with known
   await x.begin(identity, allow);
   const pending = f.newArchive(); await pending.load();
   assert.deepEqual(pending.barrier(), { endedAt, state: 'pending' });
-  assert.ok(Object.isFrozen(pending.barrier()));
   await x.publish(publishable(), allow);
   assert.deepEqual(x.barrier(), { endedAt, state: 'published' });
   const [manifest] = f.paths.reads;

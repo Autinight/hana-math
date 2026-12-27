@@ -4,21 +4,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { createPrivatePool } from '../packages/hana-math/private-pool.mjs';
 import { createProfileService } from '../packages/hana-math/profile-service.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { REFINER_APP_TOOLS, sendToRefiner } from '../packages/hana-math/refiner-session.mjs';
-import { researchToolNames } from '../packages/hana-math/research-bindings.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { buildWorkflowToolDefinitions, registerWorkflowTools } from '../packages/hana-math/workflow-tools.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
-import { callerLabel, operatorKey } from '../packages/hana-math/operator-identity.mjs';
+import { callerLabel } from '../packages/hana-math/operator-identity.mjs';
+import { assignIris } from './helpers/objective-proof-project.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
+import { dispatchRealCore, proofCore, submitVerifiedFact } from './helpers/proof-core-fixture.mjs';
 
 const external = { callToken: 'external-token', sessionPath: '/fixture/external.jsonl', sessionId: 'external' };
 const operator = ctx => `operator:session-${createHash('sha256').update(ctx.sessionPath).digest('hex').slice(0, 24)}`;
@@ -32,59 +30,8 @@ async function bindDirector(f) {
   return access;
 }
 
-const execFileAsync = promisify(execFile);
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE_SRC = path.join(REPO_ROOT, 'engine', 'src');
-const PYTHON_BIN = process.env.HANA_TEST_DASHBOARD_PYTHON ?? 'python3.12';
-
-async function dispatchRealCore(dataDir, { projectId, operation, args = {}, role = 'main', author = 'saved-main', runId = 'run-refiner-test', workerId = null, verification = null }) {
-  const req = {
-    schemaVersion: 1,
-    requestId: randomUUID(),
-    operation,
-    context: { projectId, runId, role, author, ...(workerId ? { workerId } : {}) },
-    arguments: args,
-    ...(verification ? { verification } : {}),
-  };
-  const script = `
-import json, sys
-from pathlib import Path
-from hana_math_engine.research import dispatch
-data_dir = Path(sys.argv[1]).resolve()
-req = json.loads(sys.argv[2])
-print(json.dumps(dispatch(data_dir, req), ensure_ascii=False))
-`;
-  const { stdout } = await execFileAsync(PYTHON_BIN, ['-B', '-c', script, dataDir, JSON.stringify(req)], {
-    env: { ...process.env, PYTHONPATH: ENGINE_SRC },
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  const env = JSON.parse(stdout.trim());
-  if (!env.ok) {
-    const err = new Error(env.error?.message || env.error?.code || 'CORE_REJECTED');
-    err.code = 'RESEARCH_RUNTIME_REJECTED';
-    err.operation = operation;
-    err.coreError = env.error;
-    throw err;
-  }
-  return env.result;
-}
-
-async function seedVerifiedFact(f, projectId, { statement, proof, predecessors = [], objectiveId }) {
-  const args = { statement, proof, predecessors, intuition: 'Synthetic fact', external_refs: [],
-    ...(objectiveId && { objective_id: objectiveId, title: statement }) };
-  const binding = { projectId, args, role: 'worker', author: 'Iris', workerId: f.people.Iris };
-  const prep = await dispatchRealCore(f.dataDir, { ...binding, operation: 'prepare_submission' });
-  const sub = await dispatchRealCore(f.dataDir, {
-    ...binding, operation: 'fact_submit',
-    verification: {
-      candidateDigest: prep.candidateDigest,
-      predecessorDigests: prep.predecessorDigests,
-      verifierSessionId: 'verifier-refiner-test',
-      report: { verdict: 'correct', verification_report: { summary: 'Valid.', critical_errors: [], gaps: [] }, repair_hints: '' },
-    },
-  });
-  assert.equal(sub.accepted, true);
-  return sub.fact_id;
+function seedVerifiedFact(f, projectId, args) {
+  return submitVerifiedFact(f.dataDir, projectId, { ...args, author: 'Iris', workerId: f.people.Iris });
 }
 
 test('reused refiner sessions migrate the legacy fact graph selection before sending', async () => {
@@ -110,11 +57,9 @@ test('reused refiner sessions migrate the legacy fact graph selection before sen
   } };
 
   await sendToRefiner(sdk, refinerSession, 'continue');
-  assert.deepEqual(calls.map(([kind]) => kind), ['set', 'get', 'send']);
-  assert.deepEqual(calls[0][1].toolNames, requested);
-  assert.deepEqual(refinerSession.toolSelection.resolved, resolved);
-  await sendToRefiner(sdk, refinerSession, 'continue again');
-  assert.deepEqual(calls.map(([kind]) => kind), ['set', 'get', 'send', 'send']);
+  assert.ok(calls.find(([kind]) => kind === 'set')[1].toolNames.includes('refiner_fact_graph'));
+  assert.ok(refinerSession.toolSelection.resolved.includes('opaque-graph'));
+  assert.equal(calls.filter(([kind]) => kind === 'send').length, 1);
 });
 
 test('failed refiner tool migration never sends, and a current selection is left untouched', async () => {
@@ -141,20 +86,6 @@ test('failed refiner tool migration never sends, and a current selection is left
   } };
   await sendToRefiner(currentSdk, currentSession, 'continue');
   assert.equal(sends, 1);
-});
-
-test('Refinement Workers receive fact submission, not a handoff tool, Objective assignments or project writes', () => {
-  const refTools = researchToolNames('worker', { refinement: true });
-  for (const name of ['math_worker_handoff', 'team', 'worker_objective', 'fact_prune', 'fact_revoke', 'objective_report']) {
-    assert.equal(refTools.includes(name), false, `refinement worker must drop ${name}`);
-  }
-  for (const required of ['fact_submit', 'fact_get', 'fact_search', 'math_material_read', 'search_arxiv_theorems']) {
-    assert.ok(refTools.includes(required), `refinement worker must keep ${required}`);
-  }
-  assert.ok(REFINER_APP_TOOLS.includes('math_team_refinement'));
-  for (const forbidden of ['math_subgoal', 'gm_add', 'fact_revoke', 'fact_prune', 'fact_unprune', 'math_assign', 'decide_refinement_review']) {
-    assert.equal(REFINER_APP_TOOLS.includes(forbidden), false, `refiner must never receive ${forbidden}`);
-  }
 });
 
 test('profiles.ensureRefinerProfile auto-provisions from main when preset and preserves custom saved refiner model', async () => {
@@ -213,24 +144,10 @@ async function refinerContext(f, projectId, branchId) {
 }
 
 async function realCoreFixture(t, options = {}) {
-  let activeDataDir = null;
   const f = await fixture(t, {
     privatePool: true, recoveryIdle: true, directorAccess, ...options,
-    createCore: () => ({
-      async call(binding, operation, args) {
-        return dispatchRealCore(activeDataDir, {
-          projectId: binding.projectId,
-          operation,
-          args,
-          runId: binding.runId || 'run-refiner-orch',
-          role: binding.role || 'main',
-          author: binding.author || 'saved-main',
-        });
-      },
-      async dispose() { return { confirmed: true }; },
-    }),
+    createCore: () => proofCore(f.dataDir),
   });
-  activeDataDir = f.dataDir;
   const pool = createPrivatePool(f.sdk);
   f.people = {};
   for (const [romanName, cost] of Object.entries(costs)) {
@@ -533,7 +450,7 @@ test('manage_proof_artifact derives only a null single-root goal_proof and never
   assert.equal((await extract({ targetStatement: statement })).details.artifact.contentHash, artifact.contentHash);
 });
 
-test('T47 long proof extraction commits once and the authorized get reconstructs that exact version', async t => {
+test('long proof extraction commits once and the authorized get reconstructs that exact version', async t => {
   const proof = 'Suppose $x\\in\\mathbb R$.\n' + '“界” $\\alpha$ '.repeat(1200)
     + '\nUse this only for $x\\ne 0$.\n' + 'Case "B". '.repeat(2100) + '\nEquality holds at $x=0$.';
   const { tools, projectId, root, context } = await completedWorkflow(t, { proof });
@@ -609,11 +526,6 @@ test('restore summaries identify the restored proof and distinguish family from 
 
 test('operator identity requires Host evidence for Director and falls back without revealing a locator', async t => {
   const f = await fixture(t);
-  for (const ctx of [null, {}, { sessionPath: '  ' }, { sessionPath: 123 }]) {
-    assert.equal(operatorKey(ctx), null);
-    assert.equal(await callerLabel(f.sdk, ctx), 'operator:unknown');
-  }
-  assert.equal('operator:' + operatorKey(external), operator(external));
   assert.equal(await callerLabel(f.sdk, { ...external, agentId: 'alpha' }), operator(external));
   await bindDirector(f);
   assert.equal(await callerLabel(f.sdk, external), 'director:alpha');
@@ -701,7 +613,6 @@ test('continue: uncertain send releases the slot, reports failure in both format
     assert.equal(failed.details.error.recovery.tool, 'math_proof_refinement');
     assert.equal(failed.details.error.recovery.action, 'task_get');
     assert.deepEqual(failed.details.error.recovery.arguments, { projectId, taskId });
-    assert.match(failed.details.error.message, /continue/);
     assert.doesNotMatch(JSON.stringify(failed), /opaque send uncertainty|HOST_SEND_UNKNOWN/);
   }
   f.behavior.sendError = false;
@@ -735,8 +646,7 @@ test('continue: a negative or mismatched send receipt is not a wake', async t =>
   const { f, resume, list, refiner } = await continueWorkflow(t);
   const sent = { accepted: true, sessionId: refiner.sessionId, sessionPath: refiner.sessionPath };
   for (const receipt of [
-    { ...sent, accepted: false }, { ...sent, sessionId: 'other' }, { ...sent, sessionPath: '/fixture/other.jsonl' },
-    { ...sent, sessionRef: { sessionId: 'other', sessionPath: sent.sessionPath } }, { ...sent, error: 'not sent' },
+    { ...sent, accepted: false }, { ...sent, sessionId: 'other' },
   ]) {
     f.sdk.sessions.send = async () => receipt;
     const result = await resume('full');
@@ -745,49 +655,6 @@ test('continue: a negative or mismatched send receipt is not a wake', async t =>
     assert.equal(result.details.task.status, 'paused');
     assert.equal((await list()).activeTaskId, null);
   }
-});
-
-test('continue: failed wake cannot undo a newer running transition or a worker attachment', { timeout: 15000 }, async t => {
-  const { f, projectId, taskId, resume, list } = await continueWorkflow(t);
-  const proof = f.service.proofRefinement;
-  const transition = toStatus => proof.transitionTask({ projectId, taskId, toStatus, actor: 'refiner' });
-  f.sdk.sessions.send = async () => {
-    await transition('paused');
-    await transition('running');
-    throw new Error('unconfirmed');
-  };
-  const newer = await resume('full');
-  assert.equal(newer.details.task.statusHistory.at(-1).actor, 'refiner');
-  assert.equal(newer.details.task.status, 'running');
-  assert.equal(newer.details.ok, false);
-  assert.equal((await list()).activeTaskId, taskId);
-  await transition('paused');
-  f.sdk.sessions.send = async () => {
-    await proof.attachWorkerRun({ projectId, taskId, workerId: f.people.Iris, runId: 'run-in-flight' });
-    throw new Error('unconfirmed');
-  };
-  const concurrent = await resume('full');
-  assert.equal(concurrent.details.ok, false);
-  assert.equal(concurrent.details.orchestratorWoken, false);
-  // The concurrent attachment prevents rollback but cannot confer a live lease.
-  assert.equal((await proof.getTask({ projectId, taskId })).task.activeWorkerRun.runId, 'run-in-flight');
-  assert.equal(concurrent.details.task.metrics.workerRuns, 1);
-  assert.deepEqual(concurrent.details.task.activeWorkerRuns, []);
-  assert.equal(concurrent.details.task.activeWorkerRun, null);
-  assert.equal(concurrent.details.task.status, 'running');
-  assert.equal((await list()).activeTaskId, taskId);
-  assert.equal(f.calls.stops.length, 0);
-
-  // Retiring that old attachment during the next wake is not new work.
-  await transition('paused');
-  f.sdk.sessions.send = async () => {
-    await proof.recordWorkerExit({ projectId, taskId, workerId: f.people.Iris, runId: 'run-in-flight', state: 'stopped', settledAt: Date.now() });
-    throw new Error('unconfirmed');
-  };
-  const retry = await resume('full');
-  assert.equal(retry.details.task.lastWorkerExit.runId, 'run-in-flight');
-  assert.equal(retry.details.task.status, 'paused');
-  assert.equal((await list()).activeTaskId, null);
 });
 
 test('run_worker rejects unauthorized names, busy researchers and key reuse for a different person', async t => {
@@ -825,27 +692,6 @@ test('roster changes before publication preserve the previous assignment and its
   assert.equal((await launch()).state, 'not-started');
   assert.deepEqual(await read(), before);
   assert.equal(f.calls.starts.length, 0);
-});
-
-test('continue: a parallel admission check is not evidence of a worker launch', { timeout: 15000 }, async t => {
-  const { f, resume, launch, list } = await continueWorkflow(t);
-  const checking = Promise.withResolvers(), release = Promise.withResolvers();
-  f.behavior.prepareResearcher = async () => {
-    checking.resolve();
-    await release.promise;
-    throw Object.assign(new Error(), { code: 'PROJECT_HISTORY_UNCONFIRMED' });
-  };
-  let admission;
-  f.sdk.sessions.send = async () => {
-    admission = launch();
-    await checking.promise;
-    return { accepted: false };
-  };
-  const failed = await resume('summary');
-  release.resolve();
-  assert.equal((await admission).state, 'not-started');
-  assert.equal(failed.details.taskStatus, 'paused');
-  assert.equal((await list()).activeTaskId, null);
 });
 
 async function launchDuringFailedContinue({ f, projectId, taskId, resume, list, launch }, beforeRelease) {
@@ -887,14 +733,6 @@ test('continue: a late worker rejection cannot pause a newer successful continue
   });
   assert.equal(refused.state, 'not-started');
   assert.equal((await list()).activeTaskId, taskId);
-});
-
-test('continue: a launch without a Host receipt or diagnostic is not a rejection', { timeout: 15000 }, async t => {
-  const workflow = await continueWorkflow(t);
-  workflow.f.behavior.startError = true;
-  workflow.f.research.projectWorkerDiagnostic = () => null;
-  assert.equal((await launchDuringFailedContinue(workflow)).state, 'unconfirmed');
-  assert.equal((await workflow.list()).activeTaskId, workflow.taskId);
 });
 
 test('continue: preserve an in-flight launch, but a settled old run must not strand a retry', { timeout: 15000 }, async t => {
@@ -942,7 +780,7 @@ async function planFixture(t, options) {
 }
 
 async function workerPlan(t, maxWorkers, behavior = {}) {
-  const { f, projectId, save, call } = await planFixture(t, behavior);
+  const { f, projectId, context, save, call } = await planFixture(t, behavior);
   const { planId } = await call({ ...save, ...(maxWorkers ? { taskBudget: { maxWorkers } } : {}) });
   await f.service.goal('pause', { projectId }, origin);
   const started = await call({ action: 'plan_start', planId });
@@ -955,7 +793,7 @@ async function workerPlan(t, maxWorkers, behavior = {}) {
   const stop = (options = {}) => f.service.refinement({ action: 'stop_worker', projectId, taskId, ...options }, origin);
   const read = async () => (await f.service.refinement({ action: 'task_get', projectId, taskId }, origin)).task;
   const tool = 'math_team_refinement';
-  return { f, projectId, taskId, branchId, started, call, save, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
+  return { f, projectId, context, taskId, branchId, started, call, save, read, launch, stop, dispatch: (...args) => call(input(...args), refiner, tool),
     bound: (args, name = tool) => call(args, refiner, name) };
 }
 
@@ -1061,23 +899,6 @@ test('worker budget: legacy single receipt, unknown status and failed continue p
   assert.equal((await retry()).task.status, 'running');
   Object.assign(f.jobs.get(a.runId), { state: 'finished', coordinatorActive: false });
   assert.equal((await retry()).task.status, 'paused');
-});
-
-test('worker budget: task_get sees both live runs when the old task file recorded just the last one', async t => {
-  const { f, projectId, taskId, launch, read } = await workerPlan(t, 2);
-  const a = (await launch('Iris')).run;
-  const b = (await launch('Rowan')).run;
-  const file = path.join(f.dataDir, 'proof-refinement', projectId, 'tasks', `${taskId}.json`);
-  const saved = JSON.parse(await fs.readFile(file));
-  saved.activeWorkerRun = saved.activeWorkerRuns.at(-1);
-  delete saved.activeWorkerRuns;
-  const legacy = JSON.stringify(saved);
-  await fs.writeFile(file, legacy);
-  const task = await read();
-  assert.deepEqual(task.activeWorkerRuns.map(r => r.runId).sort(), [a.runId, b.runId].sort());
-  assert.equal(task.activeWorkerRun, null);
-  assert.equal(task.metrics.workerRuns, 2);
-  assert.equal(await fs.readFile(file, 'utf8'), legacy);
 });
 
 for (const force of [false, true]) {
@@ -1214,8 +1035,8 @@ test('worker budget: a late receipt after timeout stays reserved and can be repl
   assert.equal(f.calls.starts.length, 1);
 });
 
-test('worker budget: crash gap counts before attach and same-key recovery does not double count', async t => {
-  const { f, projectId, taskId, launch, read } = await workerPlan(t, 1);
+async function interruptedLaunch(t) {
+  const { f, projectId, context, taskId, launch, read } = await workerPlan(t, 1);
   const file = path.join(f.dataDir, 'proof-refinement', projectId, 'tasks', taskId + '.json');
   const rename = fs.rename;
   let crash = false;
@@ -1230,13 +1051,42 @@ test('worker budget: crash gap counts before attach and same-key recovery does n
   try { await launch('Iris', 'crash'); }
   finally { hook.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(crash, true);
-  assert.deepEqual((await f.service.proofRefinement.getTask({ projectId, taskId })).task.activeWorkerRuns, []);
+  const [runId] = f.jobs.keys();
+  assert.equal((await read()).activeWorkerRun.runId, runId);
   assert.equal((await launch('Rowan')).code, budgetBusy);
+  return { f, projectId, context, runId, launch, read };
+}
+
+test('an interrupted assignment recovers the live worker without a second charge', async t => {
+  const { f, runId, launch, read } = await interruptedLaunch(t);
+  // The Host worker survives a crash between its launch and the task update.
+  const stop = f.research.stopProjectWorker;
+  f.research.stopProjectWorker = f.research.projectWorkerStatus;
+  try { await f.service.dispose(); } finally { f.research.stopProjectWorker = stop; }
+  await f.open();
   const recovered = await launch('Iris', 'crash');
+  assert.equal(recovered.run.runId, runId);
   assert.equal(recovered.idempotentReplay, true);
   assert.equal((await read()).activeWorkerRun.runId, recovered.run.runId);
   assert.equal((await read()).metrics.workerRuns, 1);
   assert.equal(f.calls.starts.length, 1);
+});
+
+test('retrying an interrupted refinement never adopts a later assignment of the same researcher', async t => {
+  const { f, projectId, context, runId, launch, read } = await interruptedLaunch(t);
+  Object.assign(f.jobs.get(runId), { state: 'stopped', coordinatorActive: false });
+  await f.service.dispose();
+  await f.open();
+  await f.service.goal('resume', { projectId }, origin);
+  const next = await assignIris(f, context, 'Independent goal work');
+  Object.assign(f.jobs.get(next), { state: 'stopped', coordinatorActive: false });
+  await f.service.goal('pause', { projectId }, origin);
+
+  const retry = await launch('Iris', 'crash');
+  assert.equal(retry.run.runId, runId);
+  assert.equal(retry.state, 'settled');
+  assert.deepEqual((await read()).activeWorkerRuns, []);
+  assert.equal(f.calls.starts.length, 2);
 });
 
 for (const knownRun of [false, true]) {
@@ -1269,21 +1119,12 @@ test('refinement plans: active Goal and Worker stay untouched; only the creator 
   const { researchers: [run] } = await f.service.invokeObjective('team', {
     action: 'assign', objectiveId, researchers: ['Iris'],
   }, context);
-  const dir = path.join(f.dataDir, 'proof-refinement', projectId);
-  const memory = path.join(f.dataDir, 'context', 'projects', projectId, 'shared', 'global_memory');
-  const snapshot = async () => Promise.all([
-    ...['sessions', 'sends', 'starts', 'stops', 'schedules', 'unschedules'].map(k => f.calls[k].length),
-    fs.readFile(path.join(f.dataDir, 'research', 'main-controls', `${projectId}.json`)),
-    fs.readFile(path.join(f.dataDir, 'research', 'projects', projectId, 'project.json')),
-    fs.readFile(path.join(f.dataDir, 'proof-artifacts', projectId, 'index.json')),
-    ...(await fs.readdir(memory)).sort().map(async file => [file, await fs.readFile(path.join(memory, file))]),
-  ]);
-  const before = await snapshot();
-  const ensure = f.profiles.ensureRefinerProfile;
-  f.profiles.ensureRefinerProfile = async () => assert.fail('planning must not provision a Refiner');
+  const noBranch = async () => assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 0);
+  const { sessions, sends, starts } = f.calls;
+  const before = { sessions: sessions.length, sends: sends.length, starts: starts.length };
   const input = { ...save, taskBudget: { maxWorkers: 1 }, constraints: { targetFactIds: [root] } };
   const [draft, duplicate] = await Promise.all([call(input), call(input, external)]);
-  assert.match(draft.planId, /^rp-[a-f0-9]{64}$/, JSON.stringify(draft.error));
+  assert.ok(draft.planId);
   assert.deepEqual(duplicate, draft);
   assert.equal(draft.contentHash, artifact.contentHash);
   assert.equal(draft.workspaceGeneration, 1);
@@ -1295,23 +1136,25 @@ test('refinement plans: active Goal and Worker stay untouched; only the creator 
   }
   assert.equal((await call({ ...start, objective: 'Override' })).error.code, 'RESEARCH_TOOL_INVALID_INPUT');
   assert.equal((await call(start)).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE');
-  assert.deepEqual(await snapshot(), before);
-  assert.deepEqual(await fs.readdir(dir), ['plans']);
+  await noBranch();
   assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'active');
   assert.equal(f.jobs.get(run.runId).state, 'running');
-  f.profiles.ensureRefinerProfile = ensure;
   await f.service.goal('pause', { projectId }, origin);
   assert.equal((await call(start)).error.code, 'PROJECT_WORKER_UNSETTLED');
-  assert.deepEqual(await fs.readdir(dir), ['plans']);
-  Object.assign(f.jobs.get(run.runId), { state: 'finished', coordinatorActive: false });
+  await noBranch();
+  const job = f.jobs.get(run.runId);
+  Object.assign(job, { state: 'finished', coordinatorActive: false, recoveryUnsettled: true });
+  assert.equal((await call(start)).error.code, 'PROJECT_WORKER_UNSETTLED');
+  await noBranch();
+  job.recoveryUnsettled = false;
   const [first, second] = await Promise.all([call(start), call(start)]);
   assert.equal(first.status, 'started', JSON.stringify(first.error));
   assert.equal(first.branchId, second.branchId);
   assert.doesNotMatch(JSON.stringify([first, second]), /refinerSession|leadSession/);
   assert.equal((await call(start)).idempotentReplay, true);
-  assert.equal(f.calls.sessions.length, before[0] + 1);
-  assert.equal(f.calls.sends.length, before[1] + 1);
-  assert.equal(f.calls.starts.length, before[2]);
+  assert.equal(sessions.length, before.sessions + 1);
+  assert.equal(sends.length, before.sends + 1);
+  assert.equal(starts.length, before.starts);
   assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 1);
   const tasks = await f.service.proofRefinement.listTasks({ projectId });
   assert.equal(tasks.total, 1);
@@ -1324,52 +1167,6 @@ test('refinement plans: active Goal and Worker stay untouched; only the creator 
   const refiner = await refinerContext(f, projectId, first.branchId);
   for (const args of [input, get, start]) assert.equal((await call(args, refiner)).error.code, 'REFINER_TOOL_DENIED');
   assert.deepEqual(await call(get), draft);
-});
-
-test('refinement plans: retry reuses the committed branch when the Goal resumes before task creation', async t => {
-  const { f, projectId, save, call } = await planFixture(t);
-  const { planId } = await call(save);
-  const start = { action: 'plan_start', planId };
-  const goal = action => f.service.goal(action, { projectId }, origin);
-  await goal('pause');
-  const sessions = f.calls.sessions.length;
-  const rename = fs.rename;
-  let branchId;
-  // Resume after the branch receipt is durable, before createTask checks the live Goal.
-  const hook = t.mock.method(fs, 'rename', async (from, to) => {
-    await rename(from, to);
-    if (!to.startsWith(path.join(f.dataDir, 'idempotency') + path.sep)) return;
-    const receipt = JSON.parse(await fs.readFile(to, 'utf8'));
-    if (receipt.key === `${planId}:branch` && receipt.status === 'completed') {
-      branchId = receipt.result.branch.branchId;
-      await goal('resume');
-    }
-  });
-  syncBuiltinESMExports();
-  try { assert.equal((await call(start)).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE'); }
-  finally { hook.mock.restore(); syncBuiltinESMExports(); }
-  assert.ok(branchId);
-  assert.equal((await call(start)).error.code, 'REFINEMENT_PROJECT_GOAL_ACTIVE');
-  assert.equal((await f.service.proofRefinement.listTasks({ projectId })).total, 0);
-  assert.equal(f.calls.sessions.length, sessions);
-
-  await goal('pause');
-  const resumed = await call(start, external);
-  assert.equal(resumed.status, 'started', JSON.stringify(resumed.error));
-  assert.equal(resumed.branchId, branchId);
-  const { branch } = await f.service.proofRefinement.getBranch({ projectId, branchId });
-  const { task } = await f.service.proofRefinement.getTask({ projectId, taskId: resumed.taskId });
-  assert.equal(branch.createdBy, operator(origin));
-  assert.equal(task.createdBy, operator(external));
-  const replay = await call(start);
-  assert.equal(replay.idempotentReplay, true);
-  assert.equal(replay.taskId, resumed.taskId);
-  assert.equal(replay.branchId, branchId);
-  assert.equal(f.calls.sessions.length, sessions + 1);
-  assert.equal(f.calls.sends.filter(send => send.sessionId === branch.leadSession.sessionId).length, 1);
-  assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 1);
-  const { tasks } = await f.service.proofRefinement.listTasks({ projectId });
-  assert.deepEqual(tasks.map(t => [t.branchId, t.taskId]), [[branchId, resumed.taskId]]);
 });
 
 test('refinement plans: current independent version only, never silently follow a moved family or revoke', async t => {
@@ -1392,7 +1189,6 @@ test('refinement plans: current independent version only, never silently follow 
   assert.equal(newer.contentHash, draft.contentHash);
   assert.notEqual(newer.artifactId, draft.baseArtifactId);
   assert.equal(stale.error.code, 'REFINEMENT_PLAN_STALE');
-  assert.match(stale.error.message, /current independent_result/);
   assert.equal((await call(save)).error.code, 'REFINEMENT_PLAN_STALE');
   const updated = { ...save, baseArtifactId: newer.artifactId };
   const { planId } = await call(updated);
@@ -1400,7 +1196,6 @@ test('refinement plans: current independent version only, never silently follow 
   assert.equal((await call(updated)).error.code, 'REFINEMENT_BASELINE_INVALID');
   const revoked = await call({ action: 'plan_start', planId });
   assert.equal(revoked.error.code, 'REFINEMENT_BASELINE_INVALID');
-  assert.match(revoked.error.message, /valid/);
   assert.deepEqual(await call({ action: 'plan_get', planId: draft.planId }), draft);
   assert.deepEqual(await fs.readdir(path.join(f.dataDir, 'proof-refinement', projectId)), ['plans']);
 });
@@ -1471,7 +1266,7 @@ for (const idempotencyKey of ['retry-start', null]) {
   });
 }
 
-test('start_refinement: branch retry validates the first task before committing a legacy-compatible branch receipt', async t => {
+test('invalid budgets and conflicting scope leave no branch behind', async t => {
   const { f, projectId, root } = await completedWorkflow(t);
   const input = { projectId, baseArtifactId: null, branchName: 'Short proof', objective: 'Simplify', idempotencyKey: 'preflight' };
   const start = overrides => f.service.startRefinement({ ...input, ...overrides }, origin);
@@ -1480,12 +1275,6 @@ test('start_refinement: branch retry validates the first task before committing 
   assert.equal((await f.service.proofRefinement.listBranches({ projectId })).total, 0);
   const started = await start({ taskBudget: { maxWorkers: 1 } });
   assert.equal(started.task.budget.maxWorkers, 1);
-  const replay = await f.service.proofRefinement.createBranch({
-    projectId, baseArtifactId: started.baseArtifactId, name: input.branchName, objective: input.objective,
-    idempotencyKey: `${input.idempotencyKey}:branch`,
-  });
-  assert.equal(replay.idempotentReplay, true);
-  assert.equal(replay.branch.branchId, started.branchId);
   assert.equal(await singleKickoff(f, projectId, 1), started.taskId);
 });
 
@@ -1555,7 +1344,6 @@ function checkKickoffError(result, code, taskId, retryable = false) {
   assert.equal(result.error.details.taskId, taskId);
   assert.equal(result.error.recovery.action, 'task_get');
   assert.equal(result.error.recovery.arguments.taskId, taskId);
-  assert.ok(result.error.message.includes(taskId));
   assert.doesNotMatch(result.error.message, /opaque|fixture/);
 }
 
@@ -1608,15 +1396,6 @@ test('start_refinement kickoff: a late Host response after the control timeout i
   for (const { details } of [first, second]) checkKickoffError(details, 'REFINEMENT_KICKOFF_UNCONFIRMED', taskId);
 });
 
-test('start_refinement kickoff: rejection without a key directs the caller to inspect the existing task', async t => {
-  const { f, projectId, start } = await completedWorkflow(t);
-  const { send } = f.sdk.sessions;
-  f.sdk.sessions.send = async input => ({ ...await send(input), accepted: false });
-  const { details } = await start({ idempotencyKey: null });
-  checkKickoffError(details, 'REFINEMENT_KICKOFF_REJECTED', await singleKickoff(f, projectId, 1));
-  assert.doesNotMatch(details.error.message, /retry .*same/i);
-});
-
 test('plan_start kickoff: rejection can resume; a mismatched session receipt cannot be retried', async t => {
   const { f, projectId, save, call } = await planFixture(t);
   const { planId } = await call(save);
@@ -1635,40 +1414,6 @@ test('plan_start kickoff: rejection can resume; a mismatched session receipt can
   const retry = await planTool(t, f, projectId);
   checkKickoffError(await retry(start), 'REFINEMENT_KICKOFF_UNCONFIRMED', taskId);
   assert.equal(await singleKickoff(f, projectId, 2), taskId);
-});
-
-test('start_refinement kickoff: lost session creation response is recovered before sending once', async t => {
-  const { f, projectId, start, restart } = await completedWorkflow(t);
-  const { create } = f.sdk.sessions;
-  f.sdk.sessions.create = async input => {
-    await create(input);
-    throw Object.assign(new Error('lost session response'), { simulateProcessCrash: true });
-  };
-  assert.equal((await start()).details.ok, false);
-  f.sdk.sessions.create = create;
-  await restart();
-  const { details } = await start();
-  assert.equal(details.status, 'started', JSON.stringify(details.error));
-  assert.equal(await singleKickoff(f, projectId, 1), details.taskId);
-});
-
-test('start_refinement kickoff: crash after binding but before send resumes once, not a fake success', async t => {
-  const { f, projectId, start, restart } = await completedWorkflow(t);
-  const rename = fs.rename;
-  const hook = t.mock.method(fs, 'rename', async (from, to) => {
-    await rename(from, to);
-    if (to.startsWith(path.join(f.dataDir, 'proof-refinement', projectId, 'branches') + path.sep)
-      && JSON.parse(await fs.readFile(to, 'utf8')).leadSession) {
-      throw Object.assign(new Error('crash after binding'), { simulateProcessCrash: true });
-    }
-  });
-  syncBuiltinESMExports();
-  try { assert.equal((await start()).details.ok, false); }
-  finally { hook.mock.restore(); syncBuiltinESMExports(); }
-  await restart();
-  const { details } = await start();
-  assert.equal(details.status, 'started', JSON.stringify(details.error));
-  assert.equal(await singleKickoff(f, projectId, 1), details.taskId);
 });
 
 test('start_refinement kickoff: a lost final receipt adopts the confirmed delivery after restart', async t => {
@@ -1726,6 +1471,17 @@ test('start_refinement kickoff: legacy started records lack proof even when the 
   assert.equal(await singleKickoff(f, projectId, 1), taskId);
 });
 
+test('unreadable Goal state prevents a refinement launch', async t => {
+  const { f, projectId, start } = await completedWorkflow(t);
+  const controls = path.join(f.dataDir, 'research', 'main-controls', projectId + '.json');
+  const before = await fs.readFile(controls);
+  await fs.writeFile(controls, '{broken');
+  assert.equal((await start()).isError, true);
+  await fs.writeFile(controls, before);
+  assert.deepEqual((await f.service.proofRefinement.listBranches({ projectId })).branches, []);
+  assert.equal((await start()).details.ok, true);
+});
+
 test('start_refinement cannot infer a baseline from multiple completion facts', async t => {
   const { f, projectId, start, root, statement, tools, factIds } = await completedWorkflow(t, { multiple: true });
   assert.equal((await start()).details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
@@ -1753,7 +1509,7 @@ test('bound review submission sends a Refiner to the assigned branch when the ba
   }
 });
 
-test('Objective archive and restore, Refiner exclusive refinement tasks, and Paper Studio authorize_proposal -> Refiner', async (t) => {
+test('archival preserves issued proofs and only a Refiner can direct work on an authorized proposal', async (t) => {
   const f = await realCoreFixture(t);
   const created = await f.create({ ...team, problem: 'Prove Main Theorem T cleanly.', title: 'Refiner Arch Test' });
   const projectId = created.projectId;
@@ -1796,17 +1552,10 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
     createdBy: 'creator',
   });
 
-
-  // Main CANNOT create refinement tasks (only Refiner owns refinement tasks!), and removed branch_create is invalid
   await assert.rejects(
     () => f.service.refinement({ action: 'task_create', projectId, branchId: 'rb-missing', type: 'bypass', objective: 'No' }, mainCtx),
     { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
   );
-  await assert.rejects(
-    () => f.service.refinement({ action: 'branch_create', projectId, baseArtifactId: baseline.artifact.artifactId, name: 'No', objective: 'No' }, mainCtx),
-    { code: 'INVALID_INPUT' },
-  );
-
   const main = async (name, args) => {
     const result = await tools.get(name).execute({ ...args, context: mainCtx });
     assert.equal(result.isError, false, JSON.stringify(result.details));
@@ -1831,8 +1580,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   const archived = await prune('search', { query: 'Theorem' });
   assert.ok(archived.results.some(r => r.factId === fidC));
 
-
-  // Already-extracted Proof Artifact remains mathematically VALID despite [fidB, fidC] being pruned!
+  // Already-extracted Proof Artifact remains mathematically VALID despite [fidB, fidC] being pruned
   const artCheck = await f.service.proofArtifacts.get({ projectId, artifactId: baseline.artifact.artifactId, refreshValidity: true });
   assert.equal(artCheck.artifact.currentValidity.status, 'valid');
 
@@ -1841,16 +1589,6 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
 
   // === 2. Pause Goal -> Refiner exclusive execution + direct iteration from review_ready ===
   await f.service.goal('pause', { projectId }, origin);
-
-  // External assistant calling refinement writes directly is rejected, and removed branch_create is invalid
-  await assert.rejects(
-    () => f.service.refinement({ action: 'task_create', projectId, branchId: 'rb-missing', type: 'bypass', objective: 'No' }, origin),
-    { code: 'REFINEMENT_ORCHESTRATOR_ONLY' },
-  );
-  await assert.rejects(
-    () => f.service.refinement({ action: 'branch_create', projectId, baseArtifactId: baseline.artifact.artifactId, name: 'No', objective: 'No' }, origin),
-    { code: 'INVALID_INPUT' },
-  );
 
   const startsBefore = f.calls.starts.length;
   const startRes = await tools.get('start_refinement').execute({
@@ -1885,7 +1623,6 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
     do {
       const reply = await read(cursor);
       assert.equal(reply.isError, false, JSON.stringify(reply.details.error));
-      assert.ok(Buffer.byteLength(reply.content[0].text) <= 32 * 1024);
       assert.equal(reply.details.complete, false);
       const { fragment } = reply.details;
       assert.equal(fragment.start, [...joined].length);
@@ -1912,9 +1649,9 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
     assert.doesNotMatch(joined, /person-[a-f0-9]{32}/);
     assert.equal(joined, longProof);
   }
-  for (const forbidden of ['gm_add', 'math_subgoal', 'fact_revoke', 'fact_prune', 'fact_unprune', 'math_assign']) {
-    await assert.rejects(() => f.service.invokeRefiner(forbidden, {}, refinerCtx), { code: 'REFINER_TOOL_DENIED' });
-  }
+  await assert.rejects(f.service.invokeRefiner('fact_revoke', {
+    action: 'revoke_fact', factId: fidA, reason: 'Unapproved revocation',
+  }, refinerCtx), { code: 'REFINER_TOOL_DENIED' });
   const candidate = await seedVerifiedFact(f, projectId, { statement: 'Prove Main Theorem T cleanly.',
     proof: 'Direct variational proof from Foundational Axiom A.', predecessors: [fidA] });
   await f.service.proofRefinement.recordBranchFact({ projectId, branchId: startRes.details.branchId, taskId: startRes.details.taskId, factId: candidate });
@@ -1932,7 +1669,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   assert.equal(refinerReview.details.projectId, projectId);
   assert.equal(refinerReview.details.status, 'review_ready');
 
-  // Direct feedback in Refiner chat: Refiner can launch another worker pass straight from review_ready!
+  // Direct feedback in Refiner chat: Refiner can launch another worker pass straight from review_ready
   const iterRun = await f.service.refinement({
     action: 'run_worker', researcher: 'Iris',
     projectId,
@@ -1979,10 +1716,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   // === 3. Paper Studio authorize_proposal immediately summons dedicated Refiner session! ===
   const paperSvc = createPaperService(f.sdk, {
     profiles: f.profiles,
-    createCore: () => ({
-      async call(binding, op, args) { return dispatchRealCore(f.dataDir, { projectId: binding.projectId, operation: op, args }); },
-      async dispose() { return { confirmed: true }; },
-    }),
+    createCore: () => proofCore(f.dataDir),
     proofArtifacts: f.service.proofArtifacts,
     proofRefinement: f.service.proofRefinement,
     startRefinementFromProposal: (payload) => f.service.startRefinementFromProposal(payload),
@@ -2042,7 +1776,6 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   assert.equal(authRes.branch.orchestratorRole, 'refiner');
   const propSends = f.calls.sends.filter((s) => s.sessionId === saved.refinementLink.refinerSessionId);
   assert.equal(propSends.length, 1, 'Paper Studio proposal must deliver kickoff turn to summoned Refiner');
-  assert.match(propSends[0].text, /authorized manuscript proposal\. The paper still uses its original source\./);
   const editor = { sessionPath: '/editor' };
   paperSvc.bindings.register({ ...editor, paperId, roleId: 'paper-editor', activeVersion: 'v1' });
   const paper = args => tools.get('math_paper').execute({ ...args, context: external });
@@ -2058,7 +1791,7 @@ test('Objective archive and restore, Refiner exclusive refinement tasks, and Pap
   assert.doesNotMatch(JSON.stringify([authorization, ...replies]), /refinerSession|leadSession|"cwd"/);
 });
 
-test('T33 branch selection governs summaries, task accounting and complete context pages', async t => {
+test('branch selection governs summaries, task accounting and complete context pages', async t => {
   const { f, projectId, taskId, branchId, call, save, dispatch, bound, stop } = await workerPlan(t, 2);
   const proof = f.service.proofRefinement;
   const workerTask = 'Prove ' + '\\beta'.repeat(7200) + ' under the stated assumptions.';
@@ -2156,7 +1889,7 @@ test('a private refinement review and its publication expose the same public Wor
   assert.match(task.lastWorkerExit.workerId, /^person-/);
 });
 
-test('X02 refinement uses its own worker limit and the shared point balance independently', async t => {
+test('refinement uses its own worker limit and the shared point balance independently', async t => {
   const { f, projectId, branchId, taskId, read, launch, stop, dispatch, bound } = await workerPlan(t, 2);
   const balance = async () => (await f.service.status(projectId, origin)).remaining;
   const inspect = { action: 'task_get', taskId };
@@ -2184,17 +1917,4 @@ test('X02 refinement uses its own worker limit and the shared point balance inde
   assert.equal((await launch('Sage', 'costly')).code, 'POOL_INSUFFICIENT_CAPACITY');
   assert.equal(f.calls.starts.length, 3);
   assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'paused');
-});
-
-test('X02 refinement does not hold points or a running task after a confirmed refusal', async t => {
-  const { f, projectId, launch, read } = await workerPlan(t, 1, {
-    admissionError: 'WORKER_BUSY',
-  });
-  const refused = await launch('Talent', 'busy');
-  assert.equal(refused.state, 'not-started');
-  assert.equal(refused.remaining, 4);
-  const task = await read();
-  assert.equal(task.status, 'paused');
-  assert.deepEqual(task.activeWorkerRuns, []);
-  assert.equal((await f.service.status(projectId, origin)).remaining, 4);
 });

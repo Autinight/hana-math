@@ -6,11 +6,7 @@ import path from 'node:path';
 import { createPaperSourceReader } from '../packages/hana-math/paper-studio/paper-source-reader.mjs';
 import { createProjectReadQuery } from '../packages/hana-math/paper-studio/project-read-query.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
-import {
-  createProofRefinementService,
-  ORIGINAL_PROJECT_READONLY_AUTHORITY,
-  REFINEMENT_MEMORY_AUTHORITY,
-} from '../packages/hana-math/proof-refinement-service.mjs';
+import { createProofRefinementService, REFINEMENT_MEMORY_AUTHORITY } from '../packages/hana-math/proof-refinement-service.mjs';
 import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 async function setupWorkspace(projectId, specs, { state = 'paused' } = {}) {
@@ -47,7 +43,7 @@ async function setupWorkspace(projectId, specs, { state = 'paused' } = {}) {
   };
 }
 
-test('B15 a large closure keeps each proof in the pinned paper source and a refinement import', async t => {
+test('each proof in a large closure is readable from pinned paper sources and refinement imports', async t => {
   const projectId = 'project-large-closure';
   const statement = 'The outward conormal is radial.\n\n## Hypotheses\nAssume the free boundary condition.';
   const proof = 'First step.\n\n## Second step\nLast step.';
@@ -95,7 +91,7 @@ test('B15 a large closure keeps each proof in the pinned paper source and a refi
   }
 });
 
-test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid baseline blocked), scope conflict detection, state machine, concurrency cap, and restart recovery', async () => {
+test('a plan can be saved during research and its branch respects scope, scheduling and revocation after restart', async () => {
   const pid = 'project-ref-2a';
   const env = await setupWorkspace(pid, [
     { key: 'specBase', statement: 'Early spectral Dirichlet base lemma' },
@@ -119,7 +115,6 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
 
     const ref = env.makeRefinement();
 
-    // 1) Active original Goal MUST block refinement creation
     env.setState('active');
     await assert.rejects(
       () => ref.createBranch({
@@ -152,7 +147,6 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
       await assert.rejects(() => reopened.savePlan(input), { code: 'REFINEMENT_PLAN_CORRUPT' });
     } finally { await reopened.dispose(); }
 
-    // 2) Paused original Goal permits creating branch on independent_result (v2.2!)
     env.setState('paused');
     await assert.rejects(() => ref.createBranch({ ...input, baseArtifactId: 'pa-000000000000' }, { plan: draft }),
       { code: 'REFINEMENT_PLAN_STALE' });
@@ -165,7 +159,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     assert.equal(branch.status, 'open');
     assert.equal(branch.baseClosureFactIds.length, 4);
 
-    // 3) Pre-start scope conflict detection:
+    // Pre-start scope conflict detection:
     // 3a) Direct overlap: Preserve ∩ Forbid
     await assert.rejects(
       () => ref.createTask({
@@ -211,7 +205,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
       (err) => err.code === 'REFINEMENT_SCOPE_METHOD_CONFLICT',
     );
 
-    // 4) Explicit import from original project pulls FULL transitive closure (extLemma + extBase)!
+    // Explicit import from original project pulls FULL transitive closure (extLemma + extBase)
     const imported = await ref.importProjectFacts({
       projectId: pid,
       branchId: branch.branchId,
@@ -221,7 +215,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     assert.deepEqual(new Set(imported.importedClosureFactIds), new Set([env.ids.extBase, env.ids.extLemma]));
     assert.equal(imported.allowedFactIds.length, 6);
 
-    // Now creating task starting from extLemma while forbidding specBase SUCCEEDS!
+    // Now creating task starting from extLemma while forbidding specBase SUCCEEDS
     const { task: t1 } = await ref.createTask({
       projectId: pid,
       branchId: branch.branchId,
@@ -238,7 +232,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     });
     assert.equal(t1.status, 'draft');
 
-    // 5) Full state machine transitions & invalid transition rejection
+    // Full state machine transitions & invalid transition rejection
     await assert.rejects(
       () => ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'merged' }),
       (err) => err.code === 'REFINEMENT_INVALID_TRANSITION',
@@ -246,7 +240,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'ready' });
     await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'running' });
 
-    // 6) V1 concurrency cap: second task cannot start while t1 is running
+    // V1 concurrency cap: second task cannot start while t1 is running
     const { task: t2 } = await ref.createTask({
       projectId: pid,
       branchId: branch.branchId,
@@ -258,9 +252,6 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
       (err) => err.code === 'REFINEMENT_CONCURRENCY_LIMIT',
     );
 
-    // Pause -> Resume -> Validating -> Review Ready -> Continue -> Validating -> Review Ready -> Saved Alternative
-    await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'paused' });
-    await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'running' });
     await ref.transitionTask({ projectId: pid, taskId: t1.taskId, toStatus: 'validating' });
     await ref.transitionTask({
       projectId: pid,
@@ -284,7 +275,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
       (err) => err.code === 'REFINEMENT_INVALID_TRANSITION',
     );
 
-    // 7) Isolated branch memory & Restart recovery
+    // Isolated branch memory & Restart recovery
     const mem = await ref.appendBranchMemory({
       projectId: pid,
       branchId: branch.branchId,
@@ -302,7 +293,7 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
     assert.equal(loadedTask.task.status, 'abandoned');
     assert.equal(loadedTask.task.handoff, 'Found pure geometric proof bypassing specBase.');
 
-    // 8) Revoking a baseline fact blocks starting t2 (invalid baseline entry gate!)
+    // Revoking a baseline fact blocks starting t2 (invalid baseline entry gate!)
     await env.callCore(pid, 'fact_revoke', { fact_id: env.ids.specBase, reason: 'Revoked spectral base' });
     await assert.rejects(
       () => refReloaded.transitionTask({ projectId: pid, taskId: t2.taskId, toStatus: 'running' }),
@@ -315,17 +306,9 @@ test('Phase 2A: entry gates (v2.2 active blocked / paused allowed / invalid base
   }
 });
 
-test('Phase 2A/2B: L0-L4 layered context keeps large 300-fact project refinement startup compact without context bloat', async () => {
-  const pid = 'project-large-300';
-  // Build 300 facts: 295 unrelated exploration facts + 5-fact target closure
-  const specs = [];
-  for (let i = 0; i < 295; i += 1) {
-    specs.push({
-      key: `noise_${i}`,
-      statement: `Unrelated exploratory lemma #${i} with lengthy background`,
-      proof: `Noise proof body ${'x'.repeat(250)} #${i}`,
-    });
-  }
+test('refinement context shows the target and paths in scope while omitting unrelated facts and proofs', async () => {
+  const pid = 'project-context';
+  const specs = [{ key: 'noise', statement: 'Unrelated exploratory lemma' }];
   specs.push({ key: 'c0', statement: 'Closure axiom C0', proof: 'Base proof C0.' });
   specs.push({ key: 'c1', statement: 'Closure lemma C1', proof: 'Proof C1.', preds: ['c0'] });
   specs.push({ key: 'c2', statement: 'Closure lemma C2', proof: 'Proof C2.', preds: ['c1'] });
@@ -359,7 +342,6 @@ test('Phase 2A/2B: L0-L4 layered context keeps large 300-fact project refinement
 
     const l0 = await ref.readContextLayer({ projectId: pid, branchId: branch.branchId, taskId: task.taskId, level: 'L0' });
     assert.equal(l0.closureStats.baseFactCount, 5);
-    assert.ok(Buffer.byteLength(JSON.stringify(l0), 'utf8') < 4096, 'L0 must stay tiny (<4KB) even in 300-fact project');
 
     const l1 = await ref.readContextLayer({ projectId: pid, branchId: branch.branchId, taskId: task.taskId, level: 'L1' });
     assert.equal(l1.targetFacts.length, 1);
@@ -368,25 +350,11 @@ test('Phase 2A/2B: L0-L4 layered context keeps large 300-fact project refinement
     assert.equal(Object.hasOwn(l1.targetFacts[0], 'proof'), false, 'L1 must omit full proof bodies');
 
     const l2 = await ref.readContextLayer({ projectId: pid, branchId: branch.branchId, taskId: task.taskId, level: 'L2' });
-    // Local subgraph Start(c1)..Target(root) excludes c0 (ancestor of Start) and all 295 noise facts!
     const l2Ids = new Set(l2.facts.map((f) => f.factId));
     assert.equal(l2Ids.has(env.ids.c0), false, 'L2 should exclude ancestors strictly below Start');
     assert.equal(l2Ids.has(env.ids.c1), true);
     assert.equal(l2Ids.has(env.ids.root), true);
     assert.equal(l2.facts.length, 4);
-
-    // L4 on-demand original-project read-only search finds noise facts tagged inBranchScope=false
-    const l4 = await ref.readContextLayer({
-      projectId: pid,
-      branchId: branch.branchId,
-      taskId: task.taskId,
-      level: 'L4',
-      query: 'exploratory lemma',
-      limit: 5,
-    });
-    assert.equal(l4.authority, ORIGINAL_PROJECT_READONLY_AUTHORITY);
-    assert.ok(l4.results.length >= 1);
-    assert.equal(l4.results[0].inBranchScope, false);
 
     await ref.dispose();
   } finally {

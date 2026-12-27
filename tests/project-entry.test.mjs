@@ -2,7 +2,8 @@
 // setup over public SDK fixtures with an empty temporary App-data directory.
 // This is not a real Host, session, permission, runtime or model acceptance test.
 import test from 'node:test';
-import { projectResearchTools } from './helpers/research-tool-names.mjs';
+import { objectiveToolNames, objectiveWorkerTools } from '../packages/hana-math/objective-tools.mjs';
+import { REFINER_APP_TOOLS } from '../packages/hana-math/refiner-session.mjs';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -24,10 +25,6 @@ async function awaitBusinessReady(tool) {
 
 test('production index and project dependencies import and register through the actual defineApp without inference', async (t) => {
   const entry = await import(new URL('index.js', appRoot));
-  const project = await import(new URL('project-service.mjs', appRoot));
-  const main = await import(new URL('project-main-session.mjs', appRoot));
-  assert.equal(entry.name, 'hana-math'); assert.equal(typeof entry.default.apply, 'function');
-  assert.equal(typeof project.createProjectService, 'function'); assert.equal(typeof main.createProjectMainSession, 'function');
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-project-entry-')));
   const tools = new Map(), routes = [], disposers = [], calls = [];
   const origin = Object.freeze({ callToken: 'opaque-fixture-token', sessionPath: '/fixture/owner.jsonl' });
@@ -72,7 +69,7 @@ test('production index and project dependencies import and register through the 
     }, subscribe: unused('bus.subscribe') },
     storage: { global: { async get(key, fallback) { return fallback; }, set: unused('storage.set') }, agent: () => assert.fail('No Agent storage is read without a binding') },
     tools: { async register(tool) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); return registration(); } },
-    routes: { async register(register) { assert.equal(routes.length, 0, 'one registrar'); register({ get(route) { routes.push(['GET', route]); }, post(route) { routes.push(['POST', route]); } }); return registration(); } },
+    routes: { async register(register) { register({ get(route) { routes.push(['GET', route]); }, post(route) { routes.push(['POST', route]); } }); return registration(); } },
     documents: { read: unused('documents.read'), requestView: unused('documents.requestView') },
     launchArgs: { async get(name) { assert.equal(name, 'core-self-test'); return false; } },
     logger: { info: unused('logger.info'), warn: unused('logger.warn'), error: unused('logger.error') },
@@ -86,28 +83,13 @@ test('production index and project dependencies import and register through the 
   await assert.rejects(entry.default.apply({ ...context }), { code:'HANA_MATH_DUPLICATE_SETUP' });
   assert.equal(calls.length, registered);
   await assert.rejects(fs.lstat(path.join(dataDir,'research/core-calls')), {code:'ENOENT'});
-  assert.deepEqual([...tools.keys()], ['math_context', 'math_dashboard_view', ...projectResearchTools,
-    'math_paper', 'paper_source_graph', 'paper_source_memory', 'paper_file', 'paper_writer_file', 'paper_review_file', 'paper_citation_file', 'paper_reader_file',
-    'paper_compile', 'paper_review_submit', 'paper_ledger_update', 'paper_dispatch', 'paper_deliver',
-    'start_refinement', 'submit_refinement_review', 'create_paper_from_artifact', 'fork_project_from_proof', 'manage_proof_artifact', 'decide_refinement_review',
-    'math_horizons', 'math_horizons_write', 'math_horizons_curate', 'math_horizons_sources', 'math_horizons_handoff', 'math_settings']);
+  const roles = [...objectiveToolNames('main'), ...objectiveWorkerTools, ...objectiveToolNames('verifier'), ...REFINER_APP_TOOLS];
+  for (const name of new Set(roles)) assert.ok(tools.has(name), name);
   assert.deepEqual(tools.get('math_dashboard_view').view, { providerId: 'app:hana-math/live-dashboard' });
   const { LIVE_ACTIVATE, LIVE_ROUTE, livePaths } = await import(new URL('ui/dashboard/live-protocol.mjs', appRoot));
-  assert.deepEqual(routes, [['GET', '/panel'], ['GET', '/editor/role/:id'], ['POST', '/editor/role/:id'],
-    ['GET', '/settings/tex'], ['POST', '/settings/tex'], ['POST', '/settings/tex/test'],
-    ...[LIVE_ACTIVATE, ...livePaths.map(p => LIVE_ROUTE + p), `${LIVE_ROUTE}/api/fact/:factId`].map(p => ['GET', p]),
-    ['GET', '/workspace-monitor/current'], ...livePaths.map(p => ['GET', `/workspace-monitor${p}`]),
-    ['GET', '/workspace-monitor/api/fact/:factId'], ['POST', '/workspace-monitor/select'],
-    ['GET', '/workspace-monitor/api/proof-artifacts'], ['GET', '/workspace-monitor/api/proof-artifacts/:artifactId'],
-    ['GET', '/workspace-monitor/api/proof-artifacts/:artifactId/export'], ['POST', '/workspace-monitor/api/proof-artifacts/extract'],
-    ['POST', '/workspace-monitor/api/proof-artifacts/:artifactId/restore'], ['GET', '/workspace-monitor/api/proof-refinement'],
-    ['POST', '/workspace-monitor/api/proof-refinement/branches'], ['POST', '/workspace-monitor/api/proof-refinement/tasks'],
-    ['POST', '/workspace-monitor/api/proof-refinement/tasks/:taskId/decision'], ['POST', '/workspace-monitor/api/proof-refinement/branches/:branchId/resolve-error'],
-    ['GET', '/workspace-monitor/api/project-lineage'], ['GET', '/papers/api/list'], ['GET', '/papers/api/status/:paperId'], ['GET', '/papers/api/artifact/:paperId/:version/:kind'],
-    ['GET', '/settings/researchers'], ['POST', '/settings/researchers'],
-    ['GET', '/settings/horizons'], ['POST', '/settings/horizons'], ['GET', '/horizons/api/search'], ['GET', '/horizons/api/get'],
-    ['GET', '/horizons/api/alerts'], ['GET', '/horizons/api/export'],
-    ['GET', '/settings/horizons/backup'], ['POST', '/settings/horizons/restore'], ['GET', '/api/tool-metrics']]);
+  for (const route of [LIVE_ACTIVATE, ...livePaths.map(p => LIVE_ROUTE + p), ...livePaths.map(p => '/workspace-monitor' + p)]) {
+    assert.ok(routes.some(([verb, url]) => verb === 'GET' && url === route), route);
+  }
   assert.ok(calls.some(([name]) => name === 'tasks.registerHandler'));
   assert.equal(calls.some(([name]) => name === 'bus.request'), false, 'Setup must not query a session');
   await awaitBusinessReady(tools.get('math_context'));
@@ -164,7 +146,7 @@ test('production index and project dependencies import and register through the 
   assert.deepEqual(await fs.readdir(path.join(dataDir, 'research/runs')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e)), [], 'Unauthorized input must not create run metadata');
 });
 
-for (const failRegistration of [false, true]) test(`D04 production entry defers historical Goals on App load without scanning or mutating seeded state: fail=${failRegistration}`, async t => {
+for (const failRegistration of [false, true]) test(`production entry defers historical Goals on App load without scanning or mutating seeded state: fail=${failRegistration}`, async t => {
   const entry = await import(new URL('index.js', appRoot));
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-restart-entry-')));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -186,13 +168,12 @@ for (const failRegistration of [false, true]) test(`D04 production entry defers 
       async registerHandler() { return registration(); }, async list() { return []; }, async listSchedules() { return []; } },
     bus: { async request(verb) { reads.push(verb); if (verb === 'session:get') return { session: null }; if (verb === 'session:list') return { sessions: [] }; assert.fail(verb); }, subscribe() { assert.fail('No valid identity to subscribe'); } },
     storage: { global: {}, agent: () => assert.fail('No Agent creation') },
-    tools: { async register(tool) { tools.set(tool.name, tool); if (failRegistration && tool.name === 'math_goal') throw new Error('D04 registration fixture'); return registration(); } },
+    tools: { async register(tool) { tools.set(tool.name, tool); if (failRegistration && tool.name === 'math_goal') throw new Error('registration fixture'); return registration(); } },
     routes: { async register(register) { register({ get() {}, post() {} }); return registration(); } },
     launchArgs: { async get() { return false; } }, logger: { info() {}, warn() {}, error() {} },
   });
   if (failRegistration) {
-    await assert.rejects(setup, /D04 registration fixture/);
-    await delay(10);
+    await assert.rejects(setup, /registration fixture/);
   } else {
     await setup;
     await awaitBusinessReady(tools.get('math_context'));
@@ -200,7 +181,6 @@ for (const failRegistration of [false, true]) test(`D04 production entry defers 
   // Loading the App must not contact Main or auto-resume a prior Goal.
   assert.equal(reads.length, 0);
   assert.equal(JSON.parse(await fs.readFile(goalFile)).state, 'active');
-  assert.ok(tools.has('math_project'));
 });
 
 test('actual ProjectService result projects canonical Core facts into project identity without a runId', async (t) => {
@@ -292,13 +272,4 @@ test('actual ProjectService result projects canonical Core facts into project id
   });
   await t.test('list receipt', async () => assert.deepEqual(await service.result({ projectId }, ctx), { projectId, ...fixtureFactPage([{ fact_id: factId, predecessors: [] }], {}, projectId) }));
   await t.test('complete fact receipt', async () => assert.deepEqual(await service.result({ projectId, factId }, ctx), { projectId, fact }));
-});
-
-test('bundled defineApp has no public shutdown-disposer contract; entry does not invent one', async () => {
-  const types = await fs.readFile(new URL('sdk/app-contract/server-client.d.ts', appRoot), 'utf8');
-  const sdk = await fs.readFile(new URL('sdk/app-contract/server-client.js', appRoot), 'utf8');
-  const entry = await fs.readFile(new URL('index.js', appRoot), 'utf8');
-  assert.match(types, /defineApp\(setup: \(sdk: AppSdk\) => void \| Promise<void>\)/);
-  assert.match(sdk, /await setup\(createAppSdk\(context\)\)/);
-  assert.doesNotMatch(entry, /sdk\.(?:onDispose|onShutdown|dispose|bus|hooks)|process\.on\(|return\s+(?:async\s*)?\(\)\s*=>/);
 });

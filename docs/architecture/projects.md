@@ -45,7 +45,7 @@ Director 和普通外部助手都能通过 `math_goal` 管理项目调度。Main
 
 `workerStop.state: pending` 只表示本进程还在等回执。重启后，原停止请求显示为 `unknown`，状态查询不重发。外部助手可用 `math_goal resume` 核实是否已结清。仍须终止旧运行时用 `stop` 加 `force: true`。两者都按停止时的代次、研究员和 `runId` 核对，暂停不会改变目标。明确的空范围不补入后来派工。范围字段缺失、为 `null`、代次不符或目标不完整时，普通恢复和强停都不能改用当前名单。
 
-换任也不能绕过超时或重启中断的停止请求。仅当旧记录既无 `workerStopScope` 字段也无停止错误字段时，才保留[换任时的独立核验](../../tests/worker-cleanup-reconcile.test.mjs)。交接服务须逐一验证项目运行已结清，并确认旧 Main 已停。该路径不重试停止请求。
+换任也不能绕过超时或重启中断的停止请求。仅当旧记录既无 `workerStopScope` 字段也无停止错误字段时，才保留[换任时的独立核验](../../packages/hana-math/project/main-handoff.mjs)。交接服务须逐一验证项目运行已结清，并确认旧 Main 已停。该路径不重试停止请求。
 
 - **停止与退点。** 原停止回执不明与本次清理成功可以同时成立。看 `workerStopReconciliation` 和余额，不凭 `unknown` 重派。每份结算回执先落盘，再释放对应占点；一人写失败不妨碍其他人结清，也不会随别人一起退点。
 - **调度。** [Goal 控制器](../../packages/hana-math/main-control-service.mjs)有 ID 时查原调度，无 ID 时按令牌找回唯一记录，核对项目、Goal、原代次、处理器和期限。读取失败或身份冲突时保留记录，待宿主恢复再试。迟到的旧回调不能唤醒当前 Main。Worker 的排队调度也只清理宿主确认属于该运行的记录。
@@ -97,4 +97,4 @@ Director 和普通外部助手都能通过 `math_goal` 管理项目调度。Main
 
 ## 定向回归
 
-[建项结算](../../tests/project-service.test.mjs) · [原停止范围](../../tests/worker-stop-reconciliation.test.mjs) · [跨会话权限](../../tests/project-assistant-access.test.mjs) · [恢复与待机](../../tests/objective-recovery.test.mjs) · [清理边界](../../tests/worker-cleanup-reconcile.test.mjs) · [换任](../../tests/stuck-main-handoff-and-dialogue-removal.test.mjs) · [派生项目](../../tests/project-succession-phase4.test.mjs)。
+[建项结算](../../tests/project-service.test.mjs) · [原停止范围](../../tests/worker-stop-reconciliation.test.mjs) · [跨会话权限](../../tests/project-assistant-access.test.mjs) · [恢复与待机](../../tests/objective-recovery.test.mjs) · [清理边界](../../tests/reconcile-runs.test.mjs) · [换任](../../tests/main-handoff.test.mjs) · [派生项目](../../tests/project-fork-workflow.test.mjs)。

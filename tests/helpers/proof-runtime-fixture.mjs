@@ -22,8 +22,9 @@ export async function packagedProofCore(t) {
     filter: source => !source.includes('__pycache__') && !source.endsWith('.pyc'),
   });
   await fs.mkdir(path.join(packageRoot, 'runtime'));
-  await fs.copyFile(new URL('../../packages/hana-math/runtime/research_entry.py', import.meta.url),
-    path.join(packageRoot, 'runtime/research_entry.py'));
+  for (const entry of ['research_entry.py', 'research_read_frame.py']) {
+    await fs.copyFile(new URL('../../packages/hana-math/runtime/' + entry, import.meta.url), path.join(packageRoot, 'runtime', entry));
+  }
   const executable = 'dependencies/python/bin/python3';
   await fs.mkdir(path.dirname(path.join(packageRoot, executable)), { recursive: true });
   await fs.writeFile(path.join(packageRoot, executable), 'software runtime placeholder', { mode: 0o700 });

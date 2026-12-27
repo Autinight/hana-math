@@ -1,12 +1,6 @@
-"""Phase 2E Python Core dashboard tests:
-- inventory_revision tracks global_memory/_status.jsonl and shared/subgoals.json across all views
-- dashboard_memory merges _status.jsonl latest status/fact_id and keeps full audit history + links.subgoal
-- dashboard_memory overview adds subgoal_counts when subgoals.json exists, omits for legacy projects
-- dashboard_factgraph projects flat subgoal DAG overlay (full and paginated index modes) while keeping legacy projects unchanged
-"""
+"""Dashboard status and dependency overlays for historical subgoals."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,7 +12,7 @@ from hana_math_engine.core.global_memory import GlobalMemory
 from hana_math_engine import dashboard_memory, research
 
 
-class DashboardPhase2ETests(unittest.TestCase):
+class DashboardSubgoalTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

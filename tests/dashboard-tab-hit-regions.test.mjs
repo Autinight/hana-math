@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hana } from '../packages/hana-math/ui/assets/sdk.js';
 import { installTabHitRegions } from '../packages/hana-math/ui/dashboard/tab-hit-regions.mjs';
 
 const applied = { applied: true };
@@ -49,10 +48,6 @@ function fixture(t, { ready = () => {}, send = () => applied, supported = true }
     },
   };
 }
-
-test('the same packaged browser SDK imported by landing exposes the documented API', () => {
-  assert.equal(typeof hana.surface.setInteractiveRegions, 'function');
-});
 
 test('waits for SDK readiness, reports only the three exact viewport rectangles and dedupes merged notifications', async t => {
   const ready = deferred();

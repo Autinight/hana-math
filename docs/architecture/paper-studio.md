@@ -44,7 +44,7 @@
 
 ## 修订与冻结
 
-`polish` 从已冻结的 `READY` 版本派生新稿。`theme` 表示意图，`revisionScope` 要符合实际差异。证据继承以完整文件摘要为准，不以截断预览判断。
+`polish` 从已冻结的 `READY` 版本派生新稿。审稿轮次用尽、仍有必修项时，可从未通过的最新草稿继续修订。重复打开沿用已建新稿，审稿次数用尽不代表草稿可交付。`theme` 表示意图，`revisionScope` 要符合实际差异。证据继承以完整文件摘要为准，不以截断预览判断。
 
 | 修订范围 | 沿用旧证据的条件 |
 |---|---|
@@ -60,7 +60,7 @@
 
 ```sh
 "$NODE26" --test tests/paper-studio-roles.test.mjs tests/paper-studio-tools.test.mjs
-"$NODE26" --test tests/paper-studio-v2-citation.test.mjs tests/paper-studio-citation-context.test.mjs
+"$NODE26" --test tests/paper-studio-citations.test.mjs tests/paper-studio-citation-context.test.mjs
 "$NODE26" --test tests/paper-studio-compile.test.mjs tests/paper-studio-integration.test.mjs
 ```
 

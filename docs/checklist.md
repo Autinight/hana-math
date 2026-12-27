@@ -4,17 +4,31 @@
 
 按改动选择场景。先验证成功路径和最接近的失败路径。完整交付时串起授权、派工、独立核验、结题、论文读回和停止结算。
 
+## 行为与验证依据
+
+| 谁在做什么 | 需要防止的损失 | 在哪里核实 |
+|---|---|---|
+| Main 派工、换任组长和撤回 | 新组长无法履职，旧委派仍能写入，结清后点数无法再用 | [同题成员的笔记、Main 收到的汇报和可用额度](#派工和停止)。真实送达另查[收件会话](#隔离验证) |
+| 外部助手管理项目，接任 Main 继续研究 | 越权恢复、重复开工、丢失在途成果或已保存的认识 | [重启后的原任务与授权](#重启和未决操作)、[交接和复盘](prompts/checks.md#逐角色交接检查) |
+| 研究员送审，团队换证、精炼与结题 | 原文改变、未经核验就登记、撤证后仍沿用无效成果 | 用 [Core 回放](../engine/README.md#local-tests)核对登记，再比对[活跃依赖与固定版本](#证明版本) |
+| 读者查图、交接线索和取得论文 | 读到旧项目或他人材料，稿件和审查依据错版 | [页面操作与导出物](#看板和交接)、[稿件审查、引文和编译记录](architecture/paper-studio.md#定向验证) |
+| 使用者配置角色、调用工具和维护安装 | 身份或私记被复制、写入丢失或重复、诊断泄露正文、包无法运行 | [设置页与受限运行环境](development.md#按改动选择验证)、[实际授权与读回](architecture/runtime.md#定向回归)、[目标平台验收](#macos-离线包) |
+
+同一操作跨层验证时，各自指出能发现的错误。例如，Core 能查出证明依赖写错，App 能查出撤权后仍交付正文，隔离 Host 能查出会话拿不到工具。保留最短的有效场景，取舍见[协作原则](../AGENTS.md#测试取舍)。
+
 ## 软件回归
 
 先按[开发说明](development.md#首次准备开发环境)设置 `NODE26`。从仓库根目录运行与改动相关的一组或多组。
 
 ```sh
 # Goal、Main 交接与恢复
-"$NODE26" --test tests/main-control-service.test.mjs tests/project-main-session.test.mjs tests/stuck-main-handoff-and-dialogue-removal.test.mjs
+"$NODE26" --test tests/main-control-service.test.mjs tests/project-main-session.test.mjs tests/main-handoff.test.mjs
 # 人员、收件、权限与核验
 "$NODE26" --test tests/objective-*.test.mjs tests/main-goal-worker-integration.test.mjs tests/research-bindings.test.mjs tests/research-sessions.test.mjs tests/verifier-fact-get.test.mjs tests/verification-read-audit.test.mjs
 # 成果与下游
-"$NODE26" --test tests/fact-sections.test.mjs tests/proof-artifact*.test.mjs tests/proof-refinement-e2e-integration.test.mjs tests/dashboard-objective.test.mjs tests/dashboard-snapshot.test.mjs tests/horizons-archive.test.mjs
+"$NODE26" --test tests/fact-sections.test.mjs tests/proof-artifact*.test.mjs tests/refinement-integration.test.mjs tests/dashboard-objective.test.mjs tests/dashboard-snapshot.test.mjs tests/horizons-archive.test.mjs
+# 进展报告与离线附件
+"$NODE26" --test tests/human-summary*.test.mjs tests/report-readout-contract.test.mjs tests/summary-offline.test.mjs
 ```
 
 - 遇到失败时，按文件、测试名和失败原因与改动前对照。加载失败、超时和跳过单独列出，避免把未运行的场景当成通过。
@@ -35,14 +49,16 @@
 | Iris 恢复，改任 Rowan 为 Leader，再修题 | 旧 Leader 写入失败且笔记不变；新 Leader 可编辑和汇报。修题保留编号与历史，组员收到同版陈述 |
 | Iris 从 A 调到 B 再回 A；撤回 Rowan，解散 A | 调动使用新委派。旧指导、核验和停止不作用于新委派。结清后余额依次回到 3、4；重复回执不重复退点 |
 
+另用同一课题、指导和核验材料，对照 Rowan 在派工时任组长、在组内升任、转组后升任。分别在工作和待命时换任。让新组长处理指导、改写笔记、向 Main 汇报，由 Iris 读回笔记，并确认旧组长已失去写入和汇报权限。核对指导时区分 App 入队、Host 受理和会话实际收到的内容。单凭排队不能判定失联的原因。
+
 另起一组，派 Sage 到 B。A 全员待机、B 仍在工作时，等 A 的在途消息和核验处理完，Main 只收一次 A 的名单与占点。此时请 Director 停止项目，核对三份原始 `runId` 的结算回执，余额恢复为 4。由普通外部助手恢复同一 Goal，Main 只收到一次唤醒。互换两者再测。Main 只能查看状态与结题。
 
 ### 重启和未决操作
 
 - 项目 A 的旧日志损坏时，B 仍可独立启动和退点。首次读取 A 明确报错，修复后能按原权限读回，旧闹钟不唤醒 Main。
 - 启动消息已受理、建项任务结算未明时重启。按[建项回执](architecture/projects.md#建项回执丢失)核对原任务，暂停状态不变。恢复时检查新余额，旧通知不能触发重复派工。
-- 核验或登记中途撤回，结果未明时保持占点。对照[原停止范围](architecture/projects.md#回执前重启)，新委派不受旧停止请求影响。换任 Main 后核对旧会话失权、课题笔记可读。
-- 已保存的报告按项目授权读取。重启后核对 Markdown 和 HTML 原文、未结 Writer 的状态和看板选择，读取历史不启动新任务。
+- 核验或登记中途撤回，结果未明时保持占点。若只缺消息回执，分别记录旧委派还能否执行、任务和写入是否结清、投递是否可查。对照[原停止范围](architecture/projects.md#回执前重启)，新委派不受旧停止请求影响。换任 Main 后核对旧会话失权、课题笔记可读。
+- 已保存的报告按项目授权读取。重启后核对 Markdown 和 HTML 原文、未结 Writer 的状态和看板选择，读取历史不启动新任务。报告分列已核验结果、研究判断和运行异常。断网后打开附件，核对公式、引文和匿名处理。
 
 ### 证明版本
 
@@ -53,9 +69,34 @@
 3. B 只被备选证明引用时可归档，C 仍被 F 使用时不可单独归档。按号读归档不恢复节点，恢复归档不复活已撤销的证明。撤掉旧稿使用的证明后，历史仍可追溯，当前有效性反映失效。
 4. 比较前件相同、正文不同的两份证明，精炼差异应识别改证。分别用完整目标结论和两个分支结论结题，分开核对结题、目标覆盖、固定版本和论文来源。
 
+### 看板和交接
+
+- 打开[看板](#页面验证)，分别在小图和数百节点的大图中拖动、缩放、点选，核对右侧陈述及前件。切换项目后再返回旧请求，确认旧内容没有覆盖新视图。撤权后不再显示正文。
+- 导出快照后换证，重新打开快照仍显示导出时的证明版本，当前项目不受影响。另在离线 HTML 索引中检索、沿前件跳转，核对预览不会夹带证明正文，输入的标记按原文显示。
+- 从[研究视野](architecture/horizons.md#本地验证)恢复备份，核对署名、来源和当前授权。让交接建项回执丢失，按原任务找回项目，确认没有重复建项或自动开工。
+
 ### 数学原文
 
 直接使用[原文夹具](../tests/fact-sections.test.mjs)中带内部标题的陈述和证明。逐字节核对检索、图查询、核验、广播、结题叙述、精炼和论文来源。保留标题后的假设及证明末句，不混入直觉段。另测长文、TeX、续读中换证和权限收回。
+
+## 页面验证
+
+在仓库根目录运行。设置页用 `npm run test:visual`。它用 Electron 加载实际面板，检查角色和人员编辑、项目授权与 TeX 路径。接口采用合成回执，截图和结果放在 `dist/visual/`。实际编译另按[论文工作室验收](architecture/paper-studio.md#定向验证)执行。
+
+以下 macOS [布局测试](../tests/dashboard-layout.cjs)用合成数据检查研究看板和论文工作室的宽窄窗口与明暗主题，在大图上缩放和拖动节点，再打开导出的 HTML 检查搜索与导航。此处不启动完整宿主。先建父目录 `dist/`，最后一级由脚本创建。重复运行时换一个尚不存在的输出目录。研究视野另见[布局和权限测试](architecture/horizons.md#本地验证)。
+
+```sh
+mkdir -p dist
+./node_modules/.bin/electron tests/dashboard-layout.cjs packages/hana-math/ui dist/dashboard-layout-01
+# 实时刷新、核验详情、终态快照和派生图
+(
+  set -e
+  ./node_modules/.bin/electron tests/workspace-monitor-dom.cjs packages/hana-math/ui dist/monitor-01
+  for mode in verification-proof terminal-snapshot subproject-graph; do
+    ./node_modules/.bin/electron tests/workspace-monitor-dom.cjs packages/hana-math/ui "dist/$mode-01" "$mode"
+  done
+)
+```
 
 ## 隔离验证
 

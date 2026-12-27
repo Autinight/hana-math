@@ -1,14 +1,13 @@
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  detectFullGraphCycles,
-  validateCandidateClosure,
-  computeProofDiff,
-} from '../packages/hana-math/proof-refinement-diff.mjs';
+import { detectFullGraphCycles, validateCandidateClosure } from '../packages/hana-math/proof-refinement-diff.mjs';
 import { seedFacts, seedObjectiveFacts } from './helpers/proof-core-fixture.mjs';
 import { refinementWorkspace } from './helpers/proof-refinement-fixture.mjs';
 
-test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumption, cycle, transitive Forbid, multi-family lineage conflict, original-proof error freeze & revoke)', async () => {
+test('only verified, acyclic replacements within the agreed assumptions and scope can reach review', async () => {
   const projectId = 'project-ref3a-neg';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base geometric axiom A.' },
@@ -58,7 +57,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
     });
     await proofRefinement.transitionTask({ projectId, taskId: taskA.taskId, toStatus: 'running' });
 
-    // --- Negative Gate 1: Unverified / missing candidate fact (M2 exact error code) ---
+    // Unverified / missing candidate fact (M2 exact error code)
     await assert.rejects(
       () => proofRefinement.prepareCandidateReview({
         projectId,
@@ -82,7 +81,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       await proofRefinement.recordBranchFact({ projectId, branchId: branchA.branchId, taskId: taskA.taskId, factId: fid });
     }
 
-    // --- Negative Gate 2a: Incompatible replacement relation rejected ---
+    // Incompatible replacement relation rejected
     await assert.rejects(
       () => proofRefinement.prepareCandidateReview({
         projectId,
@@ -94,7 +93,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       (err) => err?.code === 'REFINEMENT_REPLACEMENT_INCOMPATIBLE',
     );
 
-    // --- Negative Gate 2b: Unconfirmed new assumptions rejected ---
+    // Unconfirmed new assumptions rejected
     await assert.rejects(
       () => proofRefinement.prepareCandidateReview({
         projectId,
@@ -112,7 +111,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       (err) => err?.code === 'REFINEMENT_UNCONFIRMED_ASSUMPTIONS',
     );
 
-    // --- Negative Gate 3: Full union-graph dependency cycle detection ---
+    // Full union-graph dependency cycle detection
     assert.throws(
       () => detectFullGraphCycles({
         baseEdges: [{ from: ids.B_heavy, to: ids.A }, { from: extra.D_clean, to: extra.C_clean }],
@@ -153,8 +152,8 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       (err) => err?.code === 'REFINEMENT_DEPENDENCY_CYCLE',
     );
 
-    // --- Negative Gate 3b (Blocker 01 repro): real Core { source, target } transitive replacement cycle ---
-    // Base chain: A -> B_heavy -> C_old. New fact N depends on C_old; replacing B_heavy -> N creates B_heavy -> N -> C_old -> B_heavy!
+    // real Core { source, target } transitive replacement cycle
+    // Base chain: A -> B_heavy -> C_old. New fact N depends on C_old; replacing B_heavy -> N creates B_heavy -> N -> C_old -> B_heavy
     const cycleExtra = seedFacts(sharedRoot, projectId, [
       { key: 'N_cyclic', preds: ['C_old'], statement: 'Cyclic replacement for B_heavy depending on C_old.' },
     ], ids);
@@ -182,7 +181,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       'Transitive cycle B_heavy -> N_cyclic -> C_old -> B_heavy with real Core { source, target } edges must be rejected!',
     );
 
-    // --- Negative Gate 4: Indirect transitive Forbid in candidate closure ---
+    // Indirect transitive Forbid in candidate closure
     await assert.rejects(
       () => proofRefinement.prepareCandidateReview({
         projectId,
@@ -193,8 +192,8 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       (err) => err?.code === 'REFINEMENT_FORBIDDEN_IN_CLOSURE',
     );
 
-    // --- Negative Gate 5: Multi-family lineage baseline conflict ---
-    // Advance FamB (sibling family) to v1.1 — MUST NOT cause conflict for branchA (FamA)!
+    // Multi-family lineage baseline conflict
+    // Advance FamB (sibling family) to v1.1 — MUST NOT cause conflict for branchA (FamA)
     await proofArtifacts.extract({
       projectId,
       artifactKind: 'independent_result',
@@ -220,7 +219,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
     });
     assert.equal(reviewRes.task.status, 'review_ready');
 
-    // Advance FamA itself to v1.1 -> branchA is now behind its own lineage head!
+    // Advance FamA itself to v1.1 -> branchA is now behind its own lineage head
     await proofArtifacts.extract({
       projectId,
       artifactKind: 'independent_result',
@@ -242,7 +241,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
       (err) => err?.code === 'REFINEMENT_BASELINE_CONFLICT',
     );
 
-    // --- Negative Gate 6: Original-proof error freeze + no_error unfreeze + confirmed_error revoke ---
+    // Original-proof error freeze + no_error unfreeze + confirmed_error revoke
     const { branch: branchErr1 } = await proofRefinement.createBranch({
       projectId,
       baseArtifactId: famAv1.artifactId,
@@ -327,7 +326,7 @@ test('Phase 3A: all 6 negative pre-merge gates (unverified, unconfirmed assumpti
   }
 });
 
-test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-destructive), 9 structural Proof Diff categories, metrics, commentary, and graphOverlay', async () => {
+test('a shorter proof previews unused dependencies without revoking them', async () => {
   const projectId = 'project-ref3b-diff';
   const env = await refinementWorkspace(projectId, [
     { key: 'A', statement: 'Base lemma A: $x^2 \\ge 0$.', external_refs: [{ citation: 'Ref-Base-1' }] },
@@ -427,7 +426,7 @@ test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-
     assert.equal(roleById.get(extra.D_new), 'replaced');
     assert.equal(roleById.get(extra.R_new), 'replaced');
 
-    // Base has 3 edges (A->B, B->C, C->R_old -> all pruned), candidate has 2 edges (A->D_new, D_new->R_new -> both added), plus 2 replacement edges = 7 total edges!
+    // Base has 3 edges (A->B, B->C, C->R_old -> all pruned), candidate has 2 edges (A->D_new, D_new->R_new -> both added), plus 2 replacement edges = 7 total edges
     assert.equal(diff.graphOverlay.edges.length, 7);
     for (const e of diff.graphOverlay.edges) {
       assert.equal(typeof e.source, 'string');
@@ -441,7 +440,7 @@ test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-
     assert.equal(edgeRoles.added, 2);
     assert.equal(edgeRoles.replacement, 2);
 
-    // Verify exited old facts & historical v1.0 Artifact are 100% untouched & still valid!
+    // Verify exited old facts & historical v1.0 Artifact are 100% untouched & still valid
     const oldFactB = await callCore(projectId, 'fact_get', { fact_id: ids.B });
     assert.equal(oldFactB.fact?.id ?? oldFactB.fact_id ?? oldFactB.id, ids.B);
     const histV1 = await proofArtifacts.get({ projectId, artifactId: v1.artifactId });
@@ -449,4 +448,52 @@ test('Phase 3B: deterministic closure recomputation, natural Prune Preview (non-
   } finally {
     await env.cleanup();
   }
+});
+
+test('retries find a saved branch and task even if the index update was interrupted', async t => {
+  const projectId = 'project-recovery';
+  const targetStatement = 'A bound on a compact set.';
+  const env = await refinementWorkspace(projectId, [
+    { key: 'H', statement: 'Auxiliary lemma.' }, { key: 'T', statement: targetStatement, preds: ['H'] },
+  ]);
+  t.after(() => env.cleanup());
+  const { dataDir, ids, proofArtifacts, proofRefinement } = env;
+  const { artifact } = await proofArtifacts.extract({
+    projectId, rootFactIds: [ids.T], artifactKind: 'independent_result', targetStatement,
+  });
+  const dir = path.join(dataDir, 'proof-refinement', projectId);
+  async function retry(create, folder) {
+    const rename = fs.rename;
+    const hook = t.mock.method(fs, 'rename', async (from, to) => {
+      if (to === path.join(dir, 'index.json')) throw Object.assign(new Error('interrupted index write'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(create(), /interrupted index write/); }
+    finally { hook.mock.restore(); syncBuiltinESMExports(); }
+    const [file] = await fs.readdir(path.join(dir, folder));
+    const result = await create();
+    assert.deepEqual(await fs.readdir(path.join(dir, folder)), [file]);
+    return result;
+  }
+
+  const { branch } = await retry(() => proofRefinement.createBranch({
+    projectId, baseArtifactId: artifact.artifactId, name: 'Direct proof', objective: 'Avoid H', idempotencyKey: 'branch',
+  }), 'branches');
+  assert.deepEqual((await proofRefinement.listBranches({ projectId })).branches.map(b => b.branchId), [branch.branchId]);
+  const { task } = await retry(() => proofRefinement.createTask({
+    projectId, branchId: branch.branchId, type: 'bypass', objective: 'Eliminate H',
+    scope: { forbidFactIds: [ids.H] }, idempotencyKey: 'task',
+  }), 'tasks');
+  assert.deepEqual((await proofRefinement.listTasks({ projectId })).tasks.map(x => x.taskId), [task.taskId]);
+
+  // A damaged scope must not silently permit the excluded lemma.
+  await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
+  const file = path.join(dir, 'tasks', task.taskId + '.json');
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  saved.scope.forbidFactIds = ids.H;
+  await fs.writeFile(file, JSON.stringify(saved));
+  await assert.rejects(proofRefinement.prepareCandidateReview({
+    projectId, branchId: branch.branchId, taskId: task.taskId, candidateRootFactIds: [ids.T],
+  }), { code: 'REFINEMENT_INVALID_RECORD' });
 });

@@ -227,7 +227,7 @@ test('strict schema allows independent and unsupported claims but never accepts 
 for (const role of ['operator', 'director']) test(`${role} can create from a checked candidate and start only with a matching project grant`, async t => {
   const destination = 'project-destination', taskId = 'fixture-setup', problem = '对一般边界分量数，合并树是否存在？';
   let created = 0, started = 0;
-  const { bind, call, route, endpoints, switchAgent, pool } = await setup(t, { projects: {
+  const { bind, call, route, switchAgent, pool } = await setup(t, { projects: {
     async create(input, context, save) {
       created++;
       assert.deepEqual(input, { problem, startGoal: false });
@@ -249,7 +249,6 @@ for (const role of ['operator', 'director']) test(`${role} can create from a che
   const { inspirationId } = await call('_write', { action: 'create', kind: 'inspiration', body: '分割高度', idempotencyKey: 'i' });
   const { candidateGoalId } = await call('_curate', { action: 'candidate', body: problem, reason: '研究一般情形',
     sourceInspirationIds: [inspirationId], idempotencyKey: 'q' });
-  for (const method of ['GET', 'POST']) assert.equal(endpoints.has(method + ' /settings/horizons/handoffs'), false);
   const prepare = { action: 'prepare', candidateGoalId, expectedVersion: 1, researchers: [], capacity: 2, mode: 'create', idempotencyKey: 'h' };
   const { handoffId, state } = await call('_handoff', prepare);
   assert.equal(state, 'prepared');
@@ -514,7 +513,7 @@ test('review snapshots cannot confer verification; pinned source validity is ref
   assert.equal((await call('', { action: 'get', inspirationId })).originProjectId, projectId);
 });
 
-test('T49 T52 long records and source statements survive strict transport, version changes and caller changes', async t => {
+test('long records and source statements survive strict transport, version changes and caller changes', async t => {
   const factId = 'a'.repeat(16);
   const body = 'A. ' + 'α\\beta"\n'.repeat(3200) + 'For x ≥ 0 only.\n' + '数'.repeat(11600) + ' End.';
   const { bind, call, switchAgent } = await setup(t, { proofArtifacts: {

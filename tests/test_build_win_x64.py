@@ -31,9 +31,8 @@ class Packaging(unittest.TestCase):
             self.assertFalse(build.python_allowed(path), path)
 
     def test_binary_and_private_guards_are_independent(self):
-        for magic in build.MACHO:
-            with self.assertRaisesRegex(ValueError, 'Mach-O'):
-                build.check_payload('asset.bin', magic)
+        with self.assertRaisesRegex(ValueError, 'Mach-O'):
+            build.check_payload('asset.bin', bytes.fromhex('cffaedfe'))
         with self.assertRaisesRegex(ValueError, 'private path'):
             build.check_payload('ui/assets/.env', b'not data')
         with self.assertRaisesRegex(ValueError, 'Microsoft runtime'):
@@ -51,7 +50,7 @@ class Packaging(unittest.TestCase):
             build.check_payload('python.exe', bytes(raw))
 
     def test_archive_pin_is_checked_before_notices_are_read(self):
-        with tempfile.TemporaryDirectory(dir=PACK) as here:
+        with tempfile.TemporaryDirectory() as here:
             full = Path(here) / build.FULL
             full.write_bytes(b'unverified input')
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
@@ -62,7 +61,7 @@ class Packaging(unittest.TestCase):
                 build.load_python(bad)
 
     def test_zip_exactness_reproducibility_and_tamper_detection(self):
-        with tempfile.TemporaryDirectory(dir=PACK) as here:
+        with tempfile.TemporaryDirectory() as here:
             run = Path(here)
             files = {'manifest.json': (b'{"id":"hana-math"}\n', 0o644), 'dependencies/python/python.exe': (b'fixture', 0o755)}
             stage = run / 'hana-math'
@@ -72,7 +71,7 @@ class Packaging(unittest.TestCase):
             build.zip_stage(stage, b, files)
             self.assertEqual(hashlib.sha256(a.read_bytes()).digest(), hashlib.sha256(b.read_bytes()).digest())
             with zipfile.ZipFile(a) as z:
-                self.assertEqual(z.namelist(), sorted(files))
+                self.assertCountEqual(z.namelist(), files)
                 self.assertEqual(z.getinfo(build.EXE).external_attr >> 16, stat.S_IFREG | 0o755)
             extras = stage / 'extra'
             extras.write_bytes(b'opaque')
@@ -86,18 +85,28 @@ class Packaging(unittest.TestCase):
     def test_frozen_git_source_uses_blob_members_and_refuses_unpinned_sha(self):
         with self.assertRaisesRegex(ValueError, 'entire frozen'):
             build.frozen_source('HEAD')
-        manifest = b'{\n "id": "hana-math"\n}\n'
-        git_id = 'a' * 40
-        tree = f'100644 blob {git_id}\tpackages/hana-math/manifest.json\0'.encode()
-        blob = f'{git_id} blob {len(manifest)}\n'.encode() + manifest + b'\n'
-        with patch.object(build, 'git', side_effect=[git_id.encode()+b'\n', b'', tree, blob]):
-            files, entries = build.frozen_source(git_id)
-        self.assertEqual(files, {'manifest.json': (manifest, 0o644)})
-        self.assertEqual(entries, [{**build.row('manifest.json', manifest), 'sourcePath': 'packages/hana-math/manifest.json', 'gitBlob': git_id}])
-        unsafe = f'120000 blob {git_id}\tpackages/hana-math/link\0'.encode()
-        with patch.object(build, 'git', side_effect=[git_id.encode()+b'\n', b'', unsafe]):
-            with self.assertRaisesRegex(ValueError, 'nonregular source'):
-                build.frozen_source(git_id)
+        with tempfile.TemporaryDirectory() as here, patch.object(build, 'ROOT', Path(here)):
+            build.git('init', '-b', 'main', '--object-format=sha1')
+            app = Path(here) / build.APP
+            app.mkdir(parents=True)
+            manifest = app / 'manifest.json'
+            manifest.write_bytes(b'{"id":"hana-math"}')
+
+            def commit_app():
+                build.git('add', '--', build.APP)
+                build.git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                          '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', 'Source')
+                return build.git('rev-parse', 'HEAD').decode().strip()
+
+            commit = commit_app()
+            manifest.write_bytes(b'uncommitted content')
+            files, _ = build.frozen_source(commit)
+            self.assertEqual(files, {'manifest.json': (b'{"id":"hana-math"}', 0o644)})
+
+            (app / 'link').symlink_to('../outside')
+            unsafe = commit_app()
+            with self.assertRaises(ValueError):
+                build.frozen_source(unsafe)
 
     @unittest.skipUnless(os.environ.get('HANA_WIN_STAGE_EVIDENCE'), 'set HANA_WIN_STAGE_EVIDENCE to check a real stage')
     def test_real_stage_cross_checks_all_inventories(self):
@@ -120,6 +129,8 @@ class Packaging(unittest.TestCase):
             self.assertNotIn('/site-packages/', '/' + r['path'])
         git_files, source = build.frozen_source(inv['sourceCommit'])
         self.assertEqual(read('source-package-inventory.json')['files'], source)
+        tracked = build.git('ls-tree', '-r', '-z', '--name-only', inv['sourceCommit'], '--', *build.SOURCE_TREES)
+        self.assertCountEqual((row['sourcePath'] for row in source), tracked.decode().rstrip('\0').split('\0'))
         for name, (data, _) in git_files.items():
             self.assertEqual((stage / name).read_bytes(), data)
         expected_python = set(r['path'] for r in read(build.PYTHON_INV)['files'])

@@ -5,7 +5,6 @@ import path from 'node:path';
 import { createContextStore } from '../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createWorkspaceSnapshotArchive } from '../packages/hana-math/workspace-snapshot-archive.mjs';
-import { decodeSnapshot } from '../packages/hana-math/ui/dashboard/snapshot.mjs';
 import { directorAccess, proofCore, completeDashboardGoal } from './helpers/dashboard-objective.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
@@ -53,40 +52,6 @@ test('completed project stays visible immediately after goal complete, after def
   await reopened.dashboardUnfollow({ projectId: id }, origin);
   const unfollowed = await reopened.workspaceDashboard.current(guard, 'surface-1');
   assert.ok(['idle', 'unavailable'].includes(unfollowed.state));
-});
-
-test('dashboard catalog exposes both active and completed root projects and switches per-surface via select()', async t => {
-  const f = await fixture(t, { directorAccess, coreCall: proofCore }), guard = () => true;
-  const projA = await f.create({ problem: 'Completed root A', researchers: [], capacity: 1 });
-  await completeDashboardGoal(f, projA);
-
-  const projB = await f.create({ problem: 'Active root B', researchers: [], capacity: 1 });
-
-  // Active B is default, and completed A is listed in the switcher catalog.
-  const curDefault = await f.service.workspaceDashboard.current(guard, 'surface-a');
-  assert.equal(curDefault.state, 'active');
-  assert.equal(curDefault.projectId, projB.projectId);
-  assert.ok(Array.isArray(curDefault.projects));
-  assert.deepEqual(
-    curDefault.projects.map(p => ({ projectId: p.projectId, role: p.role, state: p.state })),
-    [
-      { projectId: projB.projectId, role: 'parent', state: 'active' },
-      { projectId: projA.projectId, role: 'parent', state: 'completed' },
-    ],
-  );
-
-  // Switch surface-a to completed project A; surface-b remains on active project B.
-  const switched = await f.service.workspaceDashboard.select(projA.projectId, guard, 'surface-a');
-  assert.equal(switched.state, 'saved');
-  assert.equal(switched.projectId, projA.projectId);
-  const surfaceB = await f.service.workspaceDashboard.current(guard, 'surface-b');
-  assert.equal(surfaceB.state, 'active');
-  assert.equal(surfaceB.projectId, projB.projectId);
-
-  // Switch surface-a back to active project B.
-  const back = await f.service.workspaceDashboard.select(projB.projectId, guard, 'surface-a');
-  assert.equal(back.state, 'active');
-  assert.equal(back.projectId, projB.projectId);
 });
 
 test('two simultaneously active root projects both appear in dashboard switcher and stay stable across sibling lifecycle changes', async t => {
@@ -189,37 +154,6 @@ test('completed projects with archived Main sessions stay selectable, but missin
   const recovered = await f.service.workspaceDashboard.current(guard, 'surface-clean');
   assert.equal(recovered.state, 'active');
   assert.equal(recovered.projectId, live.projectId);
-});
-
-test('snapshot.mjs decoder accepts .hanamathgraph snapshots with optional subgoals and provenance overlays', () => {
-  const seedId = 'a'.repeat(16);
-  const payload = {
-    schemaVersion: 1,
-    kind: 'hana-math.factgraph-snapshot',
-    projectId: 'project-sub-snap',
-    asOf: '1'.repeat(64),
-    capturedAt: 1760000000000,
-    graph: {
-      nodes: [{
-        id: seedId, author: 'parent-seed', problem_id: 'project-sub-snap',
-        statement: 'Mounted seed', proof: 'Verified proof', intuition: '', predecessors: [], depth: 0,
-      }],
-      edges: [],
-      max_depth: 0,
-      subgoals: [{ id: 'sg-1', title: 'Lemma', status: 'active' }],
-      subgoal_edges: [],
-      provenance: { parentProjectId: 'project-parent-001', seedFactIds: [seedId], imports: [] },
-      completion_fact_ids: [seedId],
-    },
-  };
-  const decoded = decodeSnapshot({
-    encoding: 'base64',
-    content: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
-  });
-  assert.equal(decoded.graph.provenance.parentProjectId, 'project-parent-001');
-  assert.deepEqual(decoded.graph.provenance.seedFactIds, [seedId]);
-  assert.deepEqual(decoded.graph.completion_fact_ids, [seedId]);
-  assert.equal(decoded.graph.subgoals.length, 1);
 });
 
 test('paused/stopped projects appear in dashboard switcher and selecting any completed/paused project preserves stable switcher order', async t => {

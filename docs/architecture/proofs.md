@@ -48,7 +48,7 @@
 
 [版本服务](../../packages/hana-math/proof/versions.mjs)固定根集、闭包、证明与核验快照。[目标覆盖](../../packages/hana-math/proof/coverage.mjs)按原题和结题事实判断，接受的核验凭据须绑定目标和结论摘要。[有效性](../../packages/hana-math/proof/validity.mjs)读当前证据，提交前在事实写入锁内复核。[存储层](../../packages/hana-math/proof/store.mjs)独占记录、索引和版本指针写入。先写原件，再原子提交索引。未被索引收录的原件只供诊断。
 
-历史记录即使可读，也未必具备 `fact_revoke` 要求的 Objective 证明身份。不能为旧图推测证明编号。查[换证与撤证](../../tests/proof-artifact-pins.test.mjs)、[索引外的原件](../../tests/proof-artifact.test.mjs)或[来源传播](../../tests/project-succession-phase3.test.mjs)时分别核对。
+历史记录即使可读，也未必具备 `fact_revoke` 要求的 Objective 证明身份。不能为旧图推测证明编号。查[换证与撤证](../../tests/proof-artifact-pins.test.mjs)、[索引外的原件](../../tests/proof-artifact.test.mjs)或[来源传播](../../tests/project-seed-validity.test.mjs)时分别核对。
 
 ## 精炼与发布
 
@@ -58,7 +58,7 @@ Refiner 用 `math_team_refinement` 派工，受项目名单、任务人数和共
 
 `task_get`、任务转移、决定回执和看板均按[私池占点记录](../../packages/hana-math/project/private-dispatch.mjs)列出活跃与待确认的 Worker。任务文件里的运行记录用于保留启动时间、计数和识别重放，不证明仍在运行。`stop_worker` 返回 `pending` 时仍须等结算；结清后只移除匹配的任务、研究员和运行，不另唤醒 Refiner。辅助退出记录写失败不改变已提交的结算结果。
 
-[精炼集成测试](../../tests/proof-refinement-e2e-integration.test.mjs)在调用 `task_get` 前检查普通停止、强停和再派工后的看板与任务回执。首次派工的启动结果未明时，区分[确认没有运行日志](../../tests/over-defensive-unit2.test.mjs)和[已有日志但诊断未明](../../tests/refiner-orchestration.test.mjs)：前者释放占点，后者保留占点。
+[精炼集成测试](../../tests/refinement-integration.test.mjs)在调用 `task_get` 前检查普通停止、强停和再派工后的看板与任务回执。首次派工的启动结果未明时，区分[确认没有运行日志](../../tests/private-dispatch.test.mjs)和[已有日志但诊断未明](../../tests/refiner-orchestration.test.mjs)：前者释放占点，后者保留占点。
 
 首条 Fact 确认登记后，`fact_accepted` 将成果记入分支。运行结清后，非主动停止的完成或失败运行只发一次 `worker_exited`；[精炼调度的 `handleRefinementWorkerEvent`](../../packages/hana-math/project/refinement-orchestration.mjs) 记录退出，通知本分支 Refiner，取得结清回执时附上余额。退出不替代任务转移、送审或覆盖核验。`task_transition.handoff` 仍由任务单独写入；历史运行的 `handoff` 和任务的 `lastWorkerHandoff` 可读，不重发通知。
 
@@ -78,4 +78,4 @@ Refiner 用 `math_team_refinement` 派工，受项目名单、任务人数和共
 
 [稿件来源](paper-studio.md#来源与版本)固定到具体证明。重开旧稿时按固定选择检查整份闭包，即使当前版本已经换证。改证经提案和独立精炼处理。
 
-定向回归：[图与纠错](../../engine/tests/test_objective_graph.py) · [Verifier 入口](../../tests/verifier-fact-get.test.mjs) · [固定版本与论文](../../tests/proof-artifact-pins.test.mjs) · [精炼调度](../../tests/refiner-orchestration.test.mjs) · [审核漂移与中断恢复](../../tests/proof-refinement-a2-baselines.test.mjs)
+定向回归：[图与纠错](../../engine/tests/test_objective_graph.py) · [Verifier 入口](../../tests/verifier-fact-get.test.mjs) · [固定版本与论文](../../tests/proof-artifact-pins.test.mjs) · [精炼调度](../../tests/refiner-orchestration.test.mjs) · [审核漂移与中断恢复](../../tests/refinement-publication.test.mjs)

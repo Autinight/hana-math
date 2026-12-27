@@ -199,7 +199,7 @@ test('real Core: a superseded project keeps pruned evidence read-only until its 
   assert.equal((await svc.get({ projectId, artifactId })).artifact.currentValidity.status, 'invalid');
 });
 
-test('20–21: a second closure cannot move a pin; a missed revocation affects only the dependent claim across two projects', async t => {
+test('a second closure cannot move a pin; a missed revocation affects only the dependent claim across two projects', async t => {
   const { svc, main, submit, project, extract, dataDir } = await realCore(t);
   const second = 'project-second';
   await project(projectId);

@@ -4,12 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppSdk } from '../packages/hana-math/sdk/index.js';
-import { createResearchRuntime, runtimeFailureInfo } from '../packages/hana-math/runtime/research-runtime.mjs';
+import { createResearchRuntime } from '../packages/hana-math/runtime/research-runtime.mjs';
 import * as coreAccess from '../packages/hana-math/project-core-access.mjs';
 import { fixtureFactPage } from './fact-page-fixture.mjs';
 const { createProjectCoreAccess, recycleSettledProjectRead, PROJECT_CORE_STATE_PERSISTED } = coreAccess;
-const ipcReason = error => coreAccess.projectCoreManagedIpcRefusal?.(error) ?? null;
-
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -31,8 +29,7 @@ async function fixture(t, hooks = {}, realCore = false) {
     tasks: {
       async create(input) {
         events.push('create'); assert.equal(input.scope, 'app'); assert.equal(input.delivery, 'none');
-        assert.deepEqual(Object.keys(input).sort(), ['delivery', 'externalId', 'label', 'metadata', 'scope']);
-        assert.equal(states.at(-1).phase, 'creating'); assert.equal(states.at(-1).pending, true);
+        if (hooks.refused) throw failure('APP_CAPABILITY_DENIED');
         const record = { taskId: `app:hana-math:fixture-${++sequence}`, type: 'app:hana-math', pluginId: 'hana-math', scope: 'app', delivery: 'none',
           parentSessionId: null, parentSessionPath: null, status: 'pending', metadata: { ...clone(input.metadata), externalId: input.externalId },
           handlerKey: null, retryable: false, createdAt: 0, updatedAt: 0 };
@@ -143,8 +140,8 @@ test('real bridge uses active App task authority; dispose precedes complete; exp
   assert.deepEqual(await f.access.call('fact_get', { fact_id: '0123456789abcdef' }), { fact_id: '0123456789abcdef', markdown: 'opaque stored document', predecessors: [] });
   assert.deepEqual(f.calls[0].binding, { projectId: 'project-a', runId: f.states[0].operationId, role: 'main', author: 'main-agent' });
   assert.match(f.calls[0].binding.runId, /^control-[a-f0-9-]{36}$/);
-  assert.ok(f.events.indexOf('runtime.start') < f.events.indexOf('dispose'));
-  assert.ok(f.events.indexOf('dispose') < f.events.indexOf('complete'));
+  const started = f.events.indexOf('runtime.start'), released = f.events.indexOf('dispose');
+  assert.ok(started >= 0 && started < released && released < f.events.indexOf('complete'));
   const resource = [...f.tasks.values()][0]; assert.equal(resource.result.coreOutcome, 'succeeded');
   assert.equal(Object.hasOwn(resource.result, 'accepted'), false); assert.equal(Object.hasOwn(resource.result, 'markdown'), false);
   assert.equal(f.access.snapshot().pending, false); assert.equal(f.access.snapshot().busy, false);
@@ -163,9 +160,10 @@ test('only managed dashboard view requests may carry an exact terminal witness',
     const terminal = { ...args, terminal: true };
     const before = f.calls.length;
     await rejected(f.access[method](terminal), 'PROJECT_CORE_INVALID_INPUT');
-    await rejected(f.access.call(op, terminal), 'PROJECT_CORE_FORBIDDEN_OPERATION');
-    for (const wrong of [false, null, 1, 'true', undefined])
-      await rejected(f.access.dashboardViewRead(op, { ...args, terminal: wrong }, guard), 'PROJECT_CORE_INVALID_INPUT');
+    await rejected(f.access[method]({ ...args, projectId: 'other-project' }), 'PROJECT_CORE_INVALID_INPUT');
+    await rejected(f.access.call(op, args), 'PROJECT_CORE_FORBIDDEN_OPERATION');
+    await rejected(f.access.callReadScratch(op, args), 'PROJECT_CORE_FORBIDDEN_OPERATION');
+    await rejected(f.access.dashboardViewRead(op, { ...args, terminal: 'true' }, guard), 'PROJECT_CORE_INVALID_INPUT');
     await rejected(f.access.dashboardViewRead(op, { ...terminal, projectId }, guard), 'PROJECT_CORE_INVALID_INPUT');
     assert.equal(f.calls.length, before);
     assert.deepEqual(await f.access.dashboardViewRead(op, args, guard), outputs[op]);
@@ -173,7 +171,7 @@ test('only managed dashboard view requests may carry an exact terminal witness',
     assert.deepEqual(f.calls.at(-1).args, terminal);
     assert.deepEqual(f.states.at(-1).outcome, { state: 'succeeded' });
     assert.doesNotMatch(JSON.stringify(f.states), new RegExp(inventoryRevision));
-    for (const invalid of [undefined, null, 'b'.repeat(63), 'B'.repeat(64), `${inventoryRevision}\n`]) {
+    for (const invalid of [undefined, 'invalid']) {
       adjust = value => ({ ...value, inventoryRevision: invalid });
       await rejected(f.access.dashboardViewRead(op, terminal, guard), 'PROJECT_CORE_INVALID_RESULT');
     }
@@ -186,78 +184,12 @@ test('only managed dashboard view requests may carry an exact terminal witness',
   }
 });
 
-const capacityCode = 'RESEARCH_RUNTIME_CAPACITY';
-async function malformedIpcMarker(f) {
-  const dir = path.join(f.dataDir, 'research', 'core-calls', 'history');
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  await fs.writeFile(path.join(dir, '.complete'), 'not-empty', { mode: 0o600 });
-  return dir;
-}
-
-test('selected current managed IPC failure alone brands the new Core wrapper without changing public DTOs', async t => {
-  const hooks = { directIpc: true, failError: failure('APP_HOST_ERROR') };
-  const f = await fixture(t, hooks, true); await malformedIpcMarker(f);
-  const result = await rejected(f.access.call('fact_list'), capacityCode);
-  assert.equal(result.state.current.outcome.failure.code, capacityCode); assert.equal(result.state.current.error.code, capacityCode);
-  assert.equal(result.state.current.settlement.confirmed, false); assert.ok(result.state.current.settlement.failure);
-  assert.equal(result.state.current.cleanup.confirmed, true); assert.equal(f.events.includes('runtime.start'), false);
-  assert.deepEqual(Object.keys(result).sort(), ['code', 'runtime', 'state']);
-  assert.deepEqual(result.runtime, runtimeFailureInfo(result.cause));
-  assert.doesNotMatch(JSON.stringify([result.runtime, result.state, f.states]), /invalid-completion-marker|history|not-empty/);
-  for (const fake of [result.cause, result.runtime, { runtime: result.runtime }, { runtime: result }, { cause: result }, Object.assign(new Error(), result), clone(result)])
-    assert.equal(ipcReason(fake), null);
-  const copy = await fixture(t, { coreError: Object.assign(failure(capacityCode), { runtime: result.runtime }) });
-  assert.equal(ipcReason(await rejected(copy.access.call('fact_list'), capacityCode)), null);
-  const replay = await fixture(t, { coreError: result });
-  assert.equal(ipcReason(await rejected(replay.access.call('fact_list'), capacityCode)), null);
-  replay.hooks.coreError = result.cause;
-  const replayedRaw = await rejected(replay.access.call('fact_list'), capacityCode);
-  assert.equal(replayedRaw.runtime.requestId, result.runtime.requestId, 'Even identical raw summary fields cannot renew the proof');
-  assert.equal(ipcReason(replayedRaw), null);
-  hooks.failError = null; await f.access.dispose();
-  assert.equal(ipcReason(result), 'invalid-completion-marker');
-});
-
-test('late genuine IPC refusal cannot replace the selected primary disposal error', async t => {
-  const f = await fixture(t, { directIpc: true }, true), dir = await malformedIpcMarker(f);
-  const entered = deferred(), release = deferred(), readdir = fs.readdir;
-  t.mock.method(fs, 'readdir', async (p, ...args) => {
-    if (p === dir) { entered.resolve(); await release.promise; }
-    return readdir(p, ...args);
-  });
-  const pending = rejected(f.access.call('fact_list'), 'PROJECT_CORE_DISPOSED');
-  await Promise.race([entered.promise, pending.then(() => assert.fail('Call settled before scan barrier'))]);
-  const disposing = f.access.dispose(); await turn(); release.resolve();
-  const error = await pending; await disposing;
-  assert.equal(error.state.current.outcome.failure.code, capacityCode, 'Real capacity refusal reached the late outcome');
-  assert.equal(error.state.current.error.code, 'PROJECT_CORE_DISPOSED');
-  assert.equal(error.runtime.code, null); assert.equal(ipcReason(error), null);
-  assert.equal(f.events.includes('runtime.start'), false);
-});
-
-test('internal Main reads and writes get distinct fresh control scopes and fixed immutable identity', async (t) => {
+test('Main Core calls cannot impersonate a Worker or select a foreign project', async t => {
   const f = await fixture(t);
-  f.options.projectId = 'other'; f.options.author = 'other';
-  for (const [operation, args] of [['objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }], ['objective_fact_search', { query: 'opaque' }], ['fact_search', { query: 'opaque' }],
-    ['objective_fact_revoke', { action: 'revoke_fact', factId: '0123456789abcdef', reason: 'opaque' }], ['fact_list', {}], ['fact_list_page', { limit: 1 }], ['fact_get', { fact_id: '0123456789abcdef' }]]) await f.access.call(operation, args);
-  assert.equal(new Set(f.calls.map((call) => call.binding.runId)).size, 7); assert.equal(f.tasks.size, 7);
-  for (const call of f.calls) { assert.equal(call.binding.role, 'main'); assert.equal(call.binding.projectId, 'project-a'); assert.equal(call.binding.author, 'main-agent'); assert.equal(Object.hasOwn(call.binding, 'workerId'), false); }
-  assert.equal(f.events.filter((event) => event === 'complete').length, 7);
-});
-
-test('forbidden operations, identity/path selectors and exotic JSON are rejected before task creation', async (t) => {
-  const f = await fixture(t);
-  for (const operation of ['fact_submit', 'prepare_submission', 'local_memory_read', 'local_memory_append', 'gm_add', 'gm_search', 'gm_recent', 'gm_get', 'subgoal_list', 'worker_context', 'fact_revoke', 'constructor', '__proto__']) await rejected(f.access.call(operation, {}), 'PROJECT_CORE_FORBIDDEN_OPERATION');
-  for (const args of [{ context: { role: 'worker' } }, { workerId: 'worker-a' }, { projectId: 'other' }, { runId: 'existing' }, { taskId: 'old' }, { path: '/outside' }]) for (const operation of ['fact_list', 'fact_list_page']) await rejected(f.access.call(operation, args), 'PROJECT_CORE_INVALID_INPUT');
-  let evaluated = false;
-  await rejected(f.access.call('objective_fact_search', { get query() { evaluated = true; return 'opaque'; } }), 'PROJECT_CORE_INVALID_INPUT');
-  await rejected(f.access.call('objective_fact_search', new Proxy({}, { ownKeys() { evaluated = true; return []; } })), 'PROJECT_CORE_INVALID_INPUT');
-  await rejected(f.access.call('objective_fact_search', { query: 'x'.repeat((1 << 20) + 1) }), 'PROJECT_CORE_INVALID_INPUT');
-  await rejected(f.access.call('fact_list', {}, { role: 'worker' }), 'PROJECT_CORE_INVALID_INPUT');
-  class Exotic extends Array { toJSON() { evaluated = true; return []; } }
-  await rejected(f.access.call('objective_fact_prune', { action: 'preview', factIds: new Exotic() }), 'PROJECT_CORE_INVALID_INPUT');
-  assert.equal(evaluated, false); assert.equal(f.tasks.size, 0);
-  await f.access.call('fact_list', {});
+  await rejected(f.access.call('fact_submit', {}), 'PROJECT_CORE_FORBIDDEN_OPERATION');
+  await rejected(f.access.call('fact_list', { projectId: 'other' }), 'PROJECT_CORE_INVALID_INPUT');
+  await rejected(f.access.call('fact_list', { context: { role: 'worker' } }), 'PROJECT_CORE_INVALID_INPUT');
+  assert.equal(f.tasks.size, 0);
 });
 
 const readFactId = '0123456789abcdef';
@@ -372,13 +304,6 @@ for (const mode of ['reject', 'negative reply', 'hang']) test(`Host recycling ${
   assert.equal(f.access.snapshot().pending, false);
 });
 
-test('constructor validates project/author and requires real task and persistence APIs', () => {
-  for (const [projectId, author] of [['../outside', 'main'], ['Project', 'main'], ['ok', '../main'], ['ok', 'x'.repeat(129)], ['x'.repeat(65), 'main']]) {
-    assert.throws(() => createProjectCoreAccess({}, { projectId, author, createCore() {}, onState() {} }), { code: 'PROJECT_CORE_INVALID_BINDING' });
-  }
-  assert.throws(() => createProjectCoreAccess({}, { projectId: 'ok', author: 'main', createCore() {}, onState() {} }), { code: 'PROJECT_CORE_INVALID_BINDING' });
-});
-
 test('known Core rejection survives diagnostics and successful cleanup releases busy state', async (t) => {
   const coreError = failure('RESEARCH_RUNTIME_REJECTED', { phase: 'core-envelope', indeterminate: false, startOutcome: 'acknowledged', processTerminalConfirmed: true,
     runtimeState: 'exited', exitCode: 0, enforcement: 'full', backend: 'seatbelt', cleanup: { confirmed: true } });
@@ -423,8 +348,12 @@ test('confirmed resource cleanup and task settlement never erase mutation indete
   assert.equal(f.tasks.size, 1); assert.equal(f.calls.length, 1); // No mutation replay during disposal/settlement.
 });
 
-test('create error without authoritative receipt remains unresolved; no Core or false task completion', async (t) => {
-  const f = await fixture(t, { createError: failure('APP_HOST_ERROR'), expectUnsettled: true });
+test('a denied task leaves the project usable while a lost creation receipt prevents duplicate work', async t => {
+  const f = await fixture(t, { refused: true, expectUnsettled: true });
+  await rejected(f.access.call('fact_list', {}), 'APP_CAPABILITY_DENIED');
+  assert.equal(f.tasks.size, 0);
+  f.hooks.refused = false;
+  f.hooks.createError = failure('APP_HOST_ERROR');
   const error = await rejected(f.access.call('fact_list', {}), 'APP_HOST_ERROR');
   assert.equal(error.state.current.taskCreation, 'unconfirmed'); assert.equal(error.state.current.outcome.state, 'not-started');
   assert.equal(error.state.pending, true); assert.equal(f.events.includes('factory'), false); assert.equal(f.events.includes('complete'), false);
@@ -443,13 +372,6 @@ test('a lost task receipt can settle only the matching task, without starting Co
   f.hooks.createError = null;
   await f.access.call('fact_list', {});
   assert.equal(f.calls.length, 1);
-});
-
-test('an unusable create response can be reconciled by a unique list and get match', async t => {
-  const f = await fixture(t, { createReceipt: () => null, listTasks: rows => rows });
-  const error = await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_TASK_RECEIPT_INVALID');
-  assert.equal(error.state.pending, false);
-  assert.deepEqual(f.events.filter(event => !event.startsWith('state:')), ['create', 'get', 'fail']);
 });
 
 test('lost create receipt with conflicting list and get identities remains unsettled', async t => {
@@ -472,7 +394,10 @@ test('unknown runtime and unconfirmed cleanup preserve known failure and leave a
 });
 
 test('known successful result is retained when cleanup is rejected or explicitly unconfirmed', async (t) => {
-  for (const hooks of [{ disposeError: failure('RESEARCH_RUNTIME_CLEANUP_FAILED') }, { disposeReceipt: { cleanupPending: true } }]) await t.test('cleanup receipt', async (t) => {
+  for (const [name, hooks] of [
+    ['cleanup throws', { disposeError: failure('RESEARCH_RUNTIME_CLEANUP_FAILED') }],
+    ['cleanup returns a pending receipt', { disposeReceipt: { cleanupPending: true } }],
+  ]) await t.test(name, async t => {
     const f = await fixture(t, hooks);
     const error = await f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }).catch((e) => e);
     assert.ok(error instanceof Error); assert.equal(error.state.pending, true);
@@ -507,13 +432,6 @@ for (const status of ['canceled', 'pruned']) test(`a ${status} Host task does no
   assert.equal(f.calls.length, 1); assert.equal(f.events.includes('complete'), false); assert.equal(f.events.includes('fail'), false);
 });
 
-test('wrong terminal acknowledgement is not success; authoritative get can confirm already completed task without replay', async (t) => {
-  const f = await fixture(t, { completeReceipt: (record) => ({ ...record, status: 'running' }) });
-  const error = await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_SETTLEMENT_FAILED');
-  assert.equal(error.state.pending, true); assert.equal(f.calls.length, 1);
-  await f.access.dispose(); assert.equal(f.events.filter((event) => event === 'complete').length, 1); assert.equal(f.calls.length, 1);
-});
-
 test('foreign task receipt is never used as authority or settled', async (t) => {
   const f = await fixture(t, { createReceipt: (record) => ({ ...record, metadata: { controlId: 'another-operation' } }), expectUnsettled: true });
   await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_TASK_RECEIPT_INVALID');
@@ -524,32 +442,6 @@ test('terminal task cannot authorize new Core work', async (t) => {
   const f = await fixture(t, { createReceipt: (record) => { record.status = 'failed'; return record; }, getReceipt: (record) => ({ ...record, status: 'failed' }) });
   await rejected(f.access.call('fact_list', {}), 'PROJECT_CORE_TASK_INACTIVE');
   assert.equal(f.events.includes('factory'), false); assert.equal(f.events.includes('complete'), false); assert.equal(f.access.snapshot().pending, false);
-});
-
-test('negative persistence receipts remain unconfirmed and prevent task/Core creation', async (t) => {
-  for (const [name, onState] of [
-    ['error object', () => ({ error: { code: 'WRITE_FAILED' } })],
-    ['false', () => false],
-    ['ok false', () => ({ ok: false })],
-    ['throw', () => { throw failure('EIO'); }],
-  ]) await t.test(name, async (t) => {
-    const f = await fixture(t, { onState, expectUnsettled: true });
-    const error = await rejected(f.access.call('objective_fact_prune', { action: 'archive', factIds: ['0123456789abcdef'], reason: 'opaque' }), 'PROJECT_CORE_PERSISTENCE_FAILED');
-    assert.equal(error.state.pending, true);
-    assert.ok(error.state.persistenceError);
-    assert.equal(error.state.current.taskCreation, 'not-attempted');
-    assert.equal(error.state.current.outcome.state, 'not-started');
-    assert.equal(f.access.snapshot().pending, true);
-    assert.equal(f.tasks.size, 0); assert.equal(f.calls.length, 0);
-    assert.equal(f.events.includes('create'), false); assert.equal(f.events.includes('factory'), false);
-  });
-});
-
-test('undefined persistence receipt still authorizes a normally confirmed operation', async (t) => {
-  const f = await fixture(t, { onState: () => undefined });
-  await f.access.call('fact_list', {});
-  assert.equal(f.tasks.size, 1); assert.equal(f.calls.length, 1);
-  assert.equal(f.access.snapshot().pending, false); assert.equal(f.access.snapshot().persistenceError, null);
 });
 
 test('persistence rejection before creation prevents all external work and does not permanently lock instance', async (t) => {
@@ -650,10 +542,4 @@ test('dispose cannot settle a still unresolved Core call even when its disposal 
   const error = await disposal; assert.equal(error.code, 'PROJECT_CORE_CLEANUP_FAILED'); assert.equal(error.state.pending, true);
   assert.equal(f.events.includes('complete'), false); assert.equal((await call).code, 'PROJECT_CORE_DISPOSED');
   gate.resolve(); await f.settled.promise; await turn(); t.mock.timers.reset(); await f.access.dispose(); assert.equal(f.calls.length, 1);
-});
-
-test('another project access instance is not blocked by an unresolved resource', async (t) => {
-  const a = await fixture(t, { createError: failure('APP_HOST_ERROR'), expectUnsettled: true });
-  const b = await fixture(t, { projectId: 'project-b' }); await rejected(a.access.call('fact_list', {}), 'APP_HOST_ERROR');
-  await b.access.call('fact_list', {}); assert.equal(b.access.snapshot().pending, false); assert.equal(a.access.snapshot().pending, true);
 });

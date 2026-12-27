@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 import { registerPanel } from '../packages/hana-math/panel-service.mjs';
 import { createDashboardView } from '../packages/hana-math/dashboard-view.mjs';
@@ -164,6 +163,20 @@ test('live Preview binds through ProjectService only for a stamped external assi
   }
 });
 
+test('a busy Core can be read again through the same document', async t => {
+  const f = await harness(t), a = await f.page('A');
+  ok(await f.invoke(a));
+  await tick();
+  const code = 'RESEARCH_RUNTIME_REJECTED';
+  const cause = Object.assign(new Error('busy'), { code, coreError: { code: 'busy' } });
+  f.hooks.beforeRead = () => { throw Object.assign(new Error('read failed', { cause }), { code }); };
+  const busy = await f.route(a, graph);
+  assert.equal(busy.status, 503);
+  assert.equal((await busy.json()).error.code, 'PROJECT_CORE_BUSY');
+  delete f.hooks.beforeRead;
+  assert.equal((await body(await f.route(a, graph))).witness, 'A');
+});
+
 test('same project A and B cannot share a lease or route data; only explicit selectors are admitted', async t => {
   const f=await harness(t), a=await f.page('A'), b=await f.page('B');
   ok(await f.invoke(a)); await tick();
@@ -316,17 +329,4 @@ test('fixed expiry, Host replacement noticed by UI, and adapter disposal do not 
   a.stamp.generation++; a.ui.check(); await tick(); assert.match(a.latest.notice,/到期/);
   assert.equal((await f.route(a,graph)).status,403);
   f.dispose(); unauthorized(await f.invoke(a));
-});
-
-test('bundled SDK exports the checked server and UI doors; the second preview shares the unchanged Danus shell', async () => {
-  const app = new URL('../packages/hana-math/',import.meta.url);
-  const text = name => readFile(new URL(name,app),'utf8');
-  const [manifest,live,snapshot,sdk,entry,sample] = await Promise.all(['manifest.json','ui/dashboard/live.html','ui/dashboard/index.html',
-    'ui/assets/sdk.js','ui/dashboard/live-boot.js','../../examples/live-dashboard.hanamathboard'].map(text));
-  assert.deepEqual(JSON.parse(manifest).contributes.previewers.map(x=>[x.id,x.mode,x.route]),[
-    ['factgraph-snapshot','read','/dashboard/index.html'],['live-dashboard','read','/dashboard/live.html']]);
-  assert.equal(live,snapshot.replace('./boot.js','./live-boot.js'));
-  assert.match(entry,/livePreview: true/);
-  assert.match(sdk,/return getSdk\(\)\.document\.onViewRequest\(handler\);/);
-  assert.deepEqual(JSON.parse(sample),{kind:'hana-math.live-dashboard',schemaVersion:1});
 });

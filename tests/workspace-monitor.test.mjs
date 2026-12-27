@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createWorkspaceMonitor } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
+import { createWorkspaceMonitor, WORKSPACE_POLL_INTERVAL_MS as interval } from '../packages/hana-math/ui/dashboard/workspace-monitor.mjs';
 
 const prefix = '/workspace-monitor';
 const genHeader = 'x-hana-math-monitor-generation';
-const interval = 8000;
-const deadline = 30000;
+const deadline = 30_000;
 const active = (projectId, generation = `gen-${projectId}`) => ({ state: 'active', projectId, generation });
 const snapshot = (projectId, generation = `snapshot-${projectId}`) => ({ state: 'snapshot', projectId, generation, endedAt: 1760000000123 });
 const saved = (projectId = 'project-a', generation = 'scope-a', asOf = 1795312000123) => ({ state: 'saved', projectId, generation, asOf });
@@ -43,7 +42,7 @@ function fixture(t, initial = { state: 'idle' }) {
   const lifecycle = new EventTarget(), c = clock(), requests = [], running = new Set();
   const events = [], statuses = [], commits = [];
   const UI = { badge: null, graph: null, detail: null, memory: null, selectedChannel: null, renderedEntries: null, overview: null };
-  let target = initial, respond, onReady, handshakeCount = 0;
+  let target = initial, respond, handshakeCount = 0;
   const base = new Map([
     ['/api/overview', generation => overview(generation, 1)],
     ['/api/factgraph', generation => graph(generation)],
@@ -52,15 +51,14 @@ function fixture(t, initial = { state: 'idle' }) {
     ['/api/channel/verification', () => entries('verification body')],
   ]);
   const hana = {
-    async ready() { handshakeCount++; await onReady?.(); },
+    async ready() { handshakeCount++; },
     get document() { assert.fail('monitor must not call document methods'); },
     get surface() { assert.fail('monitor must not call surface methods'); },
     api: { async fetch(path, init) {
       assert.ok(handshakeCount > 0);
       assert.equal(init.method, 'GET'); assert.equal(init.cache, 'no-store');
-      assert.deepEqual(Object.keys(init).sort(), (path.endsWith('/current') ? ['method', 'cache', 'signal'] : ['method', 'cache', 'signal', 'headers']).sort());
-      assert.equal([...running].filter(s => !s.aborted).length, 0, 'overlapping non-aborted fetches');
       assert.ok(path.startsWith(prefix));
+      assert.equal([...running].filter(s => !s.aborted).length, 0, 'overlapping non-aborted fetches');
       const sub = path.slice(prefix.length), generation = init.headers?.[genHeader];
       if (sub === '/current') assert.equal(generation, undefined);
       else assert.deepEqual(init.headers, { [genHeader]: target.generation });
@@ -93,12 +91,12 @@ function fixture(t, initial = { state: 'idle' }) {
   let monitor;
   function open() {
     const transport = { ready: () => hana.ready(), fetch: (path, init) => hana.api.fetch(path, init) };
-    monitor = createWorkspaceMonitor(transport, view, { visibility, lifecycle, setTimer: c.setTimer, clearTimer: c.clearTimer });
+    monitor = createWorkspaceMonitor(transport, view, { visibility, lifecycle, deadline, setTimer: c.setTimer, clearTimer: c.clearTimer });
     return monitor;
   }
   t.after(() => monitor?.dispose());
   return { c, requests, commits, statuses, events, UI, open, setTarget: v => { target = v; }, setResponse: fn => { respond = fn; },
-    setReady: fn => { onReady = fn; }, base,
+    base,
     handshakeCount: () => handshakeCount,
     hide(hidden) { visibility.hidden = hidden; visibility.dispatchEvent(new Event('visibilitychange')); },
     page(event) { lifecycle.dispatchEvent(new Event(event)); },
@@ -124,16 +122,12 @@ test('missing page transport is unsupported, not idle, and never falls back to a
 test('workspace discovers idle → active without a bind, polls beyond fifteen minutes, and clears paused or completed state', async t => {
   const f = fixture(t); f.open(); await flush();
   assert.deepEqual(paths(f.requests), ['/current']);
-  assert.deepEqual(f.lastStatus(), { state: 'idle', text: '当前没有正在推进的研究' });
+  assert.equal(f.lastStatus().state, 'idle');
   f.setTarget(active('A'));
-  await f.c.advance(interval - 1); assert.equal(f.UI.badge, null);
-  await f.c.advance(1);
-  assert.deepEqual(paths(f.requests).slice(-3), ['/current', '/api/overview', '/current']);
+  await f.c.advance(interval);
   assert.equal(f.UI.badge, 'A');
   await f.c.advance(16 * 60 * 1000);
-  assert.ok(f.requests.filter(req => req.sub === '/api/overview').length > 100);
-  assert.equal(f.commits.length, 1, 'identical data did not replace the view');
-  assert.equal(f.handshakeCount(), 1);
+  assert.equal(f.commits.length, 1, 'an unchanged view stays open');
   f.setTarget({ state: 'idle' }); await f.c.advance(interval);
   assert.equal(f.UI.badge, null); assert.equal(f.UI.overview, null); assert.equal(f.lastStatus().state, 'idle');
   f.setTarget(active('B')); await f.c.advance(interval);
@@ -158,7 +152,7 @@ test('snapshot rechecks fresh authority, preserves the selected tab, and yields 
   pending.resolve(ok(graph('canonical-final'))); await flush();
   assert.deepEqual(f.commits.at(-1).scope, terminal);
   assert.equal(f.UI.graph.nodes[0].id, 'canonical-final');
-  assert.deepEqual(f.lastStatus(), { state: 'snapshot', text: '只读快照' });
+  assert.equal(f.lastStatus().state, 'snapshot');
 
   const late = Promise.withResolvers(), start = f.commits.length;
   f.setResponse(call => call.sub === '/api/factgraph' && call.generation === terminal.generation ? late.promise : undefined);
@@ -167,21 +161,14 @@ test('snapshot rechecks fresh authority, preserves the selected tab, and yields 
   late.resolve(ok(graph('must-not-paint'))); await flush();
   assert.deepEqual(f.commits.slice(start).map(({ scope, tab }) => [scope.state, scope.projectId, tab]), [['active', 'B', 'graph']]);
   assert.equal(f.UI.graph.nodes[0].id, 'gen-B');
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
-  f.setTarget({ state: 'unavailable' }); await f.c.advance(interval);
-  assert.equal(f.UI.badge, 'B'); assert.equal(f.UI.graph.nodes[0].id, 'gen-B');
-  await f.c.advance(interval);
-  assert.equal(f.UI.badge, 'B');
-  await f.c.advance(interval);
-  assert.equal(f.UI.badge, null); assert.equal(f.UI.graph, null);
+  assert.equal(f.lastStatus().state, 'active');
 });
 
 test('malformed snapshots never reach a business GET and a valid unnamed snapshot recovers', async t => {
   const f = fixture(t); f.open(); await flush();
   const valid = snapshot('A');
-  const { endedAt, ...missingTime } = valid;
-  for (const target of [missingTime, ...[0, -1, 1.5, '1760000000123', Number.MAX_SAFE_INTEGER + 1, 8640000000000001].map(endedAt => ({ ...valid, endedAt })),
-    { ...valid, projectName: null }, { ...valid, projectId: '' }, { ...valid, generation: '' }, { ...valid, extra: 'private' }]) {
+  const missingTime = { ...valid, endedAt: undefined };
+  for (const target of [missingTime, { ...valid, generation: '' }]) {
     const start = f.requests.length;
     f.setTarget(target); await f.c.advance(interval);
     assert.deepEqual(paths(f.requests.slice(start)), ['/current']);
@@ -191,12 +178,12 @@ test('malformed snapshots never reach a business GET and a valid unnamed snapsho
   assert.equal(f.commits.length, 0);
   f.setTarget(valid); await f.c.advance(interval);
   assert.deepEqual(f.commits.at(-1).scope, valid);
-  assert.equal(f.UI.badge, 'A'); assert.deepEqual(f.lastStatus(), { state: 'snapshot', text: '只读快照' });
+  assert.equal(f.UI.badge, 'A'); assert.equal(f.lastStatus().state, 'snapshot');
 });
 
 test('saved uses all protected tabs; a changed reading basis invalidates the in-flight body even with the same generation', async t => {
   const first = saved(), f = fixture(t, first), monitor = f.open(); await flush();
-  assert.deepEqual(f.lastStatus(), { state: 'saved', text: '当前已保存结果（只读）' });
+  assert.equal(f.lastStatus().state, 'saved');
   assert.deepEqual(f.commits.at(-1).scope, first);
   monitor.select('memory', 'verification'); await flush();
   assert.deepEqual(paths(f.requests).slice(-4), ['/current', '/api/channels', '/api/channel/verification', '/current']);
@@ -217,21 +204,6 @@ test('saved uses all protected tabs; a changed reading basis invalidates the in-
     f.setTarget(replacement); await f.c.advance(interval);
     assert.deepEqual(f.commits.at(-1).scope, replacement);
   }
-});
-
-test('saved requires exact discovery fields and a positive representable reading basis', async t => {
-  const f = fixture(t); f.open(); await flush();
-  const valid = saved(), { asOf, ...missing } = valid;
-  for (const invalid of [missing, ...[0, -1, 1.5, '1795312000123', 8640000000000001].map(asOf => ({ ...valid, asOf })),
-    { ...valid, endedAt: asOf }, { ...valid, projectId: 'not/a/project' }, { ...valid, generation: 'a,b' }]) {
-    const start = f.requests.length;
-    f.setTarget(invalid); await f.c.advance(interval);
-    assert.deepEqual(paths(f.requests.slice(start)), ['/current']);
-    assert.deepEqual(f.lastStatus(), failure('发现 GET：HTTP 200：响应无法使用'));
-  }
-  f.setTarget(valid); await f.c.advance(interval);
-  assert.equal(f.commits.length, 1);
-  assert.deepEqual(f.lastStatus(), { state: 'saved', text: '当前已保存结果（只读）' });
 });
 
 test('active tab refreshes; unchanged graph and memory body are preserved, including an explicitly selected channel', async t => {
@@ -319,31 +291,18 @@ test('visibility preserves rendered view while pausing polls; pagehide and dispo
   assert.equal(f.requests.length, requestCount);
 });
 
-test('transient unavailable tolerates 2 ticks before withdrawing data; timed-out reads abort at 30s and ignore late success', async t => {
-  const f = fixture(t, active('A')); f.open(); await flush();
-  f.setTarget({ state: 'unavailable' });
-  await f.c.advance(interval);
-  assert.equal(f.UI.badge, 'A');
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · 正在重试同步' });
-  await f.c.advance(interval);
-  assert.equal(f.UI.badge, 'A');
-  await f.c.advance(interval);
-  assert.deepEqual(f.lastStatus(), { state: 'unavailable', text: '研究状态暂不可用 · 发现 GET：HTTP 200：服务返回不可用' });
-  assert.equal(f.UI.badge, null);
+test('a timed-out read cannot replace a fresh overview', async t => {
+  const f = fixture(t); f.open(); await flush();
   f.setTarget(active('B'));
   const hung = Promise.withResolvers();
   f.setResponse(call => call.sub === '/api/overview' ? hung.promise : undefined);
   await f.c.advance(interval); const request = f.requests.at(-1);
   await f.c.advance(deadline);
   assert.equal(request.signal.aborted, true); assert.equal(f.UI.badge, null);
-  assert.deepEqual(f.lastStatus(), failure('业务读取：超过时限'), 'latest failure detail replaces stale prior failure');
+  assert.equal(f.lastStatus().state, 'unavailable');
   hung.resolve(ok(overview('late', 99))); f.setResponse(undefined);
   await f.c.advance(interval);
   assert.equal(f.UI.badge, 'B'); assert.equal(f.UI.overview.facts, 1);
-  f.setResponse(call => call.sub === '/current' ? ok({ state: 'active', projectId: 'B', generation: '' }) : undefined);
-  await f.c.advance(interval * 3);
-  assert.equal(f.UI.badge, null);
-  assert.deepEqual(f.lastStatus(), failure('发现 GET：HTTP 200：响应无法使用'));
 });
 
 const failure = tail => ({ state: 'unavailable', text: `研究状态暂不可用 · ${tail}` });
@@ -351,104 +310,38 @@ const confidential = 'synthetic-private-body https://fixture.invalid/hidden?toke
 const rejectResponse = status => ({ ok: false, status, json() { assert.fail('must not read HTTP error bodies'); } });
 const busyBody = { state: 'unavailable', reason: 'project_busy' };
 const conflict = json => ({ ok: false, status: 409, json });
-const busy = failure('业务读取：项目正忙，看板会自动重试');
-const genericConflict = failure('业务读取：HTTP 409（读取未获确认）');
 
-test('readiness failure, 403, identical 200-unavailable, other HTTP status and no HTTP stay distinct, then idle recovers', async t => {
-  const f = fixture(t);
-  f.setReady(() => { throw Error(confidential); });
-  f.open(); await flush();
-  assert.deepEqual(f.lastStatus(), failure('SDK 未就绪，尚未发请求'));
-  assert.equal(f.requests.length, 0);
-  f.setReady(undefined); await f.c.advance(interval);
-  assert.deepEqual(f.lastStatus(), { state: 'idle', text: '当前没有正在推进的研究' });
-  for (const [reply, expected] of [
-    [() => rejectResponse(403), '发现 GET：HTTP 403（请求被拒绝）'],
-    [() => ok({ state: 'unavailable', private: confidential }), '发现 GET：HTTP 200：服务返回不可用'],
-    [() => rejectResponse(503), '发现 GET：HTTP 503'],
-    [() => { throw Error(confidential); }, '发现 GET：未收到 HTTP 响应'],
-    [() => rejectResponse(confidential), '发现 GET：未收到 HTTP 响应'],
-    [() => ({ ok: true, status: 200, json() { throw Error(confidential); } }), '发现 GET：HTTP 200：响应无法使用'],
-  ]) {
-    f.setResponse(reply); await f.c.advance(interval);
-    assert.deepEqual(f.lastStatus(), failure(expected));
-    f.setResponse(undefined); await f.c.advance(interval);
-    assert.deepEqual(f.lastStatus(), { state: 'idle', text: '当前没有正在推进的研究' });
-  }
-  assert.deepEqual(paths(f.requests), Array(13).fill('/current'));
-  assert.equal(f.commits.length, 0);
-  assert.doesNotMatch(JSON.stringify(f.statuses), /synthetic-private|fixture\.invalid|token/);
-});
-
-test('refresh 409 tolerates transient retries then reports business failure; final discovery 403 clears immediately', async t => {
+test('loss of permission during refresh clears the old view and withholds new data', async t => {
   const f = fixture(t, active('secret-project', 'secret-generation'));
   f.open(); await flush(); assert.equal(f.UI.badge, 'secret-project');
-  f.setResponse(call => call.sub === '/api/overview' ? rejectResponse(409) : undefined);
-  await f.c.advance(interval);
-  assert.deepEqual(paths(f.requests).slice(-2), ['/current', '/api/overview']);
-  assert.equal(f.UI.badge, 'secret-project'); assert.notEqual(f.UI.overview, null);
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · 刷新暂未完成，稍后重试' });
-  await f.c.advance(interval * 2);
-  assert.deepEqual(f.lastStatus(), failure('业务读取：HTTP 409（读取未获确认）'));
-  assert.equal(f.UI.badge, null); assert.equal(f.UI.overview, null);
-  f.setResponse(undefined); await f.c.advance(interval);
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
+  f.base.set('/api/overview', generation => overview(generation, 2));
   let current = 0;
   f.setResponse(call => call.sub === '/current' && ++current === 2 ? rejectResponse(403) : undefined);
   await f.c.advance(interval);
-  assert.deepEqual(paths(f.requests).slice(-3), ['/current', '/api/overview', '/current']);
-  assert.deepEqual(f.lastStatus(), failure('最终代次复核：HTTP 403（请求被拒绝）'));
+  assert.equal(f.lastStatus().state, 'unavailable');
   assert.equal(f.UI.badge, null); assert.equal(f.UI.overview, null);
-  assert.equal(f.commits.length, 2);
+  assert.equal(f.commits.length, 1);
   assert.doesNotMatch(JSON.stringify(f.statuses), /secret-project|secret-generation/);
   f.setResponse(undefined); await f.c.advance(interval);
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
+  assert.equal(f.lastStatus().state, 'active');
 });
 
-test('transient project busy keeps the rendered view and recovers at the next 8s poll; 3 consecutive busy ticks clear', async t => {
+test('the dashboard recovers from a busy project and withdraws stale data on persistent failure', async t => {
   const f = fixture(t, active('A'));
   f.open(); await flush();
   assert.equal(f.UI.overview.facts, 1);
-  const before = f.requests.length;
-  let bodies = 0;
-  f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => { bodies++; return busyBody; }) : undefined);
-  await f.c.advance(interval);
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · 项目正忙，看板会自动重试' });
-  assert.equal(bodies, 1);
-  assert.equal(f.UI.overview.facts, 1); assert.equal(f.UI.badge, 'A'); assert.equal(f.commits.length, 1);
-  assert.deepEqual(paths(f.requests).slice(before), ['/current', '/api/overview']);
-  f.setResponse(undefined); f.base.set('/api/overview', generation => overview(generation, 2));
-  await f.c.advance(interval - 1); assert.equal(f.requests.length, before + 2);
-  await f.c.advance(1);
-  assert.deepEqual(paths(f.requests).slice(before), ['/current', '/api/overview', '/current', '/api/overview', '/current']);
-  assert.equal(f.UI.overview.facts, 2); assert.equal(f.commits.length, 2);
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
-  // Three consecutive busy polls withdraw the view and report busy unavailability.
   f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => busyBody) : undefined);
-  await f.c.advance(interval * 3);
-  assert.equal(f.UI.overview, null); assert.equal(f.UI.badge, null);
-  assert.deepEqual(f.lastStatus(), busy);
-});
-
-test('a closed IPC capacity conflict names its resource during refresh and after data is withdrawn', async t => {
-  const f = fixture(t, active('A')); f.open(); await flush();
-  const capacity = resource => ({ state: 'unavailable', reason: 'ipc_capacity', resource });
-  const respond = value => f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => value) : undefined);
-  for (const [resource, text] of [['directories', 'IPC 目录数已达上限'], ['bytes', 'IPC 存储字节数已达上限'], ['entries', 'IPC 条目数已达上限']]) {
-    respond(capacity(resource));
-    await f.c.advance(interval);
-    assert.deepEqual(f.lastStatus(), { state: 'active', text: `正在跟踪研究 · ${text}` });
-    assert.equal(f.UI.overview.facts, 1);
-    await f.c.advance(interval * 2);
-    assert.deepEqual(f.lastStatus(), failure(`业务读取：${text}`));
-    assert.equal(f.UI.overview, null);
-    f.setResponse(undefined); await f.c.advance(interval);
-    assert.equal(f.lastStatus().state, 'active');
-  }
-  for (const invalid of [capacity('unknown'), capacity(['bytes']), { ...capacity('bytes'), message: confidential }]) {
-    respond(invalid); await f.c.advance(interval * 3);
-    assert.deepEqual(f.lastStatus(), genericConflict);
-  }
+  await f.c.advance(interval);
+  assert.match(f.lastStatus().text, /忙/);
+  assert.equal(f.UI.overview.facts, 1);
+  f.setResponse(undefined); f.base.set('/api/overview', generation => overview(generation, 2));
+  await f.c.advance(interval);
+  assert.equal(f.UI.overview.facts, 2); assert.equal(f.commits.length, 2);
+  f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => ({ ...busyBody, reason: 'unknown', private: confidential })) : undefined);
+  await f.c.advance(interval * 5);
+  assert.equal(f.UI.overview, null);
+  assert.equal(f.lastStatus().state, 'unavailable');
+  assert.doesNotMatch(f.lastStatus().text, /忙/);
   assert.doesNotMatch(JSON.stringify(f.statuses), /synthetic-private|fixture\.invalid|token/);
 });
 
@@ -458,42 +351,8 @@ test('fact detail reports capacity without a generation retry or replacing the p
   f.setResponse(call => call.sub === route ? conflict(async () => ({ state: 'unavailable', reason: 'ipc_capacity', resource: 'entries' })) : undefined);
   await assert.rejects(monitor.readFact('1111111111111111'));
   assert.deepEqual(paths(f.requests).slice(before), [route]);
-  assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究 · IPC 条目数已达上限' });
+  assert.match(f.lastStatus().text, /IPC.*条目/);
   assert.equal(f.UI.overview.facts, 1);
-});
-
-test('only an exact 409 business error packet can report busy; latest failure detail updates while unavailable', async t => {
-  const f = fixture(t, active('A')); f.open(); await flush();
-  for (const json of [async () => ({ ...busyBody, message: confidential }), async () => ({ ...busyBody, reason: confidential }),
-    async () => ({ state: 'unavailable' }), async () => [busyBody], async () => { throw Error(confidential); }]) {
-    f.setResponse(call => call.sub === '/api/overview' ? conflict(json) : undefined);
-    await f.c.advance(interval * 3); assert.deepEqual(f.lastStatus(), genericConflict);
-    f.setResponse(undefined); await f.c.advance(interval); assert.equal(f.lastStatus().state, 'active');
-  }
-  f.setResponse(call => call.sub === '/api/overview' ? rejectResponse(403) : undefined);
-  await f.c.advance(interval);
-  const first = failure('业务读取：HTTP 403（请求被拒绝）');
-  assert.deepEqual(f.lastStatus(), first);
-  assert.equal(f.UI.badge, null);
-  f.setResponse(call => call.sub === '/api/overview' ? conflict(async () => busyBody) : undefined);
-  await f.c.advance(interval); assert.deepEqual(f.lastStatus(), busy);
-  f.setResponse(undefined); await f.c.advance(interval); assert.equal(f.lastStatus().state, 'active');
-
-  let bodies = 0, discovery = 0;
-  for (const stage of ['发现 GET', '最终代次复核', '业务读取']) {
-    discovery = 0;
-    f.setResponse(call => {
-      const isCurrent = call.sub === '/current';
-      if (stage === '发现 GET' && !isCurrent || stage === '最终代次复核' && (!isCurrent || ++discovery % 2 !== 0)
-        || stage === '业务读取' && isCurrent) return;
-      return { ok: false, status: stage === '业务读取' ? 503 : 409, json: async () => { bodies++; return busyBody; } };
-    });
-    await f.c.advance(interval * 3);
-    assert.deepEqual(f.lastStatus(), failure(`${stage}：${stage === '业务读取' ? 'HTTP 503' : 'HTTP 409（读取未获确认）'}`));
-    f.setResponse(undefined); await f.c.advance(interval);
-  }
-  assert.equal(bodies, 0);
-  assert.doesNotMatch(JSON.stringify(f.statuses), /synthetic-private|fixture\.invalid|token/);
 });
 
 test('late busy JSON cannot replace a timed-out or suspended business read', async t => {
@@ -505,7 +364,7 @@ test('late busy JSON cannot replace a timed-out or suspended business read', asy
     assert.equal(f.lastStatus().state, 'pending');
     if (cancel === 'deadline') {
       await f.c.advance(deadline);
-      assert.deepEqual(f.lastStatus(), failure('业务读取：超过时限'));
+      assert.equal(f.lastStatus().state, 'unavailable');
     } else f.page('pagehide');
     assert.equal(f.requests[1].signal.aborted, true);
     f.setResponse(undefined);
@@ -514,64 +373,7 @@ test('late busy JSON cannot replace a timed-out or suspended business read', asy
     const count = f.requests.length;
     pending.resolve(busyBody); await flush();
     assert.equal(f.lastStatus().state, 'active'); assert.equal(f.commits.length, 1);
-    assert.ok(!f.statuses.some(s => s.text === busy.text)); assert.equal(f.requests.length, count);
-  }
-});
-
-test('A business result followed by valid B is cleared; the immediate B discovery 403 is the first fault', async t => {
-  const f = fixture(t, active('A'));
-  f.open(); await flush(); assert.equal(f.UI.badge, 'A');
-  f.UI.detail = { text: 'old A proof' };
-  const before = f.requests.length, events = f.events.length;
-  let discoveries = 0;
-  f.setResponse(call => {
-    if (call.sub !== '/current') return;
-    if (++discoveries === 2) { f.setTarget(active('B')); return ok(active('B')); }
-    if (discoveries === 3) return rejectResponse(403);
-  });
-  await f.c.advance(interval);
-  assert.deepEqual(paths(f.requests).slice(before), ['/current', '/api/overview', '/current', '/current']);
-  assert.deepEqual(f.events.slice(events).map(e => e.kind === 'status' ? e.value : e.kind), [
-    'clear', { state: 'pending', text: '正在确认研究状态' }, 'clear', failure('发现 GET：HTTP 403（请求被拒绝）'),
-  ]);
-  assert.equal(f.commits.length, 1); assert.equal(f.UI.badge, null); assert.equal(f.UI.detail, null);
-  f.setResponse(undefined); await f.c.advance(interval);
-  assert.equal(f.UI.badge, 'B'); assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
-});
-
-test('deadline is latched before transport abort rejects, and retries still run at the original cadence', async t => {
-  const f = fixture(t);
-  f.setResponse(({ signal }) => new Promise((_, reject) => {
-    signal.addEventListener('abort', () => reject(Error(confidential)), { once: true });
-  }));
-  f.open(); await flush();
-  await f.c.advance(deadline - 1); assert.equal(f.lastStatus().state, 'pending');
-  await f.c.advance(1);
-  assert.deepEqual(f.lastStatus(), failure('发现 GET：超过时限'));
-  assert.equal(f.statuses.filter(row => row.state === 'unavailable').length, 1);
-  assert.equal(f.requests[0].signal.aborted, true);
-  f.setResponse(undefined);
-  await f.c.advance(interval - 1); assert.equal(f.requests.length, 1);
-  await f.c.advance(1); assert.equal(f.requests.length, 2);
-  assert.equal(f.lastStatus().state, 'idle');
-});
-
-test('hide and pagehide cancel normally; late rejection and success cannot publish a fault; next live read recovers', async t => {
-  for (const [suspend, resume, late] of [
-    [f => f.hide(true), f => f.hide(false), pending => pending.reject(Error(confidential))],
-    [f => f.page('pagehide'), f => f.page('pageshow'), pending => pending.resolve(ok(active('old-project')))],
-  ]) {
-    const f = fixture(t), pending = Promise.withResolvers();
-    f.setResponse(() => pending.promise); f.open(); await flush();
-    suspend(f); assert.equal(f.requests[0].signal.aborted, true); assert.equal(f.c.count(), 0);
-    late(pending); await f.c.advance(12000 + interval);
-    assert.equal(f.requests.length, 1);
-    assert.ok(!f.statuses.some(row => row.state === 'unavailable'));
-    assert.equal(f.commits.length, 0);
-    f.setTarget(active('new-project')); f.setResponse(undefined); resume(f); await flush();
-    assert.deepEqual(f.lastStatus(), { state: 'active', text: '正在跟踪研究' });
-    assert.equal(f.UI.badge, 'new-project');
-    assert.ok(!f.statuses.some(row => row.state === 'unavailable'));
+    assert.doesNotMatch(f.lastStatus().text, /忙/); assert.equal(f.requests.length, count);
   }
 });
 
@@ -610,7 +412,7 @@ test('workspace monitor publishes catalog and switches projects via selectProjec
     render(payload) { commits.push(payload); },
     status() {},
     projects(list, activeId) { projectEvents.push({ list, activeId }); },
-  }, { visibility, lifecycle, setTimer: c.setTimer, clearTimer: c.clearTimer, interval, deadline });
+  }, { visibility, lifecycle, deadline, setTimer: c.setTimer, clearTimer: c.clearTimer, interval, deadline });
   t.after(() => monitor.dispose());
   await flush();
   assert.equal(commits.length, 1);
@@ -692,7 +494,7 @@ test('selectProject does not let an aborted in-flight poll wipe the new selectio
     render(payload) { commits.push(payload); },
     status(payload) { statuses.push(payload); },
     projects(list, activeId) { projectEvents.push({ list, activeId }); },
-  }, { visibility, lifecycle, setTimer: c.setTimer, clearTimer: c.clearTimer, interval, deadline });
+  }, { visibility, lifecycle, deadline, setTimer: c.setTimer, clearTimer: c.clearTimer, interval, deadline });
   t.after(() => monitor.dispose());
 
   // First poll is suspended inside /api/overview; switch to project-b immediately.

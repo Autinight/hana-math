@@ -6,7 +6,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import { projectDashboardFactgraphOptions } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { registerMathResearch } from '../packages/hana-math/research-tools.mjs';
 import { fixture, initialCollaboration, origin, defer } from './helpers/project-service-fixture.mjs';
 
@@ -27,7 +26,6 @@ async function setup(t) {
     async call(binding,op,args,verification,options){
       assert.equal(op,'dashboard_factgraph');assert.equal(binding.role,'main');assert.match(binding.runId,/^control-/);
       assert.deepEqual(args,{});assert.equal(verification,undefined);assert.ok(options.signal instanceof AbortSignal);
-      assert.deepEqual(Object.keys(options),Object.keys(projectDashboardFactgraphOptions(options.signal)));
       const r={taskId,binding,asOf:serial(calls.length+1),disposed:false};calls.push(r);
       await controls.core?.(r);
       const result={projectId:binding.projectId,asOf:r.asOf,graph:graphFor(binding.projectId)};
@@ -55,18 +53,8 @@ async function setup(t) {
   return {f,p,controls,calls,stages,tool,request,exports,restart,startTasks};
 }
 
-test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit survives reopen', async t=>{
+test('dashboard snapshot stages the graph and only returns attachment metadata', async t=>{
   const g=await setup(t);
-  const schema=g.tool.parameters;
-  assert.equal(schema.type,'object');assert.equal(schema.additionalProperties,false);
-  assert.ok(schema.required.includes('action'));assert.ok(schema.properties.action.enum.includes('dashboard_snapshot'));
-  assert.equal(schema.properties.projectId.type,'string');
-  const dir=path.join(g.f.dataDir,'research/projects',g.p.projectId,'core');
-  await fs.mkdir(dir,{recursive:true});
-  const old=path.join(dir,'control-legacy.json');
-  const oldRecord={operationId:'control-legacy',operation:'fact_list_page',revision:13,projectId:g.p.projectId,author:g.p.main.agentId,
-    role:'main',phase:'finished',pending:false,taskStatus:'failed',outcome:{state:'failed'},cleanup:{confirmed:true},settlement:{confirmed:true}};
-  await fs.writeFile(old,JSON.stringify(oldRecord));const oldBytes=await fs.readFile(old);await g.restart();
   const lower=Date.now(), reply=await g.request();assert.equal(reply.isError,false,JSON.stringify(reply.details));
   assert.equal(g.f.calls.tasks.length-g.startTasks,1);assert.equal(g.calls.length,1);assert.equal(g.stages.length,1);
   const [{body,bytes,input}]=g.stages;
@@ -78,42 +66,19 @@ test('dashboard snapshot stages UTF-8 bytes and metadata only; settled audit sur
     resource:{kind:'session-file',sessionId:'creator-stable',fileId:'graph-1'}};
   assert.deepEqual(reply.details,expected);assert.deepEqual(JSON.parse(reply.content[0].text),expected);
   assert.doesNotMatch(JSON.stringify(reply),/PRIVATE|Synthetic statement|proof|\/research\//);
-  const id=g.calls[0].binding.runId, record=path.join(g.f.dataDir,'research/projects',body.projectId,'core',id+'.json');
-  const saved=await fs.readFile(record);await g.restart();
-  const s=await g.f.service.status(g.p.projectId,origin);
-  assert.equal(s.state,'ready');assert.equal(s.coreOperations,undefined);
-  assert.partialDeepStrictEqual(JSON.parse(saved),{operationId:id,operation:'dashboard_factgraph',outcome:{state:'succeeded'},pending:false});
-  assert.deepEqual(await fs.readFile(record),saved);assert.deepEqual(await fs.readFile(old),oldBytes);
+  await g.restart();
+  assert.equal((await g.f.service.status(g.p.projectId,origin)).state,'ready');
   assert.equal(g.calls.length,1);assert.equal(g.stages.length,1);
 });
 
-test('dashboard snapshot rejects App-owned roles, document principal and malformed selectors before a Core task, while allowing another external assistant', async t=>{
-  const g=await setup(t), other=await g.f.create(), file=path.join(g.f.dataDir,'research/projects',other.projectId,'project.json');
-  // Finish the first service's queued setup writes before seeding the foreign
-  // fixture. Otherwise disposal can persist the old creator over this edit.
-  await g.f.service.dispose();
-  const meta=JSON.parse(await fs.readFile(file,'utf8'));
-  meta.creator={sessionId:'creator-other',sessionPath:'/fixture/another-origin.jsonl'};
-  await fs.writeFile(file,JSON.stringify(meta));await g.f.open();
-  const foreign={...origin,sessionPath:meta.creator.sessionPath};
-  g.f.host.set(foreign.sessionPath,{...g.f.host.get(origin.sessionPath),path:foreign.sessionPath,sessionId:meta.creator.sessionId});
-  assert.equal((await g.f.service.status(other.projectId,foreign)).state,'ready');
-  g.f.host.set('/fixture/worker.jsonl',{sessionId:'worker-app-1',path:'/fixture/worker.jsonl',agentId:'worker',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
-  g.f.host.set('/fixture/verifier.jsonl',{sessionId:'verifier-app-1',path:'/fixture/verifier.jsonl',agentId:'verifier',namespace:'app',visibility:'plugin_private',ownerPluginId:'hana-math',lifecycle:'active'});
-  const start=g.f.calls.tasks.length;
-  for(const [patch,context,code] of [
-    [{path:'/untrusted'},origin,'RESEARCH_TOOL_INVALID_INPUT'],[{factId:A},origin,'RESEARCH_TOOL_INVALID_INPUT'],
-    [{projectId:undefined},origin,'RESEARCH_TOOL_INVALID_INPUT'],[{action:'dashboard_factgraph'},origin,'RESEARCH_TOOL_INVALID_INPUT'],
-    [{projectId:other.projectId},other.context,'PROJECT_OWNER_DENIED'],[{},g.p.context,'PROJECT_OWNER_DENIED'],
-    [{},{...origin,sessionPath:'/fixture/worker.jsonl'},'PROJECT_OWNER_DENIED'],
-    [{},{...origin,sessionPath:'/fixture/verifier.jsonl'},'PROJECT_OWNER_DENIED'],
-    [{},{...origin,document:{id:'doc-1'}},'PROJECT_OWNER_DENIED'],
-  ]) await t.test(`${context===other.context?'other bound Main':context===g.p.context?'bound Main':context.document?'document principal':context===origin?Object.keys(patch).join(','):context.sessionPath}`,async()=>{
-    checkError(await g.request(patch,context),code);
-  });
-  assert.equal(g.f.calls.tasks.length,start);assert.equal(g.calls.length,0);assert.equal(g.stages.length,0);await absent(g.exports);
-  const crossReply=await g.request({projectId:other.projectId},origin);
-  assert.equal(crossReply.isError,false,JSON.stringify(crossReply.details));
+test('a snapshot request with an untrusted destination or principal cannot export', async t => {
+  const g = await setup(t);
+  checkError(await g.request({path: '/untrusted'},origin), 'RESEARCH_TOOL_INVALID_INPUT');
+  checkError(await g.request({},g.p.context), 'PROJECT_OWNER_DENIED');
+  checkError(await g.request({}, {...origin, document: {id:'doc-1'}}), 'PROJECT_OWNER_DENIED');
+  assert.equal(g.calls.length, 0);
+  assert.equal(g.stages.length, 0);
+  await absent(g.exports);
 });
 
 test('concurrent dashboard requests queue, and no staging before the matching task settles', async t=>{

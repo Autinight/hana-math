@@ -79,7 +79,7 @@ test('one last slot supports repeated new Project exchanges without changing his
   }));
   for (let i = 0; i < 2; i++) await fs.writeFile(path.join(history(i), 'request.json'), `historical-${i}`, { mode: 0o600 });
   const inventory = (await fs.readdir(f.ipc)).sort();
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 2; i++) {
     assert.deepEqual(await p.call('objective_fact_search', { query: 'synthetic' }), payload);
     const { input, request } = f.starts.at(-1);
     assert.equal(f.tasks.get(input.taskId).status, 'completed');
@@ -88,10 +88,15 @@ test('one last slot supports repeated new Project exchanges without changing his
     await absent(input.cwd);
   }
   assert.deepEqual((await fs.readdir(f.ipc)).sort(), inventory);
-  assert.equal(new Set(f.starts.map(r => r.input.cwd)).size, 6);
+  assert.notEqual(f.starts[0].input.cwd, f.starts[1].input.cwd);
   for (let i = 0; i < 2; i++) assert.equal(await fs.readFile(path.join(history(i), 'request.json'), 'utf8'), `historical-${i}`);
   await absent(path.join(history(0), '.complete'));
-  assert.deepEqual(await fs.readdir(path.dirname(f.ipc)), ['core-calls']);
+  await fs.mkdir(history(count), { mode: 0o700 });
+  const full = f.owner.createCore({ taskId: 'full' });
+  t.after(() => full.dispose());
+  await assert.rejects(full.call(control(), 'fact_list'), { code: 'RESEARCH_RUNTIME_CAPACITY' });
+  assert.equal(f.starts.length, 2);
+  assert.equal((await fs.readdir(f.ipc)).length, CORE_CALLS_MAX_DIRECTORIES);
 });
 
 test('only the original once-only evidence releases its directory, across overlapping owners and a live exchange', { skip: !supported }, async t => {

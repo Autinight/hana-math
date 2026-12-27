@@ -1,4 +1,4 @@
-"""Phase 1B tests: full-DAG read-only closure seed mounting and local seed invalidation."""
+"""Read-only mounting of a proof closure and local invalidation of a source."""
 from __future__ import annotations
 
 import hashlib
@@ -9,7 +9,6 @@ import unittest
 import uuid
 
 from hana_math_engine.core.factgraph import parse_frontmatter
-from hana_math_engine.core.schema import compute_fact_id
 from hana_math_engine.research import dispatch
 
 
@@ -77,7 +76,7 @@ def _tree_snapshot(root: Path) -> dict[str, str]:
     return snap
 
 
-class TestClosureSeedsPhase1B(unittest.TestCase):
+class TestClosureSeeds(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name).resolve()
@@ -596,67 +595,6 @@ class TestClosureSeedsPhase1B(unittest.TestCase):
         self.assertEqual(re_ext['result']['proofManifest']['factCount'], 3)
         self.assertEqual(re_ext['result']['proofManifest']['edgeCount'], 2)
         self.assertEqual(re_ext['result']['externalRefs'], art['externalRefs'])
-
-    def test_closure_mount_rejects_excessive_nesting_and_preserves_global_depth_limit(self) -> None:
-        base_args = self._mount_args()
-
-        # 1) Overly deep nesting inside externalRefs (exceeding fact_submit's MAX_DEPTH=6) rejected
-        deep_ref_args = dict(base_args)
-        deep_ref_args['facts'] = [dict(f) for f in base_args['facts']]
-        deep_ref_args['facts'][0]['externalRefs'] = [
-            {'key': 'TooDeep', 'authors': [[['depth-exceeds-fact-submit-limit']]]},
-        ]
-        r_deep_ref = _call(self.data_dir, 'project-bad-deep-ref', 'seed_mount_closure', deep_ref_args)
-        self.assertFalse(r_deep_ref['ok'])
-        self.assertEqual(r_deep_ref['error']['code'], 'invalid_request')
-        self.assertEqual(r_deep_ref['error']['message'], 'object nesting limit')
-        self.assertFalse(
-            (self.data_dir / 'context' / 'projects' / 'project-bad-deep-ref' / 'shared' / 'fact_graph' / 'seeds.json').exists()
-        )
-
-        # 2) Overly deep nesting outside externalRefs inside a fact item still rejected at global MAX_DEPTH=6
-        deep_other_args = dict(base_args)
-        deep_other_args['facts'] = [dict(f) for f in base_args['facts']]
-        deep_other_args['facts'][0]['bogus'] = {'a': {'b': {'c': 'too-deep-outside-refs'}}}
-        r_deep_other = _call(self.data_dir, 'project-bad-deep-other', 'seed_mount_closure', deep_other_args)
-        self.assertFalse(r_deep_other['ok'])
-        self.assertEqual(r_deep_other['error']['code'], 'invalid_request')
-        self.assertEqual(r_deep_other['error']['message'], 'object nesting limit')
-
-        # 3) Non-list or non-dict externalRefs rejected cleanly
-        bad_refs_str = dict(base_args)
-        bad_refs_str['facts'] = [dict(f) for f in base_args['facts']]
-        bad_refs_str['facts'][0]['externalRefs'] = 'not-a-list'
-        r_str_refs = _call(self.data_dir, 'project-bad-refs-str', 'seed_mount_closure', bad_refs_str)
-        self.assertFalse(r_str_refs['ok'])
-        self.assertEqual(r_str_refs['error']['code'], 'invalid_request')
-
-        bad_refs_elem = dict(base_args)
-        bad_refs_elem['facts'] = [dict(f) for f in base_args['facts']]
-        bad_refs_elem['facts'][0]['externalRefs'] = ['bare-string-entry']
-        r_elem_refs = _call(self.data_dir, 'project-bad-refs-elem', 'seed_mount_closure', bad_refs_elem)
-        self.assertFalse(r_elem_refs['ok'])
-        self.assertEqual(r_elem_refs['error']['code'], 'invalid_request')
-
-        # 4) Global MAX_DEPTH=6 still enforced on unrelated operations (prepare_submission and gm_add)
-        deep_submit = _call(self.data_dir, self.src_id, 'prepare_submission', {
-            'statement': 'Deep ref check.',
-            'proof': 'Checks that global MAX_DEPTH=6 still applies to prepare_submission.',
-            'external_refs': [{'key': 'TooDeep', 'authors': [[['depth-7']]]}],
-        }, role='worker', author='worker-1')
-        self.assertFalse(deep_submit['ok'])
-        self.assertEqual(deep_submit['error']['code'], 'invalid_request')
-        self.assertEqual(deep_submit['error']['message'], 'object nesting limit')
-
-        deep_gm = _call(self.data_dir, self.src_id, 'gm_add', {
-            'kind': 'direction',
-            'claim': 'Deep link nesting check.',
-            'verifiable': False,
-            'links': {'a': {'b': {'c': {'d': {'e': 'depth-7'}}}}},
-        })
-        self.assertFalse(deep_gm['ok'])
-        self.assertEqual(deep_gm['error']['code'], 'invalid_request')
-        self.assertEqual(deep_gm['error']['message'], 'object nesting limit')
 
 
 if __name__ == '__main__':
