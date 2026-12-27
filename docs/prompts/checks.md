@@ -15,7 +15,7 @@
 | 建项和恢复 | 核对原题、名单和授权。`Free Exploration` 只建一次；空课题不占点。未配名单时 `math_goal.status` 返回未启动、未授权。重启仍须授权。 |
 | 项目调度权限 | Main 的 `goal` 仅有 `status` 和 `complete`。从旧会话提交停止、强制停止或恢复请求均被拒绝，调度代次和 Worker 不变。Director 和普通外部助手仍能用 `math_goal` 停止、恢复或换任。 |
 | Main 调度 | 开工结果、人员变化和 Leader 汇报逐条送达。Goal 活跃、Main 空闲且无人推进时立即提示续研，同一空闲状态不重复唤醒。点数只限制并发。30 分钟和 4 小时审查均附各课题人员分布、待机等状态和点数，重合时只发战略审查，不补发历史。 |
-| 项目笔记 | 核对 [Main 的完整说明](objective.md#tool-project_notes)与实际注册结果。Main 汇总各条路线对原题的认识，Worker 和 Leader 可以读回同一份笔记。Leader 另行维护本课题的笔记。 |
+| 项目笔记 | [Main 的工具](objective.md#tool-project_notes)只提供读取和整篇写入。核对[战略复盘](objective.md#event-strategicreview)是否提醒 Main 根据对原题的理解判断是否需要重写。Worker 和 Leader 可以读回同一份笔记。Leader 仍可局部编辑课题笔记。 |
 | 接题与调动 | 收到当前课题、同组成员、Leader 和本人的指导。转派先结清原任务；增派不更换 Leader。Main 收到逐人开工状态和余额。 |
 | 组内协作 | 换任后由新 Leader 维护课题笔记和汇报。个人待机原因自动写入 Objective Memory，发给同题其他成员（含 Leader），不推给 Main。待机仍占点；收到新消息时，提示本人判断是否值得恢复自主研究。 |
 | 课题全员待机 | 有成员的课题转为全员待机且无在途消息或核验时，Main 只收一次该题通知，含名单和占点，不含个人原因。另一课题仍在工作也应收到。 |

@@ -1389,13 +1389,12 @@ Editor 使用本入口。其余四角各自选择声明，只能操作该轮获�
 
 ## T60 main_project_notes
 
-[工具文案](objective.md#tool-project_notes) · 汇总团队对原题的整体理解，修订项目笔记
+[工具文案](objective.md#tool-project_notes) · 读取或整篇重写项目笔记
 
 ```json
 [
   {"action":"read"},
-  {"action":"write","content":"A uniform Poincaré bound would rule out functions with unit variance and vanishing energy. A thin neck may allow a change of value at little cost."},
-  {"action":"edit","oldText":"A thin neck may allow a change of value at little cost.","newText":"On two fixed lobes joined by a straight neck of unit length, a linear transition between opposite constants costs energy proportional to the cross section. The lobes keep the variance bounded below."}
+  {"action":"write","content":"Two fixed lobes joined by a straight neck of unit length rule out a uniform Poincaré bound as the neck narrows. A linear transition between opposite constants costs energy proportional to the cross-sectional area, while the lobes keep the variance bounded below."}
 ]
 ```
 

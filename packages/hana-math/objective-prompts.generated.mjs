@@ -62,15 +62,12 @@ export default {
       "reason": "For standby, explain why you are pausing your research."
     },
     "project_notes": {
-      "description.main": "Read and revise your research notes on the original mathematical problem, shared with the team.\n\nWrite for your future self. Distill your current understanding of the problem as a whole into a concise, coherent account. Draw together what you and your colleagues have established, the insights that have emerged across different lines of inquiry, and the mathematical reasons behind ideas that remain unproved.",
+      "description.main": "Write for the team that will carry this research forward. When a new finding or insight changes your understanding of the original problem, rewrite these shared notes as a coherent whole. Give a concise account of how the team’s results fit together, what the different lines of inquiry reveal, and the mathematical reasons for taking still-unproved ideas seriously.",
       "description.worker": "Read the project lead’s research notes.",
       "action.read": "Read the project notes.",
-      "action.write": "Replace the entire project notes.",
-      "action.edit": "Replace a uniquely matching passage.",
+      "action.write": "Replace the project notes in full.",
       "action": "The operation to perform.",
-      "content": "The complete new notes.",
-      "oldText": "The exact passage to replace.",
-      "newText": "The replacement text. An empty string removes the passage."
+      "content": "The complete new notes."
     },
     "objective_notes": {
       "description.leader": "Maintain the team's shared understanding of this objective, including significant findings, promising approaches and remaining obstacles.",
@@ -224,7 +221,7 @@ export default {
     "freeExploration": "Pursue mathematical questions of your own choosing related to the original problem. Explore new perspectives, unexpected connections, and ideas beyond the team's current lines of research.",
     "mainContinue": "Review the team's progress, revise existing objectives or create new ones as needed, and assign researchers accordingly. If there is no objective worth pursuing, assign researchers to Free Exploration.",
     "researchReview": "Research review\nWhere has work stalled or begun to overlap? Decide whether the current allocation still makes sense.\n{{teamOverview}}",
-    "strategicReview": "Strategic review\nWhat has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.\n{{teamOverview}}",
+    "strategicReview": "Strategic review\nWhat has changed in the argument for the original goal? Identify the decisive gap and reassess the strongest alternatives. Use that assessment to decide where the team should work next and, if needed, rewrite the Project Notes.\n{{teamOverview}}",
     "mainRestored": "Main · restored context\nRead the current project state on demand via tools before acting; project notes, objectives and research history are not preloaded:\n- Problem, operator instructions and skills: math_material_read (PROBLEM.md, OPERATOR.md, skills)\n- Project Notes: main_project_notes (action: \"read\")\n- Objectives, notes and team history: main_objective (action: \"list\" / \"get\"), main_objective_notes (objectiveId), main_objective_memory (action: \"read\" / \"search\")\n- Team roster, active assignments and outstanding events: team (action: \"status\"), goal (action: \"status\")\n- Verified Facts and proof graph: main_fact_graph (action: \"map\" / \"frontier\"), fact_search, fact_get",
     "workerRestored": "Worker · restored context\nAutonomous research: {{onOrOff}}\nObjective Notes: {{notesOrLocator}}\n{{pendingReviewOrNewMessages}}",
     "noAssignments": "No assignments started. {{reason}}",

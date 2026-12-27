@@ -29,7 +29,6 @@ export function objectiveEvent(key, values = {}) {
 }
 
 const fields = (required = [], optional = []) => ({ required, optional });
-const editNotes = { write: fields(['content']), edit: fields(['oldText', 'newText']) };
 const search = fields(['query'], ['limit', 'cursor']);
 const get = fields(['factId'], ['section', 'proofId', 'cursor']);
 const graphRead = (...required) => fields(required, ['mode', 'cursor']);
@@ -41,6 +40,7 @@ const graph = {
 const reference = ({ required, optional }) => fields(['reference', ...required], optional);
 
 const readNotes = { read: fields([], ['cursor']) };
+const writableNotes = { ...readNotes, write: fields(['content']) };
 const readMemory = { read: fields([], ['id', 'cursor']), search: fields(['query'], ['cursor']) };
 
 // Public names select a schema. The session binding and current lease grant authority.
@@ -62,11 +62,11 @@ const definitions = {
     status: fields(), complete: fields(['factIds'], ['narrative']),
   } },
   research_mode: { role: 'worker', actions: { standby: fields(['reason']), resume: fields() } },
-  ...scoped('main', 'project_notes', { ...readNotes, ...editNotes }),
+  ...scoped('main', 'project_notes', writableNotes),
   ...scoped('worker', 'project_notes', readNotes),
   main_objective_notes: { role: 'main', operation: 'objective_notes', ...fields(['objectiveId'], ['cursor']) },
   ...scoped('worker', 'objective_notes', readNotes),
-  ...scoped('leader', 'objective_notes', { ...readNotes, ...editNotes }),
+  ...scoped('leader', 'objective_notes', { ...writableNotes, edit: fields(['oldText', 'newText']) }),
   ...scoped('main', 'objective_memory', readMemory, ['objectiveId']),
   ...scoped('worker', 'objective_memory', { ...readMemory, write: fields(['content']) }),
   objective_report: { role: 'leader', ...fields(['text']) },

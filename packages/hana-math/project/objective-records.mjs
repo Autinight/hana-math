@@ -193,7 +193,7 @@ export function createObjectiveRecords({ store, pool }) {
       const member = lease && requireMember(all, lease);
       if (name === 'project_notes') {
         if (action === 'read') return { result: { content: await readNotes(pid) } };
-        check(!member, 'ROLE_DENIED');
+        check(!member && action === 'write', 'ROLE_DENIED');
         return writeNotes(notes(pid), args, guard);
       }
       if (name === 'objective' && !member) {

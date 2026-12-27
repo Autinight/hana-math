@@ -13,7 +13,7 @@
 | [`team`](objective.md#tool-team) | Main | Main 调度成员、指定 Leader 和单独指导 | [T60](calls.md#t60-team) |
 | [`goal`](objective.md#tool-goal) | Main | Main 查看状态与结题，可合用多条已验结果 | [T60](calls.md#t60-goal) |
 | [`research_mode`](objective.md#tool-research_mode) | Worker、Leader | 待机或恢复。待机不退点，原因自动写入 Objective Memory 并广播给同题其他成员 | [T60](calls.md#t60-research_mode) |
-| [`main_project_notes`](objective.md#tool-project_notes) | Main | 汇总团队对原题的整体理解，修订项目笔记 | [T60](calls.md#t60-main_project_notes) |
+| [`main_project_notes`](objective.md#tool-project_notes) | Main | 读取或整篇重写项目笔记 | [T60](calls.md#t60-main_project_notes) |
 | [`worker_project_notes`](objective.md#tool-project_notes) | Worker、Leader | 读取项目笔记 | [T60](calls.md#t60-worker_project_notes) |
 | [`main_objective_notes`](objective.md#tool-objective_notes) | Main | 按 `objectiveId` 读取课题笔记 | [T60](calls.md#t60-main_objective_notes) |
 | [`worker_objective_notes`](objective.md#tool-objective_notes) | Worker | 读取本题笔记 | [T60](calls.md#t60-worker_objective_notes) |

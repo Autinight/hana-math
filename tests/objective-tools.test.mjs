@@ -50,11 +50,12 @@ test('registered tools expose only the actions and scope of their intended ident
 });
 
 test('notes and memory enforce the registered identity before service dispatch', () => {
-  for (const name of ['main_project_notes', 'leader_objective_notes']) {
-    roundTrip(name, { action: 'edit', oldText: ' $x$\n', newText: '' });
-    invalid(name, { action: 'edit', oldText: 'A', newText: null });
-    invalid(name, { action: 'read', newText: 'B' });
-  }
+  assert.deepEqual(objectiveTools.main_project_notes.parameters.properties.action.enum, ['read', 'write']);
+  roundTrip('main_project_notes', { action: 'write', content: 'The argument reduces to the boundary case.' });
+  invalid('main_project_notes', { action: 'read', content: 'B' });
+  roundTrip('leader_objective_notes', { action: 'edit', oldText: ' $x$\n', newText: '' });
+  invalid('leader_objective_notes', { action: 'edit', oldText: 'A', newText: null });
+  invalid('leader_objective_notes', { action: 'read', newText: 'B' });
   const read = { action: 'read', cursor: 'next' };
   for (const name of ['worker_project_notes', 'worker_objective_notes', 'leader_objective_notes', 'main_project_notes']) roundTrip(name, read);
   roundTrip('main_objective_notes', { objectiveId: 'obj-1', cursor: 'next' });

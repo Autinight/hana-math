@@ -124,17 +124,12 @@ reason — For standby, explain why you are pausing your research.
 ## tool project_notes
 
 ```text
-description.main — Read and revise your research notes on the original mathematical problem, shared with the team.
-
-Write for your future self. Distill your current understanding of the problem as a whole into a concise, coherent account. Draw together what you and your colleagues have established, the insights that have emerged across different lines of inquiry, and the mathematical reasons behind ideas that remain unproved.
+description.main — Write for the team that will carry this research forward. When a new finding or insight changes your understanding of the original problem, rewrite these shared notes as a coherent whole. Give a concise account of how the team’s results fit together, what the different lines of inquiry reveal, and the mathematical reasons for taking still-unproved ideas seriously.
 description.worker — Read the project lead’s research notes.
 action.read — Read the project notes.
-action.write — Replace the entire project notes.
-action.edit — Replace a uniquely matching passage.
+action.write — Replace the project notes in full.
 action — The operation to perform.
 content — The complete new notes.
-oldText — The exact passage to replace.
-newText — The replacement text. An empty string removes the passage.
 ```
 
 ## tool objective_notes
@@ -532,7 +527,7 @@ Where has work stalled or begun to overlap? Decide whether the current allocatio
 
 ```text
 Strategic review
-What has changed in the argument for the original goal? Identify the decisive gap, reassess the strongest alternatives and decide where the team should work next.
+What has changed in the argument for the original goal? Identify the decisive gap and reassess the strongest alternatives. Use that assessment to decide where the team should work next and, if needed, rewrite the Project Notes.
 {{teamOverview}}
 ```
 
