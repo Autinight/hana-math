@@ -2,9 +2,9 @@
 // reports are delivered by the team, not replayed as individual run events.
 import { POOL_ROOT } from '../private-pool.mjs';
 import { isPrivateWorkerRun } from '../project-workers.mjs';
-import { matchesMainToolSelection } from '../project-main-session.mjs';
+import { ensureProjectMainGoalTools, matchesMainToolSelection } from '../project-main-session.mjs';
 import { runSettlementState } from '../worker-stop-reconciliation.mjs';
-import { assertNotSuperseded, check } from './primitives.mjs';
+import { assertNotSuperseded, check, failure } from './primitives.mjs';
 
 const validKey = /^d[0-9a-f]{20}$/;
 const validTask = id => typeof id === 'string' && /^run-[0-9a-f-]{36}$/.test(id);
@@ -21,7 +21,7 @@ export function assertObjectiveReceipt(request) {
 }
 
 export function createPrivateResults({
-  sdk, pool, store, readProjectWorkerDiagnostic, get, registerMainEvent, live, bounded, freshProjects,
+  sdk, pool, store, readProjectWorkerDiagnostic, get, registerMainEvent, live, bounded, freshProjects, profiles, save,
 }) {
   async function terminal(request) {
     assertObjectiveReceipt(request);
@@ -96,21 +96,31 @@ export function createPrivateResults({
     p.recipientTools = work.then(() => {}, () => {});
     return work;
   }
-  async function verifyRecipient(projectId, recipient, event) {
+  async function verifyRecipient(projectId, recipient, event, current) {
     const p = get(projectId);
     const checkCurrent = () => {
       const main = p.meta.main;
       live(p); assertNotSuperseded(p);
-      check(p.meta.state === 'ready'
+      check(current() && p.meta.state === 'ready'
         && main?.privatePool && !p.rebindingMain && main.identityConfirmed === true
         && ['agentId', 'cwd', 'kind', 'sessionId', 'sessionPath'].every(k => main[k] === recipient[k]),
       'MAIN_CONTROL_BINDING_MISMATCH');
     };
     await withRecipientTools(p, async () => {
       checkCurrent();
-      const selected = await bounded(sdk.sessions.getToolSelection({ sessionId: recipient.sessionId }));
+      // A Host reload can reset the tools without replacing the bound Main.
+      let tools;
+      try {
+        const selected = await bounded(sdk.sessions.getToolSelection({ sessionId: recipient.sessionId }));
+        checkCurrent();
+        if (matchesMainToolSelection(p.meta.main, selected)) return;
+        tools = await bounded(ensureProjectMainGoalTools(sdk, { profiles, binding: p.meta.main }, checkCurrent));
+      } catch (cause) {
+        checkCurrent();
+        throw Object.assign(failure('MAIN_CONTROL_TOOLS_UNCONFIRMED'), { cause });
+      }
       checkCurrent();
-      check(matchesMainToolSelection(p.meta.main, selected), 'MAIN_CONTROL_TOOLS_UNCONFIRMED');
+      if (tools.resynced) await save(p, meta => { meta.main.toolSelection = tools.selection; }, checkCurrent, checkCurrent);
     });
     const valid = await pool.transaction(({ index }) => !!index.grants[projectId]
       && (!event || projectEvent(projectId, event)));

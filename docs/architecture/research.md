@@ -34,8 +34,8 @@ Main 整篇重写项目笔记。Leader 可以整篇写入课题笔记，也可�
 | 刚换任的 Leader 只能读笔记 | 对照当前 `leaderLease` 和该轮实际工具。`steer` 沿用本轮工具，职务变化时消息留队。上一轮结束后，`resume` 在原会话换好笔记与汇报工具再发送。首轮只合并读取职务前已排队的消息。写入时仍核实当前委派。 |
 | 待机仍占点、还能收信 | `research_mode standby` 把理由写入同题交流（`worker_objective_memory` 可查）并通知其他成员，暂停自主续研，不撤回委派。处理来信不等于恢复自主研究；`research_mode resume` 才清除待机原因。 |
 | Main 没收到个人动态 | [团队投递](../../packages/hana-math/project/objective-team.mjs)把同题交流和新登记成果发给同题其他成员；Leader 用 `objective_report` 向 Main 汇报。课题有成员、全员待机且无在途消息或核验时，[Main 投递器](../../packages/hana-math/main-delivery.mjs)在本次待机期间通知一次。 |
-| Main 已结束回复 | 活动 Goal 无人推进时，空闲 Main 可收到一次续研提示。模型报错结束当轮，保留 30 分钟进展审查和 4 小时路线审查。 |
-| Main 提醒未送达 | 发送前宿主暂时不可用时，待发提醒等新事件或下次节拍。发送后回执未明时，按[事件记录](../../packages/hana-math/main-events.mjs)的 `attempts` 查迟到回执，避免重复投递。`goal status` 查调度，`team status` 查 `outstanding` 与 `unconfirmedResults`。 |
+| Main 已结束回复 | 活动 Goal 无人推进时，空闲 Main 可收到一次续研提示。模型报错结束当轮，保留 30 分钟进展审查和 4 小时路线审查。新汇报和定时审查都能唤醒原 Main。若宿主重置了工具，[投递前](../../packages/hana-math/project/private-results.mjs)会在原会话空闲时尝试恢复。 |
+| Main 提醒未送达 | 工具暂时无法恢复或会话查询超时，Goal 和团队继续运行。下次唤醒直接处理新消息，旧汇报可在 `team status` 的 `outstanding` 中查阅。发送后回执未明时，按[事件记录](../../packages/hana-math/main-events.mjs)的 `attempts` 查迟到回执，避免重复投递。`goal status` 查调度，`team status` 的 `unconfirmedResults` 标记结算未明。 |
 
 ## 从候选到可引用的 Fact
 

@@ -460,7 +460,7 @@ export async function readProjectMainRecoveryReadiness(sdk, { profiles, binding,
   return { ready: true, model: copy(configured) };
 }
 
-export async function ensureProjectMainGoalTools(sdk, input) {
+export async function ensureProjectMainGoalTools(sdk, input, guard) {
   check(object(input) && Object.keys(input).every((key) => ['profiles', 'binding'].includes(key)), 'INVALID_INPUT');
   const { profiles, binding } = input;
   check(typeof profiles?.getRoleModel === 'function' && typeof profiles?.getRoleToolStatus === 'function', 'ROLE_PROFILE_UNAVAILABLE');
@@ -486,7 +486,10 @@ export async function ensureProjectMainGoalTools(sdk, input) {
       confirmToolCatalog(await sdk.tools.list({ scope: 'own' }));
       await confirmIdentity(sdk, snapshot, { verifySavedModel: false });
       const requested = [...TEAM_TOOL_NAMES];
-      const setActiveTools = req => sdk.sessions.setActiveTools(req);
+      const setActiveTools = req => {
+        guard?.();
+        return sdk.sessions.setActiveTools(req);
+      };
       const getToolSelection = req => sdk.sessions.getToolSelection(req);
       let selection;
       try { selection = await setActiveTools({ sessionId: snapshot.sessionId, toolNames: requested }); }

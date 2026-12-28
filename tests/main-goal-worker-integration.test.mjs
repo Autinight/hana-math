@@ -629,7 +629,11 @@ test('Objective integration: two members share the statement, not guidance; stan
   const awake = await h.turn(1, 2);
   assert.ok(awake.text.startsWith(objectiveEvent('wake')) && awake.text.endsWith('Take opposite constants.'));
   good(await awake.call('leader_objective_notes', { action: 'write', content: 'Try a symmetric neck.' }));
+  // A Host reload reset the bound Main's tools between turns.
+  const mainTools = h.main.toolNames;
+  h.main.toolNames = ['read', 'current_status', ...mainTools];
   await reportToMain(t, h, awake, 'We have a test function.');
+  assert.deepEqual(new Set(h.main.toolNames), new Set(mainTools));
   await awake.standby(); // A different reason while responding must not start another broadcast.
   await t.waitFor(async () => assert.equal((await h.run(batch.researchers[0].runId)).phase, 'standby'));
   await rowan.standby();

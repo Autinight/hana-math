@@ -131,9 +131,10 @@ export async function fixture(t, behavior = {}) {
         const resolved = toolNames.map(name => behavior.toolAliases?.get(name) ?? name);
         selections.set(sessionId, resolved); return { sessionId, toolNames: [...resolved], effective: 'current', pendingToolNames: null };
       },
-      async getToolSelection({ sessionId }) { if (behavior.toolSelectionError) throw Object.assign(new Error('private fixture text must not reach task display'), { code: 'HOST_TOOL_SELECTION_FAILED' });
+      async getToolSelection({ sessionId }) {
         return behavior.goalToolsPending ? { sessionId, toolNames: [], effective: 'next-turn', pendingToolNames: selections.get(sessionId) }
-          : { sessionId, toolNames: selections.get(sessionId), effective: 'current', pendingToolNames: null }; },
+          : { sessionId, toolNames: selections.get(sessionId), effective: 'current', pendingToolNames: null };
+      },
       async send(input) { calls.sends.push(input); if (behavior.sendError) throw Object.assign(new Error('opaque send uncertainty'), { code: 'HOST_SEND_UNKNOWN' });
         const row = [...host.values()].find(s => s.sessionId === input.sessionId); return { accepted: true, sessionId: row.sessionId, sessionPath: row.path }; },
       abort() { assert.fail('visible main must not be aborted'); }, delete() { assert.fail('visible main must not be deleted'); },

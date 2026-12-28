@@ -256,7 +256,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     check(await goals.notifyEvent(event.projectId, event, { confirmRegistration: true }), 'MAIN_RESULT_UNCONFIRMED');
   }
   const results = createPrivateResults({
-    sdk, pool, store, get, registerMainEvent, live, bounded, freshProjects,
+    sdk, pool, store, get, registerMainEvent, live, bounded, freshProjects, profiles, save,
     readProjectWorkerDiagnostic: (id, runId) => research.readProjectWorkerDiagnostic(id, runId),
   });
   const dispatch = createPrivateDispatch({

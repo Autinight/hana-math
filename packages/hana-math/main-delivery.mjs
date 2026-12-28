@@ -9,7 +9,9 @@ const fits = text => Buffer.byteLength(text) <= SESSION_PROMPT_BYTES;
 const join = (...parts) => parts.filter(Boolean).join('\n\n');
 const due = m => m.due.control || m.due.audit;
 const reviewPoints = m => ({ control: m.due.control?.at ?? null, audit: m.due.audit?.at ?? null });
-const TRANSIENT_DELIVERY_ERRORS = new Set(['MAIN_CONTROL_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED']);
+const TRANSIENT_DELIVERY_ERRORS = new Set([
+  'MAIN_CONTROL_TOOLS_UNCONFIRMED', 'MAIN_CONTROL_TIMEOUT', 'AUTHORITY_TIMEOUT', 'RPC_TIMEOUT', 'APP_HOST_ERROR', 'BUS_REQUEST_ABORTED',
+]);
 
 const assignedGroups = researchers => Map.groupBy(researchers.filter(r => r.objectiveId), r => r.objectiveId);
 const names = members => members.map(r => r.romanName).join(', ');
@@ -117,15 +119,15 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     kick(p);
     return true;
   }
-  async function confirm(p, identity, input, generation) {
-    if (!active(p, generation) || p.meta.main !== identity) return false;
+  async function confirm(p, identity, input, current) {
+    if (!current()) return false;
     await bounded(checkBinding(p));
-    if (verifyRecipient && !await bounded(verifyRecipient(p.meta.projectId, identity, input?.row?.source))) {
-      check(input || !active(p, generation), 'MAIN_CONTROL_BINDING_MISMATCH');
+    if (verifyRecipient && !await bounded(verifyRecipient(p.meta.projectId, identity, input?.row?.source, current))) {
+      check(input || !current(), 'MAIN_CONTROL_BINDING_MISMATCH');
       return false;
     }
     if (input?.confirm && !await bounded(input.confirm())) return false;
-    return active(p, generation) && p.meta.main === identity;
+    return current();
   }
   async function sendToMain(main, text) {
     const receipt = await sdk.sessions.send({ sessionId: main.sessionId, deliverAs: 'steer', text });
@@ -151,7 +153,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     // One receipt covers one notification. A concurrent deadline remains due
     // until its own review is sent, and never settles an event from history.
     const { wake, startupPrefix } = p;
-    const input = !wake && !startupPrefix ? p.pendingEvents[0] ?? null : null;
+    const input = !wake && !startupPrefix ? p.pendingEvents[0] : null;
     if (input && input.generation !== generation) { p.pendingEvents.shift(); return; }
     const row = input?.row;
     const review = !wake && !startupPrefix && !input && due(m);
@@ -161,12 +163,13 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
       idle = await idleKey(p, true);
       if (!idle) return;
     }
-    if (!await confirm(p, main, input, generation)) {
-      if (current() && input && p.pendingEvents[0] === input) p.pendingEvents.shift();
-      return;
-    }
+    // Recorded events remain readable in team.status. A failed delivery must
+    // not leave an old report ahead of the next one.
+    if (row) p.pendingEvents.shift();
+    const confirmed = await confirm(p, main, input, current);
     if (!current()) return;
-    if (input && p.pendingEvents[0] === input) p.pendingEvents.shift();
+    if (input && !row) p.pendingEvents.shift();
+    if (!confirmed) return;
     const { projectId } = m;
     const points = review ? reviewPoints(m) : { control: null, audit: null };
     const sending = { id: 'send-' + randomUUID(), generation, state: 'pending', invoked: false,
@@ -214,7 +217,7 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     await save(p);
     let raw;
     try {
-      if (!await confirm(p, main, input, generation) || !current()) return;
+      if (!await confirm(p, main, input, current) || !current()) return;
       if (idle && !await stillIdle(p, main, idle)) {
         if (!current()) return;
         m.send = previous;
@@ -266,10 +269,10 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
   function kick(p) {
     if (p.sendJob || !wanted(p)) return;
     const { generation } = p.meta;
+    const first = p.pendingEvents[0], last = p.pendingEvents.at(-1), beat = due(p.meta);
     let waitForWake = false;
     const job = Promise.resolve().then(() => submit(p, generation)).catch(error => {
       if (!active(p, generation)) return;
-      // A temporary preflight failure leaves unsent work for the next event or beat.
       if (!error?.afterSendInvoked && TRANSIENT_DELIVERY_ERRORS.has(error?.code)) {
         waitForWake = true;
         return;
@@ -281,7 +284,12 @@ export function createMainDelivery({ sdk, store, now, active, save, bounded, tra
     job.finally(() => {
       if (p.sendJob === job) { p.sendJob = null; p.sendJobSessionId = null; }
       refreshDashboardTerminal(p.meta.projectId);
-      if (!waitForWake && active(p, generation) && wanted(p)) kick(p);
+      // Continue with the next queued event or a wake that arrived during preflight.
+      if (waitForWake) {
+        const more = p.pendingEvents.length && (p.pendingEvents[0] !== first || p.pendingEvents.at(-1) !== last);
+        if (!more && due(p.meta) === beat) return;
+      }
+      if (active(p, generation)) kick(p);
     }).catch(() => {});
   }
   return { notify, signal, kick, outstanding, researchChanged };

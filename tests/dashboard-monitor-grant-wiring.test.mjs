@@ -122,12 +122,13 @@ test('a blocked Goal cannot hide a running Worker from its followed dashboard or
   const g = await setup(t), { f } = g, route = g.mount();
   const p = await f.create(idleProject), id = { projectId: p.projectId };
   await authorizeTeam(f, p, ['Iris']);
+  const subscribe = t.mock.method(f.sdk.bus, 'subscribe');
   await f.service.goal('start', { ...id, authorized: true }, origin);
   await g.settleGoal(p);
   await assignObjective(f.service, p, ['Iris']);
   assert.equal((await discover(route)).state, 'active');
-  f.behavior.toolSelectionError = true;
-  await f.service.setResearchMode({ ...id, researchMode: 'focused' }, origin);
+  const [onMain] = subscribe.mock.calls[0].arguments;
+  onMain({ type: 'turn_end', aborted: true }, p.main.sessionPath);
   await until(async () => (await f.service.goal('status', id, origin)).state === 'blocked');
   const live = await discover(route);
   assert.partialDeepStrictEqual(live, { ...id, state: 'active' });
