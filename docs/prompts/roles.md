@@ -4,7 +4,7 @@
 
 每行生成一张角色卡。身份列单独写入 `prompts.identity`（`identity.md`）。`prompts.agents`（`AGENTS.md`）依次拼接独立一级标题、W、相应组的一段、本人规范。段间一个空行，**不要把身份句再复制一遍**。报告作者另按[无工具路径](auxiliary.md)装配。Director 和普通外部助手沿用宿主身份，不能凭一段提示取得管理资格。
 
-Main 与 Verifier 的共享卡从 [Objective](objective.md) 取同一身份，Verifier 也取相同的独立判定职责。两张卡只常驻公共 W/R，不在共享实例间切换模式。普通项目开工另加引用边界与 Main 职责；普通核验另加引用边界。下表 Main 本人段只进入限时 B1、B3。Worker 卡用于限时研究；私池的普通委派使用 Objective 公共段和 Worker 职责，保留个人身份与偏好，精炼沿用原模板。
+Main 与 Verifier 的共享卡从 [Objective](objective.md) 取各自的身份，Verifier 也取相同的独立判定职责。两张卡只常驻公共 W/R，不在共享实例间切换模式。普通项目[首次开工](objective.md#event-mainstart)交代 Main 的发起人身份，接着给出原题、用户要求、研究模式和团队信息。换任时另发引用边界与 Main 职责，普通核验另加引用边界。下表 Main 本人段只进入限时 B1、B3。Worker 卡用于限时研究。私池的普通委派使用 Objective 公共段和 Worker 职责，保留个人身份与偏好，精炼沿用原模板。
 
 ## 身份
 

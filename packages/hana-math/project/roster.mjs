@@ -9,8 +9,8 @@ import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
 export function teamText({ researchers, capacity, remaining }) {
   return ['Research team', !researchers.length && line('empty'),
     ...researchers.map(({ romanName, description, cost, status }) =>
-      `${romanName} · ${description} · Cost ${cost} · ${status}`),
-    `Available capacity: ${remaining} / ${capacity}`].filter(Boolean).join('\n');
+      objectiveEvent('rosterEntry', { romanName, brief: description, cost, availability: status })),
+    objectiveEvent('capacity', { remaining, capacity })].filter(Boolean).join('\n');
 }
 
 export function strategyText(mode) {
@@ -187,11 +187,11 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
         : referenceReader.getObjectiveMounted(projectId),
     ]);
     check(context.team.researchers, 'POOL_ROSTER_REQUIRED');
-    const prefix = [objectiveMainInstructions(), `Project ${projectId} · Goal\n${problem}`,
-      `Operator instructions\n${operatorProfile ?? line('noPreferences')}`,
-      teamText(context.team),
-      [strategyText(researchMode), 'math_material_read: PROBLEM.md, OPERATOR.md, skills', referenceText(referenceProjects)]
-        .filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
+    const prefix = objectiveEvent('mainStart', {
+      projectId, originalProblem: problem, operatorInstructions: operatorProfile ?? line('noPreferences'),
+      strategy: strategyText(researchMode), teamOverview: teamText(context.team),
+      references: referenceText(referenceProjects),
+    });
     const available = SESSION_PROMPT_BYTES - Buffer.byteLength(prefix) - 512;
     const work = currentWork(context);
     return prefix + '\n\n' + (Buffer.byteLength(work) <= available ? work : 'main_objective.list');

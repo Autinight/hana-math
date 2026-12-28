@@ -949,7 +949,7 @@ test('private setup delivers the operator text and roster once, then dispatches 
   const roster = objectiveRoster(f.service);
   const info = await f.service.startFromSetup(PROJECT, { ...BINDING });
   const kickoff = await roster.kickoff(info);
-  assert.ok(kickoff.includes(`Project ${PROJECT} · Goal\nA {{problem}}.\n\nOperator instructions\nKeep $x$ fixed.`));
+  for (const value of [PROJECT, 'A {{problem}}.', 'Keep $x$ fixed.']) assert.ok(kickoff.includes(value), value);
   assert.match(kickoff, /Research team\nIris · Geometry · Cost 2 · busy\nAvailable capacity: 3 \/ 5/);
   await f.service.startupAccepted(PROJECT, info);
   await flush();

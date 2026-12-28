@@ -332,7 +332,7 @@ async function privateIntegration(t, behavior = {}) {
     expectedRevision: 0, changes: { romanName, displayName: '机密', cost,
       model: { provider: 'opaque-provider', id: 'saved-worker-model' }, instructions: 'Check every equality case in detail.' },
   }, operator);
-  const queued = good(await f.tool('math_project', { action: 'create', problem: 'Research the equality case.',
+  const queued = good(await f.tool('math_project', { action: 'create', problem: behavior.problem ?? 'Research the equality case.',
     researchers: behavior.team ? Object.keys(behavior.team) : ['Iris'], capacity: behavior.capacity ?? 2 }));
   const pid = queued.projectId;
   await f.dispatch(row => row.payload?.projectId === pid);
@@ -2675,7 +2675,8 @@ test('only public roster changes reach Main, mode changes preserve actual due po
 });
 
 test('Objective: replacement Main gets concise tool-only recovery guidance and reads notes/objectives on demand without restarting the Worker or keeping the old authority', options, async t => {
-  const h = await privateIntegration(t);
+  const problem = 'Research the equality case.\nInclude both endpoints.';
+  const h = await privateIntegration(t, { problem });
   const notes = 'Keep the original endpoint hypotheses.\n' + 'LONG_PROJECT_NOTE_BODY '.repeat(2500);
   good(await h.raw({ action: 'write', content: notes }, 'main_project_notes'));
   const objStatement = 'Check the endpoint.\n' + 'LONG_OBJECTIVE_STATEMENT '.repeat(2500);
@@ -2698,7 +2699,7 @@ test('Objective: replacement Main gets concise tool-only recovery guidance and r
   assert.match(prompt.text, /\bmain_objective\b/);
   assert.match(prompt.text, /team/);
   assert.match(prompt.text, /math_material_read/);
-  assert.equal(prompt.text.includes(`Project ${h.pid} · Goal`), false);
+  assert.equal(prompt.text.includes(problem), false);
   assert.equal(prompt.text.includes('Keep the original endpoint hypotheses.'), false);
   assert.equal(prompt.text.includes('LONG_PROJECT_NOTE_BODY'), false);
   assert.equal(prompt.text.includes('Check the endpoint.'), false);
@@ -2714,7 +2715,7 @@ test('Objective: replacement Main gets concise tool-only recovery guidance and r
   const listedObjectives = await call('main_objective', { action: 'list' });
   assert.ok(listedObjectives.objectives.some(o => o.objectiveId === objectiveId));
   assert.equal((await call('team', { action: 'status' })).remaining, 1);
-  assert.equal((await call('math_material_read', { path: 'PROBLEM.md' })).content.trimEnd(), 'Research the equality case.');
+  assert.equal((await call('math_material_read', { path: 'PROBLEM.md' })).content.trimEnd(), problem);
   await worker.standby();
   const expected = `Objective ${objectiveId} · Boundary\nAll researchers are on standby.\nIris · Capacity occupied: 1`;
   const inbox = () => h.calls.send.filter(s => s.sessionId === main.sessionId).map(s => s.text);

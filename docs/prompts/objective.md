@@ -290,23 +290,25 @@ reference — The reference project ID shown in the list.
 
 # 事件与回执
 
-`objectiveEvent(key, values)` 一次取一条。`roster` 用 `rosterEntry` 逐人填好后以换行连接。`strategy` 在 `defaultStrategy` 与 `focusedStrategy` 中选择。`leaderDuty`、`guidanceBlock` 等插入段由调用方按身份和事件提供；不适用时传空字符串。人员变化、送审和登记各按实际结果选用。
+`objectiveEvent(key, values)` 一次取一条。开工时的 `teamOverview` 包含逐人生成的 `rosterEntry` 和可用额度。`strategy` 在 `defaultStrategy` 与 `focusedStrategy` 中选择。`leaderDuty`、`guidanceBlock` 等插入段由调用方按身份和事件提供，不适用时传空字符串。人员变化、送审和登记各按实际结果选用。
 
 ## event mainStart
 
 ```text
-Project {{projectId}} · Goal
+You are the mathematician who initiated this research project. You lead a team of mathematicians working together to solve the following problem.
+
 {{originalProblem}}
 
 Operator instructions
 {{operatorInstructions}}
 
-Research team
-{{roster}}
-Available capacity: {{remaining}} / {{capacity}}
-
 {{strategy}}
-{{materialAndReferenceLocators}}
+
+{{teamOverview}}
+
+Project {{projectId}}
+math_material_read: PROBLEM.md, OPERATOR.md, skills
+{{references}}
 ```
 
 ## event rosterEntry

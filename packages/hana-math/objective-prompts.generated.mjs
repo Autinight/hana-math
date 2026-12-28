@@ -191,7 +191,7 @@ export default {
     }
   },
   "event": {
-    "mainStart": "Project {{projectId}} · Goal\n{{originalProblem}}\n\nOperator instructions\n{{operatorInstructions}}\n\nResearch team\n{{roster}}\nAvailable capacity: {{remaining}} / {{capacity}}\n\n{{strategy}}\n{{materialAndReferenceLocators}}",
+    "mainStart": "You are the mathematician who initiated this research project. You lead a team of mathematicians working together to solve the following problem.\n\n{{originalProblem}}\n\nOperator instructions\n{{operatorInstructions}}\n\n{{strategy}}\n\n{{teamOverview}}\n\nProject {{projectId}}\nmath_material_read: PROBLEM.md, OPERATOR.md, skills\n{{references}}",
     "rosterEntry": "{{romanName}} · {{brief}} · Cost {{cost}} · {{availability}}",
     "defaultStrategy": "Default: Explore promising approaches in parallel when they address different gaps.",
     "focusedStrategy": "Focused: Concentrate on the most credible research direction. Refine the Fact Graph by simplifying proofs and eliminating redundant dependencies.",
