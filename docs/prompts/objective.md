@@ -519,7 +519,22 @@ Review the team's progress, revise existing objectives or create new ones as nee
 
 ```text
 Research review
-Where has work stalled or begun to overlap? Decide whether the current allocation still makes sense.
+
+Reconsider the team's current approaches from the perspective
+of the original problem.
+
+Distinguish progress within an approach from progress toward
+solving the problem. What has changed in your understanding
+of how the problem might be solved? Which difficulties now
+appear decisive?
+
+Consider where you would invest the team's effort if you
+were approaching the problem today, knowing what you now
+know, but without any commitment to the current approaches.
+
+Decide whether to revise the objectives, redirect researchers
+or leave the team to pursue its current ideas.
+
 {{teamOverview}}
 ```
 
