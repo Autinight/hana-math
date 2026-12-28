@@ -47,12 +47,12 @@ export default {
       "individualGuidance": "Optional mathematical guidance for individual researchers, keyed by name."
     },
     "goal": {
-      "description": "Check research status or record a verified solution to the original goal. A Director or external assistant controls scheduling.",
+      "description": "Check research status or submit a solution to the original goal for independent review. A Director or external assistant controls scheduling.",
       "action.status": "View research scheduling status, resource limits and blockers.",
-      "action.complete": "Record that verified results settle the original goal, end scheduling and request withdrawal of all active researchers.",
+      "action.complete": "Submit the verified results for a joint coverage check. On verifying_coverage, end this turn and await the result. Approval ends scheduling and withdraws the team. If the review identifies a gap, continue research.",
       "action": "The operation to perform.",
       "factIds": "Verified Fact IDs that together settle the original goal.",
-      "narrative": "Explain how the cited results together settle the original goal."
+      "narrative": "Explain how the cited results imply the full claim under the original hypotheses."
     },
     "research_mode": {
       "description": "Control whether your next research turn starts automatically. When you enter standby, your reason is automatically saved in Objective Memory and sent to the other members of your objective, including the leader, but not to Main.",

@@ -7,7 +7,7 @@
 | 编号 | 工具名 | 面向谁 | Description（英文） |
 |---|---|---|---|
 | [T43](#t43-start_refinement) | `start_refinement` | 外部管理者 | Start a Refiner on a valid proof version after the Goal is inactive and outstanding work has settled. Publication requires a separate decision. |
-| [T44](#t44-submit_refinement_review) | `submit_refinement_review` | 绑定的 Refiner | Submit verified candidate roots for review against the original target and branch constraints. An independent coverage check may follow. |
+| [T44](#t44-submit_refinement_review) | `submit_refinement_review` | 绑定的 Refiner | Submit verified candidate roots for review against the original target and branch constraints. An independent verifier checks each proposed proof of the original goal. |
 | [T45](#t45-create_paper_from_artifact) | `create_paper_from_artifact` | 外部管理者 | Create a paper workspace pinned to one valid Proof Artifact and its content hash. Later pointer changes leave the manuscript’s source fixed. |
 | [T46](#t46-fork_project_from_proof) | `fork_project_from_proof` | 外部管理者 | Start a new workspace for the same question or derive an independent problem from a verified proof. The mounted dependency graph is read-only. |
 | [T47](#t47-manage_proof_artifact) | `manage_proof_artifact` | 外部管理者 | Inspect proof versions and their present validity, extract a version from verified roots or restore a previous selection. Canonical status and coverage of the original problem are separate. |
@@ -22,7 +22,7 @@
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
 | `start_refinement` | `projectId` | 字符串 | 是 | The full project ID that owns the baseline. |
-| `start_refinement` | `baseArtifactId` | 字符串 | 是·可空 | Select an exact valid version. Null uses the canonical version. With no canonical version, an eligible completed project with just one completion Fact can supply its first baseline. |
+| `start_refinement` | `baseArtifactId` | 字符串 | 是·可空 | Select an exact valid version. Null uses the canonical version. With no canonical version, the independently verified proof at Goal completion can supply the first baseline. |
 | `start_refinement` | `objective` | 字符串 | 是 | State the improvement sought and the conclusion to preserve. |
 | `start_refinement` | `workerTask` | 字符串 | 是·可空 | Optional mathematical directions for the planned work. Defaults to the objective. |
 | `start_refinement` | `type` | 字符串 | 是·可空 | Choose replace, bypass, consolidate or rebuild to describe the intended change. Defaults to bypass. |
@@ -33,7 +33,7 @@
 
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
-| `start_refinement` | 首次自动建基线 | Created baseline {{baseArtifactId}} from the sole completion Fact. The canonical pointer is unchanged. |
+| `start_refinement` | 首次自动建基线 | Created baseline {{baseArtifactId}} from the proof verified at Goal completion. The canonical pointer is unchanged. |
 | `start_refinement` | 受理 | The Host accepted the opening message for task {{taskId}} on {{branchId}} using {{baseArtifactId}}. A candidate review is still outstanding. |
 | `start_refinement` | 幂等重放 | This request already identifies task {{taskId}}. Check the current task state for progress. |
 | `start_refinement` | 无规范版且不可自动建版 | No canonical version was available. Select an existing valid version or extract an eligible baseline. |
@@ -42,7 +42,7 @@
 
 ## T44 submit_refinement_review
 
-对应 [T33 的 prepare_review](refinement.md#t33-math_proof_refinement)，`candidateRootFactIds` 在那里叫 `factIds`。两者的回执和后台异步消息共用下表。多根送审按角色稿提供结论根，底层精炼预检能在唯一精确匹配时解析，不能把这个特例移给 T47。`prunedCount` 只计退出闭包的节点。 只有真实快照和对应 `reviewId` 均已确认才选就绪句；仅改变任务状态不触发。异步失败交 [Q4](../refinement.md#q4-交回分支)，不与即时回执重复。
+对应 [T33 的 prepare_review](refinement.md#t33-math_proof_refinement)，`candidateRootFactIds` 在那里叫 `factIds`。两者的回执和后台异步消息共用下表。原题证明的候选根作为一组送交独立覆盖核验。`prunedCount` 只计退出闭包的节点。 只有真实快照和对应 `reviewId` 均已确认才选就绪句；仅改变任务状态不触发。异步失败交 [Q4](../refinement.md#q4-交回分支)，不与即时回执重复。
 
 ### B 参数
 
@@ -52,7 +52,6 @@
 | `submit_refinement_review` | `branchId` | 字符串 | 是 | The branch that produced the proposed proof. |
 | `submit_refinement_review` | `taskId` | 字符串 | 是 | The task whose candidate is ready for review. |
 | `submit_refinement_review` | `candidateRootFactIds` | 字符串数组 | 是 | Supply 1–64 distinct full IDs of verified conclusions in the permitted branch scope. The complete dependency closure is checked. |
-| `submit_refinement_review` | `concludingFactId` | 字符串 | 是·可空 | For a multi-root goal proof, identify the verified root intended to imply the entire original target. A sole root is selected automatically. |
 | `submit_refinement_review` | `replacementMap` | 对象数组 | 是·可空 | Pair replaced results with their proposed substitutes and record the effect on later deductions. |
 | `submit_refinement_review` | `replacementMap[].oldFactId` | 字符串 | 是 | The full ID of the original Fact being replaced. |
 | `submit_refinement_review` | `replacementMap[].newFactId` | 字符串 | 是 | The full ID of a different, verified replacement in the candidate. |
@@ -67,14 +66,13 @@
 
 | 所属工具 | 触发条件 | 英文回执 |
 |---|---|---|
-| `submit_refinement_review` | `verifying_coverage` | The conclusion is undergoing an independent check against the original target. End this turn and await the result. |
+| `submit_refinement_review` | `verifying_coverage` | The conclusions are being checked together against the original target. End this turn and await the result. |
 | `submit_refinement_review` | `review_ready` | Review {{reviewId}} is ready for external decision. Report its ID and a concise summary of the candidate’s tradeoffs, then end your turn. |
 | `submit_refinement_review` | 有差异数且未说明含义 | {{prunedCount}} Facts leave the candidate’s dependency closure. The project graph is unchanged. |
 | `submit_refinement_review` | 范围、循环或保留项失败 | The candidate does not meet the branch constraints. Check {{affectedFacts}} and their dependency chains. |
 | `submit_refinement_review` | 额外假设未交代 | Explain how the new premises are justified and which downstream implications were rebuilt. |
-| `submit_refinement_review` | 结论根不唯一 | Identify the candidate root whose statement is intended to imply the full original target. |
 | `submit_refinement_review` | 审查中版本变化 | The proof or task changed during review. Check the current candidate and any outstanding review before deciding whether to resubmit. |
-| `submit_refinement_review` | 未建立覆盖 | The verified conclusion has not established the entire target. Check the missing implication before resubmitting. |
+| `submit_refinement_review` | 未建立覆盖 | The verified conclusions leave part of the target open. Check the missing implication before resubmitting. |
 
 ## T45 create_paper_from_artifact
 
@@ -161,10 +159,10 @@
 |---|---|---|---|
 | `manage_proof_artifact` | `list` | `projectId` | List versions, their validity, coverage and the current canonical selection. |
 | `manage_proof_artifact` | `get` | `projectId`、`artifactId` | Read one version with a current validity check. Use full detail for the stored proof record. |
-| `manage_proof_artifact` | `extract` | `projectId`、`rootFactIds`、`artifactKind`，按类型给 `targetStatement`、`concludingFactId` | Freeze an active verified closure. Supply targetStatement unless copying the sole root statement of a goal_proof. |
+| `manage_proof_artifact` | `extract` | `projectId`、`rootFactIds`、`artifactKind`，按类型给 `targetStatement` | Freeze an active verified closure. For a goal_proof, use the Facts reviewed at completion and the original problem as the target. |
 | `manage_proof_artifact` | `restore` | `projectId`、`artifactId`、`confirm` 为真 | After explicit confirmation, revalidate the version and change the selected pointer or pointers. Later versions remain available. |
 | `manage_proof_artifact` | `artifactKind` = `independent_result` | `artifactKind`、`targetStatement` | Record a result under its own hypotheses. It never establishes original-goal coverage by virtue of extraction. |
-| `manage_proof_artifact` | `artifactKind` = `goal_proof` | `artifactKind`，须已结题并有覆盖证据 | The closure must include all completion Facts. A concluding root from those Facts must state the target under the same hypotheses. |
+| `manage_proof_artifact` | `artifactKind` = `goal_proof` | `artifactKind`，须已结题并有覆盖证据 | Use the complete set of Facts and proof versions verified at Goal completion. |
 
 ### B2 参数
 
@@ -175,9 +173,8 @@
 | `manage_proof_artifact` | `artifactId` | 字符串 | 是·可空 | For get or restore, select the exact version to inspect or restore. |
 | `manage_proof_artifact` | `rootFactIds` | 字符串数组 | 是·可空 | For extraction, supply 1–64 distinct full IDs of active verified results. Their prerequisites are included. |
 | `manage_proof_artifact` | `artifactKind` | 字符串 | 是·可空 | For extraction, choose an independent result or a proof of the original Goal. |
-| `manage_proof_artifact` | `targetStatement` | 字符串 | 是·可空 | State the complete mathematical target for extraction. Only a single-root goal_proof may use null to copy its verified statement. |
+| `manage_proof_artifact` | `targetStatement` | 字符串 | 是·可空 | State the complete mathematical target for extraction. Use null for a goal_proof to take the original problem as its target. |
 | `manage_proof_artifact` | `title` | 字符串 | 是·可空 | Optional title for the extracted version. |
-| `manage_proof_artifact` | `concludingFactId` | 字符串 | 是·可空 | For a multi-root goal_proof, select the completion Fact among the roots whose statement matches the target. A sole root is selected automatically. |
 | `manage_proof_artifact` | `artifactFamilyId` | 字符串 | 是·可空 | On extraction, select the intended independent result family or leave null for a new one. Goal proofs use the goal-proof family. |
 | `manage_proof_artifact` | `setCanonical` | 布尔 | 是·可空 | Set true only to make this extraction canonical. Defaults to false even for the first version. |
 | `manage_proof_artifact` | `target` | 字符串 | 是·可空 | For restore, family changes only that family’s current version. The default, canonical, changes both the family and the project selection. |
@@ -198,7 +195,7 @@
 | `manage_proof_artifact` | `restore` 成功 | Selection restored for {{target}}. Current family version {{familyCurrentArtifactId}}. Canonical version {{canonicalArtifactIdOrNone}}. |
 | `manage_proof_artifact` | `restore` · 未确认 | Confirm the exact version and which selection may change before restoring it. |
 | `manage_proof_artifact` | 独立成果成为规范版 | The independent result is canonical. This selection leaves the original Goal and its coverage unchanged. |
-| `manage_proof_artifact` | 目标覆盖不够 | Goal-proof extraction needs a completed project and a verified conclusion matching the target. Record a narrower result separately if that is the intended scope. |
+| `manage_proof_artifact` | 目标覆盖不够 | Goal-proof extraction requires the proof independently verified at completion. Record a narrower result separately if that is the intended scope. |
 | `manage_proof_artifact` | 历史可读但来源不可查 | The historical version is readable. Its present validity could not be confirmed from the source. |
 | `manage_proof_artifact` | 仅剪枝且已验摘要 | This version relies on archived Facts whose digests still match. They remain archived. |
 | `manage_proof_artifact` | 已撤销 | A revoked dependency invalidates this version. Select a supported proof before reuse. |
@@ -246,7 +243,7 @@
 | `decide_refinement_review` | `abandon` | Task {{taskId}} was abandoned. No version was published by this decision. |
 | `decide_refinement_review` | `abandon` · 未确认 | Obtain explicit authorization to abandon this task. |
 | `decide_refinement_review` | 审核漂移 | The approved review no longer matches the live candidate. Obtain a new review and a separate decision on it. |
-| `decide_refinement_review` | 额外覆盖凭证不在 | The independent coverage evidence must be renewed before merging. Have the candidate reviewed again. |
+| `decide_refinement_review` | 独立核验凭证过期 | The independent coverage evidence must be renewed before merging. Have the candidate reviewed again. |
 | `decide_refinement_review` | 有疑错冻结 | Publication is suspended while the original proof is under independent assessment. |
 | `decide_refinement_review` | 提交后曾中断且匹配成功 | The exact decision already published {{publishedArtifactId}}. The existing publication was recovered without issuing another version. |
 | `decide_refinement_review` | 相同任务已终结但决定不符 | This task already has a different recorded outcome. Inspect that outcome before requesting another change. |

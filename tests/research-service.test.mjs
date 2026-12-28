@@ -406,7 +406,8 @@ test('timed Main fact_get preserves the 32 KiB boundary and pages escaped JSON w
 test('coverage verifier fails closed for missing, duplicate, foreign or interrupted reports and never opens a research run', async t => {
   const fact = { factId: 'a'.repeat(16), statement: 'P and Q', sha256: 'b'.repeat(64) };
   const request = { projectId: 'fixture-project', baseArtifact: { targetStatement: 'P', facts: [] },
-    candidateExtracted: { facts: [fact] }, concludingFactId: fact.factId, concludingFactSha256: fact.sha256 };
+    candidateExtracted: { targetStatement: 'P', rootFactIds: [fact.factId], facts: [fact],
+      proofManifest: { factDigests: { [fact.factId]: fact.sha256 } } } };
   for (const behavior of [
     { noReport: true }, { verifierStopReason: 'length' },
     { turn: async ({ invoke }) => {

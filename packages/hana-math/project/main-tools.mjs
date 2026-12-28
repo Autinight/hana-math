@@ -8,7 +8,7 @@ export function createProjectMainTools({
   boundMain, ready, freshProjects, store, track, queueCore, authorize, withFactMutationLock,
   broadcastMainCorrection, openForBusiness, projects, resumeWithNewMain, peekGoalState, invokeGoal, isActive,
   teamStatus, invokeTeam, notifyCorrection, reconcile, recoverObjectives, notifyDashboard, readReference,
-  syncGoalActiveDashboard, syncMainGoalCompleteDashboard, searchLiterature,
+  syncGoalActiveDashboard, searchLiterature,
 }) {
   let goalActions = 0;
 
@@ -33,7 +33,7 @@ export function createProjectMainTools({
   function goalReply(result) {
     if (!result) return result;
     const keys = ['projectId', 'managed', 'state', 'goalId', 'generation', 'nextControlAt', 'nextAuditAt',
-      'lastAuditAt', 'authorized', 'capacity', 'remaining', 'researchers', 'inFlight', 'completion', 'completionSemantics', 'error',
+      'lastAuditAt', 'coverageTaskId', 'authorized', 'capacity', 'remaining', 'researchers', 'inFlight', 'completion', 'completionSemantics', 'error',
       'workerCleanupKnown', 'goalCleanupPending', 'sendInFlight', 'persistenceFailed'];
     const view = Object.fromEntries(keys.filter(k => Object.hasOwn(result, k)).map(k => [k, result[k]]));
     if (result.mainHandoff) {
@@ -94,8 +94,7 @@ export function createProjectMainTools({
         Object.assign(payload, { goalId, generation });
       } else check(action === 'status', 'PROJECT_TOOL_DENIED');
       const result = await invokeProjectGoal(action, { ...payload, projectId }, ctx);
-      if (action === 'complete' && result?.state === 'completed') syncMainGoalCompleteDashboard(p, result);
-      return goalReply(result);
+      return result.pending ? result : goalReply(result);
     }
     if (name === MATERIAL_READ || name === REFERENCE_READ_TOOL) {
       const actor = p.meta.main;

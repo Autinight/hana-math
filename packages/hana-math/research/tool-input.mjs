@@ -218,7 +218,6 @@ export function validate(name, input, projects = false) {
       check(['insight', 'dead_end', 'obstacle', 'handoff', 'note'].includes(input.kind), 'RESEARCH_TOOL_INVALID_INPUT');
     }
     if (input.action === 'prepare_review') {
-      optional(input, 'concludingFactId', fid);
       optional(input, 'targetStatement', v => string(v, MAX_TARGET_STATEMENT_BYTES, true));
       optional(input, 'commentary', v => string(v, 16384, false));
       optional(input, 'replacementMap', v => {

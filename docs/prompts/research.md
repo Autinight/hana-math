@@ -77,18 +77,18 @@ Candidate proof · {{proofBytes}} UTF-8 bytes
 
 ## V2 目标覆盖核验
 
-只有原流程确需另查覆盖时使用。登记新 Fact 不会自动触发覆盖核验。保留原开头锚点。工具只有 [T58 的受限材料读取](roster.md#受限材料读取)和 [T10](tools/study.md)。不拼 V1、项目挂载、查源建议或一般研究工作区指引。
+Main 提交结题和 Refiner 送审原题证明时使用。登记新 Fact 不触发覆盖核验。工具只有 [T58 的受限材料读取](roster.md#受限材料读取)和 [T10](tools/study.md)。不拼 V1、项目挂载、查源建议或一般研究工作区指引。
 
 ```text
 Independent Goal coverage check.
-Read STATEMENT.md, PROOF.md and DEFINITIONS.json. STATEMENT.md gives the original target. PROOF.md contains the already verified conclusion of Fact {{factId}}. Use both indexes in DEFINITIONS.json only to interpret terminology.
+Read the original problem in STATEMENT.md and the verified conclusions in PROOF.md. Use the statements and definitions indexed in DEFINITIONS.json only to interpret notation. The verified premises for this check are the conclusions listed in PROOF.md.
 
-Does that conclusion alone imply the entire target? A stronger result suffices if the implication holds in every required case. No other indexed result is a premise.
+Do these conclusions together settle every part of the problem under its stated hypotheses? Take the conclusions as proved. Check the implication, including any reasoning in the accompanying explanation. Treat the explanation as an argument to assess, never as an additional premise. Equivalent formulations, stronger results and complementary cases can all suffice. If coverage falls short, identify the precise missing inference, assumption or case.
 ```
 
 ## V3 反馈
 
-[T10](tools/study.md#t10-math_verification_report) 的收件人是 Verifier。以下只发给仍获授权的原作答 Worker。**一条归属、一个结果；退稿须交付原报告摘要、每处问题及位置和修订建议。** 精炼首条 Fact 确认登记后不再唤醒 Worker；退稿且仍可继续时允许修订。同轮回原会话，换轮按 R4 补回一次。目标覆盖交回 [Q4](refinement.md#q4-交回分支)，不走这里。
+[T10](tools/study.md#t10-math_verification_report) 的收件人是 Verifier。以下只发给仍获授权的原作答 Worker。**一条归属、一个结果；退稿须交付原报告摘要、每处问题及位置和修订建议。** 精炼首条 Fact 确认登记后不再唤醒 Worker；退稿且仍可继续时允许修订。同轮回原会话，换轮按 R4 补回一次。目标覆盖由会话任务回给 Main 或 [Refiner](refinement.md#q4-交回分支)。
 
 每份反馈与原委托、候选和核验尝试对应，不以题名合并。同一条反馈在 R4 里只出现一次。
 

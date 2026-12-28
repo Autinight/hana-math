@@ -16,7 +16,6 @@ export {
   PROOF_ARTIFACT_SCHEMA_VERSION, PROOF_ARTIFACT_KINDS, GOAL_PROOF_FAMILY_ID,
   ARTIFACT_ID_RE, FAMILY_ID_RE, readClosureFacts,
 } from './proof/records.mjs';
-export { completionTarget, mintVerifierCoverageAttestation, normalizeStatement } from './proof/coverage.mjs';
 
 function mapCoreError(err, fallbackCode = 'PROOF_ARTIFACT_CORE_FAILED') {
   const coreCode = err?.coreError?.code
@@ -87,7 +86,7 @@ export function createProofArtifactService({
   const { assertClosureLiveOnDisk, evaluateCurrentValidity, factEvidence } = createProofValidity({
     rootDir, ctxStore, injectedCore, invokeCore, assertOpen, evidenceProjectInfo,
   });
-  const { extract, restore, preflightMergeCoverage } = createProofVersions({
+  const { extract, restore, refinementGoal } = createProofVersions({
     assertOpen, getProjectInfo, invokeCore, readIndex, readArtifactRecord, withProjectLock, get,
     runWithFactLock, assertClosureLiveOnDisk, evaluateCurrentValidity, publish, restorePointers,
   });
@@ -105,7 +104,7 @@ export function createProofArtifactService({
     let goalState = 'unmanaged';
     let goalId = null;
     let completionFactIds = [];
-    let completionAt = null;
+    let completionAt = null, completionCoverage = null;
     // Authoritative MainControl goal record (research/main-controls/<pid>.json); never swallow IO/corruption errors.
     let g = null;
     try { g = await ctxStore.readJson(`research/main-controls/${projectId}.json`); }
@@ -115,6 +114,7 @@ export function createProofArtifactService({
       if (typeof g.goalId === 'string') goalId = g.goalId;
       if (isPlainObject(g.completion)) {
         completionFactIds = normalizeCompletionFactIds(g.completion.factIds);
+        completionCoverage = g.completion.coverageEvidence;
         if (Number.isSafeInteger(g.completion.at)) completionAt = g.completion.at;
       } else if (Array.isArray(g.completionFactIds)) {
         completionFactIds = normalizeCompletionFactIds(g.completionFactIds);
@@ -134,7 +134,7 @@ export function createProofArtifactService({
       state: goalState,
       goalId,
       completionFactIds,
-      completionAt,
+      completionAt, completionCoverage,
       title: typeof meta?.title === 'string' ? meta.title : null,
       lifecycle: typeof meta?.lifecycle === 'string' ? meta.lifecycle : null,
       isSuperseded: isProjectSuperseded(meta),
@@ -231,7 +231,7 @@ export function createProofArtifactService({
       hasMore: paged.hasMore,
       nextCursor: paged.nextCursor,
       history: structuredClone(idx.history),
-      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds, { isSuperseded: projectInfo.isSuperseded }),
+      permissions: permissionsForProjectState(projectInfo),
     };
   }
 
@@ -260,7 +260,7 @@ export function createProofArtifactService({
         ...(currentValidity ? { currentValidity } : {}),
       },
       canonicalArtifactId: idx.canonicalArtifactId,
-      permissions: permissionsForProjectState(projectInfo.state, projectInfo.completionFactIds, { isSuperseded: projectInfo.isSuperseded }),
+      permissions: permissionsForProjectState(projectInfo),
     };
   }
 
@@ -334,7 +334,8 @@ export function createProofArtifactService({
 
   return Object.freeze({
     extract,
-    preflightMergeCoverage,
+    refinementGoal,
+    assertClosureLiveOnDisk,
     list,
     get,
     factEvidence,

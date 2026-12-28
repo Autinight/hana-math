@@ -205,6 +205,7 @@ export function createProjectStore({ store, dataDir, lineages, peekGoalState = (
     let goalState = liveGoal?.state ?? null;
     let goalId = liveGoal?.goalId ?? null;
     let completionFactIds = Array.isArray(liveGoal?.completion?.factIds) ? [...liveGoal.completion.factIds] : [];
+    let completionCoverage = liveGoal?.completion?.coverageEvidence;
     let completionAt = Number.isSafeInteger(liveGoal?.completion?.at) ? liveGoal.completion.at : null;
     if (!goalState || goalState === 'unmanaged' || liveGoal?.historicalDeferred === true || (goalState === 'completed' && completionFactIds.length === 0)) {
       let g = null;
@@ -217,6 +218,7 @@ export function createProjectStore({ store, dataDir, lineages, peekGoalState = (
         if (typeof g.goalId === 'string') goalId = g.goalId;
         if (object(g.completion) && Array.isArray(g.completion.factIds)) {
           completionFactIds = [...g.completion.factIds];
+          completionCoverage = g.completion.coverageEvidence;
           if (Number.isSafeInteger(g.completion.at)) completionAt = g.completion.at;
         } else if (Array.isArray(g.completionFactIds)) {
           completionFactIds = [...g.completionFactIds];
@@ -235,7 +237,7 @@ export function createProjectStore({ store, dataDir, lineages, peekGoalState = (
       state: goalState || 'unmanaged',
       goalId,
       completionFactIds,
-      completionAt,
+      completionAt, completionCoverage,
       title: typeof meta?.title === 'string' ? meta.title : null,
       lifecycle: typeof meta?.lifecycle === 'string' ? meta.lifecycle : null,
       isSuperseded: isProjectSuperseded(meta),

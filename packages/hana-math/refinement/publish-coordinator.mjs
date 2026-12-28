@@ -302,7 +302,6 @@ export function createRefinementPublishCoordinator({
       title: review.title,
       description: cleanReason || review.description,
       parentArtifactIds: [branch.baseArtifactId],
-      concludingFactId: review.concludingFactId,
       verifierCoverageAttestation,
       expectedContentHash: review.candidateContentHash,
       ...(liveFactDigests ? { expectedFactDigests: liveFactDigests } : {}),

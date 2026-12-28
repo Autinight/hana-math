@@ -380,7 +380,7 @@ test('completed Goal retains its proof and refunds the worker only after cleanup
   await assign(['Iris']);
   const { root } = seedFacts(path.join(f.dataDir, 'context', 'projects', projectId, 'shared'), projectId,
     [{ key: 'root', statement: 'A verified result.' }]);
-  const completed = await f.service.invokeObjective('goal', { action: 'complete', factIds: [root] }, context);
+  const completed = await f.finishCoverage(await f.service.invokeObjective('goal', { action: 'complete', factIds: [root] }, context));
   assert.equal(completed.state, 'completed');
   await f.service.stop({ projectId, researcher: 'Iris' }, origin);
   assert.equal(f.calls.stops.length, 1);
@@ -396,7 +396,7 @@ test('completed Goal retains its proof and refunds the worker only after cleanup
   assert.equal(settled.workerStopReconciliation.state, 'settled');
   assert.equal(settled.remaining, 4);
   assert.deepEqual(settled.completion.factIds, [root]);
-  assert.deepEqual(settled.workerStop, completed.workerStop);
+  assert.deepEqual(settled.workerStop, unknown.workerStop);
   const doctor = await f.service.doctor({ projectId }, origin);
   assert.ok(!doctor.issues.includes('PROJECT_DOCTOR_GOAL_UNSETTLED'));
   assert.equal(doctor.goal.state, 'completed');

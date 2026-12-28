@@ -38,15 +38,18 @@
 
 ## 结题、覆盖与指针
 
-[结题服务](../../packages/hana-math/project/completion.mjs)的 `verifyCompletion` 检查基座、提取所选闭包，把逐件摘要交给 `pinCompletion`。[Main 控制](../../packages/hana-math/main-control-service.mjs)先将 Goal 置为 `completed`，再发布版本。查 `completion.artifact` 或 `completion.publicationError`；发布失败不重启研究，也不能由完成状态推断已建版。
+Main 用 `goal complete` 提交一组已验 Fact 和推导说明。[结题服务](../../packages/hana-math/project/completion.mjs)提取当前证明闭包，和精炼共用[独立核验任务](../../packages/hana-math/project/coverage-tasks.mjs)。Verifier 以原题为准，判断全部所选结论能否共同推出原题。结论本身已经核验，说明中的额外前提仍需有依据。
 
-- **覆盖**：`completionTarget` 对空白和末尾句号做规范化比较，不做语义推断。公开提取 `goal_proof` 时，`evaluateGoalCoveragePreflightSync` 要求已结题，结论根来自结题事实且与原题同文，闭包包含全部结题事实。精炼可换结论根，不换原目标；不匹配时另走独立覆盖核验。
+- **核验中**　Goal 保持 `active`。原会话收到 `verifying_coverage` 后结束本轮，核验缺口或中断由同一个会话任务回传。暂停、换代或证明失效都会阻止旧回执结题。
+- **通过后**　[Main 控制器](../../packages/hana-math/main-control-service.mjs)记录 `completed` 和覆盖凭据，再固定 `goal_proof`。查 `completion.artifact` 或 `completion.publicationError`。发布失败不重启研究。
+- **再次提取**　按结题时的整组 Fact 和证明版本复用已存凭据。精炼原题证明时每份候选都要重新核验。只覆盖局部问题的结果可单独提取为 `independent_result`。
+- **历史记录**　旧版成果可查阅和导出。缺少绑定当前 Goal 和证明内容的独立核验凭据时，仅凭历史结题状态无法重新提取原题证明，也无法将旧版原题证明恢复为规范版。
 - **选择**：`manage_proof_artifact` 首次提取也不默认设为规范版。`restore` 经显式确认并重验后，`family` 只改本族 `currentArtifactId`，公开入口默认的 `canonical` 同时改项目 `canonicalArtifactId` 和本族指针。不会删除后续版本或切换图上的证明。独立成果可为规范版，但 `coversOriginalGoal` 仍为假。
 - **长回执**：提取或恢复已提交而全文超页时，按 `nextRead` 用 `get` 续读同一版本，不重发写请求。逐页复核授权和有效性。
 
 ### 成果版本与当前有效性
 
-[版本服务](../../packages/hana-math/proof/versions.mjs)固定根集、闭包、证明与核验快照。[目标覆盖](../../packages/hana-math/proof/coverage.mjs)按原题和结题事实判断，接受的核验凭据须绑定目标和结论摘要。[有效性](../../packages/hana-math/proof/validity.mjs)读当前证据，提交前在事实写入锁内复核。[存储层](../../packages/hana-math/proof/store.mjs)独占记录、索引和版本指针写入。先写原件，再原子提交索引。未被索引收录的原件只供诊断。
+[版本服务](../../packages/hana-math/proof/versions.mjs)固定根集、闭包、证明与核验快照。[目标覆盖](../../packages/hana-math/proof/coverage.mjs)将独立核验凭据绑定到 Goal 和 Core 生成的内容摘要，涵盖原题、根集合、证明闭包和定义。[有效性](../../packages/hana-math/proof/validity.mjs)读当前证据，提交前在事实写入锁内复核。[存储层](../../packages/hana-math/proof/store.mjs)独占记录、索引和版本指针写入。先写原件，再原子提交索引。未被索引收录的原件只供诊断。
 
 历史记录即使可读，也未必具备 `fact_revoke` 要求的 Objective 证明身份。不能为旧图推测证明编号。查[换证与撤证](../../tests/proof-artifact-pins.test.mjs)、[索引外的原件](../../tests/proof-artifact.test.mjs)或[来源传播](../../tests/project-seed-validity.test.mjs)时分别核对。
 
@@ -63,7 +66,7 @@ Refiner 用 `math_team_refinement` 派工，受项目名单、任务人数和共
 首条 Fact 确认登记后，`fact_accepted` 将成果记入分支。运行结清后，非主动停止的完成或失败运行只发一次 `worker_exited`；[精炼调度的 `handleRefinementWorkerEvent`](../../packages/hana-math/project/refinement-orchestration.mjs) 记录退出，通知本分支 Refiner，取得结清回执时附上余额。退出不替代任务转移、送审或覆盖核验。`task_transition.handoff` 仍由任务单独写入；历史运行的 `handoff` 和任务的 `lastWorkerHandoff` 可读，不重发通知。
 
 1. **送审**：[审核服务](../../packages/hana-math/refinement/review.mjs)重算闭包，检查替代、保留与禁用节点、新增假设、联合图环路和目标覆盖。[差异](../../packages/hana-math/proof-refinement-diff.mjs)把前件不变的改证记为 `rewritten`，改边为 `rewired`，退出闭包不等于归档。`review_ready` 固定审核快照，不是发布许可。疑错先冻结相关分支，复核和撤销另行处理。
-2. **决定**：用户或 Director 单独决定后，获授权的外部助手用 `decide_refinement_review` 执行。发布须 `confirm: true` 和精确 `reviewId`。[决定服务](../../packages/hana-math/refinement/decisions.mjs)持锁重验候选和 `reviewDigest`，外部引用变化也须重审。额外覆盖核验的合并凭证只在内存中，重启后须重新送审。
+2. **决定**：用户或 Director 单独决定后，获授权的外部助手用 `decide_refinement_review` 执行。发布须 `confirm: true` 和精确 `reviewId`。[决定服务](../../packages/hana-math/refinement/decisions.mjs)持锁重验候选和 `reviewDigest`，外部引用变化也须重审。原题覆盖核验的合并凭证只在内存中，重启后须重新送审。
 3. **发布**：`merge_promote` 检查本族当前版，原题证明还检查规范证明冲突；默认仅在基线是规范版时接替它。`save_alternative` 新建独立成果族，不动原指针。转换成果类型会改变哈希，此时用逐件摘要核对。[发布协调器](../../packages/hana-math/refinement/publish-coordinator.mjs)以版本索引原子落盘为提交点。中断后按分支、任务、审核 ID、审核摘要和决定匹配已发布版本，只补回顾、任务、必要的分支记录与精炼索引。
 
 ## 派生与溯源

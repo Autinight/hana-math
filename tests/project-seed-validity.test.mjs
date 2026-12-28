@@ -355,7 +355,7 @@ test('a local seed challenge blocks dependent work and leaves the upstream proof
       proof: 'Avoids invalidated Lemma B completely by integrating the nonnegative functional from Base Lemma A directly.',
       predecessors: [gen1.fidA],
     });
-    const completed = await svc.invokeObjective('goal', { action: 'complete', factIds: [fidH] }, gen2MainCtx);
+    const completed = await f.finishCoverage(await svc.invokeObjective('goal', { action: 'complete', factIds: [fidH] }, gen2MainCtx));
     assert.equal(completed.state, 'completed');
 
     // Only the descendant loses the seed. The source proof remains valid until formally revoked.

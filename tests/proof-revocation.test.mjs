@@ -687,7 +687,6 @@ test('Main can execute the Objective restore recovery verbatim and re-extract th
     artifactKind: 'independent_result',
     targetStatement: stmtB,
     title: 'Re-extracted B after unprune',
-    concludingFactId: null,
     artifactFamilyId: null, cursor: null,
     setCanonical: null,
     target: null,

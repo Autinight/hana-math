@@ -16,7 +16,7 @@ import { createHorizonAccess } from '../packages/hana-math/horizons/access.mjs';
 import { callerLabel } from '../packages/hana-math/operator-identity.mjs';
 import { assignIris } from './helpers/objective-proof-project.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
-import { dispatchRealCore, proofCore, submitVerifiedFact } from './helpers/proof-core-fixture.mjs';
+import { completedProof, dispatchRealCore, proofCore, submitVerifiedFact } from './helpers/proof-core-fixture.mjs';
 
 const external = { callToken: 'external-token', sessionPath: '/fixture/external.jsonl', sessionId: 'external' };
 const operator = ctx => `operator:session-${createHash('sha256').update(ctx.sessionPath).digest('hex').slice(0, 24)}`;
@@ -168,14 +168,15 @@ async function completedWorkflow(t, { multiple = false, pin = false,
   const factIds = [root];
   if (multiple) factIds.push(await seedVerifiedFact(f, projectId, { statement: 'The bound is sharp at zero.', proof: 'Substituting zero makes both sides equal to zero.' }));
   if (pin) {
-    const done = await f.service.invokeObjective('goal', { action: 'complete', factIds }, context);
+    const done = await f.finishCoverage(await f.service.invokeObjective('goal', { action: 'complete', factIds }, context));
     assert.equal(done.state, 'completed');
   } else {
     // Exercise baseline inference independently of the artifact pinned by Objective completion.
     const goalPath = path.join(f.dataDir, 'research', 'main-controls', projectId + '.json');
     await fs.mkdir(path.dirname(goalPath), { recursive: true });
-    await fs.writeFile(goalPath, JSON.stringify({ schemaVersion: 2, projectId, goalId: 'goal-refinement',
-      generation: 1, state: 'completed', completion: { factIds, at: 1700000000000 } }));
+    const { goalId, completionCoverage } = await completedProof(f.dataDir, projectId, statement, factIds);
+    await fs.writeFile(goalPath, JSON.stringify({ schemaVersion: 2, projectId, goalId,
+      generation: 1, state: 'completed', completion: { factIds, at: 1700000000000, coverageEvidence: completionCoverage } }));
   }
   const tools = new Map();
   const register = () => registerWorkflowTools({ dataDir: f.dataDir, tools: {
@@ -248,7 +249,7 @@ async function coverageWorkflow(t, turn) {
   t.after(() => research.dispose());
   f.research.verifyGoalCoverage = research.verifyGoalCoverage;
   const submit = (factId = candidate) => tools.get('submit_refinement_review').execute({
-    projectId, branchId, taskId, candidateRootFactIds: [factId], concludingFactId: factId, replacementMap: null, detail: 'full', context,
+    projectId, branchId, taskId, candidateRootFactIds: [factId], replacementMap: null, detail: 'full', context,
   }).then(r => r.details);
   const merge = ({ reviewId, reviewDigest }, confirm = true) => tools.get('decide_refinement_review').execute({
     projectId, taskId, decision: 'merge_promote', reviewId, reviewDigest, promoteCanonical: true, confirm, reason: null, detail: 'full', context: origin,
@@ -258,7 +259,7 @@ async function coverageWorkflow(t, turn) {
 
 test('coverage: public submission waits for bound verifier before creator promotion', { timeout: 30000 }, async t => {
   const gate = Promise.withResolvers();
-  const { submit, merge, projectId, taskId, root, statement, candidate, starts, receipts, f, research, tools } = await coverageWorkflow(t,
+  const { submit, merge, projectId, taskId, statement, candidate, starts, receipts, f, research, tools } = await coverageWorkflow(t,
     async ({ submit, input, research, caller }) => {
       await gate.promise;
       const read = path => research.invoke('math_material_read', { path }, caller);
@@ -286,8 +287,8 @@ test('coverage: public submission waits for bound verifier before creator promot
   const read = file => fs.readFile(path.join(starts[0].cwd, file), 'utf8');
   assert.equal(await read('STATEMENT.md'), statement); assert.match(await read('PROOF.md'), /Every real square/);
   const index = JSON.parse(await read('DEFINITIONS.json'));
-  assert.deepEqual(index.base.facts, [{ factId: root, statement }]); assert.ok(index.base.definitions && index.candidate.definitions);
-  assert.equal(index.candidate.facts[0].factId, candidate);
+  assert.ok(index.base.definitions && index.candidate.definitions);
+  assert.deepEqual(JSON.parse(await read('PROOF.md')).conclusions.map(c => c.factId), [candidate]);
   assert.doesNotMatch(JSON.stringify([starts[0].prompt, index, await read('PROOF.md')]), /product of two real numbers|Prove the synthetic bound/);
   await assert.rejects(read('PROBLEM.md'), { code: 'ENOENT' });
   assert.equal(research.handlesSession('/fixture/coverage-verifier-1.jsonl'), false);
@@ -302,7 +303,7 @@ test('coverage: public submission waits for bound verifier before creator promot
   assert.equal(task.statusHistory.at(-1).actor, operator(origin));
   assert.equal(task.result.contentHash, artifact.contentHash);
   assert.equal(artifact.validationSnapshot.coverageEvidence.verifierSessionId, 'coverage-verifier-1');
-  assert.equal(artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
+  assert.equal(artifact.validationSnapshot.coverageEvidence.contentHash, artifact.contentHash);
   const manage = tools.get('manage_proof_artifact');
   const full = await manage.execute({
     ...Object.fromEntries(manage.parameters.required.map(name => [name, null])),
@@ -315,7 +316,7 @@ test('coverage: public submission waits for bound verifier before creator promot
   for (const view of [full.details, shown]) {
     assert.ok(view.artifact, JSON.stringify(view));
     assert.equal(view.artifact.contentHash, artifact.contentHash);
-    assert.equal(view.artifact.validationSnapshot.coverageEvidence.statementExactMatch, false);
+    assert.equal(view.artifact.validationSnapshot.coverageEvidence.contentHash, artifact.contentHash);
   }
   assert.equal(overview.tasks[0].taskId, taskId);
   const list = await dashboard.listProofArtifacts(guard);
@@ -325,7 +326,7 @@ test('coverage: public submission waits for bound verifier before creator promot
   await papers.store.writePaperMeta(paperId, { schemaVersion: 1, paperId, title: 'Synthetic proof',
     sources: [{ projectId, artifactId: canonicalArtifactId, headlineFactIds: [candidate] }] });
   const status = await papers.status({ paperId });
-  assert.equal(status.artifactBindings[0].validationSnapshot.coverageEvidence.statementExactMatch, false);
+  assert.equal(status.artifactBindings[0].validationSnapshot.coverageEvidence.contentHash, artifact.contentHash);
   for (const reply of [full, shown, list, overview, status]) {
     assert.doesNotMatch(JSON.stringify(reply), /refinerSession|verifierSession|leadSession|coverage-verifier-1/);
   }
@@ -336,21 +337,22 @@ test('coverage: public submission waits for bound verifier before creator promot
   }
 });
 
-test('coverage: a newer exact review wins while the verifier is outside the lock', { timeout: 30000 }, async t => {
+test('coverage: identical wording still needs review and a late verdict cannot overwrite a paused task', { timeout: 30000 }, async t => {
   const gate = Promise.withResolvers();
-  const { submit, receipts, f, root, projectId, taskId, starts } = await coverageWorkflow(t, async ({ submit }) => {
+  const { submit, receipts, root, f, projectId, taskId } = await coverageWorkflow(t, async ({ submit }) => {
     await gate.promise; await submit();
   });
-  const pending = await submit();
-  const exact = await submit(root);
-  assert.equal(exact.status, 'review_ready', JSON.stringify(exact.error));
-  assert.equal(exact.requiresUserApproval, false); assert.equal(exact.mergeRequiresExplicitDecision, true);
-  gate.resolve();
+  await f.service.proofRefinement.transitionTask({ projectId, taskId, toStatus: 'running' });
+  const pending = await submit(root);
+  try {
+    assert.equal(pending.status, 'verifying_coverage');
+    await f.service.proofRefinement.transitionTask({ projectId, taskId, toStatus: 'paused' });
+  } finally { gate.resolve(); }
   const row = await receipts.get(pending.coverageTaskId).promise;
-  assert.equal(row.status, 'failed'); assert.match(row.error, /REFINEMENT_REVIEW_STALE/);
-  assert.equal(starts.length, 1);
+  assert.equal(row.status, 'failed');
+  assert.match(row.error, /REFINEMENT_REVIEW_STALE/);
   const { task } = await f.service.proofRefinement.getTask({ projectId, taskId });
-  assert.equal(task.candidateReview.reviewId, exact.reviewId);
+  assert.equal(task.status, 'paused');
 });
 
 test('coverage: wrong verdict and revoked candidate never change the task', { timeout: 30000 }, async t => {
@@ -364,7 +366,7 @@ test('coverage: wrong verdict and revoked candidate never change the task', { ti
   const read = () => f.service.proofRefinement.getTask({ projectId, taskId });
   const before = await read();
   const first = await receipts.get((await submit()).coverageTaskId).promise;
-  assert.equal(first.status, 'failed'); assert.match(first.error, /COVERAGE_NOT_ESTABLISHED.*not instructions.*Check x = 0/);
+  assert.equal(first.status, 'failed'); assert.match(first.error, /COVERAGE_NOT_ESTABLISHED.*Check x = 0/s);
   assert.deepEqual(await read(), before);
   wrong = false;
   const second = await receipts.get((await submit()).coverageTaskId).promise;
@@ -426,15 +428,14 @@ test('coverage: wrong Host task owner cannot receive a pending or ready review',
   assert.equal(starts.length, 0);
 });
 
-test('manage_proof_artifact derives only a null single-root goal_proof and never promotes it implicitly', async t => {
+test('manage_proof_artifact reads the original goal and never promotes it implicitly', async t => {
   const { tools, projectId, root, statement, start } = await completedWorkflow(t);
   const extract = (overrides = {}) => tools.get('manage_proof_artifact').execute({
     action: 'extract', projectId, artifactId: null, rootFactIds: [root], artifactKind: 'goal_proof',
-    targetStatement: null, title: null, concludingFactId: null, artifactFamilyId: null, cursor: null,
+    targetStatement: null, title: null, artifactFamilyId: null, cursor: null,
     setCanonical: false, target: null, confirm: null, detail: 'full', context: origin, ...overrides,
   });
-  for (const args of [{ targetStatement: '' }, { targetStatement: '  ' }, { artifactKind: 'independent_result' },
-    { rootFactIds: [root, 'abcdef1234567890'] }]) {
+  for (const args of [{ targetStatement: '' }, { targetStatement: '  ' }, { artifactKind: 'independent_result' }]) {
     assert.equal((await extract(args)).details.error.code, 'WORKFLOW_INVALID_INPUT');
   }
   assert.equal((await extract({ targetStatement: 'Different theorem.' })).details.error.code, 'PROOF_TARGET_COVERAGE_UNVERIFIED');
@@ -442,7 +443,7 @@ test('manage_proof_artifact derives only a null single-root goal_proof and never
   assert.equal(derived.details.ok, true, JSON.stringify(derived.details.error));
   const { artifact } = derived.details;
   assert.equal(artifact.targetStatement, statement);
-  assert.equal(artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
+  assert.equal(artifact.validationSnapshot.coverageEvidence.basis, 'verifier_coverage_attestation');
   assert.equal(derived.details.canonicalArtifactId, null);
   const blocked = await start();
   assert.equal(blocked.details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
@@ -496,7 +497,7 @@ test('restore summaries identify the restored proof and distinguish family from 
   const { tools, projectId, root } = await completedWorkflow(t);
   const manage = (args) => tools.get('manage_proof_artifact').execute({
     projectId, artifactId: null, rootFactIds: null, artifactKind: null, targetStatement: null, title: null,
-    concludingFactId: null, artifactFamilyId: null, cursor: null, setCanonical: null, target: null, confirm: null,
+    artifactFamilyId: null, cursor: null, setCanonical: null, target: null, confirm: null,
     detail: 'summary', context: origin, ...args,
   }).then(r => r.details);
   const extract = { action: 'extract', rootFactIds: [root], artifactKind: 'goal_proof', setCanonical: false, detail: 'full' };
@@ -538,7 +539,7 @@ test('external and bound Director sign proof changes without transferring earlie
   const { f, projectId, root, tools, start, context } = await completedWorkflow(t);
   const manage = (args, ctx) => tools.get('manage_proof_artifact').execute({
     projectId, artifactId: null, rootFactIds: null, artifactKind: null, targetStatement: null, title: null,
-    concludingFactId: null, artifactFamilyId: null, cursor: null, setCanonical: null, target: null, confirm: null, detail: 'full', ...args, context: ctx,
+    artifactFamilyId: null, cursor: null, setCanonical: null, target: null, confirm: null, detail: 'full', ...args, context: ctx,
   }).then(r => r.details);
   const extract = { action: 'extract', rootFactIds: [root], artifactKind: 'goal_proof', setCanonical: false };
   const first = await manage(extract, external);
@@ -1482,19 +1483,13 @@ test('unreadable Goal state prevents a refinement launch', async t => {
   assert.equal((await start()).details.ok, true);
 });
 
-test('start_refinement cannot infer a baseline from multiple completion facts', async t => {
-  const { f, projectId, start, root, statement, tools, factIds } = await completedWorkflow(t, { multiple: true });
-  assert.equal((await start()).details.error.code, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
-  assert.equal((await f.service.proofArtifacts.list({ projectId })).total, 0);
-  const extract = rootFactIds => tools.get('manage_proof_artifact').execute({
-    action: 'extract', projectId, artifactId: null, rootFactIds, artifactKind: 'goal_proof',
-    targetStatement: statement, title: null, concludingFactId: root, artifactFamilyId: null, cursor: null,
-    setCanonical: false, target: null, confirm: null, detail: 'full', context: origin,
-  });
-  const { error } = (await extract([root])).details;
-  assert.equal(error.code, 'PROOF_TARGET_COVERAGE_INCOMPLETE');
-  assert.ok(error.message.includes(factIds[1]), error.message);
-  assert.equal((await extract(factIds)).details.ok, true);
+test('start_refinement uses the full set of conclusions verified together at completion', async t => {
+  const { f, projectId, start, factIds } = await completedWorkflow(t, { multiple: true });
+  const started = (await start()).details;
+  assert.equal(started.ok, true, JSON.stringify(started.error));
+  const { artifacts } = await f.service.proofArtifacts.list({ projectId });
+  assert.equal(artifacts.length, 1);
+  assert.deepEqual(artifacts[0].rootFactIds.toSorted(), factIds.toSorted());
 });
 
 test('bound review submission sends a Refiner to the assigned branch when the baseline changes', async () => {
@@ -1502,7 +1497,7 @@ test('bound review submission sends a Refiner to the assigned branch when the ba
     const projects = { refinement() { throw Object.assign(new Error('internal cause'), { code }); } };
     const tool = buildWorkflowToolDefinitions({ projects }).find(d => d.name === 'submit_refinement_review');
     const { error } = (await tool.execute({ projectId: 'project-source', branchId: 'rb-aaaaaaaaaaaa', taskId: 'rt-aaaaaaaaaaaa',
-      candidateRootFactIds: ['a'.repeat(16)], concludingFactId: null, replacementMap: null, detail: 'full', context: origin })).details;
+      candidateRootFactIds: ['a'.repeat(16)], replacementMap: null, detail: 'full', context: origin })).details;
     assert.equal(error.code, code);
     assert.match(error.message, /branch_get/);
     assert.doesNotMatch(JSON.stringify(error), /math_proof_refinement|internal cause/);
@@ -1660,7 +1655,6 @@ test('archival preserves issued proofs and only a Refiner can direct work on an 
     branchId: startRes.details.branchId,
     taskId: startRes.details.taskId,
     candidateRootFactIds: [candidate],
-    concludingFactId: candidate,
     replacementMap: null,
     detail: 'summary',
     context: refinerCtx,
@@ -1687,7 +1681,6 @@ test('archival preserves issued proofs and only a Refiner can direct work on an 
     branchId: startRes.details.branchId,
     taskId: startRes.details.taskId,
     candidateRootFactIds: [candidate],
-    concludingFactId: candidate,
     replacementMap: null,
     detail: 'summary',
     context: refinerCtx,

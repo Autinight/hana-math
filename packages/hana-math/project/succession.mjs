@@ -953,7 +953,7 @@ export function createProjectSuccession({
     check(object(input), 'PROJECT_INVALID_INPUT');
     fields(input, [
       'action', 'projectId', 'artifactId', 'rootFactIds', 'artifactKind',
-      'targetStatement', 'title', 'description', 'concludingFactId',
+      'targetStatement', 'title', 'description',
       'artifactFamilyId', 'setCanonical', 'target', 'confirm',
     ], ['action', 'projectId']);
     const action = input.action;
@@ -984,7 +984,6 @@ export function createProjectSuccession({
         targetStatement: input.targetStatement,
         title: input.title ?? null,
         description: input.description ?? null,
-        concludingFactId: input.concludingFactId ?? null,
         artifactFamilyId: input.artifactFamilyId ?? null,
         setCanonical: input.setCanonical === true,
         createdBy: await callerLabel(sdk, ctx),

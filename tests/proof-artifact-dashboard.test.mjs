@@ -6,7 +6,7 @@ import path from 'node:path';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofArtifactsController } from '../packages/hana-math/ui/dashboard/proof-artifacts-view.mjs';
-import { proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { completedProof, proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const PREFIX = '/workspace-monitor';
 
@@ -123,14 +123,14 @@ test('only authorized dashboard requests can change or export a proof', async ()
     ]);
 
     let projectState = 'paused';
+    const completion = await completedProof(dataDir, pid, targetStatement, [f2]);
     const paSvc = createProofArtifactService({
       dataDir,
       callCore: proofCoreCaller(dataDir, 'control-dash01', 'dashboard-test'),
       resolveProjectState: async () => ({
         exists: true,
         state: projectState,
-        goalId: 'goal-1',
-        completionFactIds: projectState === 'completed' ? [f2] : [],
+        ...(projectState === 'completed' && completion),
         completionAt: projectState === 'completed' ? 1797000000000 : null,
         title: 'Index-4 Dashboard Sample',
         problemText: targetStatement,
@@ -227,7 +227,7 @@ test('only authorized dashboard requests can change or export a proof', async ()
     assert.equal(g1.canonicalArtifactId, g1.artifact.artifactId);
     const goal2 = await send(`${PREFIX}/api/proof-artifacts/extract`, {
       method: 'POST',
-      body: { artifactKind: 'goal_proof', rootFactIds: [f2, f3], concludingFactId: f2, targetStatement, setCanonical: true },
+      body: { artifactKind: 'goal_proof', rootFactIds: [f2], targetStatement: null, setCanonical: true },
     });
     assert.equal(goal2.status, 200);
     const g2 = await goal2.json();

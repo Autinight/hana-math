@@ -70,7 +70,7 @@ export function normalizeCompletionFactIds(raw) {
   return out;
 }
 
-export function permissionsForProjectState(projectState, completionFactIds = [], { isSuperseded = false } = {}) {
+export function permissionsForProjectState({ state: projectState, completionFactIds, completionCoverage, isSuperseded }) {
   const completed = projectState === 'completed';
   const activeGoal = projectState === 'active';
   const superseded = isSuperseded === true;
@@ -81,7 +81,7 @@ export function permissionsForProjectState(projectState, completionFactIds = [],
     isActiveGoal: activeGoal,
     isSuperseded: superseded,
     canExtractIndependent: true,
-    canExtractGoalProof: completed,
+    canExtractGoalProof: completed && Boolean(completionCoverage) && normalizedIds.length > 0,
     canPromoteCanonical: true,
     canRefine: !activeGoal && !superseded,
     canRefineIndependent: !activeGoal && !superseded,

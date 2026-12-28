@@ -47,7 +47,6 @@ const TOOL_ALIASES = Object.freeze({
     task_budget: 'taskBudget',
     candidate_root_fact_ids: 'factIds',
     candidateRootFactIds: 'factIds',
-    concluding_fact_id: 'concludingFactId',
     replacement_map: 'replacementMap',
     target_statement: 'targetStatement',
     suspect_fact_ids: 'factIds',

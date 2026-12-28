@@ -1,6 +1,6 @@
 import { contextId } from '../context-service.mjs';
 import { MAX_TARGET_STATEMENT_BYTES } from '../tool-contracts.mjs';
-import { mintVerifierCoverageAttestation } from '../proof/coverage.mjs';
+import { verifyCoverage } from '../proof/coverage.mjs';
 import {
   normalizeReplacementMap,
   validateCandidateClosure,
@@ -108,7 +108,6 @@ export function createRefinementReview({
     commentary = null,
     title = null,
     description = null,
-    concludingFactId = null,
     scheduleCoverage = null,
     actor = 'main',
   } = {}) {
@@ -167,32 +166,15 @@ export function createRefinementReview({
         replacementMap: normalizedReplacements,
       });
 
-      // 4b. Wave 1B: Shared Merge Preflight BEFORE entering review_ready (same Goal coverage gate as final merge!).
-      // Final merge inside applyUserDecision('merge_promote') STILL re-runs the full check under lock — never weakened!
-      let mergePreflight = null;
-      if (typeof proofArtifacts.preflightMergeCoverage === 'function') {
-        mergePreflight = await proofArtifacts.preflightMergeCoverage({
-          projectId,
-          baseArtifactId: baseArtifact.artifactId,
-          rootFactIds,
-          closureFactIds: candidateExtracted.proofManifest?.closureFactIds || [],
-          facts: candidateExtracted.facts || [],
-          targetStatement: effectiveTargetStatement,
-          concludingFactId,
-          verifierCoverageAttestation: verified?.attestation,
-          allowVerification: !verified && typeof verifyGoalCoverage === 'function',
-        });
-      }
-      const needsVerification = mergePreflight?.needsVerification;
       let coverageVerification;
-      if (needsVerification || verified) {
-        const stamp = computeReviewDigest({ task, branch, lineage, baseContentHash: baseArtifact.contentHash,
+      if (baseArtifact.artifactKind === 'goal_proof') {
+        const goalId = await proofArtifacts.refinementGoal(projectId, baseArtifact, effectiveTargetStatement);
+        const stamp = computeReviewDigest({ goalId, task, branch, lineage, baseContentHash: baseArtifact.contentHash,
           candidateContentHash: candidateExtracted.contentHash, candidateFactDigests: candidateExtracted.proofManifest.factDigests,
-          effectiveTargetStatement, rootFactIds,
-          concludingFactId: mergePreflight.concludingFactId, normalizedReplacements, cleanTitle, cleanDesc, cleanCommentary });
-        if (needsVerification) return { stamp, baseArtifact, candidateExtracted, needsVerification };
-        check(verified.stamp === stamp && mergePreflight.coverageEvidence?.basis === 'verifier_coverage_attestation',
-          'REFINEMENT_REVIEW_STALE', 'Task, branch, review or proof changed during coverage verification. Refresh and resubmit.');
+          effectiveTargetStatement, rootFactIds, normalizedReplacements, cleanTitle, cleanDesc, cleanCommentary });
+        if (!verified) return { stamp, goalId, baseArtifact, candidateExtracted };
+        check(verified.stamp === stamp, 'REFINEMENT_REVIEW_STALE',
+          'Task, branch, review or proof changed during coverage verification. Refresh and resubmit.');
         coverageVerification = { ...verified.attestation, summary: verified.summary };
       }
 
@@ -210,9 +192,6 @@ export function createRefinementReview({
       const reviewId = makeReviewId();
       const resolvedTitle = cleanTitle || baseArtifact.title;
       const resolvedDesc = cleanDesc || `Refined via branch "${branch.name}" (${task.type}): ${task.objective}`;
-      const resolvedConcluding = mergePreflight?.concludingFactId
-        ?? concludingFactId
-        ?? (rootFactIds.length === 1 ? rootFactIds[0] : null);
       const reviewDigest = computeReviewDigest({
         baseArtifactId: baseArtifact.artifactId,
         baseArtifactKind: baseArtifact.artifactKind,
@@ -223,7 +202,6 @@ export function createRefinementReview({
         targetStatement: effectiveTargetStatement,
         title: resolvedTitle,
         description: resolvedDesc,
-        concludingFactId: resolvedConcluding,
         replacementMap: validation.replacementMap,
         prunedFactIds: diff.prunePreview?.prunedFactIds || [],
         commentary: diff.commentary ?? null,
@@ -241,8 +219,6 @@ export function createRefinementReview({
         targetStatement: effectiveTargetStatement,
         title: resolvedTitle,
         description: resolvedDesc,
-        concludingFactId: resolvedConcluding,
-        hasVerifierCoverageAttestation: Boolean(verified),
         ...(verified ? { coverageVerification } : {}),
         replacementMap: validation.replacementMap,
         warnings: validation.warnings,
@@ -303,14 +279,11 @@ export function createRefinementReview({
     }
 
     const first = await withProjectLock(projectId, prepareLocked);
-    if (!first.needsVerification) return first;
+    if (!first.candidateExtracted) return first;
     const run = async ({ assertActive, signal } = {}) => {
-      const result = await verifyGoalCoverage({ projectId, baseArtifact: first.baseArtifact,
-        candidateExtracted: first.candidateExtracted, ...first.needsVerification, signal });
-      check(result?.verdict === 'correct' && typeof result.summary === 'string' && result.summary.trim(),
-        'PROOF_TARGET_COVERAGE_UNVERIFIED', 'Verifier did not establish coverage. Check the concluding fact and resubmit.');
-      const attestation = mintVerifierCoverageAttestation({ ...first.needsVerification, verifierSessionId: result.verifierSessionId });
-      return withProjectLock(projectId, () => prepareLocked({ stamp: first.stamp, attestation, summary: result.summary, assertActive }));
+      const verified = await verifyCoverage(verifyGoalCoverage, { projectId, goalId: first.goalId, baseArtifact: first.baseArtifact,
+        candidateExtracted: first.candidateExtracted, narrative: cleanCommentary, signal });
+      return withProjectLock(projectId, () => prepareLocked({ ...verified, stamp: first.stamp, assertActive }));
     };
     return scheduleCoverage ? scheduleCoverage(run, first.stamp) : run();
   }
@@ -388,10 +361,7 @@ export function createRefinementReview({
       replacementMap: review.replacementMap || [],
     });
 
-    // B1 cryptographic binding: recompute reviewDigest LIVE from actual persisted review
-    // fields + freshly extracted Core closure/diff so ANY disk tampering (e.g., swapping
-    // concludingFactId A -> B or swapping candidateRootFactIds/candidateContentHash while
-    // leaving reviewId/reviewDigest untouched) is deterministically rejected under lock!
+    // Compare the stored review with the current closure and diff before publishing.
     const liveDiff = computeProofDiff({
       baseArtifact,
       candidateExtracted: liveExtracted,
@@ -409,7 +379,6 @@ export function createRefinementReview({
       targetStatement: review.targetStatement,
       title: review.title,
       description: review.description,
-      concludingFactId: review.concludingFactId ?? null,
       replacementMap: liveValidation.replacementMap,
       prunedFactIds: liveDiff.prunePreview?.prunedFactIds || [],
       commentary: liveDiff.commentary ?? null,

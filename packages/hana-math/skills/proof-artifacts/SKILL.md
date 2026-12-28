@@ -15,7 +15,7 @@ To identify the versions of a synthetic project, use `manage_proof_artifact`.
   "projectId": "project-example-001",
   "detail": "summary",
   "artifactId": null, "rootFactIds": null, "artifactKind": null, "targetStatement": null,
-  "title": null, "concludingFactId": null, "artifactFamilyId": null, "setCanonical": null,
+  "title": null, "artifactFamilyId": null, "setCanonical": null,
   "target": null, "confirm": null, "cursor": null
 }
 ```
@@ -29,7 +29,7 @@ If the version is known, inspect its stored closure and current checks with `man
   "artifactId": "pa-0123456789ab",
   "detail": "full",
   "rootFactIds": null, "artifactKind": null, "targetStatement": null, "title": null,
-  "concludingFactId": null, "artifactFamilyId": null, "setCanonical": null, "target": null,
+  "artifactFamilyId": null, "setCanonical": null, "target": null,
   "confirm": null, "cursor": null
 }
 ```

@@ -396,12 +396,15 @@ export function createResearchVerification({
     entry.submitted = false;
   }
 
-  async function verifyGoalCoverage({ projectId, baseArtifact, candidateExtracted, concludingFactId, concludingFactSha256, signal }) {
+  async function verifyGoalCoverage({ projectId, baseArtifact, candidateExtracted, narrative, signal }) {
     const role = 'verifier', runId = 'coverage-' + randomUUID(), verificationId = 'check-' + randomUUID();
     const relative = `context/projects/${projectId}/research/${runId}/verifiers/${verificationId}`;
     const cwd = store.absolute(relative);
-    const fact = candidateExtracted.facts.find((f) => f.factId === concludingFactId);
-    check(fact?.sha256 === concludingFactSha256 && fact.statement?.trim(), 'COVERAGE_FACT_MISMATCH');
+    const conclusions = candidateExtracted.rootFactIds.map(factId => {
+      const fact = candidateExtracted.facts.find(f => f.factId === factId);
+      check(fact?.statement?.trim() && fact.sha256 === candidateExtracted.proofManifest.factDigests[factId], 'COVERAGE_FACT_MISMATCH');
+      return { factId, statement: fact.statement };
+    });
     const abort = AbortSignal.any([coverageShutdownSignal, ...(signal ? [signal] : []), AbortSignal.timeout(10 * 60_000)]);
     abort.throwIfAborted();
     const selection = await bounded(profiles.getRoleModel(role));
@@ -410,16 +413,18 @@ export function createResearchVerification({
     const ws = await bounded(contexts.prepareResearchWorkspace({ projectId, runId, role, verificationId }));
     check(ws?.state === 'ready' && ws.projectId === projectId && ws.role === role
       && ws.runId === runId && ws.verificationId === verificationId && ws.cwd === cwd, 'WORKSPACE_MISMATCH');
-    const glossary = (artifact) => ({
+    const glossary = artifact => ({
       definitions: artifact.definitions ?? {},
       facts: artifact.facts.map(({ factId, statement }) => ({ factId, statement })),
     });
     await bounded(Promise.all([
-      store.write(relative + '/STATEMENT.md', baseArtifact.targetStatement),
-      store.write(relative + '/PROOF.md', fact.statement),
-      store.write(relative + '/DEFINITIONS.json', JSON.stringify({ base: glossary(baseArtifact), candidate: glossary(candidateExtracted) }, null, 2)),
+      store.write(relative + '/STATEMENT.md', candidateExtracted.targetStatement),
+      store.write(relative + '/PROOF.md', JSON.stringify({ conclusions, narrative }, null, 2)),
+      store.write(relative + '/DEFINITIONS.json', JSON.stringify({
+        base: baseArtifact && glossary(baseArtifact), candidate: glossary(candidateExtracted),
+      }, null, 2)),
     ]));
-    const prompt = verificationPrompt('V2', { factId: concludingFactId });
+    const prompt = verificationPrompt('V2');
     let active = true, binding, handle, result, submitted, attempted = false, invalid = false;
     const live = () => active && !abort.aborted && !isDisposed();
     const authority = createResearchBindings(sdk, { isRunActive: (id) => id === runId && live() });
@@ -470,7 +475,7 @@ export function createResearchVerification({
         && !result.cleanupPending && !result.setupPending && !result.sendPending && !result.updateFailed, 'VERIFIER_NOT_NORMALLY_COMPLETED');
       check(!invalid && submitted, 'COVERAGE_REPORT_INVALID');
       if (submitted.verdict !== 'correct') throw Object.assign(failure('COVERAGE_NOT_ESTABLISHED'), {
-        repairHints: submitted.repair_hints.replace(/\s+/g, ' ').trim().slice(0, 512),
+        repairHints: reviewText(submitted, { includeVerdict: false }).slice(0, 2048),
       });
       return { verdict: 'correct', verifierSessionId: binding.sessionId, summary: submitted.verification_report.summary };
     } finally {

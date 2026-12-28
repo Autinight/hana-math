@@ -288,7 +288,7 @@
     "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null, "status": null,
     "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null, "limit": null,
     "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null, "timeoutSeconds": null,
-    "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null, "commentary": null,
+    "force": null, "targetStatement": null, "replacementMap": null, "commentary": null,
     "idempotencyKey": null, "researcher": null
   },
   {
@@ -296,7 +296,7 @@
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
     "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
     "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null,
-    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "replacementMap": null,
     "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -305,7 +305,7 @@
     "factIds": ["d0fb9ec26403982b"], "toStatus": null, "status": null,
     "reason": "The bound uses the signed conormal identity.", "handoff": null, "layer": null, "query": null,
     "fields": null, "cursor": null, "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null,
-    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
     "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -314,14 +314,14 @@
     "taskBudget": null, "factIds": null, "toStatus": null, "status": null, "reason": null, "handoff": null,
     "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "kind": null, "claim": null,
     "detail": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
-    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+    "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
     "action": "task_list", "projectId": null, "branchId": "rb-0123456789ab", "taskId": null, "name": null,
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
     "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
     "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null,
-    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "replacementMap": null,
     "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -329,7 +329,7 @@
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
     "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
     "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null,
-    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "replacementMap": null,
     "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -337,7 +337,7 @@
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": "paused",
     "status": null, "reason": "An assumption needs review.", "handoff": null, "layer": null, "query": null,
     "fields": null, "cursor": null, "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null,
-    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
     "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -345,7 +345,7 @@
     "name": null, "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null,
     "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": "L1", "query": null, "fields": null,
     "cursor": null, "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null,
-    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "replacementMap": null,
     "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -353,7 +353,7 @@
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
     "status": null, "reason": null, "handoff": null, "layer": "L4", "query": "outward conormal", "fields": null,
     "cursor": null, "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": null,
-    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "replacementMap": null,
     "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
@@ -362,7 +362,7 @@
     "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
     "limit": null, "kind": "obstacle", "claim": "The sign of the boundary term still needs a proof.", "detail": null,
     "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
-    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+    "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
   },
   {
     "action": "run_worker", "projectId": null, "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
@@ -370,7 +370,7 @@
     "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null,
     "cursor": null, "limit": null, "kind": null, "claim": null, "detail": null,
     "workerTask": "Replace the sequential argument with a pointwise bound. Keep every boundary assumption.",
-    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null,
+    "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
     "replacementMap": null, "commentary": null, "idempotencyKey": "branch-run-1", "researcher": "Iris"
   },
   {
@@ -378,7 +378,7 @@
     "objective": null, "type": null, "constraints": null, "taskBudget": null, "factIds": null, "toStatus": null,
     "status": null, "reason": null, "handoff": null, "layer": null, "query": null, "fields": null, "cursor": null,
     "limit": null, "kind": null, "claim": null, "detail": null, "workerTask": null, "runId": "run-example-001",
-    "timeoutSeconds": null, "force": null, "targetStatement": null, "concludingFactId": null, "replacementMap": null,
+    "timeoutSeconds": null, "force": null, "targetStatement": null, "replacementMap": null,
     "commentary": null, "idempotencyKey": null, "researcher": "Iris"
   },
   {
@@ -387,7 +387,7 @@
     "factIds": ["d0fb9ec26403982b"], "toStatus": null, "status": null, "reason": null, "handoff": null, "layer": null,
     "query": null, "fields": null, "cursor": null, "limit": null, "kind": null, "claim": null, "detail": null,
     "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
-    "concludingFactId": null, "replacementMap": null,
+    "replacementMap": null,
     "commentary": "The proof now uses only the stated boundary hypotheses.", "idempotencyKey": null,
     "researcher": null
   },
@@ -398,7 +398,7 @@
     "reason": "The integration by parts changes the boundary orientation without changing the sign.", "handoff": null,
     "layer": null, "query": null, "fields": null, "cursor": null, "limit": null, "kind": null, "claim": null,
     "detail": null, "workerTask": null, "runId": null, "timeoutSeconds": null, "force": null, "targetStatement": null,
-    "concludingFactId": null, "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
+    "replacementMap": null, "commentary": null, "idempotencyKey": null, "researcher": null
   }
 ]
 ```
@@ -864,7 +864,7 @@ Editor 使用本入口。其余四角各自选择声明，只能操作该轮获�
 [
   {
     "projectId": "project-example-001", "branchId": "rb-0123456789ab", "taskId": "rt-0123456789ab",
-    "candidateRootFactIds": ["d0fb9ec26403982b"], "concludingFactId": null,
+    "candidateRootFactIds": ["d0fb9ec26403982b"],
     "replacementMap": [{"oldFactId": "7c5a91de8420b613", "newFactId": "d0fb9ec26403982b", "relation": "exact", "newAssumptions": null, "assumptionsConfirmed": null, "downstreamRebuiltFactIds": null, "note": null}],
     "detail": null
   }
@@ -916,29 +916,29 @@ Editor 使用本入口。其余四角各自选择声明，只能操作该轮获�
 [
   {
     "action": "list", "projectId": "project-example-001", "artifactId": null, "rootFactIds": null,
-    "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null, "artifactFamilyId": null,
+    "artifactKind": null, "targetStatement": null, "title": null, "artifactFamilyId": null,
     "setCanonical": null, "target": null, "confirm": null, "cursor": null, "detail": null
   },
   {
     "action": "get", "projectId": "project-example-001", "artifactId": "pa-0123456789ab", "rootFactIds": null,
-    "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null, "artifactFamilyId": null,
+    "artifactKind": null, "targetStatement": null, "title": null, "artifactFamilyId": null,
     "setCanonical": null, "target": null, "confirm": null, "cursor": null, "detail": "full"
   },
   {
     "action": "extract", "projectId": "project-example-001", "artifactId": null, "rootFactIds": ["d0fb9ec26403982b"],
-    "artifactKind": "goal_proof", "targetStatement": null, "title": null, "concludingFactId": null,
+    "artifactKind": "goal_proof", "targetStatement": null, "title": null,
     "artifactFamilyId": null, "setCanonical": false, "target": null, "confirm": null, "cursor": null, "detail": null
   },
   {
     "action": "extract", "projectId": "project-example-001", "artifactId": null, "rootFactIds": ["7c5a91de8420b613"],
     "artifactKind": "independent_result",
     "targetStatement": "For every integer $n\\geq 1$, $\\sum_{k=1}^n(2k-1)=n^2$.", "title": null,
-    "concludingFactId": null, "artifactFamilyId": null, "setCanonical": false, "target": null, "confirm": null,
+    "artifactFamilyId": null, "setCanonical": false, "target": null, "confirm": null,
     "cursor": null, "detail": null
   },
   {
     "action": "restore", "projectId": "project-example-001", "artifactId": "pa-0123456789ab", "rootFactIds": null,
-    "artifactKind": null, "targetStatement": null, "title": null, "concludingFactId": null, "artifactFamilyId": null,
+    "artifactKind": null, "targetStatement": null, "title": null, "artifactFamilyId": null,
     "setCanonical": null, "target": "family", "confirm": true, "cursor": null, "detail": null
   }
 ]

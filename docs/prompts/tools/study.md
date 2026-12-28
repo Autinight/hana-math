@@ -82,7 +82,7 @@
 | 所属工具 | 参数路径 | 类型 | 必填键 | 参数说明（英文） |
 |---|---|---|---|---|
 | `math_verification_report` | `verification_report` | 对象 | 是 | Assess the assigned question. In either issue list, incorrect identifies a false step, incomplete a missing justification and unresolved insufficient evidence. |
-| `math_verification_report` | `verification_report.summary` | 字符串 | 是 | Explain the implication from the verified conclusion to the target or identify the exact shortfall. |
+| `math_verification_report` | `verification_report.summary` | 字符串 | 是 | Explain how the verified conclusions together imply the full target, or identify the exact shortfall. |
 | `math_verification_report` | `verification_report.critical_errors` | 对象数组 | 是 | Defects that invalidate a step or contradict the stated assumptions. |
 | `math_verification_report` | `verification_report.critical_errors[].location` | 字符串 | 是 | Identify the line, equation or assertion at fault. |
 | `math_verification_report` | `verification_report.critical_errors[].issue` | 字符串 | 是 | Explain what fails and how it affects the conclusion. |

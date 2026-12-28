@@ -79,10 +79,13 @@ async function fixture(t, behavior = {}, seed = {}) {
       assert.ok(ctx === creator || ctx === main);
       if (behavior.getMainBinding) await behavior.getMainBinding(input);
       return { ...BINDING, ...behavior.binding }; },
-    async verifyCompletion(ctx, input) { callbacks.push({ name: 'verify', ctx, input }); assert.strictEqual(ctx, main);
-      return behavior.verify ? behavior.verify(input) : { verified: true, ...input, pin: { projectId: input.projectId, rootFactIds: input.factIds } }; },
-    async pinCompletion(pin) { callbacks.push({ name: 'pin', input: pin }); return { artifactKind: 'independent_result', coversOriginalGoal: false }; },
-    async stopWorkers(ctx, input) { callbacks.push({ name: 'stopWorkers', ctx, input }); assert.ok(ctx === creator || ctx === main); return behavior.stopWorkers ? behavior.stopWorkers(input) : { requested: true, cleanupPending: false }; },
+    async verifyCompletion(ctx, input, _guard, commit) {
+      callbacks.push({ name: 'verify', ctx, input }); assert.strictEqual(ctx, main);
+      await behavior.verify?.(input);
+      return commit({ coverageEvidence: { goalId: input.goalId }, pin: { projectId: input.projectId, rootFactIds: input.factIds } });
+    },
+    async pinCompletion(pin) { callbacks.push({ name: 'pin', input: pin }); return { artifactKind: 'goal_proof', coversOriginalGoal: true }; },
+    async stopWorkers(ctx, input) { callbacks.push({ name: 'stopWorkers', ctx, input }); return behavior.stopWorkers ? behavior.stopWorkers(input) : { requested: true, cleanupPending: false }; },
   };
   service = await createMainControlService(sdk, { ...dependencies, ...seed.options });
   t.after(async () => { for (const release of releases) release(); await flush(); await service.dispose(); });
@@ -538,25 +541,21 @@ test('early alarm coalesces locally until its original deadline without moving c
   assert.equal(f.count('getSchedule'), 1); assert.equal(f.count('unschedule'), 1); assert.equal(f.count('schedule'), 2); assert.equal(f.clock.timers.size, 0);
 });
 
-test('workerStop completion requires bound-main canonical fact receipts and stops workers using that same real ctx', async t => {
+test('only the bound Main can submit completion and approval withdraws its researchers', async t => {
   const behavior = {}, f = await fixture(t, behavior), s = await f.start(), args = { ...f.args(s), factIds: ['aaaaaaaaaaaaaaaa'] };
   await assert.rejects(f.service.complete(args, f.creator), { code: 'MAIN_CONTROL_FORBIDDEN' });
-  behavior.verify = async input => ({ verified: false, ...input });
-  await assert.rejects(f.service.complete(args, f.main), { code: 'MAIN_CONTROL_COMPLETION_UNVERIFIED' }); assert.equal((await f.status()).state, 'active');
-  behavior.verify = async input => ({ verified: true, ...input });
-  await assert.rejects(f.service.complete(args, f.main), { code: 'MAIN_CONTROL_COMPLETION_UNVERIFIED' });
-  behavior.verify = null; behavior.stopWorkers = async () => ({ requested: true, cleanupPending: true });
+  behavior.stopWorkers = async () => ({ requested: true, cleanupPending: true });
   const result = await f.service.complete(args, f.main); assert.equal(result.state, 'completed'); assert.deepEqual(result.completion.factIds, args.factIds);
   assert.equal(result.workerStop.cleanupPending, true); assert.equal(result.workerCleanupKnown, true);
   assert.equal(result.workerStopScope.generation, result.workerStop.generation);
   assert.deepEqual(result.workerStopScope.targets, [{ workerId: PERSON, runId: null, complete: true }]);
-  assert.strictEqual(f.callbacks.find(c => c.name === 'stopWorkers').ctx, f.main); assert.equal(f.count('send'), 1);
+  assert.equal(f.count('send'), 1);
   await assert.rejects(f.service.resume({ projectId: PROJECT }, f.creator), { code: 'MAIN_CONTROL_NOT_RESUMABLE' });
 });
 
-test('pause during narrative storage cannot publish a completion or stop researchers', async t => {
+test('pause during coverage review prevents a late verdict from completing the goal or stopping researchers', async t => {
   const entered = deferred(), release = deferred();
-  const f = await fixture(t, {}, { options: { onComplete: async () => { entered.resolve(); await release.promise; } } });
+  const f = await fixture(t, { verify: async () => { entered.resolve(); await release.promise; } });
   const args = { ...f.args(await f.start()), factIds: ['bbbbbbbbbbbbbbbb'] };
   const completing = assert.rejects(f.service.complete(args, f.main), { code: 'MAIN_CONTROL_STALE' });
   await entered.promise;

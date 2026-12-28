@@ -206,15 +206,15 @@ test('main-control-service complete invokes onComplete with validated narrative 
         identityConfirmed: true,
         privatePool: true,
       }),
-      verifyCompletion: async (_ctx, { projectId, factIds }) => ({
-        verified: true,
+      verifyCompletion: async (_ctx, { projectId, goalId, factIds }, _guard, commit) => commit({
+        coverageEvidence: { goalId },
         projectId,
         factIds,
         pin: { projectId, factIds }, factStatements: { [F2]: 'Main theorem statement' },
       }),
       pinCompletion: async pin => {
         assert.deepEqual(pin, { projectId: 'project-demo', factIds: [F2] });
-        return { artifactId: 'pa-123456789abc', coversOriginalGoal: false };
+        return { artifactId: 'pa-123456789abc', coversOriginalGoal: true };
       },
       stopWorkers: async () => ({ requested: true, cleanupPending: false }),
       onComplete: async payload => {

@@ -134,7 +134,6 @@ function workflowErrorReply(error, rawArgs = null, toolName = null) {
       ? `${opLabel} rejected${codeLabel}: ${coreRejection.safeReason}`
       : `${opLabel} rejected${codeLabel}.`;
   } else if ((toolName === 'submit_refinement_review' && classified.message)
-    || (code === 'PROOF_TARGET_COVERAGE_INCOMPLETE' && rawArgs?.taskId)
     || code === 'REFINEMENT_SCOPE_FACT_OUT_OF_CLOSURE') {
     message = classified.message;
   } else if (isHostOrFsError) {
@@ -199,7 +198,6 @@ const SUBMIT_REFINEMENT_REVIEW_RAW_SCHEMA = {
     branchId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     taskId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     candidateRootFactIds: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', pattern: FID_PATTERN } },
-    concludingFactId: { type: 'string', pattern: FID_PATTERN },
     replacementMap: {
       type: 'array',
       maxItems: 128,
@@ -262,7 +260,7 @@ const artifactActions = {
   list: actionFields(['projectId'], ['detail', 'cursor']),
   get: actionFields(['projectId', 'artifactId'], ['detail', 'cursor']),
   extract: actionFields(['projectId', 'rootFactIds', 'artifactKind'],
-    ['detail', 'targetStatement', 'title', 'concludingFactId', 'artifactFamilyId', 'setCanonical']),
+    ['detail', 'targetStatement', 'title', 'artifactFamilyId', 'setCanonical']),
   restore: actionFields(['projectId', 'artifactId', 'confirm'], ['detail', 'target']),
 };
 const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
@@ -277,7 +275,6 @@ const MANAGE_PROOF_ARTIFACT_RAW_SCHEMA = {
     artifactKind: { type: 'string', enum: ['independent_result', 'goal_proof'] },
     targetStatement: { type: 'string', minLength: 1, maxLength: MAX_TARGET_STATEMENT_BYTES },
     title: { type: 'string', minLength: 1, maxLength: 160 },
-    concludingFactId: { type: 'string', pattern: FID_PATTERN },
     artifactFamilyId: { type: 'string', minLength: 1, maxLength: 96, pattern: SHORT_ID_PATTERN },
     setCanonical: { type: 'boolean' },
     target: { type: 'string', enum: ['canonical', 'family'] },
@@ -377,7 +374,7 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     const listed = await proofArtifacts.list({ projectId, refreshValidity: !rawArtifactId });
     const { artifacts, permissions } = listed;
     if (rawArtifactId) return resolveShortId(rawArtifactId, artifacts.map(a => a.artifactId), { entityType: 'artifact' }).id;
-    if (allowAutoBaseline && permissions.isCompleted && permissions.completionFactIds?.length === 1
+    if (allowAutoBaseline && permissions.canExtractGoalProof
       && (listed.total === 0 || (listed.total === 1 && artifacts[0]?.createdBy === 'refinement-auto'))) return null;
     throw fail(
       'REFINEMENT_NO_CANONICAL_ARTIFACT',
@@ -478,7 +475,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             branchId,
             taskId,
             factIds: cleaned.candidateRootFactIds,
-            ...(cleaned.concludingFactId ? { concludingFactId: cleaned.concludingFactId } : {}),
             ...(cleaned.replacementMap ? { replacementMap: cleaned.replacementMap } : {}),
           }, ctx);
 
@@ -491,7 +487,6 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
             status: prep.task.status || 'review_ready',
             reviewId: prep.reviewId,
             reviewDigest: prep.reviewDigest,
-            concludingFactId: prep.candidateReview?.concludingFactId ?? null,
             metrics: prep.diff?.metrics ?? null,
             prunedCount: prep.diff?.prunePreview?.prunedFactIds?.length ?? 0,
             ...REFINEMENT_REVIEW_DELIVERY,
@@ -686,9 +681,9 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
               'WORKFLOW_INVALID_INPUT', 'rootFactIds is required for action "extract".');
             check(typeof cleaned.artifactKind === 'string' && cleaned.artifactKind.length > 0,
               'WORKFLOW_INVALID_INPUT', 'artifactKind is required for action "extract".');
-            const deriveTarget = input.targetStatement === null && cleaned.artifactKind === 'goal_proof' && cleaned.rootFactIds.length === 1;
+            const deriveTarget = input.targetStatement === null && cleaned.artifactKind === 'goal_proof';
             check(deriveTarget || cleaned.targetStatement?.trim(),
-              'WORKFLOW_INVALID_INPUT', 'targetStatement is required except for single-root goal_proof extraction.');
+              'WORKFLOW_INVALID_INPUT', 'targetStatement is required except for goal_proof extraction.');
           }
 
           if (action === 'extract') options.targetStatement ??= null;

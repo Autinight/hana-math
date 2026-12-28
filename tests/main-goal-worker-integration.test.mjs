@@ -143,9 +143,14 @@ async function fixture(t, behavior = {}) {
         await behavior.holdVerifier.promise;
         if (session.aborted) return;
       }
-      if (behavior.verifierTurn) await behavior.verifierTurn(session, tool);
-      const report = behavior.report ?? REPORT;
-      good(await tool('math_verification_report', report, session.context)); text = 'Review submitted.';
+      if (session.toolNames.includes('math_coverage_report')) {
+        const report = await behavior.coverageTurn(session, tool);
+        good(await tool('math_coverage_report', report, session.context));
+      } else {
+        if (behavior.verifierTurn) await behavior.verifierTurn(session, tool);
+        good(await tool('math_verification_report', behavior.report ?? REPORT, session.context));
+      }
+      text = 'Review submitted.';
     }
     if (session.aborted) return;
     session.streaming = false;
@@ -171,7 +176,10 @@ async function fixture(t, behavior = {}) {
     sessions: {
       async create(input) {
         const caller = scope.getStore();
-        if (caller?.kind === 'model-tool') {
+        if (caller?.kind === 'model-tool' && caller.name === 'goal' && caller.action === 'complete') {
+          assert.equal(input.agentId, 'saved-verifier');
+          assert.match(input.kind, /^math-coverage:/);
+        } else if (caller?.kind === 'model-tool') {
           assert.equal(input.agentId, 'saved-main');
           assert.equal(caller.context, origin);
           assert.deepEqual([caller.name, caller.action, caller.newMain], ['math_goal', 'resume', true]);
@@ -538,11 +546,36 @@ test('Objective integration: one session gets two results and a rejection, chang
     if (projectId === h.pid) settled.resolve();
   });
   t.after(unsubscribe);
-  const done = await main('goal', { action: 'complete', factIds: [first, second], narrative: 'Together both cases settle the question.' });
+  const narrative = 'Together both cases settle the question.';
+  h.behavior.coverageTurn = async (s, invoke) => {
+    const read = async path => good(await invoke('math_material_read', { path }, s.context)).content;
+    assert.equal(await read('STATEMENT.md'), 'Research the equality case.');
+    const candidate = JSON.parse(await read('PROOF.md'));
+    if (candidate.conclusions.length === 1) return {
+      verdict: 'wrong', repair_hints: 'Address the omitted case.',
+      verification_report: { summary: 'The claim is incomplete.', critical_errors: [],
+        gaps: [{ location: 'Equality', issue: 'The second case is missing.' }] },
+    };
+    assert.deepEqual(candidate.conclusions.map(c => c.factId).sort(), [first, second].sort());
+    assert.equal(candidate.narrative, narrative);
+    return REPORT;
+  };
+  const partial = await main('goal', { action: 'complete', factIds: [first] });
+  const rejection = await h.wait('task:' + partial.coverageTaskId);
+  assert.equal(rejection.status, 'failed');
+  assert.match(rejection.error, /The second case is missing/);
+  assert.equal((await main('goal', { action: 'status' })).state, 'active');
+  assert.equal((await h.project.proofArtifacts.list({ projectId: h.pid })).total, 0);
+
+  const pending = await main('goal', { action: 'complete', factIds: [first, second], narrative });
+  assert.equal(pending.status, 'verifying_coverage');
+  const receipt = await h.wait('task:' + pending.coverageTaskId);
+  assert.equal(receipt.status, 'completed', receipt.error);
+  const done = receipt.result;
   assert.equal(done.state, 'completed');
   assert.deepEqual(done.completion.factIds, [first, second]);
-  assert.equal(done.completion.artifact?.artifactKind, 'independent_result', JSON.stringify(done.completion));
-  assert.equal(done.completion.artifact.coversOriginalGoal, false);
+  assert.equal(done.completion.artifact?.artifactKind, 'goal_proof', JSON.stringify(done.completion));
+  assert.equal(done.completion.artifact.coversOriginalGoal, true);
   const frozen = await h.project.proofArtifacts.get({ projectId: h.pid, artifactId: done.completion.artifact.artifactId });
   assert.equal(frozen.artifact.proofManifest.proofIds[second], proofId);
   assert.equal(frozen.artifact.facts.find(f => f.factId === first).statement, statement);

@@ -510,11 +510,9 @@ export function createRefinementDecisions({
       const baseWasCanonical = listedBefore.canonicalArtifactId === branch.baseArtifactId;
       const shouldPromoteCanonical = typeof promoteCanonical === 'boolean' ? promoteCanonical : baseWasCanonical;
 
-      // Determine merged artifactKind: if base was goal_proof and we have coverage evidence / verifier attestation,
-      // keep goal_proof; otherwise fall back cleanly to independent_result when base was independent_result.
       const mergedKind = baseArtifact.artifactKind;
       let verifierCoverageAttestation = null;
-      if (candidateReview.coverageVerification || candidateReview.hasVerifierCoverageAttestation) {
+      if (mergedKind === 'goal_proof') {
         const ticket = coverageTickets.get(ticketKey(projectId, branch.branchId, taskId));
         check(ticket?.reviewId === candidateReview.reviewId && ticket.reviewDigest === liveReviewDigest,
           'REFINEMENT_COVERAGE_EXPIRED', 'Coverage credential expired. Resubmit this candidate with submit_refinement_review; no need to rerun refinement.');

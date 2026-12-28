@@ -53,7 +53,7 @@
 | 注册名与文案 | 会话 | 用途 | 调用样例 |
 |---|---|---|---|
 | [`start_refinement`](tools/proof.md#t43-start_refinement) | 外部（按权限） | 直接启动与已保存计划分开 | [T43](calls.md#t43-start_refinement) |
-| [`submit_refinement_review`](tools/proof.md#t44-submit_refinement_review) | Refiner | 分支审核与额外覆盖检查 | [T44](calls.md#t44-submit_refinement_review) |
+| [`submit_refinement_review`](tools/proof.md#t44-submit_refinement_review) | Refiner | 分支审核与原题覆盖核验 | [T44](calls.md#t44-submit_refinement_review) |
 | [`create_paper_from_artifact`](tools/proof.md#t45-create_paper_from_artifact) | 外部（按权限） | 以固定版本和哈希建稿 | [T45](calls.md#t45-create_paper_from_artifact) |
 | [`fork_project_from_proof`](tools/proof.md#t46-fork_project_from_proof) | 外部（按权限） | 同题换代与另题派生 | [T46](calls.md#t46-fork_project_from_proof) |
 | [`manage_proof_artifact`](tools/proof.md#t47-manage_proof_artifact) | 外部（按权限） | 有效性、原题覆盖与指针选择 | [T47](calls.md#t47-manage_proof_artifact) |

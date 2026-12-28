@@ -395,17 +395,17 @@ test('Objective completion waits in the Project FIFO, rejects revoked and missin
   await assert.rejects(fs.readFile(file), { code: 'ENOENT' });
   assert.equal((await f.service.goal('status', { projectId }, origin)).completion, null);
   await f.service.goal('resume', { projectId }, origin);
-  const result = await complete(accepted);
+  const result = await f.finishCoverage(await complete(accepted));
   assert.equal(result.state, 'completed'); assert.deepEqual(result.completion.factIds, [accepted]);
-  assert.equal(result.completion.artifact?.artifactKind, 'independent_result', JSON.stringify(result.completion));
-  assert.equal(result.completion.artifact.coversOriginalGoal, false);
-  assert.equal(result.completionSemantics.appCheck, 'verified-dependency-closure');
+  assert.equal(result.completion.artifact?.artifactKind, 'goal_proof', JSON.stringify(result.completion));
+  assert.equal(result.completion.artifact.coversOriginalGoal, true);
+  assert.equal(result.completionSemantics.appCheck, 'independent-goal-coverage');
   const handoff = await fs.readFile(file, 'utf8');
   assert.ok(handoff.includes(narrative));
   const other = await f.create(automatic);
   const { fact } = seedFacts(path.join(f.dataDir, 'context/projects', other.projectId, 'shared'), other.projectId,
     [{ key: 'fact', statement, proof: 'Private proof body.' }]);
-  const receipt = await f.service.invokeObjective('goal', { action: 'complete', factIds: [fact] }, other.context);
+  const receipt = await f.finishCoverage(await f.service.invokeObjective('goal', { action: 'complete', factIds: [fact] }, other.context));
   assert.equal(receipt.state, 'completed');
   const summary = await fs.readFile(path.join(f.dataDir, 'research/projects', other.projectId, 'RESEARCH_NARRATIVE.md'), 'utf8');
   assert.ok(summary.includes(fact + '\n' + statement), summary);

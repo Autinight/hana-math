@@ -785,27 +785,14 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
           requiresExplicitDecision: true,
         },
       };
+    case 'COVERAGE_BUSY':
+      return { category: 'recoverable_state', retryable: false,
+        message: 'An independent coverage check is already running. Await its result before submitting another candidate.' };
     case 'PROOF_TARGET_COVERAGE_INCOMPLETE':
-      if (submission) return { category: 'recoverable_state', retryable: false,
-        message: 'Choose the conclusion that covers the entire target from candidateRootFactIds and resubmit with its concludingFactId.' };
-      return {
-        category: branchId && taskId ? 'recoverable_state' : 'user_decision_required',
-        retryable: false,
-        message: taskId && !refiner
-          ? 'Check the task and ask the Refiner to resubmit the candidate with a concludingFactId that establishes the whole target.'
-          : 'Select a verified conclusion that covers the entire target and pass its root ID as concludingFactId.',
-        ...(taskId && (projectId || refiner) ? { recovery: {
-          tool: refinementTool, action: 'task_get',
-          arguments: { ...(projectId && { projectId }), taskId },
-          requiresUserApproval: false,
-        } } : {}),
-        ...(details ? { details } : {}),
-      };
     case 'PROOF_TARGET_COVERAGE_UNVERIFIED':
       return {
-        category: branchId && taskId ? 'recoverable_state' : 'user_decision_required',
-        retryable: false,
-        message: 'Keep the original Goal unchanged. Submit a verified concluding fact that implies the entire Goal, or extract an independent_result. Human approval cannot establish coverage.',
+        category: 'recoverable_state', retryable: false,
+        message: 'Goal proofs require independent coverage of the original problem. For extraction, use the complete set of Facts and proof versions verified at completion.',
         ...(details ? { details } : {}),
       };
     case 'PROOF_RESTORE_CONFIRMATION_REQUIRED':

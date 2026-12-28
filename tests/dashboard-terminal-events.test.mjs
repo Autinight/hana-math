@@ -376,7 +376,7 @@ async function goalFixture(t, behavior = {}, files = new Map()) {
     store, clock,
     nextMonitorActivation: () => ++activation, onDashboardTerminal: behavior.onDashboardTerminal,
     authorize: ctx => ctx === creator ? 'creator' : ctx === main ? 'main' : null,
-    getMainBinding: () => binding, verifyCompletion: (_ctx, args) => ({ ...args, verified: true, pin: args }),
+    getMainBinding: () => binding, verifyCompletion: (_ctx, args, _guard, commit) => commit({ coverageEvidence: { goalId: args.goalId }, pin: args }),
     pinCompletion: async () => ({ artifactId: 'pa-123456789abc', coversOriginalGoal: false }),
     stopWorkers: behavior.stopWorkers ?? (() => ({ requested: true, cleanupPending: Boolean(behavior.observe) })),
     captureWorkerStopScope: () => ({ targets: [{ workerId: 'person-' + 'a'.repeat(32), runId: null, complete: true }] }),

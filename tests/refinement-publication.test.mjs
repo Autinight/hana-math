@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createProofArtifactService } from '../packages/hana-math/proof-artifact-service.mjs';
 import { createProofRefinementService } from '../packages/hana-math/proof-refinement-service.mjs';
-import { proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { approveCoverage, completedProof, proofCoreCaller, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 const projectId = 'proj-a2-baseline';
 const targetStatement = 'Target theorem T holds for all synthetic n >= 1.';
@@ -29,9 +29,10 @@ async function prepareReview(t, decision, {
   const { base } = seedFacts(sharedRoot, projectId, [
     { key: 'base', statement: targetStatement, proof: 'Original proof of T.' },
   ]);
+  const completion = goalProof ? await completedProof(dataDir, projectId, targetStatement, [base]) : {};
   const resolveProjectState = async () => ({
     state: goalProof ? 'completed' : 'paused',
-    completionFactIds: goalProof ? [base] : [],
+    ...completion,
     title: 'Synthetic A2 Baseline Project',
     exists: true, problemText: targetStatement,
   });
@@ -43,7 +44,7 @@ async function prepareReview(t, decision, {
     const options = { dataDir, callCore, resolveProjectState };
     const proofArtifacts = { ...createProofArtifactService(options) };
     const proofRefinement = createProofRefinementService({
-      ...options, proofArtifacts, verifyGoalCoverage, onDiscoveryReviewCreated,
+      ...options, proofArtifacts, verifyGoalCoverage: verifyGoalCoverage ?? approveCoverage, onDiscoveryReviewCreated,
     });
     return { proofArtifacts, proofRefinement };
   }
@@ -54,7 +55,6 @@ async function prepareReview(t, decision, {
     artifactKind: goalProof ? 'goal_proof' : 'independent_result',
     title: 'Base Proof', description: 'Initial synthetic proof.',
     setCanonical: goalProof,
-    ...(goalProof ? { concludingFactId: base } : {}),
   });
   const objective = 'Simplify proof using helper lemma H';
   const { branch } = await proofRefinement.createBranch({
@@ -69,7 +69,7 @@ async function prepareReview(t, decision, {
   }
 
   const prepare = (commentary) => proofRefinement.prepareCandidateReview({
-    projectId, branchId, taskId, candidateRootFactIds: [root], targetStatement, concludingFactId: root, commentary,
+    projectId, branchId, taskId, candidateRootFactIds: [root], targetStatement, commentary,
   });
   const approval = (review) => ({
     projectId, taskId, decision, confirmed: true,
@@ -148,7 +148,7 @@ test('merge_promote rejects changed external_refs even with verifier coverage at
   const verifyGoalCoverage = t.mock.fn(async () => ({
     verdict: 'correct',
     verifierSessionId: 'verifier-sess-a2a-1',
-    summary: 'Synthetic verifier confirmed concluding fact covers target theorem T.',
+    summary: 'The implication holds for all required integers.',
   }));
   const ws = await rejectReferenceDrift(t, 'merge_promote', {
     goalProof: true, verifyGoalCoverage,
@@ -157,7 +157,7 @@ test('merge_promote rejects changed external_refs even with verifier coverage at
       proof: 'Refined goal proof of T from helper lemma H.',
     },
   });
-  assert.equal(ws.candidate.hasVerifierCoverageAttestation, true);
+  assert.equal(ws.candidate.coverageVerification.verifierSessionId, 'verifier-sess-a2a-1');
 });
 
 async function readIndex(dir) {

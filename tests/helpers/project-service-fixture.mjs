@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { approveCoverage } from './proof-core-fixture.mjs';
 import { fixtureFactPage } from '../fact-page-fixture.mjs';
 import { createContextService } from '../../packages/hana-math/context-service.mjs';
 import { createProjectService } from '../../packages/hana-math/project-service.mjs';
@@ -143,10 +144,12 @@ export async function fixture(t, behavior = {}) {
         if (behavior.disposeHandler) dispose.disposeAsync = async () => { await behavior.disposeHandler(key); dispose(); }; return dispose; },
       async create(input) {
         calls.tasks.push(input); assert.ok(!Object.hasOwn(input, 'parentSessionId')); assert.ok(!Object.hasOwn(input, 'parentSessionPath'));
-        if (input.scope === 'session') assert.equal(input.callToken, origin.callToken);
+        const parent = input.callToken === origin.callToken ? { sessionId: 'creator-stable', path: origin.sessionPath }
+          : [...host.values()].find(s => input.callToken === 'opaque-main-token-' + s.sessionId);
+        if (input.scope === 'session') assert.ok(parent);
         else { assert.equal(input.scope, 'app'); assert.equal(input.delivery, 'none'); assert.equal(input.callToken, undefined); }
         const taskId = `task-${calls.tasks.length}`, row = { ...input, taskId, pluginId: APP, status: 'pending',
-          parentSessionId: input.scope === 'session' ? 'creator-stable' : null, parentSessionPath: input.scope === 'session' ? origin.sessionPath : null };
+          parentSessionId: parent?.sessionId ?? null, parentSessionPath: parent?.path ?? null };
         if (input.scope === 'app') {
           delete row.externalId;
           row.metadata = { ...input.metadata, externalId: input.externalId };
@@ -199,6 +202,7 @@ export async function fixture(t, behavior = {}) {
     return job;
   }
   const research = {
+    verifyGoalCoverage: approveCoverage,
     async prepareProjectWorkerHistory(identity, guard) {
       check(typeof guard === 'function', 'INVALID_INPUT');
       assertWorkerAdmission(guard);
@@ -354,8 +358,18 @@ export async function fixture(t, behavior = {}) {
       return record;
     }, { interval: 1 });
     const { main } = saved;
-    const context = main?.sessionPath ? { callToken: 'opaque-main-token', sessionPath: main.sessionPath } : null;
+    const context = main?.sessionPath ? { callToken: 'opaque-main-token-' + main.sessionId, sessionPath: main.sessionPath } : null;
     return { queued, status, main, context, projectId: queued.projectId };
   }
-  return { get service() { return service; }, open, create, contexts, profiles, sdk, host, agents, tasks, schedules, handlers, calls, jobs, completions, dataDir, behavior, research };
+  async function finishCoverage(pending) {
+    assert.equal(pending.status, 'verifying_coverage');
+    const task = await t.waitFor(() => {
+      const row = tasks.get(pending.coverageTaskId);
+      assert.ok(['completed', 'failed'].includes(row.status));
+      return row;
+    }, { interval: 2 });
+    assert.equal(task.status, 'completed', task.error);
+    return task.result;
+  }
+  return { get service() { return service; }, open, create, finishCoverage, contexts, profiles, sdk, host, agents, tasks, schedules, handlers, calls, jobs, completions, dataDir, behavior, research };
 }

@@ -33,6 +33,7 @@ import { createProjectStore } from './project/store.mjs';
 import { createProjectAccess } from './project/access.mjs';
 import { createProjectMainHandoff } from './project/main-handoff.mjs';
 import { createProjectWorkerControl } from './project/worker-control.mjs';
+import { createCoverageTasks } from './project/coverage-tasks.mjs';
 import { createProjectRefinementOrchestration } from './project/refinement-orchestration.mjs';
 import { createProjectSuccession } from './project/succession.mjs';
 import { createProjectWorkspaceDashboard } from './project/workspace-dashboard.mjs';
@@ -89,12 +90,13 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
       }
     },
   });
+  const verifyGoalCoverage = input => research.verifyGoalCoverage(input);
   const {
     proofArtifacts, proofRefinement, withFactMutationLock, setHorizonRevocationNotifier,
     setPaperRevocationNotifier, broadcastFactRevocation, broadcastMainCorrection,
   } = createProjectProofs({
     sdk, store, createCore, resolveProofProjectState, dataDir,
-    verifyGoalCoverage: input => research.verifyGoalCoverage(input),
+    verifyGoalCoverage,
     syncRefinementScope: (...args) => research.syncRefinementScope?.(...args),
   });
   let closing = false, disposed = false, disposal, disposeComplete = false;
@@ -339,7 +341,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   async function disposeInternal() {
     dashboard.unsubscribeDashboardEvents(); offWorkerEvents?.(); offPoolSettlement?.(); offRoster?.();
     closeSetupAdmission();
-    await refinementOrchestration.disposeCoverageJobs();
+    await coverageTasks.dispose();
     try {
       await dashboard.drainPublication();
     } catch { /* Timed out or refused publication does not hold shutdown open. */ }
@@ -418,7 +420,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     getGoals: () => goals,
   });
   const { inspectMainHandoff, checkRetiredMain, resumeWithNewMain, resumeSetup, acceptMainRebind, recoveryReadiness: checkMainReadiness, requireIdleWorkers } = mainHandoff;
+  const coverageTasks = createCoverageTasks({ sdk, bounded, openForBusiness, get, live });
   const refinementOrchestration = createProjectRefinementOrchestration({
+    scheduleCoverage: coverageTasks.schedule,
     sdk, pool, dispatch,
     store,
     dataDir,
@@ -502,7 +506,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     check(released && options.stopScope.targets.every(({ runId }) => runId === null || settled.has(runId)), 'MAIN_CONTROL_WORKER_STOP_UNCONFIRMED');
   }
   const { verifyCompletion, pinCompletion, onComplete } = createProjectCompletion({
-    boundMain, dataDir, store, location, queueCore, get, extract: proofArtifacts.extract,
+    boundMain, dataDir, store, location, queueCore, get, proofArtifacts, withFactMutationLock,
+    scheduleCoverage: coverageTasks.schedule, verifyGoalCoverage,
+    syncMainGoalCompleteDashboard: dashboard.syncMainGoalCompleteDashboard,
   });
   const { getMainBinding, recoveryReadiness } = createGoalRecovery({
     sdk, profiles, get, ready, live, authorize, save, freshProjects, reconcileCleanupOnlyRuns,
@@ -539,7 +545,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     },
     acceptMainRebind,
 
-    verifyCompletion, pinCompletion, onComplete,
+    verifyCompletion, pinCompletion, onComplete, coverageTasks,
     stopWorkers: async (_ctx, { projectId, force, scope, main, guard }) => {
       if (!scope) return stopWorkersInternal(projectId, force);
       const p = get(projectId);
@@ -557,7 +563,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     invokeTeam: objectives.main, notifyCorrection: objectives.corrected, reconcile: dispatch.reconcile,
     recoverObjectives: dispatch.recoverObjectives, notifyDashboard: publisher.notify,
     readReference: referenceReader.readObjective, syncGoalActiveDashboard: dashboard.syncGoalActiveDashboard,
-    syncMainGoalCompleteDashboard: dashboard.syncMainGoalCompleteDashboard,
     searchLiterature: literature.search,
   });
   const { doctor } = createProjectDoctor({

@@ -26,7 +26,7 @@ export async function startGoal(f, projectId, researchers = []) {
 export async function forkMain(f, projectId) {
   const { main } = JSON.parse(await fs.readFile(path.join(f.dataDir, 'research/projects', projectId, 'project.json')));
   assert.equal(f.host.get(main.sessionPath).sessionId, main.sessionId);
-  return { callToken: 'opaque-main-token', sessionPath: main.sessionPath };
+  return { callToken: 'opaque-main-token-' + main.sessionId, sessionPath: main.sessionPath };
 }
 
 export async function branchRefiner(f, projectId, branchId) {

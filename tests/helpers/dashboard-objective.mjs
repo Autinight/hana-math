@@ -21,7 +21,7 @@ export const proofCore = (binding, operation, args, dataDir) =>
 export async function completeDashboardGoal(f, { projectId, context }) {
   const { root } = seedFacts(path.join(f.dataDir, 'context/projects', projectId, 'shared'), projectId,
     [{ key: 'root', statement: 'A synthetic dashboard result.', author: 'Iris' }]);
-  const result = await f.service.invokeObjective('goal', { action: 'complete', factIds: [root] }, context);
+  const result = await f.finishCoverage(await f.service.invokeObjective('goal', { action: 'complete', factIds: [root] }, context));
   assert.equal(result.state, 'completed');
 }
 

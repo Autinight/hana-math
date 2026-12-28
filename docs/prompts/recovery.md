@@ -129,7 +129,7 @@
 | `REFINEMENT_SCOPE_CONFLICT`、`REFINEMENT_DEPENDENCY_CYCLE` | 分支约束 | The proposed dependencies violate the task scope or would introduce a cycle. Check the affected results before proceeding. |
 | `REFINEMENT_FROZEN_ORIGINAL_ERROR` | 基线疑错 | 转[Q4 冻结](refinement.md#q4-交回分支) |
 | `WORKFLOW_USER_DECISION_REQUIRED`、`REFINEMENT_NO_CANONICAL_ARTIFACT` | 缺版本选择或批准 | 只缺版本时转 T43、T45、T46 对应选版。需要判断时转[用户决定](receipts.md#五类错误) |
-| `PROOF_TARGET_COVERAGE_INCOMPLETE`、`PROOF_TARGET_COVERAGE_UNVERIFIED` | 结论根、覆盖未建立 | 转 [T44](tools/proof.md#t44-submit_refinement_review) 或 [T47](tools/proof.md#t47-manage_proof_artifact)。不得提示手动确认可取代覆盖 |
+| `PROOF_TARGET_COVERAGE_INCOMPLETE`、`PROOF_TARGET_COVERAGE_UNVERIFIED` | 结题证明版本不符或缺少覆盖凭据 | 转 [T44](tools/proof.md#t44-submit_refinement_review) 或 [T47](tools/proof.md#t47-manage_proof_artifact)。不得提示手动确认可取代覆盖 |
 | `REFINEMENT_REVIEW_STALE`、`REFINEMENT_COVERAGE_EXPIRED`、`REFINEMENT_BASELINE_CONFLICT` | 内容、凭证或基线变化 | 分支准备审核时转 [T44](tools/proof.md#t44-submit_refinement_review) 的送审漂移；外部决定时转 [T48](tools/proof.md#t48-decide_refinement_review) 的相应冲突，不能自动改为另存 |
 | `REFINEMENT_MERGE_REQUIRES_USER_APPROVAL` | 分支试图自行发布 | A task transition cannot publish this review. Leave publication to the separate external decision. |
 | `REFINEMENT_CONFIRMATION_REQUIRED`、`REFINEMENT_DECISION_CONFIRMATION_REQUIRED` | 明确本次确认对象 | 撤销转 T33，合并、另存与放弃转 T48。放弃不额外要求 `reviewId` |

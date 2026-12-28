@@ -19,7 +19,7 @@
 | 撤回成员 | Main 用 `team withdraw` 撤一人，`team disband` 撤一个课题的成员。外部 `math_project stop` 指定 `researcher` 停一人，省略则请求停止本项目所有 Worker，不关闭 Goal。 |
 | 停止研究 | 外部 `math_goal stop` 同时停调度并请求停止 Worker，已暂停也可直接停。`force: true` 请求强制终止，不证明清理完成。 |
 | 恢复研究 | 外部 `math_goal resume` 核对原停止范围和结算凭据，默认唤醒现任 Main。明确要求换任时才传 `newMain: true`。 |
-| 结题 | Main 用 `goal complete` 指定 `factIds`。[控制器](../../packages/hana-math/main-control-service.mjs)核实闭包后先记 `completed` 再固定成果。查 `completion.artifact` 或 `completion.publicationError`，不能从结题反推发布成功。外部 `math_project finalize` 另选主结果。 |
+| 结题 | Main 用 `goal complete` 指定 `factIds`。[控制器](../../packages/hana-math/main-control-service.mjs)通过会话任务独立核验整组结论。待审或未通过时保持 `active`，通过后记录 `completed` 再固定成果。查 `completion.artifact` 或 `completion.publicationError`。外部 `math_project finalize` 另选主结果。 |
 
 Director 和普通外部助手都能通过 `math_goal` 管理项目调度。Main 的 `goal` 只有 `status` 和 `complete`。App 内部角色不能借外部入口停止或恢复项目。
 

@@ -141,7 +141,6 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
   const EXTRACT_ALLOWED_KEYS = new Set([
     'artifactKind', 'rootFactIds', 'targetStatement', 'title', 'description',
     'artifactFamilyId', 'displayVersion', 'parentArtifactIds', 'setCanonical',
-    'concludingFactId', 'coverageBasis', 'missingConcludingFact', 'rootDirectlyCoversTarget',
   ]);
   const REFINEMENT_BRANCH_KEYS = new Set(['baseArtifactId', 'name', 'objective']);
   const REFINEMENT_TASK_KEYS = new Set(['branchId', 'type', 'objective', 'constraints', 'taskBudget']);

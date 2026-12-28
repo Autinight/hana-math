@@ -786,7 +786,6 @@ test('only the creator can change published proofs or approve the current refine
       artifactKind: null,
       targetStatement: null,
       title: null,
-      concludingFactId: null,
       artifactFamilyId: null, cursor: null,
       setCanonical: null,
       target: null,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyCoverage } from '../../packages/hana-math/proof/coverage.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -112,6 +113,19 @@ export function proofCoreCaller(dataDir, runId, author = 'refinement-test') {
     if (!ok) throw Object.assign(new Error(error.message), { code: error.code, coreError: error });
     return result;
   };
+}
+
+export const approveCoverage = async () => ({
+  verdict: 'correct', summary: 'Joint implication verified.', verifierSessionId: 'coverage-fixture',
+});
+
+// Supply the recorded verdict when exercising a service below the Goal controller.
+export async function completedProof(dataDir, projectId, targetStatement, rootFactIds) {
+  const candidateExtracted = await proofCoreCaller(dataDir, 'control-fixture')(projectId, 'proof_artifact_extract',
+    { rootFactIds, targetStatement, artifactKind: 'goal_proof' });
+  const goalId = 'goal-1';
+  const { attestation } = await verifyCoverage(approveCoverage, { projectId, goalId, candidateExtracted });
+  return { goalId, completionFactIds: rootFactIds, completionCoverage: attestation };
 }
 
 // The App bridge wraps Core errors, unlike a direct Python caller.

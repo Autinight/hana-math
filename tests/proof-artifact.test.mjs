@@ -10,7 +10,7 @@ import {
   buildProofArtifactZip,
 } from '../packages/hana-math/proof-artifact-export.mjs';
 import { publicArtifact } from '../packages/hana-math/refinement/public-view.mjs';
-import { proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
+import { completedProof, proofCoreCaller, readProofZip, seedFacts } from './helpers/proof-core-fixture.mjs';
 
 async function createSyntheticWorkspace(projectId, { state = 'paused', problemText = 'θ 图刚性与正高度合并端对' } = {}) {
   const rawTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hana-pa-test-'));
@@ -68,7 +68,7 @@ test('independent results can be canonical while only completed work can support
   const env = await createSyntheticWorkspace(pid, { state: 'paused' });
   try {
     let projectState = 'paused';
-    let completionFactIds = [];
+    let completion = { completionFactIds: [env.facts.fThetaRoot] };
     const svc = createProofArtifactService({
       dataDir: env.dataDir,
       callCore: env.callCore,
@@ -76,7 +76,7 @@ test('independent results can be canonical while only completed work can support
         exists: true,
         state: projectState,
         goalId: 'goal-1',
-        completionFactIds,
+        ...completion,
         completionAt: projectState === 'completed' ? 1797000000000 : null,
         title: 'Index-4 Rigidity',
         problemText: env.problemText,
@@ -144,7 +144,7 @@ test('independent results can be canonical while only completed work can support
     assert.equal(activeList.permissions.canRefine, false, 'active project must pause/stop before refinement');
 
     projectState = 'completed';
-    // Legacy completed project with NO completionFactIds -> MUST reject goal_proof
+    // An identical statement and a completed status alone cannot certify coverage.
     await assert.rejects(
       () => svc.extract({
         projectId: pid,
@@ -155,8 +155,7 @@ test('independent results can be canonical while only completed work can support
       (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
     );
 
-    // Bind authoritative Goal completion facts
-    completionFactIds = [env.facts.fThetaRoot];
+    completion = await completedProof(env.dataDir, pid, env.problemText, [env.facts.fThetaRoot]);
 
     await assert.rejects(
       () => svc.extract({
@@ -173,13 +172,12 @@ test('independent results can be canonical while only completed work can support
       artifactKind: 'goal_proof',
       rootFactIds: [env.facts.fThetaRoot],
       targetStatement: 'θ 图刚性与正高度合并端对',
-      coverageBasis: 'verified_concluding_fact',
       setCanonical: false,
     });
     assert.equal(goalCand.canonicalArtifactId, prevCanonBeforeCand, 'Major 01: setCanonical:false must not overwrite Canonical Pointer');
     assert.equal(goalCand.artifact.isCanonical, false);
     assert.equal(goalCand.artifact.coversOriginalGoal, true);
-    assert.equal(goalCand.artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
+    assert.equal(goalCand.artifact.validationSnapshot.coverageEvidence.contentHash, goalCand.artifact.contentHash);
 
     // Valid goal_proof with explicit setCanonical: true promotes Canonical Pointer
     const goalV1 = await svc.extract({
@@ -187,7 +185,6 @@ test('independent results can be canonical while only completed work can support
       artifactKind: 'goal_proof',
       rootFactIds: [env.facts.fThetaRoot],
       targetStatement: 'θ 图刚性与正高度合并端对',
-      coverageBasis: 'verified_concluding_fact',
       setCanonical: true,
     });
     assert.equal(goalV1.artifact.artifactKind, 'goal_proof');
@@ -218,14 +215,14 @@ test('restoring a family leaves other families intact and revoked proofs stay hi
   const pid = 'project-multi-fam';
   const env = await createSyntheticWorkspace(pid, { state: 'completed' });
   try {
+    const completion = await completedProof(env.dataDir, pid, env.problemText, [env.facts.fThetaRoot]);
     const makeSvc = () => createProofArtifactService({
       dataDir: env.dataDir,
       callCore: env.callCore,
       resolveProjectState: async () => ({
         exists: true,
         state: 'completed',
-        goalId: 'goal-1',
-        completionFactIds: [env.facts.fThetaRoot],
+        ...completion,
         completionAt: 1797000000000,
         title: 'Multi-Family Test',
         problemText: env.problemText,
@@ -244,8 +241,8 @@ test('restoring a family leaves other families intact and revoked proofs stay hi
     const g2 = await svc.extract({
       projectId: pid,
       artifactKind: 'goal_proof',
-      rootFactIds: [env.facts.fThetaRoot, env.facts.fVarRoot],
-      concludingFactId: env.facts.fThetaRoot,
+      rootFactIds: [env.facts.fThetaRoot],
+      title: 'Reissued proof',
       targetStatement: 'θ 图刚性与正高度合并端对',
       setCanonical: true,
     });
@@ -268,13 +265,12 @@ test('restoring a family leaves other families intact and revoked proofs stay hi
     });
     assert.equal(famA2.artifact.displayVersion, 'v1.1');
 
-    // Compare g1 vs g2
     const diff = await svc.compare({
       projectId: pid,
-      baseArtifactId: g1.artifact.artifactId,
-      candidateArtifactId: g2.artifact.artifactId,
+      baseArtifactId: famA1.artifact.artifactId,
+      candidateArtifactId: famA2.artifact.artifactId,
     });
-    assert.deepEqual(diff.structural.addedFactIds, [env.facts.fVarRoot]);
+    assert.deepEqual(diff.structural.addedFactIds, [env.facts.fOnesided]);
     assert.deepEqual(diff.structural.removedFactIds, []);
     assert.equal(diff.metrics.factCountDelta, 1);
 
@@ -424,146 +420,29 @@ test('standalone ZIP preserves the proof closure, checksums and citations', asyn
   }
 });
 
-test('a goal proof requires evidence for the original question and its concluding fact', async () => {
-  const pid = 'project-blocker01-reg';
-  const targetStmt = 'There exist infinitely many prime numbers.';
-  const env = await createSyntheticWorkspace(pid, {
-    state: 'completed',
-    problemText: targetStmt,
-  });
+test('re-extraction uses the independently reviewed problem and proof, including joint conclusions', async () => {
+  const projectId = 'project-joint-cases';
+  const problemText = 'Prove that the square of every real number is nonnegative.';
+  const env = await createSyntheticWorkspace(projectId, { state: 'completed', problemText });
   try {
-    const { fAdd1, fAdd2, fPrime, fEquivalent } = seedFacts(env.sharedRoot, pid, [
-      { key: 'fPrime', statement: targetStmt, proof: 'Synthetic proof of the original target.' },
-      { key: 'fEquivalent', statement: 'The set of primes is infinite.', proof: 'Synthetic alternate statement.' },
-      { key: 'fAdd1', statement: '1 + 1 = 2', proof: 'Peano arithmetic.', intuition: 'Synthetic test intuition.' },
-      { key: 'fAdd2', statement: '2 + 1 = 3', proof: 'Follows from 1 + 1 = 2.', preds: ['fAdd1'], intuition: 'Synthetic test intuition.' },
+    const { zero, other } = seedFacts(env.sharedRoot, projectId, [
+      { key: 'zero', statement: 'The square of zero is zero.' },
+      { key: 'other', statement: 'The square of a nonzero real number is positive.' },
     ]);
-
-    let liveCompletionIds = [fAdd2];
+    const reviewed = await completedProof(env.dataDir, projectId, problemText, [zero, other]);
     const svc = createProofArtifactService({
-      dataDir: env.dataDir,
-      callCore: env.callCore,
-      resolveProjectState: async () => ({
-        exists: true,
-        state: 'completed',
-        goalId: 'goal-primes',
-        completionFactIds: liveCompletionIds,
-        completionAt: 1797000000000,
-        title: 'Infinitely Many Primes',
-        problemText: env.problemText,
-      }),
+      dataDir: env.dataDir, callCore: env.callCore,
+      resolveProjectState: async () => ({ exists: true, state: 'completed', problemText, ...reviewed }),
     });
-
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [fAdd2],
-        targetStatement: 'There exist infinitely many prime numbers.',
-        setCanonical: false,
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-    // Double-root with explicit concludingFactId = fAdd2 -> STILL REJECTED
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [fAdd1, fAdd2],
-        concludingFactId: fAdd2,
-        targetStatement: 'There exist infinitely many prime numbers.',
-        setCanonical: true,
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-
-    // Same fact extracted as independent_result is still allowed
-    const ind = await svc.extract({
-      projectId: pid,
-      artifactKind: 'independent_result',
-      rootFactIds: [fAdd2],
-      targetStatement: '2 + 1 = 3',
-    });
-    assert.equal(ind.canonicalArtifactId, null);
-
-    // Even a matching Fact cannot redefine the project target.
-    await assert.rejects(svc.extract({
-      projectId: pid, artifactKind: 'goal_proof', rootFactIds: [fAdd2], targetStatement: '2 + 1 = 3.',
-    }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
-    liveCompletionIds = [fPrime];
-    // Valid goal_proof with matching statement + authoritative completionFactIds
-    const validGoal = await svc.extract({
-      projectId: pid,
-      artifactKind: 'goal_proof',
-      rootFactIds: [fPrime],
-      targetStatement: targetStmt,
-      setCanonical: false,
-    });
-    assert.equal(validGoal.canonicalArtifactId, null, 'setCanonical:false must not promote');
-    assert.equal(validGoal.artifact.validationSnapshot.coverageEvidence.basis, 'goal_completion_exact_statement');
-
-    // Restore re-checks coverageEvidence against live completionFactIds: if removed from completionFactIds -> BLOCKED
-    liveCompletionIds = [];
-    await assert.rejects(
-      () => svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-
-    // Once restored in authoritative completionFactIds -> Restore succeeds
-    liveCompletionIds = [fPrime];
-    const promoted = await svc.restore({ projectId: pid, artifactId: validGoal.artifact.artifactId });
-    assert.equal(promoted.canonicalArtifactId, validGoal.artifact.artifactId);
-
-    // Plain forged JSON attestation MUST be rejected; only trusted branded attestation is accepted
-    const { normalizeStatement, mintVerifierCoverageAttestation } = await import('../packages/hana-math/proof-artifact-service.mjs');
-    const { createHash } = await import('node:crypto');
-    const targetSha = createHash('sha256').update(normalizeStatement(targetStmt), 'utf8').digest('hex');
-    const equivalent = await svc.extract({
-      projectId: pid, artifactKind: 'independent_result', rootFactIds: [fEquivalent],
-      targetStatement: 'The set of primes is infinite.',
-    });
-    const factSha = equivalent.artifact.proofManifest.factDigests[fEquivalent];
-    const forgedPayload = {
-      verdict: 'correct',
-      verifierSessionId: 'forged-sess',
-      goalId: 'goal-primes',
-      concludingFactId: fEquivalent,
-      concludingFactSha256: factSha,
-      targetStatementSha256: targetSha,
-    };
-    await assert.rejects(
-      () => svc.extract({
-        projectId: pid,
-        artifactKind: 'goal_proof',
-        rootFactIds: [fEquivalent],
-        targetStatement: targetStmt,
-        setCanonical: false,
-        verifierCoverageAttestation: forgedPayload,
-      }),
-      (err) => err.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-    await assert.rejects(svc.extract({
-      projectId: pid, artifactKind: 'goal_proof', rootFactIds: [fEquivalent], targetStatement: targetStmt,
-      parentArtifactIds: [validGoal.artifact.artifactId], refinementMetadata: { baseArtifactId: validGoal.artifact.artifactId },
-      verifierCoverageAttestation: mintVerifierCoverageAttestation({ ...forgedPayload, goalId: 'wrong-goal' }),
-    }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
-    const attested = await svc.extract({
-      projectId: pid,
-      artifactKind: 'goal_proof',
-      rootFactIds: [fEquivalent],
-      targetStatement: targetStmt,
-      setCanonical: false,
-      verifierCoverageAttestation: mintVerifierCoverageAttestation({
-        verifierSessionId: 'ver-sess-001',
-        goalId: 'goal-primes',
-        concludingFactId: fEquivalent,
-        concludingFactSha256: factSha,
-        targetStatementSha256: targetSha,
-      }),
-    });
-    assert.equal(attested.artifact.validationSnapshot.coverageEvidence.basis, 'verifier_coverage_attestation');
-    assert.equal(attested.canonicalArtifactId, validGoal.artifact.artifactId, 'setCanonical:false must not overwrite existing canonical');
-
+    const request = { projectId, artifactKind: 'goal_proof', rootFactIds: [other, zero] };
+    const { artifact } = await svc.extract(request);
+    assert.equal(artifact.targetStatement, problemText);
+    assert.equal(artifact.coversOriginalGoal, true);
+    await assert.rejects(svc.extract({ ...request, targetStatement: 'The square of zero is zero.' }),
+      { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
+    await assert.rejects(svc.extract({ ...request, rootFactIds: [other] }), { code: 'PROOF_TARGET_COVERAGE_INCOMPLETE' });
+    reviewed.completionCoverage = { ...reviewed.completionCoverage, contentHash: '0'.repeat(64) };
+    await assert.rejects(svc.extract(request), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
     await svc.dispose();
   } finally {
     await env.cleanup();

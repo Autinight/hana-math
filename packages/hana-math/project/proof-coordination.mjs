@@ -101,7 +101,7 @@ export function createProjectProofs({
     dataDir,
     createCore,
     proofArtifacts,
-    verifyGoalCoverage: input => verifyGoalCoverage(input),
+    verifyGoalCoverage,
     withFactMutationLock,
     resolveProjectState: resolveProofProjectState,
     internalRevokeAuthority: INTERNAL_REVOKE_AUTHORITY,

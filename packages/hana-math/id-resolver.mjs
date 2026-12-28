@@ -292,7 +292,6 @@ export function summarizeWorkflowResult(kind, payload, detail = 'summary') {
       status: payload.status,
       reviewId: payload.reviewId,
       reviewDigest: payload.reviewDigest,
-      concludingFactId: payload.concludingFactId ?? null,
       metrics: payload.metrics ?? null,
       prunedCount: payload.prunedCount ?? 0,
       ...REFINEMENT_REVIEW_DELIVERY,

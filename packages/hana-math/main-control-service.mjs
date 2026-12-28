@@ -79,8 +79,8 @@ function validateRecord(m, projectId) {
  * authorize(ctx, {projectId, action}) -> 'creator' | 'main'
  * getMainBinding(ctx, {projectId}) -> already verified saved main binding
  * getResearchMode(projectId) -> current project mode (synchronous, optional)
- * verifyCompletion(ctx, {projectId, factIds}) -> {verified:true, projectId, factIds, pin}
- * The adapter verifies the dependency closure. Publication records coverage separately.
+ * verifyCompletion(ctx, request, guard, commit) schedules an independent Goal review.
+ * Only a current, accepted review may call commit. Worker shutdown uses the saved project scope.
  * stopWorkers(ctx, {projectId, force, scope?, main?, guard?}) -> {requested:true, cleanupPending:boolean}
  * A supplied scope restricts a creator retry to the original interrupted runs.
  * captureWorkerStopScope({projectId}) -> {targets:[{workerId,runId,complete}]},
@@ -97,7 +97,7 @@ function validateRecord(m, projectId) {
  * or trusted infrastructure. This implementation does not create a root task.
  */
 export async function createMainControlService(sdk, { authorize, getMainBinding, verifyCompletion, stopWorkers, recoveryReadiness,
-  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onComplete, pinCompletion, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind,
+  captureWorkerStopScope, observeWorkerStopScope, nextMonitorActivation, onDashboardTerminal, onComplete, pinCompletion, coverageTasks, getStartupKickoff, onStartupKickoffAccepted, acceptMainRebind,
   getResearchMode, verifyRecipient, checkOutstanding, teamStatus, includesProject, inspectMainHandoff, checkRetiredMain,
   store = createContextStore(sdk.dataDir), clock = { now: () => Date.now(), setTimeout, clearTimeout } } = {}) {
   check([authorize, getMainBinding, verifyCompletion, stopWorkers].every(f => typeof f === 'function')
@@ -317,6 +317,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const mainHandoff = inspectMainHandoff?.(p.meta);
     const { handoffWake: wake, ...snapshot } = copy(p.meta);
     delete snapshot.due;
+    const verifiedCoverage = Boolean(snapshot.completion?.coverageEvidence);
+    delete snapshot.completion?.coverageEvidence;
+    const coverageTaskId = coverageTasks?.goalTaskId(p.meta.projectId, p.meta.generation);
+    if (coverageTaskId) snapshot.coverageTaskId = coverageTaskId;
     if (mainHandoff?.state === 'committed') mainHandoff.wakeState = 'not-sent';
     if (mainHandoff?.state === 'aligned' && wake) {
       mainHandoff.wakeState = wake.state === 'not-sent' && p.sendJob ? 'pending' : wake.state;
@@ -328,9 +332,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       goalCleanupPending: goalCleanupPending(p),
       workerCleanupKnown: typeof p.meta.workerStop.cleanupPending === 'boolean',
       ...(state === 'completed' ? { completionSemantics: {
-        decisionBy: 'bound-main', appCheck: 'verified-dependency-closure',
-        targetCoverage: snapshot.completion?.artifact?.coversOriginalGoal === true ? 'verified'
-          : snapshot.completion?.artifact ? 'not-established' : 'unconfirmed',
+        ...(verifiedCoverage
+          ? { submittedBy: 'bound-main', decisionBy: 'independent-verifier', appCheck: 'independent-goal-coverage', targetCoverage: 'verified' }
+          : { decisionBy: 'bound-main', appCheck: 'verified-dependency-closure',
+            targetCoverage: snapshot.completion?.artifact?.coversOriginalGoal === false ? 'not-established' : 'unconfirmed' }),
         publication: snapshot.completion?.artifact ? 'recorded' : snapshot.completion?.publicationError ? 'failed' : 'unconfirmed',
         operatorFinalize: { performedByThisAction: false, observedState: 'unknown' },
       } } : {}) };
@@ -389,7 +394,10 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     try { return delivery.notify(p, event, options); } catch { return false; }
   }
   async function block(p, error) {
-    if (p.meta.state === 'active') { p.ready = false; p.meta.state = 'blocked'; p.meta.generation++; }
+    if (p.meta.state === 'active') {
+      coverageTasks?.cancelGoal(p.meta.projectId, p.meta.generation);
+      p.ready = false; p.meta.state = 'blocked'; p.meta.generation++;
+    }
     cancelAlarmCallback(p.alarm);
     p.meta.error ||= code(error); await save(p).catch(() => {});
     await cleanupAlarm(p, p.alarm).catch(() => {});
@@ -840,6 +848,7 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
       p.dashboardTerminalNotified = false;
     }
     p.restartGuard = null; p.recoveryReview = false;
+    if (state !== 'completed') coverageTasks?.cancelGoal(p.meta.projectId, p.meta.generation);
     p.ready = false; p.meta.generation++; p.meta.state = state;
     p.pendingEvents.length = 0; p.wake = null;
     const generation = p.meta.generation;
@@ -961,41 +970,39 @@ export async function createMainControlService(sdk, { authorize, getMainBinding,
     const narrative = validateCompletionNarrative(args.narrative);
     await auth('complete', args, ctx, ['main']);
     const p = get(args.projectId);
-    exactGoal(p, args);
-    check(active(p), 'MAIN_CONTROL_INACTIVE');
-    const ids = [...args.factIds];
-    const result = await bounded(Promise.resolve().then(() => verifyCompletion(ctx, { projectId: args.projectId, factIds: ids })), 60000);
-    exactGoal(p, args);
-    check(active(p), 'MAIN_CONTROL_INACTIVE');
-    check(result?.verified === true && result.projectId === p.meta.projectId && Array.isArray(result.factIds)
-      && result.factIds.length === ids.length && ids.every(id => result.factIds.includes(id))
-      && object(result.pin) && typeof pinCompletion === 'function', 'MAIN_CONTROL_COMPLETION_UNVERIFIED');
-    const completedAt = now();
-    const completion = { at: completedAt, factIds: ids, matchingFactId: result.pin.concludingFactId ?? null,
-      narrativeProvided: narrative !== undefined };
-    if (typeof onComplete === 'function') {
-      await Promise.resolve().then(() => onComplete({
-        projectId: p.meta.projectId,
-        goalId: p.meta.goalId,
-        generation: p.meta.generation,
-        factIds: ids,
-        narrative,
-        factStatements: object(result?.factStatements) ? result.factStatements : undefined,
-        problemSummary: result.problemSummary,
-        completedAt,
-      })).then(() => { completion.narrativeRecorded = true; }, error => {
+    const request = { projectId: args.projectId, goalId: args.goalId, generation: args.generation,
+      factIds: [...args.factIds], narrative };
+    const guard = () => {
+      exactGoal(p, request);
+      check(active(p), 'MAIN_CONTROL_INACTIVE');
+    };
+    guard();
+    return verifyCompletion(ctx, request, guard, result => {
+      guard();
+      check(result?.coverageEvidence?.goalId === request.goalId && object(result.pin)
+        && typeof pinCompletion === 'function', 'MAIN_CONTROL_COMPLETION_UNVERIFIED');
+      return finishCompletion(p, request, result);
+    });
+  }
+
+  async function finishCompletion(p, request, result) {
+    const { factIds, narrative } = request;
+    const completion = { at: now(), factIds, narrativeProvided: narrative !== undefined,
+      coverageEvidence: result.coverageEvidence };
+    p.meta.completion = completion;
+    await deactivate(p, 'completed');
+    if (onComplete) {
+      try {
+        await onComplete({ ...request, factStatements: result.factStatements,
+          problemSummary: result.problemSummary, completedAt: completion.at });
+        completion.narrativeRecorded = true;
+      } catch (error) {
         completion.narrativeRecorded = false;
         completion.narrativeError = code(error);
-      });
-      exactGoal(p, args);
-      check(active(p), 'MAIN_CONTROL_INACTIVE');
+      }
     }
-    p.meta.completion = completion;
-    await deactivate(p, 'completed', ctx);
-    // Formal goal proofs require a completed Goal. Never treat a failed
-    // publication as a reason to resume scheduling or to relax coverage.
-    try { p.meta.completion.artifact = await pinCompletion(result.pin); }
-    catch (error) { p.meta.completion.publicationError = code(error); }
+    try { completion.artifact = await pinCompletion(result.pin); }
+    catch (error) { completion.publicationError = code(error); }
     await save(p);
     return view(p);
   }

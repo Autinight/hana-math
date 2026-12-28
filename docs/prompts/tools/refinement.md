@@ -104,7 +104,6 @@ A 表默认给外部管理者，B 表共享字段默认按 Refiner 的任务写�
 | `math_proof_refinement` | `timeoutSeconds` | 整数 | 是·可空 | Optional time limit for this run only, from 60 to 2147483 seconds. |
 | `math_proof_refinement` | `force` | 布尔 | 是·可空 | Request a forced stop of the selected run when authorized. Defaults to false. |
 | `math_proof_refinement` | `targetStatement` | 字符串 | 是·可空 | For review, keep the baseline target unchanged. Leave null to use it directly. |
-| `math_proof_refinement` | `concludingFactId` | 字符串 | 是·可空 | For a multi-root goal proof, identify the verified root intended to imply the entire original target. A sole root is selected automatically. |
 | `math_proof_refinement` | `replacementMap` | 对象数组 | 是·可空 | Pair replaced results with their proposed substitutes and record the effect on later deductions. |
 | `math_proof_refinement` | `replacementMap[].oldFactId` | 字符串 | 是 | The full ID of the original Fact being replaced. |
 | `math_proof_refinement` | `replacementMap[].newFactId` | 字符串 | 是 | The full ID of a different, verified replacement in the candidate. |

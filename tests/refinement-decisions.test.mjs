@@ -405,8 +405,6 @@ test('confirmed publication updates the intended proof family and a failed write
       artifactKind: 'goal_proof',
       rootFactIds: [ids.G_old],
       targetStatement: 'Every even integer >= 4 has a clean decomposition.',
-      concludingFactId: ids.G_old,
-      coverageBasis: 'verified_concluding_fact',
       setCanonical: true,
     });
     const { artifact: indV1 } = await proofArtifacts.extract({
@@ -420,7 +418,6 @@ test('confirmed publication updates the intended proof family and a failed write
 
     const extra = seedFacts(sharedRoot, projectId, [
       { key: 'G_new', preds: ['A'], statement: 'Every even integer >= 4 has a clean decomposition.' },
-      { key: 'G_unrelated', preds: ['A'], statement: '2 + 1 = 3.' },
       { key: 'I_new', preds: ['A'], statement: 'Independent corollary I.' },
       { key: 'I_alt', preds: ['A'], statement: 'Independent corollary I.' },
     ], ids);
@@ -431,58 +428,42 @@ test('confirmed publication updates the intended proof family and a failed write
       name: 'Simplify Goal Proof',
       objective: 'Bypass B',
     });
-    const { task: tGoalBad } = await proofRefinement.createTask({
+    const { task: goalTask } = await proofRefinement.createTask({
       projectId,
       branchId: bGoal.branchId,
       type: 'bypass',
-      objective: 'Test unrelated goal proof rejection',
+      objective: 'Bypass B without changing the conclusion.',
     });
-    await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
-    await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_unrelated });
-    await assert.rejects(
-      () => proofRefinement.prepareCandidateReview({
-        projectId,
-        branchId: bGoal.branchId,
-        taskId: tGoalBad.taskId,
-        candidateRootFactIds: [extra.G_unrelated],
-      }),
-      (err) => err?.code === 'PROOF_TARGET_COVERAGE_UNVERIFIED',
-    );
-    // Task MUST remain running (never polluted into review_ready!)
-    const stillRunning = await proofRefinement.getTask({ projectId, taskId: tGoalBad.taskId });
-    assert.equal(stillRunning.task.status, 'running');
-
-    // Prepare valid exact-statement Goal Proof -> test M3 direct review_ready -> paused transition -> resume -> Continue -> Merge
-    await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: tGoalBad.taskId, factId: extra.G_new });
+    await proofRefinement.transitionTask({ projectId, taskId: goalTask.taskId, toStatus: 'running' });
+    await proofRefinement.recordBranchFact({ projectId, branchId: bGoal.branchId, taskId: goalTask.taskId, factId: extra.G_new });
     await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
-      taskId: tGoalBad.taskId,
+      taskId: goalTask.taskId,
       candidateRootFactIds: [extra.G_new],
       replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
     });
     // M3: direct review_ready -> paused transition MUST succeed
     const directPause = await proofRefinement.applyUserDecision({
       projectId,
-      taskId: tGoalBad.taskId,
+      taskId: goalTask.taskId,
       decision: 'pause',
       confirmed: true,
       reason: 'Pause directly from review_ready',
     });
     assert.equal(directPause.task.status, 'paused');
 
-    // Resume running -> prepare valid exact-statement Goal Proof -> Continue -> Final Prepare -> Merge
-    await proofRefinement.transitionTask({ projectId, taskId: tGoalBad.taskId, toStatus: 'running' });
+    await proofRefinement.transitionTask({ projectId, taskId: goalTask.taskId, toStatus: 'running' });
     const goodPrep2 = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
-      taskId: tGoalBad.taskId,
+      taskId: goalTask.taskId,
       candidateRootFactIds: [extra.G_new],
       replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
     });
     const contRes = await proofRefinement.applyUserDecision({
       projectId,
-      taskId: tGoalBad.taskId,
+      taskId: goalTask.taskId,
       decision: 'continue',
       confirmed: true,
       reason: 'Need one more check',
@@ -491,7 +472,7 @@ test('confirmed publication updates the intended proof family and a failed write
     const finalPrep = await proofRefinement.prepareCandidateReview({
       projectId,
       branchId: bGoal.branchId,
-      taskId: tGoalBad.taskId,
+      taskId: goalTask.taskId,
       candidateRootFactIds: [extra.G_new],
       replacementMap: [{ oldFactId: ids.G_old, newFactId: extra.G_new, relation: 'exact' }],
     });
@@ -501,7 +482,7 @@ test('confirmed publication updates the intended proof family and a failed write
     await assert.rejects(
       () => proofRefinement.applyUserDecision({
         projectId,
-        taskId: tGoalBad.taskId,
+        taskId: goalTask.taskId,
         decision: 'merge_promote',
         confirmed: false,
         expectedReviewId: finalPrep.reviewId,
@@ -511,7 +492,7 @@ test('confirmed publication updates the intended proof family and a failed write
 
     const mergedGoal = await proofRefinement.applyUserDecision({
       projectId,
-      taskId: tGoalBad.taskId,
+      taskId: goalTask.taskId,
       decision: 'merge_promote',
       confirmed: true,
       expectedReviewId: finalPrep.reviewId,
@@ -945,11 +926,10 @@ test('a historical goal proof with verified target coverage can be refined', asy
     const readBack = await proofArtifacts.get({ projectId, artifactId: v1.artifactId });
     assert.equal(readBack.artifact.coversOriginalGoal, true);
 
-    // Refine & merge bypassing B with exact same Goal statement
+    // The refined proof covers the goal in two cases.
     const extra = seedFacts(sharedRoot, projectId, [
-      { key: 'R_new', preds: ['A'], statement: 'Main Goal Theorem.' },
-      { key: 'other', preds: ['A'], statement: 'Main Goal Theorem.', proof: 'A second proof.' },
-      { key: 'lemma', preds: ['A'], statement: 'Auxiliary bound.' },
+      { key: 'R_new', preds: ['A'], statement: 'Main Goal Theorem for positive inputs.' },
+      { key: 'other', preds: ['A'], statement: 'Main Goal Theorem for nonpositive inputs.' },
     ], ids);
     const { branch } = await proofRefinement.createBranch({
       projectId,
@@ -965,21 +945,14 @@ test('a historical goal proof with verified target coverage can be refined', asy
     });
     await proofRefinement.transitionTask({ projectId, taskId: task.taskId, toStatus: 'running' });
     const target = { projectId, branchId: branch.branchId, taskId: task.taskId };
-    for (const factId of [extra.R_new, extra.other, extra.lemma]) {
+    for (const factId of [extra.R_new, extra.other]) {
       await proofRefinement.recordBranchFact({ ...target, factId });
     }
     const prepare = options => proofRefinement.prepareCandidateReview({ ...target, ...options });
     const roots = [extra.R_new, extra.other];
-    for (const candidateRootFactIds of [[ids.A, extra.lemma], roots]) {
-      await assert.rejects(prepare({ candidateRootFactIds }), { code: 'PROOF_TARGET_COVERAGE_INCOMPLETE' });
-    }
-    await assert.rejects(prepare({ candidateRootFactIds: roots, concludingFactId: extra.R_new,
-      targetStatement: 'Weaker conclusion.' }), { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
-    const inferred = await prepare({ candidateRootFactIds: [extra.lemma, extra.R_new] });
-    assert.equal(inferred.candidateReview.concludingFactId, extra.R_new);
-    const rev = await prepare({ candidateRootFactIds: roots, concludingFactId: extra.other,
-      replacementMap: [{ oldFactId: ids.R_old, newFactId: extra.other, relation: 'exact' }] });
-    assert.equal(rev.candidateReview.concludingFactId, extra.other);
+    await assert.rejects(prepare({ candidateRootFactIds: roots, targetStatement: 'Weaker conclusion.' }),
+      { code: 'PROOF_TARGET_COVERAGE_UNVERIFIED' });
+    const rev = await prepare({ candidateRootFactIds: roots });
 
     const merged = await proofRefinement.applyUserDecision({
       projectId,

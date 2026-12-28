@@ -365,10 +365,19 @@ async function createFullStackFixture(t, { onWorkerSend, onVerifierSend } = {}) 
     await seedMemory(queued.projectId, 'gm_add', { kind: 'direction', claim: 'Original project GM note before refinement.' });
 
     const main = [...sessionMap.values()].find(row => row.agentId === mainAgent.id);
-    const goal = state === 'completed'
+    let goal = state === 'completed'
       ? await projectSvc.invokeObjective('goal', { action: 'complete', factIds: completionFactsFn(ids) },
         { callToken: 'main-e2e-token', sessionId: main.sessionId, sessionPath: main.path })
       : await projectSvc.goal('pause', { projectId: queued.projectId }, creatorOrigin);
+    if (goal.pending) {
+      const task = await t.waitFor(() => {
+        const row = taskStore.get(goal.coverageTaskId);
+        assert.ok(['failed', 'completed'].includes(row.status));
+        return row;
+      }, { interval: 5 });
+      assert.equal(task.status, 'completed', task.error);
+      goal = task.result;
+    }
     assert.equal(goal.state, state);
     const goalPath = path.join(dataDir, 'research', 'main-controls', `${queued.projectId}.json`);
     return { projectId: queued.projectId, ids, goalPath };
@@ -404,10 +413,12 @@ test('a registered verifier can submit a review but cannot grant creator approva
           return result.details.content;
         };
         assert.equal(await read('STATEMENT.md'), target);
-        assert.equal(await read('PROOF.md'), stronger);
+        const { conclusions } = JSON.parse(await read('PROOF.md'));
+        const initial = conclusions[0].statement === target;
+        if (!initial) assert.deepEqual(conclusions, [{ factId: ids.newRoot, statement: stronger }]);
         const index = JSON.parse(await read('DEFINITIONS.json'));
-        assert.ok(index.base.facts.some(item => item.factId === ids.definition && item.statement.includes('S(x) = x²')));
-        assert.deepEqual(index.candidate.facts.map(item => item.factId), [ids.newRoot]);
+        const original = initial ? index.candidate : index.base;
+        assert.ok(original.facts.some(item => item.statement.includes('S(x) = x²')));
         const report = await tools.get('math_coverage_report').execute({ context: ctx, verdict: 'correct', repair_hints: '',
           verification_report: { summary: 'Substitute S(x) = x² and retain the bound for every real x.', critical_errors: [], gaps: [] } });
         assert.equal(report.details.written, true, JSON.stringify(report.details.error));
@@ -656,6 +667,10 @@ test('a live import lets a worker cite an external proof and the accepted result
 test('stopping a refinement worker preserves the handoff, original goal and canonical proof', async (t) => {
   let entered, release;
   const f = await createFullStackFixture(t, {
+    async onVerifierSend({ ctx, tools }) {
+      await tools.get('math_coverage_report').execute({ context: ctx, verdict: 'correct', repair_hints: '',
+        verification_report: { summary: 'The conclusion establishes the theorem.', critical_errors: [], gaps: [] } });
+    },
     async onWorkerSend() {
       entered.resolve();
       await release.promise;
