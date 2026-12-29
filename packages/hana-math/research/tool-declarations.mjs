@@ -12,6 +12,7 @@ import { MAX_PROJECT_REFERENCES, REFERENCE_READ_TOOL } from '../project-referenc
 import { VERIFICATION_REASONS } from '../verification-report.mjs';
 import { REFINER_TASK_STATUSES } from '../refinement/primitives.mjs';
 import { defineActionTool } from '../action-registry.mjs';
+import { ARTIFACT_ID_RE } from '../proof/records.mjs';
 import { TEXT, ID, SMALL, ITEMS, FID } from './tool-values.mjs';
 
 // The transport sees a union of several actions. Let empty scalar/list placeholders
@@ -146,6 +147,21 @@ const projectActions = {
   summary_stop: { required: ['projectId', 'reportId'], sideEffects: true, example: { action: 'summary_stop', projectId: 'project-1', reportId: 'report-00000000-0000-0000-0000-000000000000' } },
 };
 const projectTool = defineActionTool({ name: 'math_project', properties: projectFields, actions: projectActions });
+export const libraryTool = defineActionTool({
+  name: 'math_library',
+  properties: {
+    projectId: idSchema, artifactId: { type: 'string', pattern: ARTIFACT_ID_RE.source },
+    archived: { type: 'boolean' }, query: str(512), cursor: readCursorSchema,
+    title: str(256), description: str(128 * 1024), dossier: str(128 * 1024),
+  },
+  actions: {
+    list: { optional: ['query', 'archived', 'cursor'], sideEffects: false, example: { action: 'list' } },
+    read: { required: ['projectId'], optional: ['artifactId', 'archived', 'cursor'], sideEffects: false,
+      example: { action: 'read', projectId: 'project-1' } },
+    update: { required: ['projectId'], optional: ['artifactId', 'archived', 'title', 'description', 'dossier'],
+      example: { action: 'update', projectId: 'project-1', title: 'Boundary estimates' } },
+  },
+});
 const goalProjectId = { ...idSchema, pattern: '^project-[a-z0-9][a-z0-9-]{0,59}$' };
 const goalSchema = obj({ action: { type: 'string', enum: Object.keys(goalActions) },
   projectId: goalProjectId, authorized: { const: true },
@@ -257,8 +273,8 @@ export const refinementTools = Object.freeze({
   math_team_refinement: refinementTool('math_team_refinement', 'team'),
 });
 const refinementSchemas = Object.fromEntries(Object.entries(refinementTools).map(([name, tool]) => [name, tool.strictSchema]));
-export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: projectTool, ...refinementTools });
-const projectSchemas = { math_project: projectTool.rawSchema, math_goal: goalSchema, ...refinementSchemas };
+export const RESEARCH_ACTION_REGISTRIES = Object.freeze({ math_project: projectTool, math_library: libraryTool, ...refinementTools });
+const projectSchemas = { math_project: projectTool.rawSchema, math_library: libraryTool.rawSchema, math_goal: goalSchema, ...refinementSchemas };
 export const actionSpecs = { math_research: studyActions, math_goal: goalActions,
   ...Object.fromEntries(Object.entries(RESEARCH_ACTION_REGISTRIES).map(([name, tool]) => [name, tool.actionSpecs])) };
 export const actionSchemas = { math_research: schemas.math_research, ...projectSchemas };

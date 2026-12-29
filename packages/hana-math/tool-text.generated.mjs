@@ -66,6 +66,21 @@ export default {
     "researchers": "Give only the exact Roman names authorized for this project. An empty list means no researcher may receive an assignment.",
     "capacity": "Set a positive integer limit on points in use at once across the project and its refinement branches. This is not a Worker count."
   },
+  "math_library": {
+    "$": "Find research projects and reusable Proof Artifacts in the research library. Read an original question or a saved proof alongside the Director’s account. The Director can edit the library entry.",
+    "action=list": "Search projects and the selected proof from each artifact family.",
+    "action=read": "Read a project and its dossier, or supply artifactId for the saved root statements, proofs and current validity.",
+    "action=update": "Replace the supplied display fields. Supply at least one. An empty string clears an override. Only the Director can edit.",
+    "action": "Choose a library operation.",
+    "query": "Search by topic, title, text or ID.",
+    "archived": "Set true only when explicitly consulting the archive. It selects archived entries only.",
+    "projectId": "Full project ID. For a proof use its source project ID even if that project is archived.",
+    "artifactId": "Full Proof Artifact ID from the library. Omit it to address the project itself.",
+    "title": "Display title for this entry.",
+    "description": "The problem or result as readers should see it. The original question and proof remain available.",
+    "dossier": "The Director’s account of the research, for project entries only.",
+    "cursor": "Pass nextCursor to continue reading the same selection."
+  },
   "math_goal": {
     "$": "Start authorized Goal scheduling or inspect, pause, resume or stop an existing Goal. Pausing leaves current Worker runs in progress.",
     "action=start": "Start the first Goal of a ready project only with explicit permission to start and a confirmed roster and Capacity. Starting a Goal grants no researcher access.",

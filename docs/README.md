@@ -14,6 +14,7 @@
 | 谁能改笔记，待机后谁能收到消息？ | [协作与记录](architecture/research.md#课题委派与记录) | [消息投递](architecture/research.md#消息去哪了) |
 | 候选通过了核验，为什么还不能引用？ | [送审与登记](architecture/research.md#从候选到可引用的-fact) | [数学原文](checklist.md#数学原文) |
 | 换证或撤证会影响哪些成果？ | [证明图、固定闭包与精炼](architecture/proofs.md) | [双证明场景](checklist.md#证明版本) |
+| 研究库显示哪个版本，归档影响谁？ | [研究库与归档](architecture/projects.md#研究库与归档) | [Director 整理指引](prompts/skills-app.md#research-library) · [可见性验收](checklist.md#研究库) |
 | 看板读取、页面选择或跟踪失效？ | [项目与看板的状态归属](architecture/projects.md#项目与看板的状态归属) | [快照与实时预览](checklist.md#隔离验证) |
 | 稿件能编译，为什么还不能交付？ | [论文工作室](architecture/paper-studio.md) | [交付条件](architecture/paper-studio.md#为什么编译成功仍是-draft) |
 | 如何核查研究视野的证据或转为项目？ | [研究视野](architecture/horizons.md) | [工具与授权](prompts/tools/horizons.md) |

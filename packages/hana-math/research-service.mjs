@@ -64,7 +64,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
     workerToolStillEnabled, assertInvocation, authorizedInvocation, assertProjectNotSupersededOnDisk,
   } = createResearchRuntime({
     sdk, store, contexts, profiles, sessions, bindings, sessionCleanup, runs, persist, ensure, assertRound,
-    unschedule, delivery, settleCoreTask, notifyWorkerEvent, beginSharedWrite, notifyIfSettled, cleanGracefulStop,
+    unschedule, delivery, settleCoreTask, beginSharedWrite, notifyIfSettled, cleanGracefulStop,
   });
   const verification = createResearchVerification({
     sdk, store, contexts, profiles, sessions, bindings, sessionCleanup, isDisposed,
@@ -77,7 +77,7 @@ export async function createResearchService(sdk, { contexts, profiles, createCor
   const objectiveContext = (assignment, options) => objectives.context(assignment, options);
   const { pipeline, deliverObjective } = createResearchRunExecution({
     sdk, store, contexts, profiles, createCore, sessionCleanup, getObjectiveMounted: referenceReader.getObjectiveMounted,
-    objectiveContext, verified: (assignment, review) => objectives.verified(assignment, review),
+    objectiveContext,
     runs, persist, ensure, assertRound, notifyWorkerEvent, step, createCoreTask, terminate, phase,
     modelFailureProof, confirmedModelFailure, closeRoundAdmission, openRound, closeRound,
     awaitModel, round, workspace, roleToolStatus, operationalFailure, verifySubmission,

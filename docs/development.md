@@ -63,7 +63,7 @@ python3.12 -B tests/test_build_win_x64.py
 python3.12 -B tests/test_verify_windows_python.py
 ```
 
-设置页、看板、导出的证明图和研究视野按[页面验证](checklist.md#页面验证)运行 Electron 场景。
+研究库按[目录、归档与定位](checklist.md#研究库)用合成项目验收。设置页、看板、导出的证明图和研究视野按[页面验证](checklist.md#页面验证)运行 Electron 场景。
 
 用同一发行版的官方校验器和隔离 Host 做[启动验收](checklist.md#隔离验证)。指向本地 Electron 的绝对路径，让 Server 的子进程也能找到它。
 

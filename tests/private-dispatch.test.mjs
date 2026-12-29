@@ -173,20 +173,18 @@ test('an older recovery cannot clear a newer failed settlement on a fresh projec
     entered.resolve(); await release.promise;
     return readDiagnostic(...args);
   };
-  const onlyTeamMessages = status => assert.ok(status.outstanding.every(
-    row => row.kind === 'objective_message' && row.objectiveId === h.objectiveId));
   const earlier = h.status();
   try {
     await entered.promise;
     await h.assign(['Rowan']);
     const repaired = await h.status();
-    onlyTeamMessages(repaired);
+    assert.ok(!repaired.outstanding?.length);
     assert.equal(repaired.unconfirmedResults, undefined);
     end([...f.jobs.values()][1]);
     assert.ok((await h.status()).unconfirmedResults);
   } finally { release.resolve(); }
   const state = await earlier;
-  onlyTeamMessages(state);
+  assert.ok(!state.outstanding?.length);
   assert.ok(state.unconfirmedResults);
   assert.ok((await h.status()).unconfirmedResults);
 });

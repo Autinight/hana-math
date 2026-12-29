@@ -104,6 +104,28 @@ export function registerWorkspaceDashboardRoutes(app, dashboard) {
   register(`${PREFIX}/current`, null);
   for (const path of livePaths) register(`${PREFIX}${path}`, dashboardSelection(path));
   register(`${PREFIX}/api/fact/:factId`, null);
+  if (typeof app.post === 'function') app.post('/library', async c => {
+    const request = c.req.raw;
+    const stamp = c.get('appRequestContext');
+    const guard = () => !request.signal.aborted && c.get('appRequestContext') === stamp && scopedUi(stamp);
+    if (!guard()) return packet(unavailable, 403);
+    const url = new URL(request.url);
+    if (request.method !== 'POST' || url.pathname !== '/library' || url.search) return packet(unavailable, 400);
+    let input;
+    try { input = await request.json(); } catch { return packet(unavailable, 400); }
+    if (!guard() || !record(input)) return packet(unavailable, 400);
+    try {
+      const result = await dashboard.libraryRequest(input, guard, stamp.principal.credentialId);
+      if (!guard()) return packet(unavailable, 403);
+      return result?.state === 'unavailable' ? packet(unavailable, 409) : packet(result);
+    } catch (error) {
+      const code = error?.code;
+      if (code === 'PROJECT_INVALID_INPUT') return packet(unavailable, 400);
+      if (['PROJECT_OWNER_DENIED', 'PROJECT_MAIN_DENIED', 'PROJECT_DASHBOARD_VIEW_DENIED'].includes(code)) return packet(unavailable, 403);
+      if (['PROJECT_NOT_FOUND', 'PROOF_ARTIFACT_NOT_FOUND'].includes(code)) return packet(unavailable, 404);
+      return packet(unavailable, 503);
+    }
+  });
   if (typeof app.post === 'function') app.post(`${PREFIX}/select`, async c => {
     const request = c.req.raw, signal = request.signal;
     const stamp = c.get('appRequestContext');

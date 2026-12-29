@@ -4,7 +4,7 @@ import { BASE } from './primitives.mjs';
 import { originalProblem } from './succession.mjs';
 
 export function createProjectProofs({
-  sdk, store, createCore, resolveProofProjectState, dataDir, verifyGoalCoverage, syncRefinementScope,
+  sdk, store, createCore, resolveProofProjectState, dataDir, verifyGoalCoverage, syncRefinementScope, isArchived,
 }) {
   // Shared per-project serializer coordinating fact_revoke against atomic Proof Artifact publish/restore
   // Keep the lock across publication, outside the slow Core preparation.
@@ -20,6 +20,7 @@ export function createProjectProofs({
     return run;
   }
   const proofArtifacts = createProofArtifactService({
+    isArchived,
     sdk,
     store,
     createCore,

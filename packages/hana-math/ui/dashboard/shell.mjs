@@ -99,8 +99,8 @@ export function dashboardMarkup(entry) {
     </main>`;
 }
 
-export function mountDashboardShell(entry) {
-  document.body.innerHTML = dashboardMarkup(entry);
+export function mountDashboardShell(entry, host = document.body) {
+  host.innerHTML = dashboardMarkup(entry);
   const graph = document.getElementById('tab-graph');
   const open = document.getElementById('inspect-open');
   const close = document.getElementById('inspect-close');
@@ -112,7 +112,9 @@ export function mountDashboardShell(entry) {
     delete graph.dataset.inspect;
     open.focus({ preventScroll: true });
   };
-  document.addEventListener('keydown', event => {
+  const escape = event => {
     if (event.key === 'Escape' && close.getClientRects().length) close.click();
-  });
+  };
+  document.addEventListener('keydown', escape);
+  return () => document.removeEventListener('keydown', escape);
 }

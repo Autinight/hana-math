@@ -1,4 +1,4 @@
-import { view, objectiveSessionFailure } from './run-view.mjs';
+import { view } from './run-view.mjs';
 import { verifyWorkerSend } from './assignment.mjs';
 import { boundResearcherStatus, researcherStatus } from '../researcher-host.mjs';
 import { randomUUID } from 'node:crypto';
@@ -61,17 +61,18 @@ export function createResearchRuntime({
   sessionCleanup,
   runs, persist, ensure, assertRound,
   unschedule, delivery, settleCoreTask,
-  notifyWorkerEvent, beginSharedWrite, notifyIfSettled, cleanGracefulStop,
+  beginSharedWrite, notifyIfSettled, cleanGracefulStop,
 }) {
   const modelFailures = new WeakMap();
   const entryScopes = new WeakMap();
 
-  async function step(r, fn) {
+  async function step(r, fn, { controlTimeout = true } = {}) {
     ensure(r);
     const job = tracked(r, Promise.resolve().then(() => { ensure(r); return fn(); }));
+    const pending = controlTimeout ? bounded(job, Math.max(1, Math.min(CONTROL_MS, deadline(r) - Date.now()))) : job;
     let abort; const currentSignal = signal(r);
     try {
-      const result = await Promise.race([bounded(job, Math.max(1, Math.min(CONTROL_MS, deadline(r) - Date.now()))), new Promise((_, reject) => {
+      const result = await Promise.race([pending, new Promise((_, reject) => {
         abort = () => reject(failure(r.controller.signal.aborted ? 'RUN_INACTIVE' : 'ROUND_DEADLINE_EXCEEDED'));
         currentSignal.addEventListener('abort', abort, { once: true }); if (currentSignal.aborted) abort();
       })]);
@@ -430,33 +431,12 @@ export function createResearchRuntime({
         projectId: r.meta.projectId, workerId: r.meta.workerId,
         displayTitle: r.meta.displayTitle, task: r.meta.taskPreview, role, phase: r.meta.phase,
       }));
-    // Publish one outcome for the assignment, not for resumed turns. A send
-    // receipt alone does not establish that the Host started a model turn.
-    let launchReported = false;
-    function reportLaunch(started) {
-      if (!privateWorker?.objectiveId || r.meta.replacesRunId || launchReported) return;
-      launchReported = true;
-      const cause = !started && objectiveSessionFailure(r.meta, entry);
-      notifyWorkerEvent({
-        kind: 'objective_launch', projectId: r.meta.projectId, objectiveId: privateWorker.objectiveId,
-        runId: r.meta.runId, workerId: r.meta.workerId, assignmentVersion: entry.assignmentVersion,
-        researcher: privateWorker.romanName, goalId: privateWorker.goalId, generation: privateWorker.generation, at: Date.now(),
-        ...(entry.sessionListEvidence && { sessionListEvidence: entry.sessionListEvidence }),
-        state: started ? 'started' : ['not-sent', 'rejected'].includes(entry.sendState) ? 'not-started' : 'unconfirmed',
-        sendState: started ? 'accepted' : entry.sendState,
-        ...(cause && { code: cause.code, failurePhase: cause.failurePhase }),
-        ...(cause?.code === 'SESSION_INFO_INVALID' && entry.sessionInfoReason && { sessionInfoReason: entry.sessionInfoReason }),
-      });
-    }
     // Fresh mathematical rounds share this worker-only guidance; same-session feedback uses resume().
     const handle = sessions.start({
       role, selection: copy(selection), cwd: workspaceObj.cwd,
       toolNames: researchToolNames(role, toolScope(r)),
       prompt,
-      ...(privateWorker && { onTurnStarted: turn => {
-        if (turn === 1) reportLaunch(true);
-        return onTurnStarted?.(turn);
-      }, beforeSend: (tools, delivery) => {
+      ...(privateWorker && { onTurnStarted, beforeSend: (tools, delivery) => {
         const guard = () => {
           ensure(r);
           check(entry.active && r.current === entry && r.meta.assignmentVersion === entry.assignmentVersion
@@ -498,10 +478,6 @@ export function createResearchRuntime({
         Object.assign(entry, sessionSummary(snapshot));
         if (!['preparing', 'running'].includes(snapshot.state)) { entry.active = false; if (entry.sessionId) bindings.close(entry.sessionId); }
         await persist(r);
-        if (snapshot.modelTurn === 1) {
-          if (snapshot.turnEnded && snapshot.sendState === 'accepted') reportLaunch(true);
-          else if (snapshot.state === 'failed') reportLaunch(false);
-        }
       },
     });
     check(handle?.done && typeof handle.stop === 'function' && typeof handle.snapshot === 'function', 'SESSION_HANDLE_INVALID');

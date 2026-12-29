@@ -30,6 +30,7 @@ import {
   jobUnsettled,
 } from './project/primitives.mjs';
 import { createProjectStore } from './project/store.mjs';
+import { createResearchLibrary } from './project/library.mjs';
 import { createProjectAccess } from './project/access.mjs';
 import { createProjectMainHandoff } from './project/main-handoff.mjs';
 import { createProjectWorkerControl } from './project/worker-control.mjs';
@@ -91,11 +92,12 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     },
   });
   const verifyGoalCoverage = input => research.verifyGoalCoverage(input);
+  const isArchived = (id, family) => library.isArchived(id, family);
   const {
     proofArtifacts, proofRefinement, withFactMutationLock, setHorizonRevocationNotifier,
     setPaperRevocationNotifier, broadcastFactRevocation, broadcastMainCorrection,
   } = createProjectProofs({
-    sdk, store, createCore, resolveProofProjectState, dataDir,
+    sdk, store, createCore, resolveProofProjectState, dataDir, isArchived,
     verifyGoalCoverage,
     syncRefinementScope: (...args) => research.syncRefinementScope?.(...args),
   });
@@ -111,6 +113,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   function ready(p, publication = false) { live(p, publication); check(p.meta.state === 'ready' && p.meta.main?.state === 'ready' && p.meta.main.identityConfirmed === true, 'PROJECT_NOT_READY'); }
   const access = createProjectAccess({
     sdk,
+    isArchived,
     store,
     dataDir,
     bounded,
@@ -134,6 +137,10 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     authorize, boundMain, horizonReceipt,
     handles, paperCreatorGuard, list,
   } = access;
+  const library = createResearchLibrary({
+    projects, store, location, get, track, proofArtifacts, getGoals: () => goals,
+    openForBusiness, authorize, externalCaller, directorAccess,
+  });
   const records = createObjectiveRecords({ store, pool });
   const teamStatus = pid => dispatch.teamStatus(get(pid), records.summaries, true);
   async function objectiveContext(pid) {
@@ -141,7 +148,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     if (p.recoveringSetup) await records.ensureFreeExploration(pid, () => live(p));
     return records.snapshot(pid, { includeMemory: false });
   }
-  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, objectiveContext, referenceReader, getGoals: () => goals,
+  const roster = createProjectRoster({ sdk, pool, directorAccess, get, projects, isArchived, store, location, objectiveContext, referenceReader, getGoals: () => goals,
     live, openForBusiness, authorizeOperator, reconcileLease: (tx, lease) => dispatch.reconcileLease(tx, lease) });
   const coreQueue = createProjectCoreQueue({
     sdk,
@@ -177,6 +184,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     cancelQueuedCalls,
   } = coreQueue;
   dashboard = createProjectWorkspaceDashboard({
+    library,
     objectiveSnapshot: records.snapshot,
     refinementSnapshot: projectId => dispatch.refinementSnapshot(projectId),
     sdk,
@@ -282,7 +290,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     pool, store, workerControl, roster, contexts, research, controlMs: CONTROL_MS,
     getGoals: () => goals, ready, track, save, bounded, authorize, coreGate, isClosing: () => closing });
 
-  const objectives = createObjectiveTeam({ records, dispatch, ready, queueCore, registerMainEvent, peekGoalState });
+  const objectives = createObjectiveTeam({ records, dispatch, ready, queueCore, registerMainEvent });
   research.connectObjectives?.(objectives);
 
   async function reconcileRuns(args, ctx) {
@@ -312,6 +320,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   }
 
   await projectStore.loadAll();
+  await library.load();
   const { summary, summaryStatus, summaryResult, summaryStop, dispose: disposeReports, dashboardShutdownIdle } = await createProjectSummary({
     reportResult, requireSnapshot, get, sdk, store, summaryWriter, snapshot: records.snapshot,
     teamStatus: dispatch.teamStatus, freshProjects, authorize, projects, live, location, track,
@@ -600,9 +609,6 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     }
     if (!proj || closing) return;
     if (event.kind === 'fact_accepted') track(proj, results.fact(proj, event));
-    if (event.kind === 'objective_launch') {
-      track(proj, objectives.launched(proj, event)).catch(() => { proj.unconfirmedResults = true; });
-    }
     goals.notifyResearchState(event.projectId, event.resumedObjectiveId);
   });
   dashboard.activateAfterLoad();
@@ -618,6 +624,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
   }
 
   return Object.freeze({ create, resumeSetup, authorizeProofSource, canMountPaperSource, invokeObjective, privateProjectList: roster.privateProjectList,
+    library: library.tool, isArchived,
     privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, researcher: roster.researcher,
     authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setResearchMode, attachReference, detachReference, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, finalize, summary, summaryStatus, summaryResult, summaryStop,
     dashboardOverview, readDashboard, authorizeDashboardView, dashboardFollow, dashboardUnfollow,

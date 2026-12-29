@@ -18,6 +18,15 @@ export const directorAccess = { withStaffingDirector(ctx, run) {
 export const proofCore = (binding, operation, args, dataDir) =>
   proofCoreCaller(dataDir, binding.runId, binding.author)(binding.projectId, operation, args);
 
+// The setup receipt can be visible on disk before the dashboard grant is issued.
+export async function waitForLiveDashboard(t, f, projectId, surface) {
+  await t.waitFor(async () => {
+    const current = await f.service.workspaceDashboard.current(() => true, surface);
+    assert.equal(current.state, 'active');
+    assert.equal(current.projectId, projectId);
+  }, { interval: 5 });
+}
+
 export async function completeDashboardGoal(f, { projectId, context }) {
   const { root } = seedFacts(path.join(f.dataDir, 'context/projects', projectId, 'shared'), projectId,
     [{ key: 'root', statement: 'A synthetic dashboard result.', author: 'Iris' }]);

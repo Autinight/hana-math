@@ -90,6 +90,34 @@ async function seededDashboard(t) {
   return { f, p, seeded };
 }
 
+test('archiving a project leaves its proof discoverable and archiving the proof survives a change of version', { skip: !managed }, async t => {
+  const { f, p: { projectId, main }, seeded } = await seededDashboard(t);
+  const ui = input => f.service.workspaceDashboard.libraryRequest(input, () => true, 'library');
+  const browse = () => f.service.library({ action: 'list' }, origin);
+  const extract = options => f.service.proofArtifacts.extract({
+    projectId, artifactKind: 'independent_result', createdBy: 'creator', targetStatement: 'Synthetic corollary', ...options,
+  });
+  const { artifact } = await extract({ rootFactIds: [seeded.f2] });
+  await ui({ action: 'archive', projectId });
+  const visible = await browse();
+  assert.equal(visible.projects.length, 0);
+  assert.deepEqual(visible.artifacts.map(a => a.artifactId), [artifact.artifactId]);
+  assert.equal((await f.service.goal('status', { projectId }, origin)).state, 'active');
+
+  await ui({ action: 'archive', projectId, artifactId: artifact.artifactId });
+  const { artifact: revised } = await extract({ rootFactIds: [seeded.f1, seeded.f2], artifactFamilyId: artifact.artifactFamilyId });
+  await ui({ action: 'restore', projectId, archived: true });
+  assert.equal((await browse()).artifacts.length, 0);
+  const archive = await ui({ action: 'list', archived: true });
+  assert.deepEqual(archive.artifacts.map(a => a.artifactId), [revised.artifactId]);
+
+  await f.service.dispose();
+  f.host.delete(main.sessionPath);
+  await f.open();
+  const proof = await ui({ action: 'read', projectId, artifactId: revised.artifactId, archived: true });
+  assert.deepEqual(proof.roots.map(root => root.factId).sort(), [seeded.f1, seeded.f2].sort());
+});
+
 test('active successor can open its inherited graph, then overview and memory on the same dashboard', { skip: !managed }, async t => {
   const { f, p, seeded } = await seededDashboard(t);
   await f.service.goal('pause', { projectId: p.projectId }, origin);

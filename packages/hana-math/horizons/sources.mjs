@@ -174,11 +174,12 @@ async function facts(store, shared, folder, scan) {
 // ProofArtifacts.list also resolves Goal state and private Main fallbacks;
 // listDiscoveryReviews opens every snapshot and silently skips failures. Read
 // their committed indexes instead, using the services' compatibility loaders.
-async function artifacts(store, projectId, scan) {
+async function artifacts(store, projectId, scan, isArchived) {
   const raw = await store.json(['proof-artifacts', projectId, 'index.json'], true);
   if (!raw) return;
   const index = loadProofArtifactIndex(raw, { projectId });
-  for (const { artifactId, contentHash, title, targetStatement } of Object.values(index.artifacts)) {
+  for (const { artifactId, artifactFamilyId, contentHash, title, targetStatement } of Object.values(index.artifacts)) {
+    if (isArchived(projectId, artifactFamilyId)) continue;
     if (!/^pa-[a-f0-9]{12}$/.test(artifactId) || typeof contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(contentHash)
         || typeof targetStatement !== 'string') { scan.unreadable = true; continue; }
     scan.add({ kind: 'artifact', artifactId, contentHash }, typeof title === 'string' ? `${title} ${targetStatement}` : targetStatement);
@@ -232,7 +233,7 @@ async function memory(store, projectId, channel, scan) {
 }
 
 /** Accept the shared { dataDir, proofRefinement, proofArtifacts } bundle; live services stay cold. */
-export function createHorizonSources({ dataDir }) {
+export function createHorizonSources({ dataDir, isArchived = () => false }) {
   requireInput(typeof dataDir === 'string' && path.isAbsolute(dataDir));
   async function locate(actor, projectId) {
     requireInput(project(projectId));
@@ -267,9 +268,13 @@ export function createHorizonSources({ dataDir }) {
         items.push({ projectId, ...ref, summary, evidence });
       };
       const shared = ['context', 'projects', projectId, 'shared'];
-      for (const read of [() => facts(store, shared, 'facts', scan), () => facts(store, shared, '_pruned', scan),
-        () => artifacts(store, projectId, scan), () => reviews(store, projectId, scan),
-        ...liveChannels.map(channel => () => memory(store, projectId, channel, scan))]) {
+      const proofs = () => artifacts(store, projectId, scan, isArchived);
+      const readers = isArchived(projectId) ? [proofs] : [
+        () => facts(store, shared, 'facts', scan), () => facts(store, shared, '_pruned', scan),
+        proofs, () => reviews(store, projectId, scan),
+        ...liveChannels.map(channel => () => memory(store, projectId, channel, scan)),
+      ];
+      for (const read of readers) {
         try { await read(); } catch { scan.unreadable = true; }
       }
     }

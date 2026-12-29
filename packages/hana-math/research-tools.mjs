@@ -9,7 +9,7 @@ import { normalizeToolInput } from './tool-normalizer.mjs';
 import { REFINER_READ_TOOLS } from './refiner-session.mjs';
 import { validateAgainstRawSchema } from './action-registry.mjs';
 import { plain, check, safeCode, fid, pageOptions, failed, FID, recordInputHint } from './research/tool-values.mjs';
-import { refinementTools, researchDeclarations } from './research/tool-declarations.mjs';
+import { libraryTool, refinementTools, researchDeclarations } from './research/tool-declarations.mjs';
 import { invocation, validate } from './research/tool-input.mjs';
 import {
   reportReadReply,
@@ -104,6 +104,12 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         }
       }
       if (typeof input.action === 'string') validatedAction = input.action;
+      if (name === 'math_library') {
+        const args = libraryTool.validateAndStrip(input, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT', checkActionRequired: true });
+        const result = args.action === 'update' ? await projects.library(args, context)
+          : await readActionPages([name, context.sessionPath], args, query => projects.library(query, context));
+        return reply(serviceResult(result));
+      }
       if (scoped) input = validateAgainstRawSchema(input, schema, { errorCode: 'RESEARCH_TOOL_INVALID_INPUT' });
       validate(name, input, projects !== undefined);
       safeValidatedArgs = input;

@@ -24,6 +24,7 @@ import {
 } from './primitives.mjs';
 
 export function createDashboardPublication({
+  isArchived,
   store, workspaceCoreWrites, getGoalDashboard, isClosing, projects, dashboardProjectReliable, damaged,
   getFollowState, dashboardFollowPermits, getFollowStamp, makeDashboardViewReader, readForPublication,
   isDisposed, forgetSurfaceReaders, createCore, getWorkerObservation, verifyPublicationOwner, getGoalActions,
@@ -89,7 +90,7 @@ export function createDashboardPublication({
     const rows = [...projects].flatMap(([projectId, p]) => {
       // Superseded historical generations and uncommitted staging workspaces
       // never hijack or poison top-level active workspace selection.
-      if (forDashboard && isHiddenFromPrimaryDashboard(p.meta)) return [];
+      if (isArchived(projectId) || forDashboard && isHiddenFromPrimaryDashboard(p.meta)) return [];
       const reliable = dashboardProjectReliable(p);
       const goal = reliable ? goals.monitorLifecycle(projectId) : null;
       const workers = reliable ? workersOf(p.meta).map(worker => monitorWorker(projectId, worker, forDashboard)) : [];
@@ -183,7 +184,7 @@ export function createDashboardPublication({
   function restoreSavedFollowChoice() {
     let choice = null;
     for (const p of projects.values()) {
-      if (getFollowState(p) !== 'enabled') continue;
+      if (getFollowState(p) !== 'enabled' || isArchived(p.meta.projectId)) continue;
       const rev = Number.isSafeInteger(p.meta.revision) ? p.meta.revision : 0;
       if (!choice || rev > choice.rev || (rev === choice.rev && p.meta.projectId > choice.project.meta.projectId)) {
         choice = { project: p, stamp: getFollowStamp(p), rev };
@@ -224,7 +225,7 @@ export function createDashboardPublication({
     if (!choice || !choice.stamp || isClosing()) return clear();
     const { project: p, stamp } = choice, { projectId, creator, main } = p.meta;
     try {
-      if (getFollowState(p) !== 'enabled' || getFollowStamp(p) !== stamp) return clear();
+      if (isArchived(p.meta.projectId) || getFollowState(p) !== 'enabled' || getFollowStamp(p) !== stamp) return clear();
       const seal = savedFollowScope(p);
       if (seal === null) return clear();
       const writes = terminalWriteState(workspaceCoreWrites.get(p) ?? null, projectDashboardWriteState(projectId));
@@ -244,7 +245,7 @@ export function createDashboardPublication({
     if (!archiveHealthy || isClosing() || getGoalActions()) return null;
     const follow = savedFollowChoice, barrier = archive.barrier();
     const p = ticket ? projects.get(ticket.projectId) : follow?.project;
-    if (!p || !dashboardProjectReliable(p) || !setupTaskSettled(p.meta) || p.meta.taskError
+    if (!p || isArchived(p.meta.projectId) || !dashboardProjectReliable(p) || !setupTaskSettled(p.meta) || p.meta.taskError
       || p.control || waitingForPublication.has(p) || workspaceCoreWrites.get(p)?.pending
       || [...p.records.values()].some(r => r.mutatesCore !== false && CORE_MUTATIONS.has(r.operation) && coreUnsettled(r))) return null;
     const policy = getFollowState(p), stamp = getFollowStamp(p);
@@ -332,7 +333,7 @@ export function createDashboardPublication({
   function publishedAllowed(ticket) {
     if (!archiveHealthy || isDisposed() || archive.latest()!==ticket) return false;
     const p=projects.get(ticket.projectId);
-    if (!p || archiveScope(p)!==ticket.scopeSeal) return false;
+    if (!p || isArchived(ticket.projectId) || archiveScope(p)!==ticket.scopeSeal) return false;
     const writes=terminalWriteState(workspaceCoreWrites.get(p) ?? null,projectDashboardWriteState(ticket.projectId));
     return !writes.pending && writes.endedAt <= ticket.endedAt;
   }

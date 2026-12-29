@@ -760,7 +760,6 @@ export function createPrivateDispatch({ onSettled, onRefinementStopped, onObject
     const balanceNow = timeout && claims.every(c => !c.result) ? initial
       : await pool.transaction(({ index }) => points(index, claims[0].lease));
     return { objectiveId, researchers, ...balanceNow,
-      ...(publication?.mainUnconfirmed && { mainUnconfirmed: true }),
       ...(publication?.unconfirmed && { unconfirmed: publication.unconfirmed }) };
   }
 

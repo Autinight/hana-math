@@ -102,6 +102,7 @@ export function createPaperService(sdk, {
   paperStore = null,
   sourceReader = null,
   canMountSource = null,
+  isArchived = () => false,
   proofArtifacts = null,
   proofRefinement = null,
   startRefinementFromProposal = null,
@@ -848,7 +849,7 @@ export function createPaperService(sdk, {
 
   async function listSources() {
     check(typeof query.listProjects === 'function', 'PAPER_QUERY_UNAVAILABLE', 'Source project listing is unavailable');
-    const res = await query.listProjects({ canMountSource });
+    const res = await query.listProjects({ canMountSource: id => !isArchived(id) && (!canMountSource || canMountSource(id)) });
     return { ok: true, ...res };
   }
 
@@ -1085,7 +1086,7 @@ export function createPaperService(sdk, {
       // Do not follow a changed canonical pointer on retry.
       let baseArtifactId = previous?.baseArtifactId || args.baseArtifactId?.trim() || proposal.sourceArtifactId;
       if (!baseArtifactId && proofArtifacts && typeof proofArtifacts.list === 'function') {
-        const listed = await proofArtifacts.list({ projectId: proposal.sourceProjectId, refreshValidity: true });
+        const listed = await proofArtifacts.list({ projectId: proposal.sourceProjectId, refreshValidity: true }, { discovery: true });
         baseArtifactId = listed.canonicalArtifactId
           || (listed.artifacts || []).find((a) => a.currentValidity?.status === 'valid')?.artifactId
           || null;

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { directorAccess } from './helpers/dashboard-objective.mjs';
+import { directorAccess, waitForLiveDashboard } from './helpers/dashboard-objective.mjs';
 import { fixture, origin, defer } from './helpers/project-service-fixture.mjs';
 import { CORE_CALLS_MAX_BYTES, createAppResearchCore } from '../packages/hana-math/runtime/research-runtime.mjs';
 import { createWorkspaceDashboard, workspaceProjectBusy } from '../packages/hana-math/dashboard-monitor-transport.mjs';
@@ -214,6 +214,7 @@ test('managed IPC byte refusal is scoped to the current grant and never launches
 
 test('workspace UI reads the selected Project through registered routes and settles managed Core tasks', managed, async t => {
   const g = await projectFixture(t);
+  await waitForLiveDashboard(t, g.f, g.b.projectId);
   const { fetch, get } = mount(g.f.service.workspaceDashboard);
   const visibility = Object.assign(new EventTarget(), { hidden: false }), lifecycle = new EventTarget();
   let visible, status, renders = 0;

@@ -11,15 +11,18 @@ import {
   isIdleForkedDashboardItem,
   selectDefaultFallbackRootId,
 } from './dashboard-catalog.mjs';
-import { BASE, isProjectSuperseded, isHiddenFromPrimaryDashboard } from './primitives.mjs';
+import { BASE, check, fields, isProjectSuperseded, isHiddenFromPrimaryDashboard, setupTaskSettled } from './primitives.mjs';
 import { dashboardAgentAvailable } from './dashboard-authority.mjs';
 
 export function createDashboardSelection({
+  library,
   store, isClosing, isDisposed, projects, ownSessions, listAgents, projectIsLive, getGoalDashboard,
   dashboardProjectReliable, dashboardFollowPermits, getFollowStamp, publicationPending,
   currentAfterPreparation, savedProjectId, ensureProjectDetails, makeDashboardViewReader, createCore,
   readPublished, readLineage, getArtifact, dataDir,
 }) {
+  const { isArchived } = library;
+  const hidden = meta => isHiddenFromPrimaryDashboard(meta) || isArchived(meta.projectId);
   const dashboardSurfaceSelections = new Map();
   const dashboardSurfaceReaders = new Map();
   function forgetSurfaceReaders(projectId) {
@@ -99,7 +102,7 @@ export function createDashboardSelection({
   function dashboardCatalogDescriptor(p, { checkAvailable = true, forceDisk = false } = {}) {
     const goals = getGoalDashboard();
     const m = p.meta;
-    const hiddenFromPrimary = isHiddenFromPrimaryDashboard(m);
+    const hiddenFromPrimary = hidden(m);
     const superseded = isProjectSuperseded(m);
     const staging = m?.lifecycle === 'staging';
     const reliable = !hiddenFromPrimary && dashboardProjectReliable(p);
@@ -134,7 +137,7 @@ export function createDashboardSelection({
     const goals = getGoalDashboard();
     if (isClosing() || isDisposed()) return;
     for (const p of projects.values()) {
-      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
+      if (hidden(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
       if (goals?.peekState(p.meta.projectId)?.historicalDeferred === true) {
         await goals.prepareProject(p.meta.projectId).catch(() => {});
       }
@@ -157,7 +160,7 @@ export function createDashboardSelection({
     const goals = getGoalDashboard();
     if (isClosing() || isDisposed()) return false;
     for (const p of projects.values()) {
-      if (isHiddenFromPrimaryDashboard(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
+      if (hidden(p.meta) || !dashboardProjectReliable(p) || !dashboardFollowPermits(p) || !isDashboardProjectPresentOnDisk(p)) continue;
       const g = goals?.peekState(p.meta.projectId);
       if (g?.historicalDeferred === true
         || g?.state === 'completed'
@@ -179,7 +182,7 @@ export function createDashboardSelection({
     };
   }
   function isHistoricalOrDerivedViewable(candidate, catalog, selectedProjectId = null) {
-    if (!candidate || candidate.meta?.lifecycle === 'staging') return false;
+    if (!candidate || candidate.meta?.lifecycle === 'staging' || isArchived(candidate.meta.projectId)) return false;
     if (!dashboardProjectReliable(candidate) || !dashboardFollowPermits(candidate) || !isDashboardProjectAvailable(candidate, { forceDisk: true })) {
       return false;
     }
@@ -198,7 +201,7 @@ export function createDashboardSelection({
     const pending = unavailable && publicationPending();
     const catalogRecoverable = unavailable && hasCatalogFallbackCandidates();
     return {
-      baseReadable: readable && (!project || !isHiddenFromPrimaryDashboard(project.meta)),
+      baseReadable: readable && (!project || !hidden(project.meta)),
       canSelect: readable || base?.state === 'idle' || pending || catalogRecoverable,
       catalogRecoverable,
     };
@@ -212,14 +215,81 @@ export function createDashboardSelection({
     const main = project.meta.main, stamp = getFollowStamp(project), choice = dashboardSurfaceSelections.get(surfaceKey);
     const current = () => guard() === true && !isClosing() && !isDisposed() && projects.get(cur.projectId) === project
       && dashboardSurfaceSelections.get(surfaceKey) === choice && project.meta.main === main
+      && (choice?.fromLibrary || !isArchived(cur.projectId))
       && getFollowStamp(project) === stamp && dashboardFollowPermits(project);
     if (!current()) return { state: 'unavailable' };
-    const value = await action(cur.projectId, current);
+    const value = await action(cur.projectId, current, choice?.openedFamily);
     return current() ? value : { state: 'unavailable' };
   }
 
+  async function scopedCurrent(target, guard, surfaceKey, projectList) {
+    const goals = getGoalDashboard();
+    if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
+    if (goals?.peekState(target.meta.projectId)?.historicalDeferred === true) {
+      await goals.prepareProject(target.meta.projectId).catch(() => {});
+    }
+    if (guard() !== true) return { state: 'unavailable' };
+    if (!dashboardProjectReliable(target) || !dashboardFollowPermits(target)) return { state: 'unavailable' };
+    const liveTarget = projectIsLive(target);
+    let scoped = dashboardSurfaceReaders.get(surfaceKey);
+    if (!scoped || scoped.projectId !== target.meta.projectId || scoped.live !== liveTarget) {
+      scoped = {
+        projectId: target.meta.projectId,
+        live: liveTarget,
+        generation: randomUUID(),
+        asOf: Date.now(),
+        read: makeDashboardViewReader(target, 'active', undefined, null),
+      };
+      dashboardSurfaceReaders.set(surfaceKey, scoped);
+    }
+    return Object.freeze({
+      state: liveTarget ? 'active' : 'saved',
+      projectId: target.meta.projectId,
+      generation: scoped.generation,
+      ...(liveTarget ? {} : { asOf: scoped.asOf }),
+      ...(projectList ? { projects: projectList } : {}),
+    });
+  }
+
+  // The library can open any authorized entry, including one outside the
+  // switcher's window. Its selection belongs only to this local App surface.
+  async function libraryRequest(input, guard, surfaceKey) {
+    const { action, projectId } = input;
+    check(['list', 'read', 'archive', 'restore', 'reset_description', 'open', 'close'].includes(action), 'PROJECT_INVALID_INPUT');
+    if (action === 'close') {
+      dashboardSurfaceSelections.delete(surfaceKey);
+      dashboardSurfaceReaders.delete(surfaceKey);
+      return { state: 'idle' };
+    }
+    // Library entries belong to the project and outlive its Main sessions.
+    function allow(p) {
+      if (!setupTaskSettled(p.meta) || p.meta.taskError || !dashboardFollowPermits(p)) return null;
+      const stamp = getFollowStamp(p);
+      return () => check(guard() && !isClosing() && projects.get(p.meta.projectId) === p && !p.meta.creatorRejected
+        && getFollowStamp(p) === stamp && dashboardFollowPermits(p), 'PROJECT_DASHBOARD_VIEW_DENIED');
+    }
+    if (action !== 'open') return library.request(input, allow);
+    fields(input, ['action', 'projectId', 'artifactId', 'archived'], ['action', 'projectId']);
+    const p = projects.get(projectId);
+    check(p && p.meta.lifecycle !== 'staging', 'PROJECT_NOT_FOUND');
+    const current = allow(p);
+    check(current, 'PROJECT_OWNER_DENIED');
+    const entry = await library.selected(p, input);
+    current();
+    dashboardSurfaceSelections.set(surfaceKey, { projectId, fromLibrary: true, openedFamily: entry?.artifactFamilyId });
+    dashboardSurfaceReaders.delete(surfaceKey);
+    return scopedCurrent(p, guard, surfaceKey);
+  }
+
   const workspaceDashboard = Object.freeze({
+    libraryRequest,
     async current(guard, surfaceKey = 'default') {
+      const selected = dashboardSurfaceSelections.get(surfaceKey);
+      if (selected?.fromLibrary) {
+        const target = projects.get(selected.projectId);
+        if (!isDashboardProjectPresentOnDisk(target)) return { state: 'unavailable' };
+        return scopedCurrent(target, guard, surfaceKey);
+      }
       const goals = getGoalDashboard();
       const baseCurrent = await currentAfterPreparation(guard);
       if (guard() !== true || isClosing() || isDisposed()) return { state: 'unavailable' };
@@ -227,11 +297,11 @@ export function createDashboardSelection({
       const reset = () => {
         dashboardSurfaceSelections.delete(surfaceKey);
         dashboardSurfaceReaders.delete(surfaceKey);
-        return baseCurrent;
+        return baseCurrent?.projectId && isArchived(baseCurrent.projectId) ? { state: 'idle' } : baseCurrent;
       };
       if (!canSelect) return reset();
       const hasDeferredGoal = [...projects.values()].some(
-        p => dashboardProjectReliable(p) && dashboardFollowPermits(p)
+        p => !hidden(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
           && isDashboardProjectPresentOnDisk(p) && goals?.peekState(p.meta.projectId)?.historicalDeferred === true,
       );
       if (!hasDeferredGoal && !baseReadable && selectDefaultFallbackRootId(dashboardCatalogDescriptors()) === null) return reset();
@@ -242,7 +312,7 @@ export function createDashboardSelection({
           if (guard() !== true) return { state: 'unavailable' };
         }
         const hasAnyViewableRoot = baseReadable
-          || [...projects.values()].some(p => !isHiddenFromPrimaryDashboard(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
+          || [...projects.values()].some(p => !hidden(p.meta) && dashboardProjectReliable(p) && dashboardFollowPermits(p)
             && isDashboardProjectPresentOnDisk(p)
             && (goals?.peekState(p.meta.projectId)?.state === 'completed'
               || PAUSED_DASHBOARD_STATES.has(goals?.peekState(p.meta.projectId)?.state)
@@ -253,7 +323,6 @@ export function createDashboardSelection({
           if (guard() !== true) return { state: 'unavailable' };
         }
       }
-      const selected = dashboardSurfaceSelections.get(surfaceKey);
       const descriptors = dashboardCatalogDescriptors();
       const defaultRootId = baseReadable ? baseCurrent.projectId
         : selectDefaultFallbackRootId(descriptors, savedProjectId());
@@ -271,31 +340,7 @@ export function createDashboardSelection({
       }
       const target = chosen || projects.get(defaultRootId);
       if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target) || !isDashboardProjectAvailable(target)) return reset();
-      if (target.detailsDeferred) await ensureProjectDetails(target).catch(() => {});
-      if (goals?.peekState(target.meta.projectId)?.historicalDeferred === true) {
-        await goals.prepareProject(target.meta.projectId).catch(() => {});
-      }
-      if (guard() !== true) return { state: 'unavailable' };
-      if (!dashboardProjectReliable(target) || !dashboardFollowPermits(target)) return reset();
-      const liveTarget = projectIsLive(target);
-      let scoped = dashboardSurfaceReaders.get(surfaceKey);
-      if (!scoped || scoped.projectId !== target.meta.projectId || scoped.live !== liveTarget) {
-        scoped = {
-          projectId: target.meta.projectId,
-          live: liveTarget,
-          generation: randomUUID(),
-          asOf: Date.now(),
-          read: makeDashboardViewReader(target, 'active', undefined, null),
-        };
-        dashboardSurfaceReaders.set(surfaceKey, scoped);
-      }
-      return Object.freeze({
-        state: liveTarget ? 'active' : 'saved',
-        projectId: target.meta.projectId,
-        generation: scoped.generation,
-        ...(liveTarget ? {} : { asOf: scoped.asOf }),
-        ...(projectList ? { projects: projectList } : {}),
-      });
+      return scopedCurrent(target, guard, surfaceKey, projectList);
     },
     async select(targetProjectId, guard, surfaceKey = 'default') {
       const goals = getGoalDashboard();
@@ -349,12 +394,15 @@ export function createDashboardSelection({
     async read(selection, generation, guard, surfaceKey = 'default') {
       const scoped = dashboardSurfaceReaders.get(surfaceKey);
       if (scoped && scoped.generation === generation) {
-        const current = () => !isClosing() && !isDisposed() && guard() === true && dashboardSurfaceReaders.get(surfaceKey) === scoped;
+        const available = dashboardSurfaceSelections.get(surfaceKey)?.fromLibrary
+          ? isDashboardProjectPresentOnDisk : isDashboardProjectAvailable;
+        const current = () => !isClosing() && !isDisposed() && guard() === true && dashboardSurfaceReaders.get(surfaceKey) === scoped
+          && (dashboardSurfaceSelections.get(surfaceKey)?.fromLibrary || !isArchived(scoped.projectId));
         try {
           if (!current()) return { state: 'unavailable' };
           const target = projects.get(scoped.projectId);
           if (!target || !dashboardProjectReliable(target) || !dashboardFollowPermits(target)
-            || !isDashboardProjectAvailable(target) || projectIsLive(target) !== scoped.live) {
+            || !available(target) || projectIsLive(target) !== scoped.live) {
             dashboardSurfaceReaders.delete(surfaceKey);
             return { state: 'unavailable' };
           }
@@ -367,7 +415,7 @@ export function createDashboardSelection({
           if (capacity) {
             const target = projects.get(scoped.projectId);
             if (target && dashboardProjectReliable(target) && dashboardFollowPermits(target)
-              && isDashboardProjectAvailable(target) && projectIsLive(target) === scoped.live) return capacity;
+              && available(target) && projectIsLive(target) === scoped.live) return capacity;
           }
           const errCode = typeof error?.code === 'string' ? error.code : 'UNKNOWN';
           if (errCode !== 'WORKSPACE_MONITOR_UNAVAILABLE' && errCode !== 'PROJECT_DASHBOARD_VIEW_DENIED') {
@@ -408,7 +456,7 @@ export function createDashboardSelection({
           ? rec.activeWorkspaceGeneration
           : activeWorkspaceGeneration;
         for (const g of rec.generations || []) {
-          if (!g || g.projectId === activeProjectId) continue;
+          if (!g || g.projectId === activeProjectId || isArchived(g.projectId)) continue;
           const hist = projects.get(g.projectId);
           const selectable = Boolean(hist && isHistoricalOrDerivedViewable(hist, catalog));
           historicalGenerations.push({
@@ -425,7 +473,7 @@ export function createDashboardSelection({
       }
     }
     let derivedFrom = null;
-    if (norm.derivedFrom && typeof norm.derivedFrom.sourceProjectId === 'string') {
+    if (norm.derivedFrom && typeof norm.derivedFrom.sourceProjectId === 'string' && !isArchived(norm.derivedFrom.sourceProjectId)) {
       const srcProj = projects.get(norm.derivedFrom.sourceProjectId);
       let sourceArtifactTitle = null;
       let sourceArtifactDisplayVersion = null;
@@ -436,8 +484,10 @@ export function createDashboardSelection({
             artifactId: norm.derivedFrom.sourceArtifactId,
             refreshValidity: false,
           });
-          sourceArtifactTitle = typeof art?.artifact?.title === 'string' ? art.artifact.title : null;
-          sourceArtifactDisplayVersion = typeof art?.artifact?.displayVersion === 'string' ? art.artifact.displayVersion : null;
+          if (art?.artifact && !isArchived(srcProj?.meta.projectId, art.artifact.artifactFamilyId)) {
+            sourceArtifactTitle = typeof art?.artifact?.title === 'string' ? art.artifact.title : null;
+            sourceArtifactDisplayVersion = typeof art.artifact.displayVersion === 'string' ? art.artifact.displayVersion : null;
+          }
         } catch { /* optional display enrichment */ }
       }
       if (guard() !== true) return { state: 'unavailable' };

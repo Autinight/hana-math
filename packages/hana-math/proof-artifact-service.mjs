@@ -65,6 +65,7 @@ export function createProofArtifactService({
   resolveProjectState = null,
   store = null,
   withFactMutationLock = null,
+  isArchived = () => false,
   author = 'proof-artifact-service',
 } = {}) {
   check(typeof dataDir === 'string' && path.isAbsolute(dataDir), 'PROOF_ARTIFACT_INVALID_CONFIG', 'Absolute dataDir is required');
@@ -156,6 +157,19 @@ export function createProofArtifactService({
     return info;
   }
 
+  // A family can have a published proof before anyone promotes a canonical version.
+  // Browsing it must not change the canonical or refinement pointers.
+  async function libraryEntries(rawProjectId) {
+    assertOpen();
+    const idx = await readIndex(contextId(rawProjectId));
+    return Object.values(idx.families).map(family => {
+      const id = family.currentArtifactId ?? family.artifactIds.at(-1);
+      const entry = idx.artifacts[id];
+      check(entry?.artifactFamilyId === family.artifactFamilyId, 'PROOF_ARTIFACT_INVALID_RECORD');
+      return { ...entry, read: () => readArtifactRecord(idx.projectId, id, entry) };
+    });
+  }
+
   /** List all Proof Artifacts for a project with live dynamic currentValidity and permission flags. */
   async function list({
     projectId: rawProjectId,
@@ -166,7 +180,7 @@ export function createProofArtifactService({
     fields = null,
     limit = null,
     cursor = null,
-  } = {}) {
+  } = {}, { discovery = false, openedFamily } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     if (artifactKind !== null && artifactKind !== undefined) {
@@ -182,8 +196,16 @@ export function createProofArtifactService({
       getProjectInfo(projectId),
     ]);
 
+    if (discovery) {
+      for (const id of Object.keys(idx.families)) {
+        if (id !== openedFamily && isArchived(projectId, id)) delete idx.families[id];
+      }
+      idx.history = idx.history.filter(event => Object.hasOwn(idx.families, event.artifactFamilyId));
+      if (!Object.hasOwn(idx.families, idx.artifacts[idx.canonicalArtifactId]?.artifactFamilyId)) idx.canonicalArtifactId = null;
+    }
     const items = [];
     for (const summary of Object.values(idx.artifacts)) {
+      if (!Object.hasOwn(idx.families, summary.artifactFamilyId)) continue;
       if (artifactKind && summary.artifactKind !== artifactKind) continue;
       if (artifactFamilyId && summary.artifactFamilyId !== artifactFamilyId) continue;
       let currentValidity = null;
@@ -317,12 +339,13 @@ export function createProofArtifactService({
   }
 
   /** Fast helper to check whether a project has a canonical Proof Artifact and return its closure IDs for Dashboard dual-graph view. */
-  async function canonicalSummary(rawProjectId) {
+  async function canonicalSummary(rawProjectId, { discovery = false } = {}) {
     assertOpen();
     const projectId = contextId(rawProjectId);
     const idx = await readIndex(projectId);
     if (!idx.canonicalArtifactId || !idx.artifacts[idx.canonicalArtifactId]) return null;
     const summary = idx.artifacts[idx.canonicalArtifactId];
+    if (discovery && isArchived(projectId, summary.artifactFamilyId)) return null;
     return structuredClone(summary);
   }
 
@@ -336,6 +359,7 @@ export function createProofArtifactService({
     extract,
     refinementGoal,
     assertClosureLiveOnDisk,
+    libraryEntries,
     list,
     get,
     factEvidence,

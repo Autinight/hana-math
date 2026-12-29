@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>研究库</title>
+  <link id="host-theme" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/math-theme.css">
+  <link rel="stylesheet" href="../dashboard/vendor/katex/dist/katex.min.css">
+  <link rel="stylesheet" href="../dashboard/style.css">
+  <link rel="stylesheet" href="../assets/dashboard-launcher.css">
+  <link rel="stylesheet" href="./library.css">
+  <script defer src="../dashboard/vendor/katex/dist/katex.min.js"></script>
+  <script defer src="../dashboard/vendor/markdown-it/dist/markdown-it.min.js"></script>
+  <script defer src="../dashboard/vendor/echarts/dist/echarts.min.js"></script>
+  <script type="module" src="./workspace.mjs"></script>
+</head>
+<body>
+  <section id="library" aria-label="研究库">
+    <header id="library-header">
+      <div class="library-bar">
+        <h1><svg class="symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v16M7 4v16M11 7v13M15 5l4-1 3 15-4 1z"/></svg><span id="heading">研究库</span></h1>
+        <label>
+          <svg class="symbol" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="query" placeholder="项目、成果或 ID · 回车搜索全文" aria-label="搜索项目、成果或 ID" enterkeyhint="search" autocomplete="off">
+        </label>
+        <button id="refresh" aria-label="刷新研究库" title="刷新研究库">
+          <svg class="symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
+        </button>
+      </div>
+      <nav class="library-tabs" aria-label="研究库目录">
+        <button id="projects" aria-pressed="true"><svg class="symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 5h7l2 3h11v12H2z"/></svg>项目<span></span></button>
+        <button id="artifacts" aria-pressed="false" title="已提取的原题证明和独立成果"><svg class="symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19V5q0-2 2-2h12v18H7a2 2 0 0 1 0-4h12M10 3v9l2.5-2 2.5 2V3"/></svg>成果<span></span></button>
+        <button id="scope">已归档 ›</button>
+      </nav>
+    </header>
+    <div id="notice" role="status" hidden>
+      <span id="message"></span>
+      <button id="undo" hidden>撤销</button>
+      <button id="dismiss" aria-label="关闭提示">×</button>
+    </div>
+    <div id="unavailable" role="status" hidden></div>
+    <div class="library-spread">
+      <nav id="directory" aria-label="研究库条目">正在加载研究库…</nav>
+      <article id="reader" aria-label="所选条目"></article>
+    </div>
+  </section>
+  <section id="library-board" class="dashboard-landing" aria-label="研究看板" hidden></section>
+</body>
+</html>

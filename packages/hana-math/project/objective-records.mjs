@@ -159,7 +159,7 @@ export function createObjectiveRecords({ store, pool }) {
       changed && member.id === previous && objectiveEvent('demoted'),
       changed && member === next && leaderDuty, member === next && handoff,
     ].filter(Boolean).join('\n'));
-    return { result, messages, main: `Objective ${view.objectiveId} · ${view.title}\n${update}` };
+    return { result, messages };
   }
   function reserved(pid, leases, leader) {
     return inTeam(pid, async all => {
@@ -167,7 +167,7 @@ export function createObjectiveRecords({ store, pool }) {
       return changeLeader(pid, await load(pid, leases[0].objectiveId), all, leader, () => {}, leases);
     });
   }
-  function departed(lease) {
+  function departed({ snapshot: lease, romanName, result }) {
     const { projectId: pid, objectiveId: id } = lease;
     return inTeam(pid, async all => {
       const row = await load(pid, id);
@@ -177,11 +177,18 @@ export function createObjectiveRecords({ store, pool }) {
         await store.writeGuarded(file(pid, id), JSON.stringify(row), { guard: () => {} });
       }
       const { view, team } = teamOf(row, all);
-      const update = [objectiveEvent('left', { departedNames: lease.romanName }), roster(view)].join('\n');
-      const main = [`Objective ${id} · ${view.title}`, update,
-        vacancy && team.length && objectiveEvent('vacancy', { objectiveId: id, members: view.members.join(', ') })]
-        .filter(Boolean).join('\n');
-      return { messages: send(team, update), main };
+      const researcher = lease.romanName ?? romanName;
+      const update = [objectiveEvent('left', { departedNames: researcher }), roster(view)].join('\n');
+      const messages = send(team, update);
+      const failed = result.state === 'not-started' || result.outcome === 'failed';
+      const needsLeader = vacancy && team.length;
+      if (!failed && !needsLeader) return { messages };
+      const main = [
+        failed && objectiveEvent('assignment', { researcher, outcome: result.outcome ?? result.state, objectiveTitle: `${id} · ${view.title}` }),
+        needsLeader && objectiveEvent('vacancy', { objectiveId: id, members: view.members.join(', ') }),
+        objectiveEvent('capacity', result),
+      ].filter(Boolean).join('\n');
+      return { messages, main };
     });
   }
   async function invoke(pid, lease, name, args, guard = () => {}, observe) {
@@ -231,12 +238,15 @@ export function createObjectiveRecords({ store, pool }) {
         check(leader, 'ROLE_DENIED'); text(args.text);
         return { main: objectiveEvent('report', { ...row, leader: member.romanName, text: args.text }) };
       }
-      if (name === 'objective_memory') {
-        if (action === 'read' || action === 'search') return { readMemory: true };
-        check(member && action === 'write', 'ROLE_DENIED'); text(args.content);
-        const entry = { id: newId('m'), author: member.romanName, workerId: member.person, time: Date.now(), content: args.content };
+      if (name === 'objective_memory' && (action === 'read' || action === 'search')) return { readMemory: true };
+      const standby = name === 'research_mode' && action === 'standby';
+      if (member && (standby || name === 'objective_memory' && action === 'write')) {
+        const content = standby ? objectiveEvent('standby', { researcher: member.romanName, reason: args.reason }) : args.content;
+        text(content);
+        const entry = { id: newId('m'), author: member.romanName, workerId: member.person, time: Date.now(), content };
         guard();
         await store.write(`${memory(pid, id)}/${entry.id}.json`, JSON.stringify(entry), true);
+        if (standby) return { result: { autonomous: false } };
         return { result: { id: entry.id, saved: true }, messages: send(team.filter(a => a.id !== member.id),
           objectiveEvent('memory', entry)) };
       }

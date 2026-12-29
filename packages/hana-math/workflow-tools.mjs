@@ -367,11 +367,11 @@ export function buildWorkflowToolDefinitions({ projects, proofArtifacts = projec
     if (!exact || readArtifact) await projects.authorizeProofSource(projectId, ctx);
     if (exact) return rawArtifactId;
     if (!rawArtifactId) {
-      const canonical = await proofArtifacts.canonicalSummary(projectId);
+      const canonical = await proofArtifacts.canonicalSummary(projectId, { discovery: true });
       if (canonical) return canonical.artifactId;
     }
     // A short ID only needs the index. A missing baseline needs valid alternatives.
-    const listed = await proofArtifacts.list({ projectId, refreshValidity: !rawArtifactId });
+    const listed = await proofArtifacts.list({ projectId, refreshValidity: !rawArtifactId }, { discovery: true });
     const { artifacts, permissions } = listed;
     if (rawArtifactId) return resolveShortId(rawArtifactId, artifacts.map(a => a.artifactId), { entityType: 'artifact' }).id;
     if (allowAutoBaseline && permissions.canExtractGoalProof

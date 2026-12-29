@@ -179,7 +179,7 @@ function bars(container, obj, emptyText, labels) {
   }
 }
 let projectBadgeCopyTimer = null;
-async function copyTextToClipboard(text) {
+export async function copyTextToClipboard(text) {
   if (!text) return false;
   if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     try {
@@ -735,11 +735,13 @@ function openNodeDetail(binding) {
 function graphViewKey(binding) {
   if (binding.graphViewMode === 'canonical') return `canonical:${binding.proofArtifactsState.canonicalArtifact.artifactId}`;
   if (binding.graphViewMode === 'refinement') return JSON.stringify(binding.refinementOverlay);
+  if (binding.highlightClosure?.graph) return `artifact:${binding.highlightClosure.artifactId}`;
   return JSON.stringify(binding.highlightClosure ?? null);
 }
 function refreshGraphView(binding) {
   if (binding.tab === 'graph' && binding.graphData && graphViewKey(binding) !== binding.renderedView) {
-    renderGraph(binding, binding.graphData);
+    if (binding.liveGraph) workspaceGraph(binding, binding.liveGraph);
+    else renderGraph(binding, binding.graphData);
   } else {
     renderGraphViewModeControls(binding);
   }
@@ -768,10 +770,11 @@ function renderGraphViewModeControls(binding) {
       : 'research';
 
   const group = el('span', 'graph-mode-group');
-  const btnResearch = el('button', `graph-mode-btn${mode === 'research' ? ' active' : ''}`, '研究全图');
+  const fullGraph = mode === 'research' && binding.highlightClosure?.mode !== 'isolate';
+  const btnResearch = el('button', `graph-mode-btn${fullGraph ? ' active' : ''}`, '研究全图');
   btnResearch.type = 'button';
   btnResearch.dataset.graphMode = 'research';
-  btnResearch.setAttribute?.('aria-pressed', mode === 'research' ? 'true' : 'false');
+  btnResearch.setAttribute?.('aria-pressed', String(fullGraph));
   btnResearch.onclick = () => {
     if (current !== binding) return;
     binding.graphViewMode = 'research';
@@ -869,7 +872,7 @@ function renderGraphViewModeControls(binding) {
   if (binding.highlightClosure && mode === 'research') {
     const hl = binding.highlightClosure;
     const isIso = hl.mode === 'isolate';
-    const prefix = isIso ? '仅看闭包' : '闭包高亮';
+    const prefix = hl.graph ? '固定证明' : isIso ? '仅看闭包' : '闭包高亮';
     const chip = el('button', `tag pa-hl-pill${isIso ? ' is-isolate' : ''}`, `${prefix}: ${hl.title || hl.artifactId} (${hl.closureFactIds.length}) ×`);
     chip.type = 'button';
     chip.onclick = () => {
@@ -879,6 +882,14 @@ function renderGraphViewModeControls(binding) {
       refreshGraphView(binding);
     };
     host.appendChild(chip);
+    if (hl.graph && hl.rootFactIds.length > 1) {
+      hl.rootFactIds.forEach((id, i) => {
+        const root = el('button', 'graph-mode-btn', `结论 ${i + 1}`);
+        root.title = id;
+        root.onclick = () => showFact(binding, id);
+        host.appendChild(root);
+      });
+    }
   }
 }
 function renderGraphSubgoalControls(binding, allSubgoals) {
@@ -1105,7 +1116,9 @@ function renderGraph(binding, d) {
       : canonicalClosureSet
         ? `规范证明 (${canonicalArt.displayVersion}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边 · 最大深度 ${canonicalArt.maxDepth ?? d.max_depth}`
         : isolatedHl
-          ? `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边${isolatedHl.maxDepth != null ? ` · 最大深度 ${isolatedHl.maxDepth}` : ''}`
+          ? isolatedHl.graph
+            ? `固定证明 ${isolatedHl.artifactId} · ${displayFactNodes.length} 条事实 · ${displayFactEdges.length} 条边`
+            : `仅看闭包 (${isolatedHl.title || isolatedHl.artifactId}) · ${displayFactNodes.length}/${d.nodes.length} 条事实 · ${displayFactEdges.length} 条边${isolatedHl.maxDepth != null ? ` · 最大深度 ${isolatedHl.maxDepth}` : ''}`
           : `${d.nodes.length} 条事实${prunedGraphSuffix} · ${d.edges.length} 条边 · 最大深度 ${d.max_depth}`
             + (allSubgoals.length ? ` · 子目标进行中 ${activeCount} / ${allSubgoals.length}` : '');
     const graphHost = $('#graph');
@@ -1642,6 +1655,8 @@ function arrange(container, nodes) {
 }
 
 function workspaceGraph(binding, data) {
+  binding.liveGraph = data;
+  if (binding.graphViewMode === 'research' && binding.highlightClosure?.graph) data = binding.highlightClosure.graph;
   const selected = binding.selectedFact;
   const selectedSg = binding.selectedSubgoal;
   const old = selected && binding.facts?.get(selected);
@@ -1649,13 +1664,14 @@ function workspaceGraph(binding, data) {
   const oldSg = selectedSg && binding.subgoals?.get(selectedSg);
   const layout = graphLayout(data);
   const layoutChanged = layout !== binding.layout;
-  if (layoutChanged || graphViewKey(binding) !== binding.renderedView) {
+  const viewChanged = graphViewKey(binding) !== binding.renderedView;
+  if (layoutChanged || viewChanged) {
     const hadPreviousLayout = binding.layout !== undefined;
     renderGraph(binding, data);
     binding.layout = layout;
     // When the project's Fact Graph changes (e.g. after fact_revoke or new verified fact),
     // refresh Proof Artifacts so live currentValidity updates immediately on screen.
-    if (layoutChanged && hadPreviousLayout && binding.scope?.projectId) {
+    if (layoutChanged && !viewChanged && hadPreviousLayout && binding.scope?.projectId) {
       if (binding.proofArtifacts) void binding.proofArtifacts.refresh(binding.scope.projectId);
       if (binding.proofRefinement && binding.refinementPanelOpen) void binding.proofRefinement.refresh(binding.scope.projectId);
     }
@@ -1799,7 +1815,7 @@ function workspaceMemory(binding, data, channel, entries, changes) {
 
 // Explicitly mounted by the workspace page; the old card and both document
 // Previews continue to use mountDashboard's independent modes.
-export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null, proofRefinement = null, projectLineage = null } = {}) {
+export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, proofArtifacts = null, proofRefinement = null, projectLineage = null, initialArtifact } = {}) {
   if (typeof onSelect !== 'function') throw new TypeError('Workspace dashboard requires a selection sink');
   if (current) unmountDashboard(current);
   const links = [...document.querySelectorAll('.nav-link')];
@@ -1905,7 +1921,14 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
     }
     if (tab === 'overview') renderOverview(data, project, binding, scope.projectId);
     if (tab === 'graph') {
+      const focus = initialArtifact?.projectId === scope.projectId ? initialArtifact : null;
+      initialArtifact = null;
+      if (focus) {
+        proofArtifacts.resetForProject(scope.projectId);
+        proofArtifacts.isolate(focus);
+      }
       workspaceGraph(binding, data);
+      if (focus) showFact(binding, focus.rootFactIds[0]);
       if ((proofArtifacts || proofRefinement) && lastProofRefreshProjectId !== scope.projectId) {
         lastProofRefreshProjectId = scope.projectId;
         void proofArtifacts?.refresh?.(scope.projectId);
@@ -1961,7 +1984,7 @@ export function mountWorkspaceDashboard(onSelect, { fetchFact, selectProject, pr
   }, setHighlightClosure(hl) {
     if (current !== binding) return;
     binding.highlightClosure = hl || null;
-    if (hl && (binding.graphViewMode === 'canonical' || binding.graphViewMode === 'refinement')) {
+    if (hl) {
       binding.graphViewMode = 'research';
       binding.graphViewModeUserPinned = true;
     }

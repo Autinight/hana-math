@@ -45,6 +45,20 @@
 ]
 ```
 
+## T02 math_library
+
+[工具文案](tools/project.md#t02-math_library)
+
+```json
+[
+  {"action":"list","query":"boundary"},
+  {"action":"list","archived":true},
+  {"action":"read","projectId":"project-example-001"},
+  {"action":"read","projectId":"project-example-001","artifactId":"pa-0123456789ab"},
+  {"action":"update","projectId":"project-example-001","dossier":"The comparison argument settles uniqueness under the prescribed boundary values."}
+]
+```
+
 ## T03 math_goal
 
 [工具文案](tools/control.md#t03-math_goal)

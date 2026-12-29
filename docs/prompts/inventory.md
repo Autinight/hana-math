@@ -11,7 +11,7 @@
 | 范围 | 注册入口 | 文案去向 |
 |---|---|---|
 | T60 | [按职务装配](../../packages/hana-math/objective-tools.mjs) | [Objective](objective.md) · [角色映射](#普通持久研究的工具) |
-| T01、T03 | [研究注册器](../../packages/hana-math/research-tools.mjs)、[Goal](../../packages/hana-math/main-control-service.mjs) | [项目](tools/project.md) · [外部调度](tools/control.md) |
+| T01–T03 | [研究注册器](../../packages/hana-math/research-tools.mjs)、[Goal](../../packages/hana-math/main-control-service.mjs) | [项目](tools/project.md) · [外部调度](tools/control.md) |
 | T06、T10、T13、T15 | 同一注册器，[权限](../../packages/hana-math/research-bindings.mjs)、[挂载](../../packages/hana-math/project-references.mjs) | [限时与核验](tools/study.md) · [挂载与文献](tools/planning.md) |
 | T20–T22、T32 | [声明](../../packages/hana-math/objective-tools.mjs)、[证明图](../../engine/src/hana_math_engine/objective_graph.py) | [候选与查阅](tools/knowledge.md) · [证明图](objective.md#tool-fact_graph) · [归档与撤证](../architecture/proofs.md#活跃图与固定闭包) |
 | T33 | 同一注册器，[分支编排](../../packages/hana-math/project/refinement-orchestration.mjs) | [精炼](tools/refinement.md) |
@@ -32,7 +32,7 @@
 |---|---|---|
 | `roles/*/card.json` 的 `prompts.identity`、`prompts.agents`，[`profile-service.mjs`](../../packages/hana-math/profile-service.mjs) | 九张卡分别写身份和规范。授权简介独立取值。保留用户定制及历史签名，换版时核对内置签名和探针标题 | [角色](roles.md) |
 | `roles/main/skills/elaboration`，`roles/worker/skills/*`，五份 `agents/openai.yaml` | 六份可独立安装的正文与五组入口文字。去掉固定检索、调用教学及“自查即获验” | [数学方法](skills-methods.md) |
-| `skills/*/SKILL.md` | 五份外部助手 Skill。把管理、研究与诊断分开，按场景选择，不在示例中偷填授权 | [外部助手](skills-app.md) |
+| `skills/*/SKILL.md` | 外部助手根据项目管理、研究库整理、证明、论文或诊断任务选用。授权来自当前会话 | [外部助手](skills-app.md) |
 | [项目团队](../../packages/hana-math/project/roster.mjs)、[人员调度](../../packages/hana-math/project/objective-team.mjs)、[研究事件](../../packages/hana-math/research/objective-inbox.mjs) | 原题、名单和策略，课题组变更、待机、核验结果和换任 | [Objective](objective.md) · [Main 消息](main.md) |
 | [研究会话](../../packages/hana-math/research-sessions.mjs)、[运行](../../packages/hana-math/research/run-execution.mjs) | 限时规划、取题与总结，分支 Worker 续轮 | [研究消息](research.md) · [精炼](refinement.md) |
 | [`research/verification.mjs`](../../packages/hana-math/research/verification.mjs)、[`verification-report.mjs`](../../packages/hana-math/verification-report.mjs)、[`verification-read-evidence.mjs`](../../packages/hana-math/verification-read-evidence.mjs)、[`submission-diagnostics.mjs`](../../packages/hana-math/submission-diagnostics.mjs) | 候选与覆盖二选一。判词、登记和回读分开。原始读证及诊断是证据，不能当作判词 | [核验](research.md) · [T10](tools/study.md) · [T20](tools/knowledge.md) |

@@ -315,11 +315,9 @@ export function createResearchVerification({
       verdict: actualReport.verdict, fact_id: outcome.fact_id || sub.factId || null, repair_hints: actualReport.repair_hints,
     }, actualReport.verification_report, sub.assignmentVersion);
     if (objective && outcome.accepted) {
-      Object.assign(feedback, {
-        factId: outcome.fact_id, proofId: outcome.proof_id, alternative: outcome.alternative,
-        title: payload.prepared.title, statement,
+      feedback.text = objectiveEvent(outcome.alternative ? 'alternativeRegistered' : 'registered', {
+        submissionId, factId: outcome.fact_id, proofId: outcome.proof_id, title: payload.prepared.title,
       });
-      feedback.text = objectiveEvent(outcome.alternative ? 'alternativeRegistered' : 'registered', feedback);
     } else if (objective) feedback.text = objectiveRejectedText(feedback, sub.submissionId);
     if (r.meta.privateAssignment && !objective) r.roundFeedback = feedback;
     if (outcome.accepted && r.meta.refinementScope && sub.factId) {

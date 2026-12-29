@@ -27,10 +27,10 @@ export function restoredContext() {
   return objectiveEvent('mainRestored');
 }
 
-export function createProjectRoster({ sdk, pool, directorAccess, get, projects, store, location, getGoals, live, openForBusiness, authorizeOperator, reconcileLease, objectiveContext, referenceReader }) {
+export function createProjectRoster({ sdk, pool, directorAccess, get, projects, isArchived, store, location, getGoals, live, openForBusiness, authorizeOperator, reconcileLease, objectiveContext, referenceReader }) {
   function privateProjectList() {
     return [...projects.values()].filter(p => p.meta.schemaVersion === 2 && !isProjectSuperseded(p.meta)
-      && p.meta.state === 'ready').map(({ meta: m }) => ({ projectId: m.projectId, title: m.title }));
+      && p.meta.state === 'ready' && !isArchived(p.meta.projectId)).map(({ meta: m }) => ({ projectId: m.projectId, title: m.title }));
   }
 
   function guardFor(p, checkSource) {

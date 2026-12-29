@@ -21,9 +21,9 @@ function measure(buttons, view) {
   return regions;
 }
 
-function observeTabs(header, view, surface) {
+function observeTabs(header, view, surface, selector) {
   const doc = header.ownerDocument;
-  const buttons = [...header.querySelectorAll(TAB)];
+  const buttons = [...header.querySelectorAll(selector)];
   let frame = null, pending = false, dirty = false, stopped = false;
   let applied = false, sentNonEmpty = false;
   let last = '[]';
@@ -87,8 +87,8 @@ function observeTabs(header, view, surface) {
   return stop;
 }
 
-// Both landing routes share the same three controls; Preview uses a different boot path.
-export function installTabHitRegions(hana, header) {
+// Expose the header controls that overlap the Host's draggable title bar.
+export function installTabHitRegions(hana, header, selector = TAB) {
   const view = header?.ownerDocument.defaultView;
   const surface = hana.surface;
   if (!view || typeof surface?.setInteractiveRegions !== 'function') return () => {};
@@ -101,7 +101,7 @@ export function installTabHitRegions(hana, header) {
     const current = generation;
     // Theme startup swallows readiness errors; this capability needs its own SDK ready call.
     try { await hana.ready(); } catch { return; }
-    if (current === generation) stop = observeTabs(header, view, surface);
+    if (current === generation) stop = observeTabs(header, view, surface, selector);
   }
   function resume(event) {
     if (!event.persisted) return;

@@ -86,7 +86,7 @@ action.transfer — Move a researcher to another objective.
 action.withdraw — Withdraw a researcher from their current objective.
 action.disband — Withdraw all researchers from an objective while retaining its research history.
 action.set_leader — Choose a current member to lead the objective.
-action.guide — Send mathematical guidance to an active researcher.
+action.guide — Share a mathematical insight, a connection to another line of inquiry, or a change of perspective that could meaningfully advance the researcher's work.
 action — Supply values only for the fields listed for the chosen action.
 objectiveId — The ID of the target objective.
 researcher — Roster name of the researcher to transfer, withdraw or guide.
@@ -114,7 +114,7 @@ narrative — Explain how the cited results imply the full claim under the origi
 ## tool research_mode
 
 ```text
-description — Control whether your next research turn starts automatically. When you enter standby, your reason is automatically saved in Objective Memory and sent to the other members of your objective, including the leader, but not to Main.
+description — Control whether your next research turn starts automatically. Entering standby saves your reason in Objective Memory for the team to read later.
 action.standby — Pause autonomous research. You can still respond to messages and carry out your assigned duties.
 action.resume — Re-enable automatic scheduling of research turns.
 action — Choose standby or resume.
@@ -150,7 +150,7 @@ newText — The replacement text. An empty string removes the passage.
 ## tool objective_memory
 
 ```text
-description.worker — Share mathematical findings, ideas and observations with your team. Each entry is saved and automatically broadcast to the other active members of your objective.
+description.worker — Write when a finding, obstacle, or question could change a teammate’s next step. Explain why it matters for their work. Each entry is saved and sent to the other members of this objective, including those on standby.
 description.main — Read and search the research exchanges within an objective.
 action.read — Browse recent entries or read a specific entry by ID.
 action.search — Search entries by keywords.
@@ -166,7 +166,7 @@ cursor — Continue reading from the previous result.
 ## tool objective_report
 
 ```text
-description — Report to Main when there is something about your objective worth bringing to their attention.
+description — Bring a discovery, obstacle, or insight to Main's attention when it could change their understanding of the original problem or influence the direction of the wider research effort.
 text — What Main should know about the current research.
 ```
 
@@ -439,21 +439,6 @@ Alternative proof {{proofId}} registered for Fact {{factId}}. The active proof i
 The submitted proof did not pass independent verification.
 
 {{review}}
-```
-
-## event verifiedFact
-
-```text
-Verified Fact {{factId}} · {{author}}
-
-{{statement}}
-```
-
-## event alternativeProof
-
-```text
-Alternative proof {{proofId}} · Fact {{factId}} · {{author}}
-{{title}}
 ```
 
 ## event revised

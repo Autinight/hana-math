@@ -337,6 +337,11 @@ function assistant(message) {
   return { text: finalText, stopReason: typeof message.stopReason === 'string' ? message.stopReason : null };
 }
 
+function successfulResponse(reply) {
+  return reply && reply.stopReason !== 'error' && reply.stopReason !== 'aborted'
+    && (reply.stopReason === 'toolUse' || !!reply.text.trim());
+}
+
 // The backend supplies an already validated saved-role selection and business-tool
 // allowlist. Visibility/selection is not authorization: onBound must durably bind
 // this fresh session in the caller's registry before any model turn can start.
@@ -499,7 +504,12 @@ export function createResearchSessions(sdk) {
     }
     await Promise.race([generation.accepted.promise, run.halt.promise]);
     if (!ACTIVE.has(run.record.state) || generation !== run.turn || run.record.sendState !== 'accepted') return;
-    if (data.type === 'message_end') { const value = assistant(data.message); if (value) run.lastAssistant = value; return; }
+    if (data.type === 'message_end') {
+      const reply = assistant(data.message);
+      if (reply) run.lastAssistant = reply;
+      if (successfulResponse(reply)) generation.hadSuccess = true;
+      return;
+    }
     if (data.type !== 'agent_end') return;
     if (data.willRetry === true) { run.record.retryEvents += 1; await notify(run); return; }
     // A busy send can cross agent_end and be accepted as a fresh Host prompt.
@@ -507,7 +517,7 @@ export function createResearchSessions(sdk) {
     if (generation.steering) await generation.steering;
     if (generation !== run.turn || !ACTIVE.has(run.record.state)) return;
     const messages = data.messages;
-    const result = Array.isArray(messages) ? assistant(messages.filter((message) => message?.role === 'assistant').at(-1)) : run.lastAssistant;
+    const result = Array.isArray(messages) ? assistant(messages.findLast(message => message?.role === 'assistant')) : run.lastAssistant;
     if (run.input.controlled) run.record.turnEnded = true;
     else run.record.roundEnded = true;
     run.record.finalText = result?.text ?? ''; run.record.modelStopReason = result?.stopReason ?? null;
@@ -522,7 +532,12 @@ export function createResearchSessions(sdk) {
       if (!await notify(run)) throw failure('UPDATE_FAILED');
       if (ACTIVE.has(run.record.state) && generation === run.turn) {
         generation.ready = true;
-        generation.ended.resolve({ ...snapshot(run), ...(issue && { turnFailure: issue }) });
+        const ended = snapshot(run);
+        if (issue) {
+          ended.turnFailure = issue;
+          ended.hadSuccess = generation.hadSuccess || (Array.isArray(messages) && messages.some(m => successfulResponse(assistant(m))));
+        }
+        generation.ended.resolve(ended);
       }
     } else await finish(run, 'completed');
   }

@@ -14,6 +14,7 @@ Hana Math 是运行在 Hana App v2 上的数学研究与论文写作系统。Mai
 |---|---|
 | 选人、授权、调整并发点数 | [开始研究](packages/hana-math/README.md#开始研究) |
 | 接续研究、换任 Main、查未退还的点数 | [初始化与恢复](packages/hana-math/README.md#初始化与恢复) |
+| 找回旧项目、检索可复用的证明、查阅归档 | [研究库](packages/hana-math/README.md#研究库) |
 | 读取证明、生成报告、判断是否覆盖原题 | [研究成果](packages/hana-math/README.md#看进展和结果) |
 | 固定稿件来源、审稿、编译和交付 | [论文工作室](packages/hana-math/README.md#论文工作室) |
 | 整理线索并准备下一项研究 | [研究视野](packages/hana-math/README.md#研究视野) |

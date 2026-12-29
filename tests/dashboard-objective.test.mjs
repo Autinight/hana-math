@@ -59,6 +59,7 @@ test('alternative addition, switch and notes refresh the live dashboard but not 
     notes: 'Notes', leader: 'Iris', members: ['Iris'], memory: [{ id: 'm-1', author: 'Iris', time: 123, content: 'Idea' }] }] };
   let reads = 0, owner = false, duringSnapshot;
   const dashboard = createProjectWorkspaceDashboard({ store, get: () => project,
+    library: { isArchived: () => false },
     projects: new Map([[projectId, project]]), damaged: new Set(), workspaceCoreWrites: new WeakMap(), dashboardViewAdmissions: new WeakMap(),
     dashboardAdmissions: new WeakSet(), dashboardMemoryAdmissions: new WeakSet(), getGoalDashboard: () => null,
     live() {}, ready() {}, isDisposed: () => false,

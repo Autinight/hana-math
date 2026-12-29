@@ -47,7 +47,7 @@ export default defineApp(async sdk => {
   const pool = createPrivatePool(boot.guardedSdk);
   const archive = createHorizonArchive({ dataDir: root });
   const access = createHorizonAccess(boot.guardedSdk);
-  const sources = createHorizonSources({ dataDir: root });
+  const sources = createHorizonSources({ dataDir: root, isArchived: (id, family) => projects.isArchived(id, family) });
   const alerts = createHorizonAlerts({ dataDir: root, archive });
   const reviews = createHorizonReviews({ dataDir: root, proofRefinement: delegate(() => projects.proofRefinement) });
   const bridge = { projects: delegate(() => projects), archive, access, reviews, proofArtifacts: delegate(() => projects.proofArtifacts) };
@@ -124,6 +124,7 @@ export default defineApp(async sdk => {
         literature,
         proofArtifacts: projects.proofArtifacts,
         canMountSource: projects.canMountPaperSource,
+        isArchived: projects.isArchived,
         proofRefinement: projects.proofRefinement,
         startRefinementFromProposal: (payload) => projects.startRefinementFromProposal(payload),
       });

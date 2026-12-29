@@ -1,4 +1,4 @@
-# T01 · 项目、报告与运行管理
+# T01–T02 · 项目、研究库与报告
 
 [文案目录](../README.md) · [读表与装配](../README.md#工具表怎么用) · [共用回执](../receipts.md) · [可见范围](../inventory.md#交付给谁)
 
@@ -7,6 +7,7 @@
 | 编号 | 工具名 | 面向谁 | Description（英文） |
 |---|---|---|---|
 | [T01](#t01-math_project) | `math_project` | 外部助手、Director | Set up or manage a persistent research project, inspect its results or request a progress report. Use math_goal for scheduling. |
+| [T02](#t02-math_library) | `math_library` | 外部助手、Director | Find research projects and reusable Proof Artifacts in the research library. Read an original question or a saved proof alongside the Director’s account. The Director can edit the library entry. |
 
 ## T01 math_project
 
@@ -173,3 +174,29 @@
 **报告接线。** [服务](../../../packages/hana-math/project-report-service.mjs)内部的阻塞编号不保证随公开错误返回。只用获准可见、与原项目和请求匹配的 `reportId`，不以 `PROJECT_SUMMARY_BUSY` 推定有活跃作者或获准停止。`summary_status` 读到匹配记录时，`state` 和 `error` 属于原报告；不要把 `failed`、`stopped` 或 `interrupted` 说成本次查询失败。按[读回条件](../../../packages/hana-math/research-tools.mjs)另判 `readError` 和本次调用故障。
 
 读到状态后，按需追加历史恢复、证据变化的匹配句。`delivery` 只报已知交付状态，缺回执就说未确认。`recoveryPending` 不是停止授权；`summary_stop` 会影响原任务，办理后按返回的 `cleanupPending`、`taskSettlement` 和恢复记录核对，不能仅凭终态断言已清理。`snapshotAdvancedDuringWriting` 本身不证明报告已发布或已交付。
+
+## T02 math_library
+
+项目与成果分别归档。按成果 ID 读取时，项目 ID 指向来源。编辑只影响研究库中的展示文字。研究档案由 [Director 的整理指引](../skills-app.md#research-library)说明。
+
+### B1 动作与取值
+
+| 所属工具 | 动作 | 输入 | 动作说明（英文） |
+|---|---|---|---|
+| `math_library` | `list` | 搜索 | Search projects and the selected proof from each artifact family. |
+| `math_library` | `read` | 项目或成果 | Read a project and its dossier, or supply artifactId for the saved root statements, proofs and current validity. |
+| `math_library` | `update` | Director | Replace the supplied display fields. Supply at least one. An empty string clears an override. Only the Director can edit. |
+
+### B2 字段
+
+| 所属工具 | 字段 | 类型 | 必填 | 字段说明（英文） |
+|---|---|---|---|---|
+| `math_library` | `action` | 字符串 | 是 | Choose a library operation. |
+| `math_library` | `query` | 字符串 | 否 | Search by topic, title, text or ID. |
+| `math_library` | `archived` | 布尔 | 否 | Set true only when explicitly consulting the archive. It selects archived entries only. |
+| `math_library` | `projectId` | 字符串 | 依动作 | Full project ID. For a proof use its source project ID even if that project is archived. |
+| `math_library` | `artifactId` | 字符串 | 否 | Full Proof Artifact ID from the library. Omit it to address the project itself. |
+| `math_library` | `title` | 字符串 | 否 | Display title for this entry. |
+| `math_library` | `description` | 字符串 | 否 | The problem or result as readers should see it. The original question and proof remain available. |
+| `math_library` | `dossier` | 字符串 | 否 | The Director’s account of the research, for project entries only. |
+| `math_library` | `cursor` | 字符串 | 否 | Pass nextCursor to continue reading the same selection. |

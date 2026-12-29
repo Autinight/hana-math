@@ -10,7 +10,7 @@ import { createAppResearchCore } from '../packages/hana-math/runtime/research-ru
 import { dashboardSelection } from '../packages/hana-math/dashboard-request.mjs';
 import { liveChannels } from '../packages/hana-math/ui/dashboard/live-protocol.mjs';
 import { registerWorkspaceDashboardRoutes } from '../packages/hana-math/workspace-dashboard-routes.mjs';
-import { directorAccess, proofCore, completeDashboardGoal } from './helpers/dashboard-objective.mjs';
+import { directorAccess, proofCore, completeDashboardGoal, waitForLiveDashboard } from './helpers/dashboard-objective.mjs';
 import { fixture, origin } from './helpers/project-service-fixture.mjs';
 
 const unavailable = { state: 'unavailable' };
@@ -187,9 +187,7 @@ test('current preserves canonical group ordering with saved-follow fallback', as
   assert.equal(emptyCur.state, 'idle');
 
   const activeProj = await f.create({ problem: 'Active group project', title: 'Alpha Active', researchers: [], capacity: 1 });
-  const singleCur = await f.service.workspaceDashboard.current(guard, 'surface-order');
-  assert.equal(singleCur.state, 'active');
-  assert.equal(singleCur.projectId, activeProj.projectId);
+  await waitForLiveDashboard(t, f, activeProj.projectId, 'surface-order');
 
   // Build all 4 groups: active, paused, completed, and an unmanaged next-gen (idleForked) project.
   const completedProj = await f.create({ problem: 'Completed group project', title: 'Delta Done', researchers: [], capacity: 1 });
@@ -288,6 +286,7 @@ test('dashboard routes read a paused project with an archived Main and retired a
   await fs.writeFile(file, JSON.stringify(meta) + '\n');
   await f.open();
   const live = await f.create({ problem: 'Live project', researchers: [], capacity: 1 });
+  await waitForLiveDashboard(t, f, live.projectId);
 
   const api = apiFor(f.service);
   const current = await api();

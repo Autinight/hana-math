@@ -81,6 +81,18 @@ Director 和普通外部助手都能通过 `math_goal` 管理项目调度。Main
 
 [来源检查](../../packages/hana-math/seed-provenance.mjs)返回 `source_unavailable` 不代表已撤销。告警文件不存在时按空列表处理，读取失败或整份损坏时报告错误。看板按 `pendingCount` 显示待处理总数，只预览最后 20 条待复核记录，完整清单由服务提供。
 
+## 研究库与归档
+
+[研究库](../../packages/hana-math/project/library.mjs)按获准的项目和[证明索引](../../packages/hana-math/proof-artifact-service.mjs)生成目录。项目摘要取自问题描述。原题从 `input.json` 读取，去掉系统附加的派生来源说明。页面在已有目录内筛选，按回车才搜索全文。
+
+本地页面按项目的建项结算与跟踪授权查阅记录。Main 换任、会话归档或删除后，项目与成果仍可查阅。[看板选择](../../packages/hana-math/project/dashboard-selection.mjs)按页面凭据定位项目，撤销跟踪后失去读取权限。研究库可浏览完整目录，普通看板切换器仍有 32 项上限。返回研究库时释放本页选择。
+
+每族成果只显示 `currentArtifactId` 指向的版本。还没有当前版时，显示最近提交的版本，不改规范版指针。陈述、证明和定位时的连边都取自该版的固定闭包。精炼合并沿用原族，另存生成新族。撤证和引用仍按[固定版本的有效性](proofs.md)处理。
+
+每个项目的 `library.json` 只保存展示文字和归档标记。项目标题、问题描述与研究档案按项目保存。成果标题和描述按成果 ID 保存，切换版本时只显示对应版本的整理结果。成果归档标记按族保存，和项目归档标记彼此独立。写入沿用[Director 身份](../../packages/hana-math/horizons/access.mjs)和本地页面权限。Director 用 [math_library](../prompts/tools/project.md#t02-math_library) 整理文字，用户在页面归档或恢复。
+
+日常项目目录、看板、论文来源选择与研究视野搜索跳过已归档的内容。用户进入「已归档」、助手明确传入 `archived: true` 才查询归档目录。来源项目归档后，未归档的成果仍显示来源 ID，可主动查档。归档不撤销既有授权，不影响 Goal 调度、指定 ID 的证据读取和稿件已固定的来源。
+
 ## 项目与看板的状态归属
 
 [项目服务](../../packages/hana-math/project-service.mjs)负责装配、订阅和有序退出。[建项](../../packages/hana-math/project/setup.mjs)只在本进程持有撤销权和创建者回执。建项任务结清前允许撤销的时段与授予看板读取权的时段不同，启动已发出时关闭撤销，结算成功后再核对授权。重启不还原这两份临时凭据。

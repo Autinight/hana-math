@@ -16,6 +16,7 @@ const OPERATOR_SHARE = 'Save only your own answers you explicitly agree to share
 
 export function createProjectAccess({
   sdk,
+  isArchived,
   store,
   dataDir,
   bounded,
@@ -326,7 +327,7 @@ export function createProjectAccess({
       && (!caller.own || p.meta.main?.sessionId === caller.sessionId));
     const hasQueryOpts = options && typeof options === 'object'
       && (options.query !== undefined || options.fields !== undefined || options.limit !== undefined || options.cursor !== undefined);
-    const entries = await Promise.all(candidates.map(async p => {
+    const entries = await Promise.all(candidates.filter(p => !isArchived(p.meta.projectId)).map(async p => {
       try {
         await authorize(p, ctx, direct.length > 0, undefined, { caller });
         const row = view(p);

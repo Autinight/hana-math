@@ -6,6 +6,7 @@ import { createDashboardProofActions } from './dashboard-proofs.mjs';
 
 export function createProjectWorkspaceDashboard({
   sdk,
+  library,
   refinementSnapshot,
   objectiveSnapshot,
   store,
@@ -73,6 +74,7 @@ export function createProjectWorkspaceDashboard({
     drainPublication, endDrainPublication, closePublisher, unsubscribeDashboardEvents, isDrainingPublication,
     publicationPending, savedProjectId, readPublished,
   } = createDashboardPublication({
+    isArchived: library.isArchived,
     store, workspaceCoreWrites, getGoalDashboard, isClosing, projects, dashboardProjectReliable, damaged,
     getFollowState, dashboardFollowPermits, getFollowStamp, makeDashboardViewReader, readForPublication,
     isDisposed, forgetSurfaceReaders: id => forgetSurfaceReaders(id), createCore, getWorkerObservation,
@@ -88,6 +90,7 @@ export function createProjectWorkspaceDashboard({
     subscribeProjectWorkerSettlement: research.subscribeProjectWorkerSettlement,
   });
   const { workspaceDashboard, withSelection, invalidateDashboardProjectAvailability, forgetSurfaceReaders } = createDashboardSelection({
+    library,
     store, isClosing, isDisposed, projects, ownSessions, listAgents, projectIsLive, getGoalDashboard,
     dashboardProjectReliable, dashboardFollowPermits, getFollowStamp, publicationPending,
     currentAfterPreparation, savedProjectId, ensureProjectDetails, makeDashboardViewReader, createCore,

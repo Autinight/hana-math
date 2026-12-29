@@ -395,7 +395,7 @@ export function createProjectSuccession({
         } else if (!resolvedArtifactId) {
           // Resolve the current pointer only for a new request. A replay owns
           // the previously committed version, even if the pointer has moved.
-          resolvedArtifactId = (await proofArtifacts.canonicalSummary(sourceProjectId))?.artifactId;
+          resolvedArtifactId = (await proofArtifacts.canonicalSummary(sourceProjectId, { discovery: true }))?.artifactId;
           check(resolvedArtifactId, 'REFINEMENT_NO_CANONICAL_ARTIFACT');
         }
 
@@ -964,13 +964,13 @@ export function createProjectSuccession({
     const readOnly = action === 'list' || action === 'get';
     check(await authorize(p, ctx, false, undefined, { readOnly }) === 'creator', 'PROJECT_OWNER_DENIED');
     if (action === 'list') {
-      return await proofArtifacts.list({ projectId, refreshValidity: true });
+      return await proofArtifacts.list({ projectId, refreshValidity: true }, { discovery: true });
     }
     let artifactId = input.artifactId;
     if (action === 'get' || action === 'restore') {
       check(typeof artifactId === 'string' && artifactId.length > 0, 'PROJECT_INVALID_INPUT');
       if (!ARTIFACT_ID_RE.test(artifactId)) {
-        const { artifacts } = await proofArtifacts.list({ projectId, refreshValidity: false });
+        const { artifacts } = await proofArtifacts.list({ projectId, refreshValidity: false }, { discovery: true });
         artifactId = resolveShortId(artifactId, artifacts.map(a => a.artifactId), { entityType: 'artifact' }).id;
       }
     }

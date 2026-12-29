@@ -35,23 +35,14 @@ import {
 } from './primitives.mjs';
 
 export function createResearchRunExecution({
-  sdk, store, contexts, profiles, createCore, sessionCleanup, getObjectiveMounted, objectiveContext, verified,
+  sdk, store, contexts, profiles, createCore, sessionCleanup, getObjectiveMounted, objectiveContext,
   runs, persist, ensure, assertRound, notifyWorkerEvent, step, createCoreTask, terminate, phase,
   modelFailureProof, confirmedModelFailure, closeRoundAdmission, openRound, closeRound,
   awaitModel, round, workspace, roleToolStatus, operationalFailure, verifySubmission,
 }) {
   const inbox = createObjectiveInbox({ runs, store, persist });
-
-  async function broadcastVerified(r, review, modelTurn) {
-    const sub = r.meta.submissions.find(s => s.submissionId === review.submissionId);
-    let result;
-    try { result = await verified(r.meta.privateAssignment, review); }
-    catch { result = { unconfirmed: true }; }
-    if (!result?.unconfirmed) return;
-    sub.broadcastUnconfirmed = result.unconfirmed;
-    r.meta.lastResponseFailure = { source: 'registration', modelTurn, code: 'OBJECTIVE_BROADCAST_UNCONFIRMED', at: Date.now() };
-    await persist(r);
-  }
+  // The Host may finish context compaction before accepting the next message.
+  const sendToWorker = (r, send) => step(r, send, { controlTimeout: false });
 
   // The controller owns every Worker send. A review never waits for the end of
   // the submitting turn, and a send receipt is not itself a new model turn.
@@ -105,13 +96,13 @@ export function createResearchRunExecution({
         if (!ended) {
           // Steering keeps the running turn's tools. Leave a role change queued for resume.
           if (leader !== r.leader) return false;
-          return await step(r, () => { invoked = true; return handle.steer(text); });
+          return await sendToWorker(r, () => { invoked = true; return handle.steer(text); });
         }
         r.leader = leader;
         if (r.meta.phase !== 'working' && !reviewing.size && !candidatePending(r.meta)) await phase(r, 'working');
         const tools = researchToolNames('worker', { objective: true, leader: r.leader });
         if (r.meta.stopRequested) return false;
-        const sent = await step(r, () => { invoked = true; return handle.resume(text, tools); });
+        const sent = await sendToWorker(r, () => { invoked = true; return handle.resume(text, tools); });
         check(sent?.accepted === true && sent.sessionId === entry.sessionId && sent.modelTurn === modelTurn + 1, 'SESSION_RESUME_INVALID');
         watchTurn();
         return true;
@@ -173,6 +164,8 @@ export function createResearchRunExecution({
           }
           if (ended.turnFailure) {
             await persist(r);
+            // A tool call can succeed before the next request fails in the same turn.
+            if (ended.hadSuccess) failures = 0;
             if (++failures >= 5) throw failure('CONSECUTIVE_RESPONSE_FAILURES');
             if (!r.meta.standbyReason && !r.meta.inbox.length) await researchDelay(r, failures);
           } else failures = 0;
@@ -181,33 +174,29 @@ export function createResearchRunExecution({
             notifyWorkerEvent({ projectId: r.meta.projectId, kind: 'research_state_changed' });
           }
         }
-        try {
-          if (r.meta.stopRequested) { await persist(r); continue; }
-          const input = review
-            ? await inbox.feedback(r, review.accepted ? review.text : review.submissionId + '\n\n' + review.text)
-            : await inbox.next(r);
-          if (!input) continue;
-          if (r.meta.stopRequested) { await input.cancel?.(); continue; }
-          let sentOk;
-          try { sentOk = await send(input.text); }
-          catch (error) {
-            if (error?.notSent === true || ['not-sent', 'rejected'].includes(entry.sendState)) {
-              await input.cancel?.().catch(() => {});
-            }
-            throw error;
+        if (r.meta.stopRequested) { await persist(r); continue; }
+        const input = review
+          ? await inbox.feedback(r, review.accepted ? review.text : review.submissionId + '\n\n' + review.text)
+          : await inbox.next(r);
+        if (!input) continue;
+        if (r.meta.stopRequested) { await input.cancel?.(); continue; }
+        let sentOk;
+        try { sentOk = await send(input.text); }
+        catch (error) {
+          if (error?.notSent === true || ['not-sent', 'rejected'].includes(entry.sendState)) {
+            await input.cancel?.().catch(() => {});
           }
-          if (!sentOk) {
-            // No send was invoked. Leave the queue intact and keep admitting reviews.
-            deferredTurn = modelTurn;
-            if (review) replies.unshift(review);
-            await input.cancel?.();
-            continue;
-          }
-          await input.accepted?.();
-          if (review) notifyWorkerEvent({ projectId: r.meta.projectId, kind: 'research_state_changed' });
-        } finally {
-          if (review?.accepted && replies[0] !== review) await broadcastVerified(r, review, modelTurn);
+          throw error;
         }
+        if (!sentOk) {
+          // No send was invoked. Leave the queue intact and keep admitting reviews.
+          deferredTurn = modelTurn;
+          if (review) replies.unshift(review);
+          await input.cancel?.();
+          continue;
+        }
+        await input.accepted?.();
+        if (review) notifyWorkerEvent({ projectId: r.meta.projectId, kind: 'research_state_changed' });
       }
     } finally {
       delete r.submissionReady;
@@ -272,7 +261,7 @@ export function createResearchRunExecution({
         }
         // Do not resume the branch until verification and persistence have settled.
         await phase(r, 'working'); assertRound(scopeOwner);
-        const resumed = await step(r, () => {
+        const resumed = await sendToWorker(r, () => {
           assertRound(scopeOwner); candidateFencesClear(r);
           r.current = entry;
           return handle.resume(withReview('', review, { meta: r.meta }));

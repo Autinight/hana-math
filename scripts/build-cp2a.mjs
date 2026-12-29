@@ -152,7 +152,7 @@ export async function buildStage({ pythonSource, pythonInventory, out, repoRoot 
   const pythonInventoryBytes = Buffer.from(JSON.stringify(pythonFileInventory, null, 2) + '\n');
   const runtime = {
     schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable: 'dependencies/python/bin/python3',
-    sourceDescription: 'Local Danus 0.2.6 staging Python tree, checked against its supplied build inventory; not an original-download provenance claim.',
+    sourceDescription: 'Local Danus staging Python tree verified against the bundled source inventory.',
     sourceInventory: 'dependencies/python-source-inventory.json', sourceInventorySha256: hash(inventoryBytes),
     originalDownload: { url: null, sha256: null },
     provenanceLimitations: ['Original Python download URL and archive checksum were not found.', 'PSF LICENSE.txt retained; completeness of third-party notices for the standalone build (including Tcl/Tk and linked libraries) is not established.'],

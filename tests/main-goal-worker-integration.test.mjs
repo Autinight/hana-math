@@ -624,7 +624,7 @@ test('Objective integration: two members share the statement, not guidance; stan
   const [entry] = good(await rowan.call('worker_objective_memory', { action: 'read' })).entries;
   assert.equal(entry.author, 'Iris');
   assert.equal(entry.content, `Iris entered standby.\n${reason}`);
-  assert.ok(rowan.text.endsWith(objectiveEvent('memory', entry)));
+  assert.ok(!rowan.text.includes(reason));
   good(await rowan.call('worker_objective_memory', { action: 'write', content: 'Take opposite constants.' }));
   const awake = await h.turn(1, 2);
   assert.ok(awake.text.startsWith(objectiveEvent('wake')) && awake.text.endsWith('Take opposite constants.'));
@@ -634,20 +634,16 @@ test('Objective integration: two members share the statement, not guidance; stan
   h.main.toolNames = ['read', 'current_status', ...mainTools];
   await reportToMain(t, h, awake, 'We have a test function.');
   assert.deepEqual(new Set(h.main.toolNames), new Set(mainTools));
-  await awake.standby(); // A different reason while responding must not start another broadcast.
+  await awake.standby(); // Responding while on standby does not start another standby interval.
   await t.waitFor(async () => assert.equal((await h.run(batch.researchers[0].runId)).phase, 'standby'));
   await rowan.standby();
-  const peer = await h.turn(1, 3);
-  const { entries } = good(await peer.call('worker_objective_memory', { action: 'read' }));
-  const last = entries.find(e => e.content === 'Rowan entered standby.\nWaiting for evidence.');
-  assert.equal(last.author, 'Rowan');
-  assert.equal(peer.text, `${objectiveEvent('wake')}\n\n${objectiveEvent('memory', last)}`);
-  peer.finish();
+  await t.waitFor(() => assert.ok(h.calls.send.some(s => s.sessionId === h.main.sessionId
+    && s.text.includes(objectiveId) && s.text.includes('All researchers are on standby.'))));
   const status = await main('team', { action: 'status' });
   assert.equal(status.remaining, 2);
   assert.equal((await h.raw({ action: 'assign', objectiveId, researchers: ['Talent'] }, 'team')).isError, true);
   await main('team', { action: 'set_leader', objectiveId, leader: 'Rowan' });
-  const promoted = await h.turn(2, 2), demoted = await h.turn(1, 4);
+  const promoted = await h.turn(2, 2), demoted = await h.turn(1, 3);
   assertRoleTools(promoted.session, 'leader');
   assertRoleTools(demoted.session, 'worker');
   good(await promoted.call('leader_objective_notes', { action: 'edit', oldText: 'symmetric', newText: 'long' }));
@@ -673,7 +669,8 @@ test('Objective integration: two members share the statement, not guidance; stan
   assert.equal((await main('team', { action: 'status' })).remaining, 4);
   assert.deepEqual((await main('main_objective', { action: 'get', objectiveId })).members, []);
   const saved = await main('main_objective_memory', { action: 'read', objectiveId });
-  assert.deepEqual(saved.entries.map(e => e.content).sort(), [entry.content, last.content, 'Take opposite constants.'].sort());
+  assert.deepEqual(saved.entries.map(e => e.content).sort(),
+    [entry.content, 'Rowan entered standby.\nWaiting for evidence.', 'Take opposite constants.'].sort());
   const sent = h.calls.send.filter(s => s.sessionId === h.main.sessionId).map(s => s.text).join('\n');
   assert.doesNotMatch(sent, /Too late\.|No further lead|Waiting for evidence|Take opposite constants/);
 });
@@ -1118,9 +1115,6 @@ test('Objective: a departing standby Leader leaves a vacancy; remaining members 
     await h.dispatch(member);
     await (await h.turn(i + 1)).standby();
   }
-  const wake = await h.turn(1, 2);
-  assert.ok(wake.text.endsWith('Rowan entered standby.\nWaiting for evidence.'));
-  wake.finish();
   await t.waitFor(async () => assert.deepEqual((await h.status()).researchers.map(r => r.status), ['standby', 'standby']));
   await h.team({ action: 'withdraw', researcher: 'Iris' });
   await h.balance(1);
@@ -1691,7 +1685,7 @@ test('Objective: Worker and Main read the same proof graph, only Main can archiv
   assert.deepEqual((await graph({ action: 'map' })).nodes.map(node => node.factId), factIds);
 });
 
-test('Objective: exact formal sections reach a standby peer, search, proof lookup and only the declared independent review', options, async t => {
+test('Objective: a peer wakes on shared Memory and retrieves exact formal sections for independent review', options, async t => {
   const h = await privateIntegration(t, { team: { Iris: 1, Rowan: 1 } });
   const objectiveId = await h.createObjective('Check the boundary.');
   const { researchers } = await h.assign(objectiveId, ['Iris', 'Rowan']);
@@ -1719,9 +1713,11 @@ test('Objective: exact formal sections reach a standby peer, search, proof looku
   const registered = await h.turn(2, 2);
   assert.equal(registered.session.sessionId, rowan.session.sessionId);
   const { factId, proofId } = await checkRegistration(registered, researchers[1], rowanSubmission, candidate.title);
+  const content = 'The conormal identity may settle the normal direction.';
+  const { id } = good(await registered.call('worker_objective_memory', { action: 'write', content }));
   const peer = await h.turn(1, 2);
   assert.equal(peer.session.sessionId, iris.session.sessionId);
-  const notice = objectiveEvent('verifiedFact', { factId, author: 'Rowan', statement: candidate.statement });
+  const notice = objectiveEvent('memory', { id, author: 'Rowan', content });
   assert.equal(peer.text, `${objectiveEvent('wake')}\n\n${notice}`);
   const ipc = request => path.join(h.dataDir, 'research/core-calls', request.requestId);
   const firstRead = h.calls.core.length;
@@ -1828,10 +1824,6 @@ test('Objective: exact formal sections reach a standby peer, search, proof looku
   result.finish();
   await t.waitFor(async () => assert.equal((await h.run(researchers[0].runId)).phase, 'standby'));
   await registered.standby();
-  const standbyNotice = await h.turn(1, 4);
-  assert.ok(standbyNotice.text.includes('Rowan entered standby.'));
-  standbyNotice.finish();
-  (await h.turn(2, 3)).finish();
   await h.team({ action: 'disband', objectiveId });
   await h.balance(2);
   const audit = good(await h.tool('math_project', { action: 'verification_reads', projectId: h.pid,
@@ -2618,7 +2610,7 @@ test('project status, Director and Main team reads preserve complete roster entr
 
 test('only public roster changes reach Main, mode changes preserve actual due points', options, async t => {
   const h = await privateIntegration(t);
-  // Roster notices can be interleaved with scheduling nudges, team and launch events.
+  // Roster notices can be interleaved with scheduling nudges.
   const notices = () => h.calls.send.filter(s => s.sessionId === h.main.sessionId
     && /^(Roster update|The authorized roster|The point limit|The research mode)/.test(s.text));
   const goal = () => h.strict({ action: 'status' }, 'goal').then(good);

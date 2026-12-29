@@ -25,7 +25,7 @@ function validityMeta(validity) {
     const detail = rev ? `含 ${rev} 条已撤销依赖` : miss ? `缺 ${miss} 条依赖` : '依赖校验未通过';
     return { cls: 'pa-badge-invalid', label: `当前失效 · ${detail}` };
   }
-  if (status === 'source_unavailable') return { cls: 'pa-badge-warn', label: '源项目已归档/不可用（保留快照）' };
+  if (status === 'source_unavailable') return { cls: 'pa-badge-warn', label: '当前无法核实来源（保留快照）' };
   return { cls: 'pa-badge-muted', label: status };
 }
 
@@ -190,6 +190,12 @@ export function createProofArtifactsController({
       closureFactIds: artifact.closureFactIds || artifact.proofManifest?.closureFactIds || [],
       rootFactIds: artifact.rootFactIds || [],
       maxDepth: artifact.maxDepth ?? artifact.proofManifest?.maxDepth ?? null,
+      ...(artifact.facts && { graph: {
+        nodes: artifact.facts.map(f => ({ ...f, id: f.factId, problem_id: f.problemId })),
+        edges: artifact.facts.flatMap(f => f.predecessors.map(source => ({ source, target: f.factId }))),
+        max_depth: artifact.proofManifest.maxDepth,
+        asOf: artifact.artifactId,
+      } }),
     });
     emitState();
     render();
@@ -370,6 +376,7 @@ export function createProofArtifactsController({
     setFacts() {},
     resetForProject,
     refresh,
+    isolate: artifact => setArtifactGraphView(artifact, 'isolate'),
     clearHighlight,
     getState: () => ({
       ...state,

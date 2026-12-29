@@ -16,8 +16,8 @@ export function createDashboardProofActions({
   }
 
   function proof(guard, surfaceKey, run) {
-    return withSelection(guard, surfaceKey, async (projectId, current) => {
-      const result = await run(projectId, current);
+    return withSelection(guard, surfaceKey, async (projectId, current, openedFamily) => {
+      const result = await run(projectId, current, openedFamily);
       return publicProofResult(result);
     });
   }
@@ -31,7 +31,8 @@ export function createDashboardProofActions({
 
   return {
     listProofArtifacts(guard, surfaceKey = 'default', filters = {}) {
-      return proof(guard, surfaceKey, projectId => list({ ...filters, projectId }));
+      return proof(guard, surfaceKey, (projectId, _, openedFamily) =>
+        list({ ...filters, projectId }, { discovery: true, openedFamily }));
     },
     getProofArtifact(artifactId, guard, surfaceKey = 'default') {
       return proof(guard, surfaceKey, projectId => get({ projectId, artifactId }));

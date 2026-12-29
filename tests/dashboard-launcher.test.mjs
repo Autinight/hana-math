@@ -134,12 +134,13 @@ test('existing Host selectors still distinguish live marker and snapshot, and ne
   assert.deepEqual(contributes.settings.ui,{route:'/panel.html'});
 });
 
-test('research, papers and horizons have independent Host pages; the legacy card is not a catalog choice', () => {
+test('the dashboard, library, papers and horizons have independent Host pages; the legacy card is not a catalog choice', () => {
   const file = name => readFileSync(new URL(`../packages/hana-math/${name}`, import.meta.url), 'utf8');
   const {contributes:{cards}} = JSON.parse(file('manifest.json'));
   // This tests the declaration, not an actual Host click or placement.
   assert.deepEqual(cards.map(({id, route}) => [id, route]), [
     ['research-dashboard-page', '/dashboard/workspace.html'],
+    ['research-library-page', '/research-library/workspace.html'],
     ['paper-studio-page', '/paper-studio/workspace.html'],
     ['research-horizons-page', '/research-horizons/workspace.html'],
   ]);

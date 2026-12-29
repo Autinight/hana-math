@@ -1,4 +1,4 @@
-import { objectiveEvent, objectiveOperation, objectiveWorkerTools } from '../objective-tools.mjs';
+import { objectiveOperation, objectiveWorkerTools } from '../objective-tools.mjs';
 import { workerCall, recordWorkerFailure } from './worker-failures.mjs';
 import { confirmAssignment } from './assignment.mjs';
 import { readPages } from '../read-pages.mjs';
@@ -96,12 +96,7 @@ export function createResearchInvocation({
             guard();
             const standby = args.action === 'standby';
             if (standby === Boolean(r.meta.standbyReason)) return { autonomous: !standby };
-            if (standby) {
-              const { reason } = args;
-              const content = objectiveEvent('standby', { researcher: privateWorker.romanName, reason });
-              const { unconfirmed } = await writeTeam('objective_memory', { action: 'write', content }, m => { m.standbyReason = reason; });
-              return { autonomous: false, ...(unconfirmed && { unconfirmed }) };
-            }
+            if (standby) return writeTeam(m => { m.standbyReason = args.reason; });
             await persist(r, { commit: m => { m.standbyReason = null; } });
             r.progressTurn = entry.modelTurn;
             notifyWorkerEvent({ projectId: r.meta.projectId, kind: 'research_state_changed', resumedObjectiveId: binding.objectiveId });
@@ -111,14 +106,14 @@ export function createResearchInvocation({
           return change;
         }
         if (['objective', 'project_notes', 'objective_notes', 'objective_report', 'objective_memory'].includes(name)) {
-          if (['write', 'edit'].includes(args.action)) return writeTeam(name, args);
+          if (['write', 'edit'].includes(args.action)) return writeTeam();
           const result = await workerObjective(privateWorker, name, args, guard, observe);
           if (name === 'objective_report') r.progressTurn = entry.modelTurn;
           return result;
         }
-        async function writeTeam(operation, input, onSaved) {
-          // Clear the fence and commit any mode change together, after the write and before broadcast.
-          const marker = { callTag: `mutation-${randomUUID()}`, operation, createdAt: Date.now() };
+        async function writeTeam(onSaved) {
+          // Clear the fence and commit any mode change together after the write.
+          const marker = { callTag: `mutation-${randomUUID()}`, operation: name, createdAt: Date.now() };
           let cleared = false;
           const clear = async commit => {
             if (cleared) return;
@@ -131,7 +126,7 @@ export function createResearchInvocation({
           liveTeamWrites.add(marker);
           try {
             await persist(r, { commit: m => m.pendingMutations.push(marker) });
-            const result = await workerObjective(privateWorker, operation, input, guard, observe, () => clear(onSaved)).catch(async error => {
+            const result = await workerObjective(privateWorker, name, args, guard, observe, () => clear(onSaved)).catch(async error => {
               // Only proven pre-write validation/auth refusals may clear the write fence.
               // Any OS/storage/uncertain error keeps pendingMutations intact.
               if (!cleared && ['ROLE_DENIED', 'PROJECT_INVALID_INPUT', 'POOL_ASSIGNMENT_STALE', 'POOL_ASSIGNMENT_INVALID',

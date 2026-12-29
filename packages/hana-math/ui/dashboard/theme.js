@@ -15,7 +15,11 @@ const CLEAN = { revision: 0, dirty: false, canUndo: false, canRedo: false };
 // The ordinary embedding seam never grants a preview binding. The live
 // preview acquires its adapter only through the Host-bound page handshake.
 let stopSurface;
-export function startDashboard(hana, { request, documentPreview = false, livePreview = false, workspaceMonitor = false } = {}) {
+export function stopDashboard() {
+  stopSurface?.();
+  stopSurface = undefined;
+}
+export function startDashboard(hana, { request, documentPreview = false, livePreview = false, workspaceMonitor = false, initialArtifact } = {}) {
   stopSurface?.();
   let generation = 0, unsubscribe, stopData, livePage, currentLink, themeUrl;
   const workspaceOnly = workspaceMonitor && !documentPreview && !livePreview;
@@ -116,7 +120,9 @@ export function startDashboard(hana, { request, documentPreview = false, livePre
       proofArtifacts,
       proofRefinement,
       projectLineage,
+      initialArtifact,
     });
+    if (initialArtifact) workspace.select('graph');
     workspace.status({ state: 'pending', text: '正在确认研究状态' });
     function cancelRetry() {
       if (retryTimer !== undefined) clearTimeout(retryTimer);
