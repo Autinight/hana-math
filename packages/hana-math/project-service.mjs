@@ -321,8 +321,9 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
 
   await projectStore.loadAll();
   await library.load();
-  const { summary, summaryStatus, summaryResult, summaryStop, dispose: disposeReports, dashboardShutdownIdle } = await createProjectSummary({
-    reportResult, requireSnapshot, get, sdk, store, summaryWriter, snapshot: records.snapshot,
+  const { summary, summaryStatus, summaryResult, summaryStop, evaluation, invokeEvaluator,
+    dispose: disposeReports, dashboardShutdownIdle } = await createProjectSummary({
+    reportResult, requireSnapshot, get, sdk, store, summaryWriter, snapshot: records.snapshot, profiles, directorAccess, queueCore,
     teamStatus: dispatch.teamStatus, freshProjects, authorize, projects, live, location, track,
   });
   const {
@@ -623,7 +624,7 @@ export async function createProjectService(sdk, { pool = createPrivatePool(sdk),
     return meta?.state === 'ready' && meta.lifecycle !== 'staging';
   }
 
-  return Object.freeze({ create, resumeSetup, authorizeProofSource, canMountPaperSource, invokeObjective, privateProjectList: roster.privateProjectList,
+  return Object.freeze({ create, resumeSetup, authorizeProofSource, canMountPaperSource, invokeObjective, evaluation, invokeEvaluator, privateProjectList: roster.privateProjectList,
     library: library.tool, isArchived,
     privateProjectSettings: roster.privateProjectSettings, staffing: roster.staffing, researcher: roster.researcher,
     authorizeOperator, operatorRead, operatorSave, list, status, ipcUsage, setResearchMode, attachReference, detachReference, stop, result: (args, ctx) => result(args, ctx, null, true), graph, dashboardSnapshot, finalize, summary, summaryStatus, summaryResult, summaryStop,

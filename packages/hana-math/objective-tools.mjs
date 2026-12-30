@@ -37,6 +37,7 @@ const graph = {
   map: graphRead(), dependencies: neighbors, dependents: neighbors, closure: graphRead('factIds'),
   frontier: graphRead(), diff: graphRead('left', 'right'),
 };
+const historical = ({ required, optional }) => fields(required, [...optional, 'asOf']);
 const reference = ({ required, optional }) => fields(['reference', ...required], optional);
 
 const readNotes = { read: fields([], ['cursor']) };
@@ -74,6 +75,19 @@ const definitions = {
   fact_search: { role: 'shared', ...search },
   fact_get: { role: 'shared', ...get },
   verifier_fact_get: { role: 'verifier', ...fields(['factId'], ['cursor']) },
+  math_evaluation: { role: 'director', required: ['projectId'], actions: {
+    assess: fields(['startSeq'], ['endSeq']), status: fields(['reportId']),
+    read: fields(['reportId'], ['cursor']), list: fields([], ['cursor']),
+  } },
+  evaluator_read: { role: 'evaluator', actions: {
+    problem: fields([], ['cursor']), base: fields([], ['cursor']),
+    range: fields([], ['startSeq', 'endSeq', 'cursor']), fact_get: historical(get),
+  } },
+  evaluator_search: { role: 'evaluator', ...historical(search) },
+  evaluator_graph: { role: 'evaluator', actions: Object.fromEntries(
+    Object.entries(graph).map(([action, spec]) => [action, historical(spec)])) },
+  evaluator_submit: { role: 'evaluator', ...fields(
+    ['baseline', 'mathematicalGain', 'rationale', 'limitations'], ['representativeFactIds']) },
   ...scoped('main', 'fact_graph', { ...graph, switch_proof: fields(['factId', 'proofId']) }),
   ...scoped('worker', 'fact_graph', graph),
   ...scoped('refiner', 'fact_graph', graph),
@@ -91,6 +105,7 @@ const definitions = {
 
 export const objectiveOperation = name => definitions[name]?.operation ?? name;
 export const objectiveScope = name => definitions[name].role;
+export const evaluatorToolNames = Object.freeze(Object.keys(definitions).filter(name => objectiveScope(name) === 'evaluator'));
 
 export function objectiveToolNames(role, { leader = false } = {}) {
   checkRole(role);
@@ -118,7 +133,8 @@ const string = { type: 'string' };
 const strings = { type: 'array', items: { type: 'string', pattern: '\\S' } };
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 const types = {
-  depth: positive, limit: positive,
+  depth: positive, limit: positive, startSeq: positive, endSeq: positive, asOf: { ...positive, minimum: 0 },
+  representativeFactIds: strings,
   researchers: strings, factIds: strings, left: strings, right: strings, predecessors: strings,
   individualGuidance: { type: 'object', additionalProperties: { type: 'string', pattern: '\\S' } },
   external_refs: { type: 'array', items: { type: 'object' } },
@@ -129,7 +145,10 @@ const errorCode = 'RESEARCH_TOOL_INVALID_INPUT';
 const validators = new Map();
 function declaration(name, { role, operation = name, actions, required = [], optional = [] }) {
   const copy = prompts.tool;
-  const text = operation === 'math_reference_read' ? { ...copy.fact_search, ...copy.fact_get, ...copy[operation] }
+  const text = role === 'evaluator' ? {
+    ...copy[{ evaluator_read: 'fact_get', evaluator_search: 'fact_search', evaluator_graph: 'fact_graph' }[name]],
+    asOf: copy.evaluator_read.asOf, ...copy[operation],
+  } : operation === 'math_reference_read' ? { ...copy.fact_search, ...copy.fact_get, ...copy[operation] }
     : { cursor: copy.objective_memory.cursor, ...copy[operation] };
   const audience = role === 'refiner' ? 'worker' : role;
   const description = text['description.' + audience] ?? text.description

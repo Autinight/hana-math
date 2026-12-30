@@ -11,6 +11,7 @@
 | 范围 | 注册入口 | 文案去向 |
 |---|---|---|
 | T60 | [按职务装配](../../packages/hana-math/objective-tools.mjs) | [Objective](objective.md) · [角色映射](#普通持久研究的工具) |
+| T61 | [代际评估](../../packages/hana-math/project/evaluation.mjs) | [评估工具](objective.md#tool-math_evaluation) · [分窗与解读](skills-app.md#generation-health) |
 | T01–T03 | [研究注册器](../../packages/hana-math/research-tools.mjs)、[Goal](../../packages/hana-math/main-control-service.mjs) | [项目](tools/project.md) · [外部调度](tools/control.md) |
 | T06、T10、T13、T15 | 同一注册器，[权限](../../packages/hana-math/research-bindings.mjs)、[挂载](../../packages/hana-math/project-references.mjs) | [限时与核验](tools/study.md) · [挂载与文献](tools/planning.md) |
 | T20–T22、T32 | [声明](../../packages/hana-math/objective-tools.mjs)、[证明图](../../engine/src/hana_math_engine/objective_graph.py) | [候选与查阅](tools/knowledge.md) · [证明图](objective.md#tool-fact_graph) · [归档与撤证](../architecture/proofs.md#活跃图与固定闭包) |
@@ -30,7 +31,7 @@
 
 | 位置或生成器 | 处置 | 阅读稿 |
 |---|---|---|
-| `roles/*/card.json` 的 `prompts.identity`、`prompts.agents`，[`profile-service.mjs`](../../packages/hana-math/profile-service.mjs) | 九张卡分别写身份和规范。授权简介独立取值。保留用户定制及历史签名，换版时核对内置签名和探针标题 | [角色](roles.md) |
+| `roles/*/card.json` 的 `prompts.identity`、`prompts.agents`，[`profile-service.mjs`](../../packages/hana-math/profile-service.mjs) | 每张卡分别写身份和规范。授权简介独立取值。保留用户定制及历史签名，换版时核对内置签名和探针标题 | [角色](roles.md) |
 | `roles/main/skills/elaboration`，`roles/worker/skills/*`，五份 `agents/openai.yaml` | 六份可独立安装的正文与五组入口文字。去掉固定检索、调用教学及“自查即获验” | [数学方法](skills-methods.md) |
 | `skills/*/SKILL.md` | 外部助手根据项目管理、研究库整理、证明、论文或诊断任务选用。授权来自当前会话 | [外部助手](skills-app.md) |
 | [项目团队](../../packages/hana-math/project/roster.mjs)、[人员调度](../../packages/hana-math/project/objective-team.mjs)、[研究事件](../../packages/hana-math/research/objective-inbox.mjs) | 原题、名单和策略，课题组变更、待机、核验结果和换任 | [Objective](objective.md) · [Main 消息](main.md) |
@@ -54,6 +55,7 @@
 | 普通持久 Main、Worker、Leader 与 Verifier | 按下方 [T60 角色映射](#普通持久研究的工具)取用。Main 调度已授权人员；Worker 不传课题号，待机仍在组内。核验独立冷启动 |
 | 限时 Main / Worker | 规划答复作为实际委托。两者共用查证和材料读取，Worker 可送审。 |
 | 候选 Verifier / 覆盖 Verifier | 普通候选见下表，限时和精炼核验读本次授权材料。覆盖核验独立提交 `math_coverage_report`。 |
+| Director / Evaluator | T61 的 `math_evaluation` 由已绑定的 Director 使用。独立评估会话只用 `evaluator_read`、`evaluator_search`、`evaluator_graph` 和 `evaluator_submit`。 |
 | Refiner / 分支 Worker | Refiner 使用 `math_team_refinement`、`submit_refinement_review` 和 `refiner_fact_graph` 等只读查阅入口。分支 Worker 的候选受分支任务约束。 |
 | Editor / Writer | Editor 用 T15、T35–T38、T41、T42。Writer 离线用 T35–T38。两者在 T37 写入范围不同 |
 | Referee / Citation / Reader | Referee 只用 T37 的盲审读视图与 T39。Citation 用 T15、T35–T37、T40 和获准联网，书目变更经 T40，不编译。Reader 只用 T37 的盲读视图，写本次指定诊断。两位盲读角色都不看源项目或网络，原生读取也须隔离 |

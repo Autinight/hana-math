@@ -2,26 +2,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { researchAppToolNames, researchOperations } from './research-bindings.mjs';
 import { PAPER_ROLE_IDS, ALL_PAPER_INTERNAL_TOOLS, paperRoleAppToolNames, isPaperRole } from './paper-studio/paper-roles.mjs';
 import { REFINER_APP_TOOLS } from './refiner-session.mjs';
-import { objectiveRole, objectiveTools } from './objective-tools.mjs';
-import researchTemplate from './researcher-template.generated.mjs';
+import { evaluatorToolNames, objectiveTools } from './objective-tools.mjs';
 
 export const ROLE_TOOL_MODES = Object.freeze(['minimal', 'light', 'standard', 'full']);
 
-export const ROLE_IDS = Object.freeze(['main', 'refiner', 'worker', 'verifier']);
+export const ROLE_IDS = Object.freeze(['main', 'refiner', 'worker', 'verifier', 'evaluator']);
 export { PAPER_ROLE_IDS };
 export const ALL_ROLE_IDS = Object.freeze([...ROLE_IDS, ...PAPER_ROLE_IDS]);
 export function roleDefaultAvatarUrl(id) {
   return typeof id === 'string' && ALL_ROLE_IDS.includes(id)
     ? `./assets/avatars/role-${id}.png`
     : './assets/avatars/preset.png';
-}
-
-// Only the shared Main card needs a session-specific Objective supplement.
-// Worker personas and the Verifier card already include their full instructions.
-export function objectiveMainInstructions() {
-  const { common, duty } = objectiveRole('main');
-  const citation = common.slice(`${researchTemplate.writing}\n\n${researchTemplate.standards}\n`.length);
-  return `${citation}\n\n${duty}`;
 }
 
 const ROLE_STATUS_APP_TOOLS = new Set([
@@ -496,6 +487,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
         fail('INVALID_INPUT', 'Additional tools must be a bounded, unique list of this App\'s tool names.', 400);
       }
       const baseRoleTools = role === 'refiner' ? REFINER_APP_TOOLS
+        : role === 'evaluator' ? evaluatorToolNames
         : isPaperRole(role) ? paperRoleAppToolNames(role)
         : researchAppToolNames(role, { timed: true });
       const toolNames = [...new Set([...baseRoleTools, ...additionalAppTools])];
@@ -686,7 +678,7 @@ export function createProfileService(sdk, { now = Date.now, maxRevisions = 128, 
       if (result.agent?.id !== agentId) throw new Error('Unexpected created agent ID');
       const verify = rows(await sdk.agents.list({ lifecycle: 'all' }), 'agents').find((agent) => agent?.id === agentId);
       if (!ownRole(verify, id) || !active(verify)) throw new Error('Created agent ownership not verified');
-      if ((isPaperRole(id) || id === 'refiner') && typeof sdk.agents.updateConfig === 'function') {
+      if ((isPaperRole(id) || id === 'refiner' || id === 'evaluator') && typeof sdk.agents.updateConfig === 'function') {
         try {
           await sdk.agents.updateConfig({ agentId, scope: 'own', partial: { tool_call_mode: 'full' } });
         } catch {

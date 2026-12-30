@@ -25,6 +25,12 @@ The [App protocol](../packages/hana-math/runtime/core-protocol.mjs) checks `OPS`
 3. Registration checks the submitted content and its dependencies. A new proof of an existing Objective claim keeps its `factId`. The App reads back the returned proof version, not whichever proof is currently active. A pending submission, a positive verdict and a confirmed registration are distinct states.
 4. Fixed artifacts record a proof closure. Later switching the active proof does not rewrite that closure. Recheck current validity separately from historical readability.
 
+### Fact registration order
+
+Each generation has its own project graph. The [Objective graph](src/hana_math_engine/objective_graph.py) assigns a one-based `factSeq` when a new statement is registered under the project lock. Registration publishes `fact_graph/sequence.json` with the proofs in the same write. Inherited Facts and Facts already present when numbering begins form the unnumbered base (`factSeq: null`). Replaying a request, changing a proof or restoring a Fact preserves its number. Withdrawals leave the original position occupied.
+
+The index stores proof IDs for the base and changes at each registration. Proof content and hashes stay in their original files. The project-control read `objective_fact_history` resolves inclusive intervals and reconstructs the proof choices immediately after a registration. `asOf: 0` selects the base. A proof added between two registrations first appears at the next registration. The App binds each Evaluator to a project and an upper bound before issuing these reads.
+
 ### Interrupted operations
 
 For journaled writes, inspect the original request under the project lock. Replay requires a matching fingerprint and an `ended` record. A `started` record without a confirmed outcome is not permission to repeat the write with a new ID. Preserve evidence for reconciliation. IPC cleanup and business completion are separate decisions.

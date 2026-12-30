@@ -13,6 +13,7 @@
 | 为什么恢复后没有开工，能否换 Main？ | [恢复前查哪份记录](architecture/projects.md#恢复前查哪份记录) | [换任条件](architecture/projects.md#何时换-main) |
 | 谁能改笔记，待机后谁能收到消息？ | [协作与记录](architecture/research.md#课题委派与记录) | [消息投递](architecture/research.md#消息去哪了) |
 | 候选通过了核验，为什么还不能引用？ | [送审与登记](architecture/research.md#从候选到可引用的-fact) | [数学原文](checklist.md#数学原文) |
+| 如何评估某一段研究带来的进展？ | [代际评估](architecture/research.md#代际评估) | [使用说明](../packages/hana-math/README.md#代际健康评估) · [区间隔离](checklist.md#代际评估) |
 | 换证或撤证会影响哪些成果？ | [证明图、固定闭包与精炼](architecture/proofs.md) | [双证明场景](checklist.md#证明版本) |
 | 研究库显示哪个版本，归档影响谁？ | [研究库与归档](architecture/projects.md#研究库与归档) | [Director 整理指引](prompts/skills-app.md#research-library) · [可见性验收](checklist.md#研究库) |
 | 看板读取、页面选择或跟踪失效？ | [项目与看板的状态归属](architecture/projects.md#项目与看板的状态归属) | [快照与实时预览](checklist.md#隔离验证) |

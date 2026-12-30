@@ -288,7 +288,8 @@ export function* researchDeclarations(hasProjects) {
   for (const [name, tool] of Object.entries(objectiveTools)) {
     if (!hasProjects && !['fact_get', 'verifier_fact_get', 'fact_submit', 'fact_search', MATERIAL_READ].includes(name)) continue;
     const declaration = structuredClone(tool);
-    if (['fact_get', 'verifier_fact_get', 'fact_search', REFERENCE_READ_TOOL, MATERIAL_READ].includes(name))
+    if (['fact_get', 'verifier_fact_get', 'fact_search', 'evaluator_read', 'evaluator_search', 'evaluator_graph',
+      REFERENCE_READ_TOOL, MATERIAL_READ].includes(name))
       declaration.sessionPermission = { readOnly: true };
     if (name === 'goal') declaration.sessionPermission = structuredClone(MAIN_GOAL_PERMISSION);
     yield { declaration };

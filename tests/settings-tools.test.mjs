@@ -135,7 +135,7 @@ test('math_settings authorizes the Host context before every action and rejects 
 test('ordinary and Director sessions share the panel roster, revision conflicts and offline unbind', async t => {
   const { sdk, run, call, horizons } = await fixture(t);
   const panel = await run({ action: 'get' });
-  assert.deepEqual(panel.roles.items.map(row => row.id), ['main', 'refiner', 'worker', 'verifier']);
+  assert.deepEqual(panel.roles.items.map(row => row.id), ['main', 'refiner', 'worker', 'verifier', 'evaluator']);
   assert.deepEqual([...panel.roles.items, ...panel.paperRoles.items].map(row => row.id), ALL_ROLE_IDS);
   assert.deepEqual(panel.director, { agents: [{ id: 'one', name: 'one' }, { id: 'two', name: 'two' }], agentId: null, revision: 0 });
   assert.equal(panel.tex.mode, 'auto');

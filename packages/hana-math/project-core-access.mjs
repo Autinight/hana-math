@@ -60,7 +60,7 @@ export function projectCoreManagedIpcRefusal(error) { return reportedIpcRefusals
 const APP = 'hana-math', CONTROL_MS = 15000, CALL_MS = 25000, CLEANUP_MS = 15000, RECYCLE_MS = 3000;
 const MAX_JSON = 1 << 20;
 const DASHBOARD_OPERATION = 'dashboard_factgraph', DASHBOARD_MEMORY = 'dashboard_memory';
-const RECYCLABLE_READS = new Set(['fact_get', 'fact_list_page', 'objective_memory_search', DASHBOARD_MEMORY, DASHBOARD_OPERATION]);
+const RECYCLABLE_READS = new Set(['fact_get', 'fact_list_page', 'objective_memory_search', 'objective_fact_history', DASHBOARD_MEMORY, DASHBOARD_OPERATION]);
 // Ordinary onState acknowledgements still work, but cannot authorize recycling.
 export const PROJECT_CORE_STATE_PERSISTED = Symbol('persisted Project Core operation');
 // Canonical shape: nine JSON values per fact, four per dependency (reference
@@ -115,6 +115,8 @@ function argumentsOf(operation, args) {
     fact_search: [['cursor', 'query', 'limit'], ['query']],
     objective_fact_get: [['factId', 'proofId', 'section', 'cursor'], ['factId']],
     objective_fact_search: [['query', 'limit', 'cursor'], ['query']],
+    objective_fact_history: [['action', 'asOf', 'startSeq', 'endSeq', 'factId', 'factIds', 'proofId', 'section',
+      'left', 'right', 'depth', 'mode', 'query', 'limit', 'cursor'], ['action']],
     objective_memory_search: [['objectiveId', 'query', 'cursor'], ['objectiveId', 'query']],
     objective_fact_graph: [['action', 'factId', 'factIds', 'proofId', 'depth', 'left', 'right', 'mode', 'cursor'], ['action']],
     objective_fact_prune: [['action', 'factIds', 'reason', 'query', 'limit', 'cursor'], ['action']],
@@ -668,7 +670,9 @@ export function createProjectCoreAccess(sdk, { projectId, author, createCore, on
           } catch (cause) { throw fail('PROJECT_CORE_INVALID_RESULT', cause); }
           rawValue = value;
           // Keep shared prose and transient search rankings out of Core operation state.
-          if (memory || viewGuard || operation === 'objective_memory_search') { transientValue = result; s.meta.outcome = { state: 'succeeded' }; }
+          if (memory || viewGuard || operation === 'objective_memory_search' || operation === 'objective_fact_history') {
+            transientValue = result; s.meta.outcome = { state: 'succeeded' };
+          }
           else s.meta.outcome = { state: 'succeeded', result };
           touch(s); return result;
         }).catch((cause) => { s.coreError = cause; s.meta.outcome = { state: 'failed', failure: diagnostic(cause, 'PROJECT_CORE_CALL_FAILED') }; touch(s); throw cause; }));

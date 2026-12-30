@@ -1,6 +1,10 @@
 // Pure kind contracts only. Authorization, binding, bytes and lifecycle stay in the service.
 export const REPORT_ID = /^report-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+const interval = ({ startSeq, endSeq }) => ({ kind: 'evaluation', startSeq, endSeq });
+const validInterval = ({ startSeq, endSeq }) => Number.isSafeInteger(startSeq) && Number.isSafeInteger(endSeq)
+  && startSeq >= 1 && startSeq <= endSeq;
+
 const specs = Object.freeze({
   summary: Object.freeze({
     label: 'Math progress report',
@@ -11,6 +15,16 @@ const specs = Object.freeze({
     taskFields: () => ({}),
     artifactNames: Object.freeze({}),
     deliveredRoles: Object.freeze([]), // Summary retains its separate legacy export path.
+  }),
+  evaluation: Object.freeze({
+    label: 'Math research evaluation',
+    startValid: args => validInterval(args) && args.evaluator?.selection?.role === 'evaluator',
+    persistedValid: meta => validInterval(meta) && typeof meta.model?.provider === 'string' && typeof meta.model.id === 'string',
+    recordFields: args => {
+      const { model, thinkingLevel } = args.evaluator.selection;
+      return { ...interval(args), model, thinkingLevel: thinkingLevel ?? null, ghi: null, scoringVersion: null };
+    },
+    taskFields: interval,
   }),
 });
 

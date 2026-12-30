@@ -123,7 +123,7 @@ export function createProjectCoreQueue({
       const isRefinerAuth = refinerReadAuthorities.has(reportAuthority);
       const allowed = seedAuthorities.has(reportAuthority) ? seedOperations.has(operation)
         : isRefinerAuth ? REFINER_CORE_READ_OP_SET.has(operation)
-        : ['fact_get', 'fact_list_page'].includes(operation);
+        : ['fact_get', 'fact_list_page', 'objective_fact_history'].includes(operation);
       check(ctx === null && allowed
         && typeof reportAuthority.guard === 'function' && typeof reportAuthority.assertActive === 'function',
       isRefinerAuth ? 'REFINER_TOOL_DENIED' : 'PROJECT_REPORT_READ_DENIED');

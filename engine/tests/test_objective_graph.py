@@ -59,6 +59,10 @@ class ObjectiveGraphTests(unittest.TestCase):
     def graph(self, action, **kwargs):
         return self.call('objective_fact_graph', action=action, **kwargs)
 
+    def history(self, action, project='demo', **kwargs):
+        control = dict(self.main, projectId=project, runId='control-' + str(uuid.uuid4()))
+        return self.call('objective_fact_history', control, action=action, **kwargs)
+
     def test_successor_mounts_only_the_pinned_proofs_as_readonly_premises(self):
         a, first = self.add('A', statement='  Claim A\r\n', external_refs=[{'key': 'book'}])
         _, other = self.add('alternative', fid=a)
@@ -92,6 +96,8 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.call('objective_fact_revoke', main, 'seed_readonly', action='revoke_fact', factId=a, reason='test')
         self.call('objective_fact_graph', main, 'seed_readonly', action='switch_proof', factId=b, proofId=second)
         c, third = self.add('C', [b], actor=worker)
+        self.assertEqual(self.history('scope', 'child', startSeq=1)['factIds'], [c])
+        self.assertCountEqual([row['factId'] for row in self.history('base', 'child', asOf=0)['results']], [a, b])
         result = self.call('proof_artifact_extract', main, rootFactIds=[c], artifactKind='independent_result',
                            targetStatement='Claim C')
         self.assertEqual(result['proofManifest']['proofIds'], {a: first, b: second, c: third})
@@ -99,7 +105,9 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.call('seed_invalidate', main, factId=a, reason='Counterexample')
         self.call('prepare_submission', worker, 'seed_invalidated', objective_id='obj-2', title='D',
                   statement='Claim D', proof='By C', predecessors=[c])
-        self.add('Independent', actor=worker)
+        independent, _ = self.add('Independent', actor=worker)
+        self.assertCountEqual([r['factId'] for r in self.history('map', 'child', asOf=1)['nodes']], [a, b, c])
+        self.assertEqual([r['factId'] for r in self.history('map', 'child', asOf=2)['nodes']], [independent])
 
         # Even a genuine alternative of the same statement is not the inherited proof.
         alternative = self.call('fact_get', fact_id=a, proof_id=other)['markdown'].encode()
@@ -120,7 +128,8 @@ class ObjectiveGraphTests(unittest.TestCase):
         old = self.call('fact_get', fact_id=d)
         self.assertEqual(set(old), {'fact_id', 'predecessors', 'markdown'})
         self.assertEqual(validate_proof(old['markdown'])['statement'], statement)
-        self.assertEqual(self.call('objective_fact_get', factId=d), {'factId': d, 'title': title, 'statement': statement})
+        self.assertEqual(self.call('objective_fact_get', factId=d),
+                         {'factId': d, 'factSeq': 1, 'title': title, 'statement': statement})
         self.assertEqual(self.call('objective_fact_get', factId=d, section='full')['externalRefs'], [{'key': 'ref'}])
         for text in ('Flux', 'Derivation', 'Iris', 'obj-1', 'ref', p1, d):
             with self.assertRaises(ValueError):
@@ -138,7 +147,7 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.assertNotEqual(p1, p2)
         self.assertEqual(self.call('fact_get', fact_id=d), old)
         self.assertEqual(self.call('objective_fact_search', self.worker, query='uniquetoken')['results'],
-                         [{'factId': d, 'statement': statement}])
+                         [{'factId': d, 'factSeq': 1, 'statement': statement}])
         proofs = self.call('objective_fact_get', factId=d, section='proofs')['proofs']
         self.assertCountEqual([(q['author'], q['objectiveId'], q['active']) for q in proofs],
                               [('Iris', 'obj-1', True), ('Rose', 'obj-2', False)])
@@ -149,7 +158,23 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.assertEqual(after[Path(f'facts/{d}.md')], before[Path(f'proofs/{d}/{p2}.md')])
         self.assertEqual(self.call('fact_get', fact_id=d, proof_id=p1), old)
         self.assertEqual(self.call('objective_fact_get', factId=d, section='proof')['proof'], 'Derivation another')
-        self.assertTrue(self.send(e)['accepted'])
+        second = self.send(e)
+        self.assertTrue(second['accepted'])
+        self.assertEqual(second['factSeq'], 2)
+        self.assertEqual(self.history('search', asOf=1, query='uniquetoken')['results'], [])
+        self.assertEqual(self.history('get', asOf=1, factId=d, section='proof')['proofId'], p1)
+        self.history('get', asOf=1, factId=second['fact_id'], code='not_found')
+        closure = self.history('closure', asOf=2, factIds=[second['fact_id']])['nodes']
+        self.assertEqual({r['factSeq']: r['activeProofId'] for r in closure}, {1: p2, 2: second['proof_id']})
+
+    def test_existing_knowledge_does_not_fill_the_first_window(self):
+        a, _ = self.add('A')
+        (self.root / 'sequence.json').unlink()  # project saved before sequencing
+        b, _ = self.add('B', [a])
+        self.add('C', [b])
+        self.assertEqual(self.history('base', asOf=0)['results'][0]['factId'], a)
+        rows = self.history('range', asOf=2, startSeq=1, endSeq=1)['results']
+        self.assertEqual([(row['factId'], row['factSeq']) for row in rows], [(b, 1)])
 
     def test_queries_and_archive_use_only_selected_edges(self):
         a, ap = self.add('A')

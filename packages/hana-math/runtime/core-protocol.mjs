@@ -7,7 +7,7 @@ export const PROJECT_FACT_DIGEST_BATCH = 'fact_digest_batch';
 export const PROJECT_CORE_OPERATIONS = Object.freeze([
   'fact_search', 'fact_list', 'fact_list_page', 'fact_get',
   'objective_fact_get', 'objective_fact_search', 'objective_fact_graph', 'objective_fact_prune', 'objective_fact_revoke',
-  'objective_memory_search',
+  'objective_memory_search', 'objective_fact_history',
   'seed_mount_closure', 'seed_invalidate', 'seed_status',
   'graph_neighbors',
   'proof_artifact_extract', 'proof_artifact_check_validity', 'proof_fact_evidence',

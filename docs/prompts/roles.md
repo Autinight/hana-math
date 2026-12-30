@@ -4,7 +4,7 @@
 
 每行生成一张角色卡。身份列单独写入 `prompts.identity`（`identity.md`）。`prompts.agents`（`AGENTS.md`）依次拼接独立一级标题、W、相应组的一段、本人规范。段间一个空行，**不要把身份句再复制一遍**。报告作者另按[无工具路径](auxiliary.md)装配。Director 和普通外部助手沿用宿主身份，不能凭一段提示取得管理资格。
 
-Main 与 Verifier 的共享卡从 [Objective](objective.md) 取各自的身份，Verifier 也取相同的独立判定职责。两张卡只常驻公共 W/R，不在共享实例间切换模式。普通项目[首次开工](objective.md#event-mainstart)交代 Main 的发起人身份，接着给出原题、用户要求、研究模式和团队信息。换任时另发引用边界与 Main 职责，普通核验另加引用边界。下表 Main 本人段只进入限时 B1、B3。Worker 卡用于限时研究。私池的普通委派使用 Objective 公共段和 Worker 职责，保留个人身份与偏好，精炼沿用原模板。
+Main 与 Verifier 的共享卡从 [Objective](objective.md) 取各自的身份，Verifier 也取相同的独立判定职责。两张卡只常驻公共 W/R，不在共享实例间切换模式。普通项目[首次开工](objective.md#event-mainstart)交代 Main 的发起人身份，接着给出原题、用户要求、研究模式和团队信息。[换任](objective.md#role-main)时说明新 Main 接手已有研究，随后给出项目、研究模式、参考资料和[按需查阅入口](objective.md#event-mainrestored)。普通核验另加引用边界。下表 Main 本人段只进入限时 B1、B3。Worker 卡用于限时研究。私池的普通委派使用 Objective 公共段和 Worker 职责，保留个人身份与偏好，精炼沿用原模板。
 
 ## 身份
 
@@ -13,6 +13,7 @@ Main 与 Verifier 的共享卡从 [Objective](objective.md) 取各自的身份�
 | `main` | `# Main Research Coordinator` | `objective.main.identity` |
 | `worker` | `# Proof Worker` | You develop and submit proofs of assigned mathematical claims for independent review. |
 | `verifier` | `# Independent Verifier` | `objective.verifier.identity` |
+| `evaluator` | `# Independent Evaluator` | You assess how a team's mathematical understanding of the original problem changed over a given interval of research. |
 | `refiner` | `# Proof Refiner` | You coordinate a revision of a fixed proof within an approved branch. |
 | `paper-editor` | `# Manuscript Editor` | You guide a paper from its source results to a version whose delivery status you can document. |
 | `paper-writer` | `# Mathematical Writer` | You turn the assigned mathematics into a self-contained argument for the paper’s readers. |
@@ -29,7 +30,7 @@ Write all mathematical notation in TeX.
 In Markdown, use $...$ inline and $$...$$ for displays.
 ```
 
-**R · 四个研究角色**。含[已核验 Fact 的学术契约](README.md#已核验-fact-的学术契约)，与 W 同置。Worker 首行保留当轮纯文字标志。
+**R · 五个研究角色**。含[已核验 Fact 的学术契约](README.md#已核验-fact-的学术契约)，与 W 同置。Worker 首行保留当轮纯文字标志。
 
 ```text
 Use English for internal communication and research records.
@@ -50,6 +51,7 @@ Follow the brief for manuscript language and the manuscript’s LaTeX convention
 | `main` | R | Preserve every hypothesis, quantifier, exception and conclusion of the original problem. Compare verified conclusions with what remains to be shown. Treat notes as leads, not proof. When assigning work, choose a task that advances the argument and give a precise objective and its assumptions. Reconsider a route when its assumptions fail or a better argument emerges. Before declaring success, explain how the verified results together cover every required case. Leave any gap explicit. |
 | `worker` | R | Distinguish the given hypotheses from what must be proved, and state every hypothesis your argument actually uses. Check that each theorem or verified Fact you apply holds under the hypotheses and conventions in force. Make every proof independently checkable from its text alone, citing nonstandard external results precisely. When an argument settles only part of the assignment, state the exact scope proved and what remains open. |
 | `verifier` | R | `objective.verifier.duty` |
+| `evaluator` | R | Reconstruct what was known before the interval. Read the new statements and follow the proofs that matter. Identify which obstacles were removed, which avenues were ruled out and what remains unresolved. Explain how the evidence changes the prospects for solving the original problem. |
 | `refiner` | R | Preserve the target and scope of the approved plan. Check replacement claims against every downstream use, including indirect dependencies and changes of hypothesis. Import any original-project Fact into the branch before relying on it in a candidate proof. If the baseline appears mathematically wrong, stop work immediately and report the precise defect for review. Explain the gains, losses and remaining risks of a candidate. |
 | `paper-editor` | P | Preserve the full scope of the headline results and check any copied statements, constants or tables against the mounted sources. Treat research notes as context, not proof. Coordinate edits across dependent sections, and refer any confirmed proof gap or substantive new argument for separate mathematical work. Report accurately which version passed which checks, disclosing any exceptions in the user’s language. |
 | `paper-writer` | P | Preserve all hypotheses and conclusions when reorganizing proofs or notation. Base mathematical steps on the mounted source proofs, using notes only for context. Cite only supported entries in the ledger and bibliography; flag a missing reference with NEED_CITATION and the claim it should support. For a genuine mathematical gap, insert [GAP: missing inference] on its own line in the manuscript, replacing “missing inference” with the precise step, and notify the editor. |

@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { syncBuiltinESMExports } from 'node:module';
+import { createSummaryWriter } from '../packages/hana-math/report-writer.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
 import { proofCoreCaller } from './helpers/proof-core-fixture.mjs';
@@ -101,7 +102,7 @@ async function fixture(t, behavior = {}) {
   await fs.mkdir(path.join(packageRoot, 'dependencies/python/bin'), { recursive: true });
   await fs.writeFile(path.join(packageRoot, 'dependencies/python/bin/python3'), 'opaque runtime placeholder', { mode: 0o700 });
   await fs.writeFile(path.join(packageRoot, 'dependencies/runtime.json'), JSON.stringify({ schemaVersion: 1, platform: 'darwin', arch: 'arm64', pythonVersion: '3.12.14', executable: 'dependencies/python/bin/python3' }));
-  const roles = ['main', 'worker', 'verifier'];
+  const roles = ['main', 'worker', 'verifier', 'evaluator'];
   const agents = roles.map(role => ({ id: `saved-${role}`, state: 'active', deletedAt: null, ownerPluginId: APP, visibility: 'plugin_private', plugin: { ownerPluginId: APP, visibility: 'plugin_private', kind: 'role', roleId: role } }));
   const privateAgent = id => id.startsWith('hmr-');
   const model = agentId => ({ provider: 'opaque-provider', id: `${privateAgent(agentId) ? 'saved-worker' : agentId}-model` });
@@ -137,6 +138,8 @@ async function fixture(t, behavior = {}) {
     if (privateAgent(session.agentId)) {
       const reply = await behavior.workerTurn(session, tool);
       if (typeof reply === 'string') text = reply;
+    } else if (session.agentId === 'saved-evaluator') {
+      text = await behavior.evaluate(session, (name, args) => tool(name, args, session.context));
     } else if (session.agentId === 'saved-verifier') {
       if (behavior.holdVerifier) {
         event('verifier-send').resolve(session);
@@ -167,6 +170,7 @@ async function fixture(t, behavior = {}) {
       },
     },
     agents: {
+      async create() { assert.fail('use the configured role'); },
       async list() { return { agents: clone(agents) }; },
       async config({ agentId }) { assert.ok(agents.some(agent => agent.id === agentId)); return { config: { tool_call_mode: 'full', agent: { name: agentId }, models: { chat: model(agentId) } } }; },
       async createFromRole() { assert.fail('no role cloning'); }, async updateConfig() { assert.fail('no role edits'); },
@@ -281,7 +285,11 @@ async function fixture(t, behavior = {}) {
     research = await createResearchService(sdk, { contexts, profiles, createCore: workerCore?.createCore ?? createCore,
       sessions: createResearchSessions(sdk), literature });
     project = await createProjectService(sdk, { pool,
-      directorAccess: { withStaffingDirector: async (ctx, fn) => {
+      summaryWriter: createSummaryWriter({ sdk, sessions: createResearchSessions(sdk), profiles }),
+      directorAccess: { withDirector: async (ctx, fn) => {
+        if (ctx !== origin) throw Object.assign(new Error(), { code: 'HORIZONS_ACCESS_DENIED' });
+        return fn({ agentId: 'director', revision: 1 });
+      }, withStaffingDirector: async (ctx, fn) => {
         assert.equal(ctx, origin); return fn({ agentId: 'director', revision: 1 }, async () => true);
       } }, contexts, profiles, research, createCore, literature });
     registration = await registerMathResearch(sdk, research, project);
@@ -487,7 +495,7 @@ test('Objective integration: one session gets two results and a rejection, chang
       if (s.turn === 2) {
         first = id;
         assert.ok(first, input);
-        assert.deepEqual((await call('fact_search', { query: 'Hypotheses' })).results, [{ factId: first, statement }]);
+        assert.deepEqual((await call('fact_search', { query: 'Hypotheses' })).results, [{ factId: first, factSeq: 1, statement }]);
         return submit({ title: 'Second case', statement: 'The second case.', proof: 'Check interior points.', predecessors: [first] });
       }
       if (s.turn === 3) {
@@ -1644,6 +1652,50 @@ test('Objective: pausing and resuming Main does not settle an in-flight verifica
   assert.deepEqual(h.calls.abort, []);
 });
 
+test('Director assesses independent windows at their original cutoffs and reuses the archived assessments', options, async t => {
+  const h = await privateIntegration(t);
+  const manage = (action, args = {}) => h.tool('math_evaluation', { action, projectId: h.pid, ...args }).then(good);
+  const { runId } = await h.start('Check the boundary.');
+  const worker = await h.turn();
+  await submit(worker);
+  worker.finish();
+  const next = await h.turn(1, 2);
+  const [first] = (await h.run(runId)).verifiedFactIds;
+  assert.equal((await h.tool('math_evaluation', { action: 'assess', projectId: h.pid, startSeq: 1 }, h.externalAssistant())).isError, true);
+  const a = await manage('assess', { startSeq: 1 });
+  await submit(next, { title: 'Second result', statement: 'The second case follows.', proof: 'Use radiality.', predecessors: [first] });
+  next.finish();
+  await (await h.turn(1, 3)).standby();
+  const b = await manage('assess', { startSeq: 2 });
+  const seen = new Set();
+  h.behavior.evaluate = async (session, call) => {
+    seen.add(session.sessionId);
+    const { problem, startSeq, endSeq } = good(await call('evaluator_read', { action: 'problem' }));
+    assert.equal(problem, 'Research the equality case.');
+    assert.equal(startSeq, endSeq);
+    const [row] = good(await call('evaluator_read', { action: 'range' })).results;
+    assert.equal(row.factSeq, startSeq);
+    const graph = good(await call('evaluator_graph', { action: 'closure', factIds: [row.factId] }));
+    assert.equal(graph.nodes.length, endSeq);
+    const hits = good(await call('evaluator_search', { query: 'radiality' })).results;
+    assert.equal(hits.length, endSeq - 1);
+    if (endSeq === 1) assert.equal((await call('evaluator_graph', { action: 'map', asOf: 2 })).isError, true);
+    good(await call('evaluator_submit', { baseline: 'Earlier results.', mathematicalGain: row.statement,
+      representativeFactIds: [row.factId], rationale: 'An independent case is resolved.', limitations: 'Other cases remain.' }));
+    return '';
+  };
+  const results = await Promise.all([a, b].map(q => h.dispatchSchedule(row => row.payload.reportId === q.reportId)));
+  assert.deepEqual(results.map(r => r.state), ['completed', 'completed'], JSON.stringify(results));
+  assert.equal(seen.size, 2);
+  await h.restart();
+  assert.equal((await manage('list')).reports.length, 2);
+  const report = await manage('read', { reportId: a.reportId });
+  assert.deepEqual(report.representativeFactIds, [first]);
+  assert.equal(report.model.id, 'saved-evaluator-model');
+  assert.equal(report.ghi, null);
+  assert.equal((await manage('assess', { startSeq: 1, endSeq: 1 })).reportId, a.reportId);
+});
+
 test('Objective: Worker and Main read the same proof graph, only Main can archive and restore Facts', options, async t => {
   const h = await privateIntegration(t);
   const { runId } = await h.start('Check the boundary.');
@@ -1680,7 +1732,7 @@ test('Objective: Worker and Main read the same proof graph, only Main can archiv
   assert.deepEqual((await prune(archive)).archivedFactIds, factIds);
   assert.deepEqual((await graph({ action: 'map' })).nodes, []);
   const found = await prune({ action: 'search', query: 'conormal' });
-  assert.deepEqual(found.results, [{ factId: factIds[0], statement: candidate.statement }]);
+  assert.deepEqual(found.results, [{ factId: factIds[0], factSeq: 1, statement: candidate.statement }]);
   assert.deepEqual((await prune({ action: 'restore', factIds })).restoredFactIds, factIds);
   assert.deepEqual((await graph({ action: 'map' })).nodes.map(node => node.factId), factIds);
 });
@@ -1724,12 +1776,12 @@ test('Objective: a peer wakes on shared Memory and retrieves exact formal sectio
   const search = query => peer.call('fact_search', { query }).then(good);
   const [empty, match] = await Promise.all([search('noSuchSyntheticSymbol'), search('Hypotheses')]);
   assert.deepEqual(empty.results, []);
-  assert.deepEqual(match.results, [{ factId, statement: candidate.statement }]);
+  assert.deepEqual(match.results, [{ factId, factSeq: 1, statement: candidate.statement }]);
   const read = section => peer.call('fact_get', { factId, section }).then(good);
   const [statement, proof, intuition] = await Promise.all(['statement', 'proof', 'intuition'].map(read));
-  assert.deepEqual(statement, { factId, title: candidate.title, statement: candidate.statement });
-  assert.deepEqual(proof, { factId, proofId, proof: candidate.proof, predecessors: [] });
-  assert.deepEqual(intuition, { factId, proofId, intuition: candidate.intuition });
+  assert.deepEqual(statement, { factId, factSeq: 1, title: candidate.title, statement: candidate.statement });
+  assert.deepEqual(proof, { factId, factSeq: 1, proofId, proof: candidate.proof, predecessors: [] });
+  assert.deepEqual(intuition, { factId, factSeq: 1, proofId, intuition: candidate.intuition });
   const graph = good(await peer.call('worker_fact_graph', { action: 'map', mode: 'full' }));
   assert.partialDeepStrictEqual(graph.nodes[0], { ...statement, activeProofId: proofId });
   const reads = h.calls.core.slice(firstRead);

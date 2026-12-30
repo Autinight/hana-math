@@ -748,6 +748,31 @@ def snapshot(root, args, observed=None):
 
 def _objective_arguments(op, args, role, project_worker):
     require(role == 'main' or role == 'worker' and project_worker, 'forbidden', 'bound project role required')
+    if op == 'objective_fact_history':
+        require(role == 'main', 'forbidden', 'project control binding required')
+        action = args.get('action')
+        if action == 'scope':
+            fields(args, {'action', 'startSeq', 'endSeq'}, {'action'})
+            for key in ('startSeq', 'endSeq'):
+                if key in args:
+                    require(type(args[key]) is int and args[key] >= 1)
+            return
+        require(type(args.get('asOf')) is int and args['asOf'] >= 0)
+        if action in ('base', 'range'):
+            required = {'action', 'asOf'} | ({'startSeq', 'endSeq'} if action == 'range' else set())
+            fields(args, required | {'cursor'}, required)
+            if action == 'range':
+                require(type(args['startSeq']) is int and type(args['endSeq']) is int
+                        and 1 <= args['startSeq'] <= args['endSeq'] <= args['asOf'])
+            if 'cursor' in args:
+                _pages.unpack(args['cursor'], 'p')
+            return
+        args = {k: v for k, v in args.items() if k != 'asOf'}
+        if action in ('get', 'search'):
+            op = 'objective_fact_' + args.pop('action')
+        else:
+            require(action != 'switch_proof', 'forbidden', 'historical graph is read-only')
+            op = 'objective_fact_graph'
     if op in ('objective_fact_prune', 'objective_fact_revoke') or args.get('action') == 'switch_proof':
         require(role == 'main', 'forbidden', 'project-main-only operation')
     action = args.get('action')
@@ -1874,7 +1899,7 @@ def dispatch(data_dir, request):
         dashboard = op in ('dashboard_factgraph', 'dashboard_memory')
         digest_batch = op == 'fact_digest_batch'
         terminal = dashboard and request['arguments'].get('terminal') is True
-        if dashboard or digest_batch:
+        if dashboard or digest_batch or op == 'objective_fact_history':
             require(re.fullmatch(r'control-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', ctx['runId']),
                     'forbidden', 'project control binding required')
         raw_data_dir = Path(data_dir)
@@ -1944,7 +1969,12 @@ def dispatch(data_dir, request):
                 objective = 'proof_id' in args or args['fact_id'] in proof_facts
                 if objective:
                     require(ctx['role'] == 'main' or 'workerId' in ctx, 'forbidden', 'bound project role required')
-        if objective:
+        if op == 'objective_fact_history':
+            result = _objective.history(shared_files, ctx['projectId'], _objective_seeds(root, shared_files), args)
+            # The App keeps the assigned IDs internally. Only model reads need continuation pages.
+            if args['action'] != 'scope':
+                result = _objective.paginate(request, result)
+        elif objective:
             graph = _objective.ObjectiveGraph(shared_files, ctx['projectId'], _objective_seeds(root, shared_files))
             result = _objective_result(graph, request)
             if objective_write:

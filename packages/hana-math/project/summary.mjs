@@ -1,11 +1,12 @@
 import { contextId } from '../context-service.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGE } from '../human-summary.mjs';
 import { createProjectReportService } from '../project-report-service.mjs';
+import { createProjectEvaluations } from './evaluation.mjs';
 import { BASE, failure, check, fields, factPageChanged } from './primitives.mjs';
 
 export async function createProjectSummary({
   reportResult, requireSnapshot, get, sdk, store, summaryWriter, snapshot, teamStatus, freshProjects,
-  authorize, projects, live, location, track,
+  authorize, projects, live, location, track, profiles, directorAccess, queueCore,
 }) {
   async function withReportPublication(projectId, authority, publish) {
     for (let attempt = 0; ; attempt++) {
@@ -48,6 +49,7 @@ export async function createProjectSummary({
     return method(get(contextId(args.projectId)), args, ctx, { kind: 'summary' });
   };
 
+  const readInput = p => store.readJson(location(p, 'input.json'));
   const reports = await createProjectReportService({ sdk, store, summaryWriter,
     objectiveSnapshot: async pid => {
       const p = get(pid);
@@ -58,8 +60,9 @@ export async function createProjectSummary({
     isFreshProject: p => freshProjects.has(p),
     authorizeCreator: async (p, ctx) => { check(await authorize(p, ctx) === 'creator', 'PROJECT_SUMMARY_DENIED'); },
     projects: () => projects.values(), getProject: get, assertLive: live, gatherFacts: gatherSummaryFacts, withReportPublication,
-    readInput: p => store.readJson(location(p, 'input.json')), track, projectLocation: p => `${BASE}/${p.meta.projectId}` });
+    readInput, track, projectLocation: p => `${BASE}/${p.meta.projectId}` });
   return {
+    ...createProjectEvaluations({ sdk, directorAccess, profiles, reports, get, queueCore, readInput }),
     summary, summaryStatus: report(reports.status), summaryResult: report(reports.result),
     summaryStop: report(reports.stop), dispose: reports.dispose,
     dashboardShutdownIdle: reports.dashboardShutdownIdle,

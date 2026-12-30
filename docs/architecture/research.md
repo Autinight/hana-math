@@ -47,6 +47,12 @@ Main 整篇重写项目笔记。Leader 可以整篇写入课题笔记，也可�
 - **`verifySubmission`：有没有有效判词？** 每份候选独立启动 Verifier，可并行，不等提交者结束发言。候选原文随首条请求交付，`verifier_fact_get` 只读已验命题的正式陈述。判词看 `math_verification_report`，中断或缺报告不是 `wrong`。外部 `math_project verification_reads` 按项目、运行和提交编号查[阅读证据](../../packages/hana-math/verification-read-evidence.mjs)，不能据此推断正确性。
 - **`registerReview`：有没有正式登记？** 同一运行内串行调用 [Core](../../engine/src/hana_math_engine/research.py) 登记并按 `factId`、`proofId` 回读，核对命题和版本后才记 `accepted`。`correct` 但 `not-recorded` 不是已登记；`candidateSettlement` 仍在时先查 `submitting` 或 `canonical-readback`，不重复登记或提前退点。退稿长反馈由原 Worker 用 `math_material_read` 读 `reviews/<submissionId>.md`。
 
+## 代际评估
+
+[Director 入口](../../packages/hana-math/project/evaluation.mjs)在受理时确定项目和闭区间。每个新任务使用独立的 Evaluator 会话，只能读取该项目的原题、基座和截至终点的 Fact 及证明。以第 71–100 条为例，评估者用 `asOf: 70` 重建区间前的依赖，再查第 71–100 条和相应证明。第 1 条之前用 `asOf: 0`。[Core 合约](../../engine/CONTRACTS.md#fact-registration-order)说明旧项目和换证的处理。
+
+[报告服务](../../packages/hana-math/project-report-service.mjs)按项目、区间、模型、思考档位和评分版本复用进行中或已完成的评估。不同区间可并行。只有 `evaluator_submit` 提交的结构化判断能形成报告，代表性 Fact 限于本区间。报告记录模型和窗口，`ghi` 与 `scoringVersion` 暂为 `null`。窗口长度、覆盖不足时的解释和跨窗口比较由 [generation-health](../../packages/hana-math/skills/generation-health/SKILL.md) 指导 Director 完成。
+
 ## Worker 读取与撤权
 
 `fact_get`、`fact_search` 和 `worker_fact_graph` 经[工具分发](../../packages/hana-math/research/run-invocation.mjs)进入以下检查。宿主调用期间归属和授权可能变化。

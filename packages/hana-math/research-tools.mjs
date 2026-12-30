@@ -61,7 +61,11 @@ export async function registerMathResearch(sdk, researchService, projects, { pap
         safeValidatedArgs = args;
         const role = objectiveScope(name);
         let result;
-        if (boundRun || !projects || ['worker', 'leader', 'verifier'].includes(role)) {
+        if (name === 'math_evaluation') {
+          result = await projects.evaluation(args, context);
+        } else if (role === 'evaluator') {
+          result = await projects.invokeEvaluator(name, args, context);
+        } else if (boundRun || !projects || ['worker', 'leader', 'verifier'].includes(role)) {
           result = await researchService.invoke(name, args, context);
         } else {
           const refiner = role === 'refiner' || (REFINER_READ_TOOLS.includes(name) && await projects.handlesRefiner(context));

@@ -19,9 +19,11 @@ from .core.schema import compute_proof_id, compute_statement_id, is_fact_author
 
 ROOT = Path('fact_graph')
 PROOFS = ROOT / 'proofs'
+SEQUENCE = ROOT / 'sequence.json'
 REVOKED = ROOT / '_revoked_proofs'
 OPERATIONS = frozenset(('objective_fact_get', 'objective_fact_search', 'objective_fact_graph',
-                        'objective_fact_prune', 'objective_fact_revoke', 'objective_memory_search'))
+                        'objective_fact_prune', 'objective_fact_revoke', 'objective_memory_search',
+                        'objective_fact_history'))
 WRITES = frozenset(('switch_proof', 'archive', 'restore', 'revoke_fact', 'revoke_proof'))
 READ_DEFAULTS = {'section': 'statement', 'limit': 10, 'mode': 'structure', 'depth': 1}
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
@@ -133,6 +135,66 @@ def _ref(fid, pid):
     return {'factId': fid, 'proofId': pid}
 
 
+def _sequence(files):
+    if SEQUENCE not in files:
+        return {'base': {}, 'steps': []}
+    try:
+        data = json.loads(files[SEQUENCE])
+        ids = [step['factId'] for step in data['steps']]
+        if (isinstance(data['base'], dict) and len(set(ids)) == len(ids)
+                and all(HEX.fullmatch(fid) and fid in step['proofs'] for fid, step in zip(ids, data['steps']))):
+            return data
+    except (ValueError, TypeError, KeyError):
+        pass
+    raise GraphError('invalid_fact', 'invalid Fact sequence')
+
+
+def _index_at(sequence, through):
+    # The first proof in each list is the selected proof. Empty lists mark withdrawals.
+    index = sequence['base'].copy()
+    for step in sequence['steps'][:through]:
+        index.update(step['proofs'])
+    return index
+
+
+def history(files, project_id, seeds, args):
+    """Reconstruct only the requested prefix from immutable proof files."""
+    sequence = _sequence(files)
+    ids = [step['factId'] for step in sequence['steps']]
+    action = args['action']
+    if action == 'scope':
+        result = {'latestSeq': len(ids)}
+        if 'startSeq' in args:
+            result['factIds'] = ids[args['startSeq'] - 1:args.get('endSeq')]
+        return result
+    through = args['asOf']
+    if through > len(ids) or args.get('endSeq', 0) > through:
+        raise GraphError('invalid_request', 'range exceeds the last registered Fact')
+    if not ids:
+        sequence['base'] = ObjectiveGraph(files, project_id, seeds).proof_index()
+    snapshot = {}
+    for fid, proofs in _index_at(sequence, through).items():
+        for pid in proofs:
+            path = _proof_path(fid, pid)
+            if path not in files:
+                raise GraphError('invalid_fact', 'missing historical proof')
+            snapshot[path] = files[path]
+        if proofs:
+            snapshot[_path('facts', fid)] = files[_proof_path(fid, proofs[0])]
+    graph = ObjectiveGraph(snapshot, project_id, seeds)
+    graph.fact_seq = {fid: seq for seq, fid in enumerate(ids[:through], 1)}
+    if action in ('base', 'range'):
+        selected = sorted(sequence['base']) if action == 'base' else ids[args['startSeq'] - 1:args['endSeq']]
+        return {'results': [graph.get({'factId': fid}) if fid in graph.active else
+                            {'factId': fid, 'factSeq': graph.fact_seq.get(fid), 'withdrawn': True}
+                            for fid in selected]}
+    if action == 'get':
+        return graph.get(args)
+    if action == 'search':
+        return graph.search(args)
+    return graph.graph(args)
+
+
 def paginate(request, result):
     """Share Core's bounded fragment format and actor-bound continuation tokens."""
     args = request['arguments']
@@ -159,6 +221,8 @@ def paginate(request, result):
                **{k: [] for k in groups}}
         if 'factId' in result:
             out['factId'] = result['factId']
+        if 'factSeq' in result:
+            out['factSeq'] = result['factSeq']
         if part is not None:
             out['fragment'] = part
         else:
@@ -184,6 +248,8 @@ def paginate(request, result):
 class ObjectiveGraph:
     def __init__(self, files, project_id, seed_store=None):
         self.files = dict(files)
+        self.sequence = _sequence(files)
+        self.fact_seq = {step['factId']: seq for seq, step in enumerate(self.sequence['steps'], 1)}
         self.seeds = (seed_store or {}).get('seeds', {})
         self.invalidated = (seed_store or {}).get('invalidated', {})
         self.project_id = project_id
@@ -319,6 +385,32 @@ class ObjectiveGraph:
         digests = {f: hashlib.sha256(self.selected[f]['statement'].encode('utf-8')).hexdigest() for f in preds}
         return p, digests
 
+    def proof_index(self):
+        unavailable = set(self.invalidated)
+        if unavailable:
+            for fid in TopologicalSorter(self.edges).static_order():
+                if not unavailable.isdisjoint(self.edges[fid]):
+                    unavailable.add(fid)
+        return {fid: [selected['proof_id'], *(pid for pid, proof in self.proofs[fid].items()
+                     if proof is not selected and unavailable.isdisjoint(proof['predecessors']))]
+                for fid, selected in self.selected.items() if fid not in unavailable}
+
+    def _number(self, fid, pid):
+        # Old projects and inherited closures form the unnumbered starting state.
+        # Record only changed proof references between registrations. No proof bytes
+        # are copied, and a later replacement cannot change an earlier assessment.
+        steps = self.sequence['steps']
+        current = self.proof_index()
+        if not steps:
+            self.sequence['base'] = current.copy()
+        previous = _index_at(self.sequence, len(steps))
+        current[fid] = [pid]
+        changes = {f: current.get(f, []) for f in previous.keys() | current.keys()
+                   if current.get(f, []) != previous.get(f, [])}
+        steps.append({'factId': fid, 'proofs': changes})
+        self.fact_seq[fid] = len(steps)
+        self.files[SEQUENCE] = pages.encode(self.sequence)
+
     def register(self, p, request):
         fid, pid = p['fact_id'], p['proof_id']
         verification = request['verification']
@@ -332,24 +424,26 @@ class ObjectiveGraph:
         data = _render(p).encode('utf-8')
         self.files[_proof_path(fid, pid)] = data
         if not alternative:
+            if fid not in self.unproved:
+                self._number(fid, pid)
             self.files.pop(_path('_unproved', fid), None)
             self.files[_path('facts', fid)] = data
         return {'accepted': True, 'fact_id': fid, 'proof_id': pid, 'alternative': alternative,
-                'undefined_symbols': []}
+                'factSeq': self.fact_seq.get(fid), 'undefined_symbols': []}
 
     def get(self, args):
         fid = args['factId']
         p = self.proof(fid, args.get('proofId'))
         section = args.get('section', READ_DEFAULTS['section'])
-        fact = {'factId': fid, 'title': p['title'], 'statement': p['statement']}
+        fact = {'factId': fid, 'factSeq': self.fact_seq.get(fid), 'title': p['title'], 'statement': p['statement']}
         if section == 'statement':
             return fact
         if section == 'proofs':
-            return {'factId': fid, 'proofs': [
+            return {'factId': fid, 'factSeq': fact['factSeq'], 'proofs': [
                 {'proofId': pid, 'author': q['author'], 'workerId': q['worker_id'],
                  'objectiveId': q['objective_id'], 'predecessors': q['predecessors'], 'active': q is p}
                 for pid, q in self.proofs[fid].items()]}
-        proof = _ref(fid, p['proof_id'])
+        proof = {**_ref(fid, p['proof_id']), 'factSeq': fact['factSeq']}
         if section == 'intuition':
             return {**proof, 'intuition': p['intuition']}
         proof.update(proof=p['proof'], predecessors=p['predecessors'])
@@ -367,7 +461,7 @@ class ObjectiveGraph:
 
         ids = sorted(self.archived if archived else self.active)
         ranked = memory.bm25_rank(args['query'], ids, document)
-        return {'results': [{'factId': fid, 'statement': self.selected[fid]['statement']}
+        return {'results': [{'factId': fid, 'factSeq': self.fact_seq.get(fid), 'statement': self.selected[fid]['statement']}
                             for fid in ranked[:args.get('limit', READ_DEFAULTS['limit'])]]}
 
     def _switch_error(self, fid, p):
@@ -388,7 +482,7 @@ class ObjectiveGraph:
             rows = []
             for fid in sorted(ids):
                 current = self.selected[fid]
-                row = {'factId': fid, 'title': current['title'], 'activeProofId': current['proof_id'],
+                row = {'factId': fid, 'factSeq': self.fact_seq.get(fid), 'title': current['title'], 'activeProofId': current['proof_id'],
                        'proofs': [{'proofId': pid, 'predecessors': p['predecessors']}
                                   for pid, p in self.proofs[fid].items()]}
                 if args.get('mode') == 'full':

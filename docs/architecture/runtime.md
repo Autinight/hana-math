@@ -19,7 +19,7 @@ App 和测试夹具共用一条按需加载路径。启动不扫描或清理历�
 | [项目](../../packages/hana-math/project/store.mjs)与 [Goal](../../packages/hana-math/main-control-service.mjs) | 逐项读取 `project.json`，核对谱系；只索引已登记项目的 Goal 日志名。 | 授权后加载项目的 Core 记录和论文目标。需要调度状态时读取对应 Goal 正文；旧闹钟不能借此唤醒 Main。项目列表或看板目录可能涉及多项。 |
 | [研究运行](../../packages/hana-math/research/run-store.mjs) | 注册处理器，不枚举旧运行。 | 按原身份读取目标记录。项目派工核对[项目索引和运行引用](../../packages/hana-math/research-prior-scope.mjs)，每次派工单独准入。普通历史读取不签发或替换准入。 |
 | [探针](../../packages/hana-math/context-probe.mjs) | 目录准备成功才交付服务，不遍历旧记录。 | `probe_status` 只读指定记录。`probe_stop` 核对原会话和任务，未确认时保留待清理状态。 |
-| [进展报告](../../packages/hana-math/project-report-service.mjs) | 不读旧项目报告目录。 | 首次授权操作读取该项目的报告元数据，取结果时再核对正文。损坏记录按报告隔离；目录或元数据 I/O 失败不表示记录缺失，下一次操作重试。历史任务未结清时用 `summary_stop` 核对，不自动重启 Writer。 |
+| [进展报告与代际评估](../../packages/hana-math/project-report-service.mjs) | 不读旧项目报告目录。 | 首次授权操作读取该项目的报告元数据，取结果时再核对正文。损坏记录按报告隔离，目录或元数据读取失败时保留错误。旧进展报告用 `summary_stop` 核对。重新委派[同一区间的评估](research.md#代际评估)时只核对相应的未结任务。 |
 | [研究看板](../../packages/hana-math/project/workspace-dashboard.mjs) | 读取[快照清单](../../packages/hana-math/workspace-snapshot-archive.mjs)，已发布时校验各面板。 | 跟踪选择不是授权。恢复已保存的视图前核对归属，再准备所选项目的详情、Goal 和运行。 |
 
 [看板历史标记](../../packages/hana-math/research/run-monitor.mjs)要求项目已准备，且调用方给出的运行集合与项目记录完全一致。只读过单个 Worker、未提供集合或有未确认的共享写入时，不能签发标记。只有明确核实没有运行，才能使用空集合 `[]`。看板发现和选择项目时可准备历史；读取面板不能顺带补齐缺失的授权范围。

@@ -668,7 +668,7 @@ export default {
     "problem": "Supply a complete synthetic problem for the diagnostic workspace.",
     "operatorProfile": "Supply synthetic operator preferences for this test only.",
     "workerTask": "Give a synthetic assignment written solely for this diagnostic.",
-    "role": "For role_status, choose main, refiner, worker or verifier. For probe, choose only main, worker or verifier.",
+    "role": "For role_status, choose main, refiner, worker, verifier or evaluator. For probe, choose only main, worker or verifier.",
     "probeId": "The exact diagnostic ID returned for this test. It is distinct from a project or research run ID.",
     "tool": "For tool_metrics, restrict the results to this tool name.",
     "actionFilter": "For tool_metrics, filter by the action of the measured tool.",

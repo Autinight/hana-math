@@ -33,6 +33,16 @@
 | [`math_material_read`](objective.md#tool-math_material_read) | Main、Worker、Leader、限时主研、限时成员、限时核验、精炼成员、精炼核验、Refiner、覆盖核验 | 读取分配的材料和方法 | [T58](calls.md#t58-math_material_read) |
 | [`math_reference_read`](objective.md#tool-math_reference_read) | Main、Worker、Leader | 按挂载项目查题目和已验命题 | [T13](calls.md#t13-math_reference_read) |
 
+## 代际评估
+
+| 入口 | 使用者 | 用途 | 合成样例 |
+|---|---|---|---|
+| [`math_evaluation`](objective.md#tool-math_evaluation) | Director | 委派、查询进度、读取或列出评估 | [T61](calls.md#t61-math_evaluation) |
+| [`evaluator_read`](objective.md#tool-evaluator_read) | Evaluator | 查阅原题、基座、区间及证明 | [T61](calls.md#t61-evaluator_read) |
+| [`evaluator_search`](objective.md#tool-evaluator_search) | Evaluator | 检索截止点内的成果 | [T61](calls.md#t61-evaluator_search) |
+| [`evaluator_graph`](objective.md#tool-evaluator_graph) | Evaluator | 追踪当时的证明闭包和依赖 | [T61](calls.md#t61-evaluator_graph) |
+| [`evaluator_submit`](objective.md#tool-evaluator_submit) | Evaluator | 提交数学增量、依据与局限 | [T61](calls.md#t61-evaluator_submit) |
+
 ## 项目管理、研究与核验
 
 | 注册名与文案 | 会话 | 用途 | 调用样例 |

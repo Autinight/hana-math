@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertCoreCheck, registerMathContext } from '../packages/hana-math/math-context-tool.mjs';
-const roles = ['main', 'refiner', 'worker', 'verifier'];
+const roles = ['main', 'refiner', 'worker', 'verifier', 'evaluator'];
 const savedSelection = (role) => ({ role, agentId: `saved-${role}`, instanceState: 'active', model: { provider: 'saved-provider', id: `saved-${role}-model` }, source: 'saved-role' });
 async function fixture({ injectProfiles = true } = {}) {
   const calls = []; let definition;
@@ -87,7 +87,7 @@ test('role_status reports each failed role, sets top-level ok false and keeps su
   const response = await f.execute({ action: 'role_status' });
   assert.equal(response.isError, true); assert.equal(response.details.ok, false);
   assert.equal(JSON.parse(response.content[0].text).ok, false);
-  assert.deepEqual(response.details.result, { ok: false, roles: [savedSelection('main'), savedSelection('refiner'), { role: 'worker', error: { code: 'ROLE_NOT_CONFIGURED', message: 'The Math operation failed.' } }, savedSelection('verifier')] });
+  assert.deepEqual(response.details.result, { ok: false, roles: [savedSelection('main'), savedSelection('refiner'), { role: 'worker', error: { code: 'ROLE_NOT_CONFIGURED', message: 'The Math operation failed.' } }, savedSelection('verifier'), savedSelection('evaluator')] });
 });
 
 async function savedProfilesFixture() {

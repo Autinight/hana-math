@@ -1557,3 +1557,64 @@ Verifier 按编号读取已验命题正式陈述
   {"factId":"d0fb9ec26403982b"}
 ]
 ```
+
+## T61 math_evaluation
+
+[Director 委派与查阅](objective.md#tool-math_evaluation)
+
+```json
+[
+  {"action":"list","projectId":"project-example-001"},
+  {"action":"assess","projectId":"project-example-001","startSeq":71,"endSeq":100},
+  {"action":"assess","projectId":"project-example-001","startSeq":71},
+  {"action":"status","projectId":"project-example-001","reportId":"report-00000000-0000-4000-8000-000000000001"},
+  {"action":"read","projectId":"project-example-001","reportId":"report-00000000-0000-4000-8000-000000000001"}
+]
+```
+
+## T61 evaluator_read
+
+[原题与历史成果](objective.md#tool-evaluator_read)
+
+```json
+[
+  {"action":"problem"},
+  {"action":"base"},
+  {"action":"range"},
+  {"action":"range","startSeq":61,"endSeq":70},
+  {"action":"fact_get","factId":"d0fb9ec26403982b","section":"proof","asOf":70}
+]
+```
+
+## T61 evaluator_search
+
+[历史检索](objective.md#tool-evaluator_search)
+
+```json
+[{"query":"boundary estimate","asOf":70}]
+```
+
+## T61 evaluator_graph
+
+[历史依赖图](objective.md#tool-evaluator_graph)
+
+```json
+[
+  {"action":"map","asOf":0},
+  {"action":"frontier","asOf":70},
+  {"action":"dependencies","factId":"d0fb9ec26403982b","depth":2},
+  {"action":"dependents","factId":"d0fb9ec26403982b"},
+  {"action":"closure","factIds":["7c5a91de8420b613"],"mode":"full"},
+  {"action":"diff","left":["7c5a91de8420b613"],"right":["d0fb9ec26403982b"]}
+]
+```
+
+## T61 evaluator_submit
+
+[独立定性报告](objective.md#tool-evaluator_submit)
+
+```json
+[
+  {"baseline":"Only the interior estimate was known.","mathematicalGain":"The estimate now extends to the boundary.","representativeFactIds":["7c5a91de8420b613"],"rationale":"The new trace bound controls the outstanding boundary term.","limitations":"The endpoint exponent still lies outside the proof."}
+]
+```

@@ -210,6 +210,14 @@ const goalRecovery = Object.freeze({
  * optional machine-readable `recovery`, and safe allowlisted `details`).
  */
 export function classifyToolError(code, { cause = null, args = null, toolName = null, action = args?.action } = {}) {
+  if (toolName === 'math_evaluation') {
+    if (code === 'HORIZONS_ACCESS_DENIED')
+      return { category: 'permission_denied', retryable: false, message: 'Only the bound Director can manage evaluations.' };
+    if (code === 'ROLE_NOT_CONFIGURED' || code === 'MODEL_NOT_CONFIGURED')
+      return { category: 'recoverable_state', retryable: false, message: 'Select and save an Evaluator model in Math settings.' };
+    if (code === 'PROJECT_REPORT_NOT_READY')
+      return { category: 'recoverable_state', retryable: false, message: 'Use status with this reportId to check the evaluation.' };
+  }
   if (toolName === 'math_researcher') {
     if (Object.hasOwn(researcherInputs, code))
       return { category: 'invalid_input', retryable: false, message: lines[researcherInputs[code]] };
@@ -278,6 +286,14 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
   }
 
   switch (code) {
+    case 'EVALUATION_NO_REGISTRATIONS':
+      return { category: 'recoverable_state', retryable: false, message: 'This generation has only a baseline. Assessments begin with the first newly registered Fact.' };
+    case 'EVALUATION_RANGE_INVALID':
+      return { category: 'invalid_input', retryable: false, message: toolName === 'math_evaluation'
+        ? 'Choose an inclusive interval from 1 to latestSeq returned by list.'
+        : 'Choose an interval within the available history, up to the assigned endSeq.' };
+    case 'EVALUATION_FACT_OUTSIDE_INTERVAL':
+      return { category: 'invalid_input', retryable: false, message: 'Choose representative Facts from the assigned interval.' };
     // --- Recoverable State Errors (machine-readable recovery path) ---
     case 'SUBMISSION_ALREADY_PENDING':
       return { category: 'recoverable_state', retryable: false, message: objectiveEvent('submitted') };

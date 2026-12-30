@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { createContextStore } from './context-service.mjs';
 import { formatReportSessionTitle } from './session-naming.mjs';
+import { evaluatorToolNames } from './objective-tools.mjs';
 
 const APP = 'hana-math', KIND = 'math-report-writer';
 const IDENTITY = 'You write a self-contained mathematical progress report for the person who posed the problem.';
@@ -14,7 +15,7 @@ const SUMMARY = Object.freeze({
   registryPath: 'report-writer/registry.json', prefix: 'math-report-writer-',
   name: 'Math Report Writer', kind: KIND, identity: IDENTITY, contract: CONTRACT,
   contractHash: CONTRACT_HASH, knownContractHashes: KNOWN_CONTRACT_HASHES,
-  idPattern: /^math-report-writer-[0-9a-f-]{36}$/, sessionKind: 'math-summary',
+  idPattern: /^math-report-writer-[0-9a-f-]{36}$/,
 });
 const fail = code => Object.assign(new Error(code), { code });
 const check = (ok, code) => { if (!ok) throw fail(code); };
@@ -60,21 +61,29 @@ export function createSummaryWriter({ sdk, sessions, profiles }) {
     'REPORT_WRITER_IDENTITY_UNCONFIRMED');
     return id;
   }
-  async function start({ projectId, reportId, prompt, cwd, deadlineAt, onBound, onUpdate, assertActive, kind }) {
-    check(kind === undefined || kind === 'summary', 'PROJECT_INVALID_INPUT');
-    check(typeof assertActive === 'function' && typeof onBound === 'function', 'PROJECT_INVALID_INPUT');
-    active(assertActive);
+  async function summarySession(assertActive) {
     const selected = await profiles.getRoleModel('verifier'); active(assertActive);
     check(selected?.role === 'verifier' && selected.source === 'saved-role' && selected.instanceState === 'active'
       && typeof selected.model?.provider === 'string' && selected.model.provider && typeof selected.model?.id === 'string' && selected.model.id,
     'SAVED_ROLE_INVALID');
     const id = await agentId(SUMMARY, assertActive); active(assertActive);
-    const sessionTitle = formatReportSessionTitle({ projectId, reportKind: kind });
+    return { role: 'report-writer', toolless: true, toolNames: [],
+      selection: { agentId: id, model: structuredClone(selected.model) } };
+  }
+  async function start({ projectId, reportId, prompt, cwd, deadlineAt, onBound, onUpdate, assertActive,
+    kind = 'summary', selection, allowEmptyTurn, startSeq, endSeq }) {
+    check(kind === 'summary' || kind === 'evaluation', 'PROJECT_INVALID_INPUT');
+    check(typeof assertActive === 'function' && typeof onBound === 'function', 'PROJECT_INVALID_INPUT');
+    active(assertActive);
+    const evaluator = kind === 'evaluation';
+    const options = evaluator
+      ? { role: 'evaluator', toolNames: evaluatorToolNames, selection, allowEmptyTurn }
+      : await summarySession(assertActive);
+    const sessionTitle = formatReportSessionTitle({ projectId, reportKind: evaluator ? `代际评估 · ${startSeq}–${endSeq}` : kind });
     const handle = sessions.start({
-      role: 'report-writer', toolless: true, toolNames: [], prompt, cwd,
-      kind: `${SUMMARY.sessionKind}:${projectId}:${reportId}`,
+      ...options, prompt, cwd, deadlineAt,
+      kind: `math-${kind}:${projectId}:${reportId}`,
       ...(sessionTitle ? { title: sessionTitle } : {}),
-      selection: { agentId: id, model: structuredClone(selected.model) }, deadlineAt,
       onBound: async binding => { await onBound(binding); active(assertActive); return { ok: true }; },
       onUpdate: async snapshot => { if (onUpdate) await onUpdate(snapshot); return { ok: true }; },
     });

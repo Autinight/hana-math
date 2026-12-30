@@ -1,7 +1,6 @@
 import { check, fields, assertNotSuperseded, isProjectSuperseded } from './primitives.mjs';
 import { readAvatarAttachment } from '../session-attachments.mjs';
-import { objectiveEvent } from '../objective-tools.mjs';
-import { objectiveMainInstructions } from '../profile-service.mjs';
+import { objectiveEvent, objectiveRole } from '../objective-tools.mjs';
 import { contextId } from '../context-service.mjs';
 import { line, referenceText } from '../messages.mjs';
 import { SESSION_PROMPT_BYTES } from '../verification-report.mjs';
@@ -156,8 +155,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
   }
   async function handoff(p) {
     const { projectId, researchMode = 'default' } = p.meta;
-    // Main handoff (newMain): send only role duty, project header, strategy, mounted reference locators,
-    // and on-demand tool recovery guidance. Never inline Project Notes, objectives, or research history.
+    // The incoming Main reads notes, objectives and research history on demand.
     const [team, referenceProjects] = await Promise.all([
       pool.roster(projectId),
       referenceReader.getObjectiveMounted(projectId),
@@ -169,7 +167,7 @@ export function createProjectRoster({ sdk, pool, directorAccess, get, projects, 
       : (referenceProjects?.length ? 'Read-only references: math_reference_read (action: "list")' : '');
     const title = typeof p.meta.title === 'string' && p.meta.title.trim() ? Array.from(p.meta.title.trim()).slice(0, 128).join('') : '';
     return [
-      objectiveMainInstructions(),
+      objectiveRole('main').duty,
       `Project ${projectId}${title ? ` · ${title}` : ''}`,
       [strategyText(researchMode), refLine].filter(Boolean).join('\n'),
       restoredContext(),

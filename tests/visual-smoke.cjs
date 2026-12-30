@@ -205,11 +205,11 @@ async function run() {
   window.webContents.on('unresponsive', () => rendererErrors.push('renderer became unresponsive'));
   await window.loadURL(`${origin}/`);
   phase = 'settings layout, images and collapsed stack';
-  await waitFor(() => document.querySelectorAll('.role-group .avatar-button img').length === 3
+  await waitFor(() => document.querySelector('.role-group [data-member-id="evaluator"] img')
     && document.querySelector('.worker-legacy')?.checkVisibility()
     && document.querySelectorAll('.worker-pool .worker-member img').length === 2
     && [...document.querySelectorAll('.role-group .avatar-button img, .worker-member img')].every((image) => image.complete && image.naturalWidth > 0)
-    && document.querySelector('.tex-group:not([hidden])'), 'three fixed roles, timed Worker preset, two private Workers and TeX settings');
+    && document.querySelector('.tex-group:not([hidden])'), 'Evaluator, timed Worker preset, two private Workers and TeX settings');
   check('Worker names and add control are visible without expanding the fixed role stack', await evaluate(() => {
     const members = [...document.querySelectorAll('.worker-pool .worker-member')];
     return !document.querySelector('.role-group [data-member-id="worker"]')

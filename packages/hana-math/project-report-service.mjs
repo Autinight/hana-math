@@ -1,10 +1,10 @@
-// Durable summary report tasks. Only the public methods accept a real creator context;
+// Durable report tasks. Only the public methods accept a real creator context;
 // scheduled execution uses the exact Host task receipt, never a saved token.
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { confirmResearchSessionStop, researchSessionDiagnostics } from './research-sessions.mjs';
 import { buildPrompt, readWriterPrompt, leakFindings } from './human-summary.mjs';
-import { REPORT_ID, reportKindSpec, validReportStart, validReportPayload, reportTaskFields, matchesReportTaskFields } from './project-report-kinds.mjs';
+import { REPORT_ID, reportKindSpec, resolveReportKind, validReportStart, validReportPayload, reportTaskFields, matchesReportTaskFields } from './project-report-kinds.mjs';
 
 const APP = 'hana-math', HANDLER = 'math-project-report';
 const TERMINAL = new Set(['completed', 'leak', 'failed', 'stopped', 'interrupted']);
@@ -37,8 +37,14 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
   const statePath = (p, id) => `${directory(p, id)}/metadata.json`;
   const key = (p, id) => `${p.meta.projectId}/${id}`;
 
+  function slotFor(m) {
+    return m.kind === 'evaluation'
+      ? JSON.stringify([m.projectId, m.startSeq, m.endSeq, m.model.provider, m.model.id, m.thinkingLevel, m.scoringVersion])
+      : m.projectId;
+  }
+
   function wrap(meta) {
-    return { meta, writes: Promise.resolve(), control: Promise.resolve(), failedSave: false, handle: null, job: null, jobSettled: false, schedulePromise: null, settlementPromise: null };
+    return { meta, slot: slotFor(meta), writes: Promise.resolve(), control: Promise.resolve(), failedSave: false, handle: null, job: null, jobSettled: false, schedulePromise: null, settlementPromise: null };
   }
 
   async function prepareHistory(p, ctx) {
@@ -106,7 +112,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     check(meta?.schemaVersion === 1 && meta.projectId === p.meta.projectId && meta.reportId === id && REPORT_ID.test(id)
       && ['queued', 'running', ...TERMINAL].includes(meta.state) && typeof meta.cleanupPending === 'boolean'
       && typeof meta.stopRequested === 'boolean' && typeof meta.taskCreating === 'boolean' && typeof meta.scheduleCreating === 'boolean'
-      && typeof meta.writerStarting === 'boolean' && typeof meta.language === 'string'
+      && typeof meta.writerStarting === 'boolean' && (meta.kind === 'evaluation' || typeof meta.language === 'string')
       && (!Object.hasOwn(meta, 'recoveryStop') || RECOVERY_STOP_OUTCOMES.has(meta.recoveryStop))
       && (!Object.hasOwn(meta, 'recoveryError') || typeof meta.recoveryError === 'string' && /^[A-Z0-9_]{1,96}$/.test(meta.recoveryError))
       && typeof meta.creator?.sessionPath === 'string' && meta.creator.sessionPath.length > 0
@@ -225,6 +231,12 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
 
   function view(r) {
     const m = r.meta;
+    if (m.kind === 'evaluation') return copy({
+      ...reportTaskFields(m), taskId: m.taskId, state: r.historical && !TERMINAL.has(m.state) ? 'interrupted' : m.state,
+      createdAt: m.createdAt, completedAt: m.completedAt ?? null, error: m.error ?? null,
+      model: m.model, thinkingLevel: m.thinkingLevel, ghi: m.ghi, scoringVersion: m.scoringVersion,
+      submitted: Boolean(m.artifact),
+    });
     return copy({
       projectId: m.projectId, reportId: m.reportId, taskId: m.taskId, state: m.state, language: m.language,
       createdAt: m.createdAt, completedAt: m.completedAt ?? null, snapshotCapturedAt: m.snapshotCapturedAt ?? null,
@@ -268,7 +280,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
           let terminal = task;
           if (['pending', 'running'].includes(task.status)) {
             const payload = {
-              projectId: m.projectId, reportId: m.reportId, status: m.state,
+              ...reportTaskFields(m), status: m.state,
               sha256: m.sha256 ?? null, bytes: m.bytes ?? null, cleanupPending: m.cleanupPending,
               asOf: m.asOf ?? null, snapshotCapturedAt: m.snapshotCapturedAt ?? null,
               snapshotAdvancedDuringWriting: m.snapshotAdvancedDuringWriting === true,
@@ -338,6 +350,86 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     await store.remove(old);
   }
 
+  async function prepareSummary(p, r, { guard, assertActive }) {
+    let gathered;
+    for (let attempt = 0; ; attempt++) {
+      try { gathered = await gatherFacts(p.meta.projectId, { guard, assertActive }); break; }
+      catch (error) { if (error.code !== 'PROJECT_SUMMARY_GRAPH_CHANGED' || attempt >= 1) throw error; }
+    }
+    let snapshot = null;
+    const interruptions = [];
+    if (objectiveSnapshot) {
+      await guard();
+      snapshot = await objectiveSnapshot(p.meta.projectId);
+      await guard();
+      if (snapshot !== null) {
+        check(object(snapshot), 'OBJECTIVE_RECORD_INVALID');
+        r.meta.objective = true;
+        if (p.unconfirmedResults) interruptions.push('Delivery of some updates is unconfirmed.');
+        if (p.coreBlocked) interruptions.push('Access to results is blocked.');
+        if (p.persistenceFailed) interruptions.push('Changes could not be saved.');
+      }
+    }
+    current(p, r); r.meta.asOf = gathered.asOf; r.meta.snapshotCapturedAt = Date.now(); await save(p, r);
+    const input = await readInput(p);
+    check(typeof input?.problem === 'string', 'PROJECT_RECORD_INVALID');
+    const prompt = buildPrompt({ writerPrompt: await readWriterPrompt(), problem: input.problem,
+      facts: gathered.facts, language: r.meta.language, snapshot, interruptions });
+    check(Buffer.byteLength(prompt) <= 512 * 1024, 'PROJECT_SUMMARY_INPUT_TOO_LARGE');
+    return { prompt, gathered };
+  }
+
+  async function publishSummary(p, r, { guard, assertActive }, terminal, gathered) {
+    check(terminal?.state === 'completed' && terminal.modelStopReason === 'stop' && terminal.cleanupPending === false
+      && typeof terminal.finalText === 'string' && terminal.finalText.trim(), 'PROJECT_SUMMARY_WRITER_FAILED');
+    const bytes = Buffer.from(terminal.finalText, 'utf8'), leaks = leakFindings(terminal.finalText);
+    const basename = leaks.length ? 'report.leaky.md' : 'report.md';
+    // Every produced text survives even if the graph changed or publication
+    // later fails. The unique artifact is never overwritten on retry.
+    const artifact = `${directory(p, r.meta.reportId)}/${basename}`;
+    await store.write(artifact, bytes);
+    r.meta.artifact = artifact; r.meta.sha256 = hash(bytes); r.meta.bytes = bytes.length; r.meta.leakFindings = leaks;
+    await save(p, r); current(p, r);
+    r.meta.snapshotCheckedAt = Date.now();
+    await withReportPublication(p.meta.projectId, { guard, assertActive, reportId: r.meta.reportId }, async latest => {
+      const latestById = new Map(latest.facts.map(fact => [fact.fact_id, fact]));
+      const changed = gathered.facts.some(fact => {
+        const currentFact = latestById.get(fact.fact_id);
+        return !currentFact || currentFact.markdown !== fact.markdown
+          || JSON.stringify(currentFact.predecessors) !== JSON.stringify(fact.predecessors);
+      });
+      check(!changed, 'PROJECT_SUMMARY_FACT_REVOKED');
+      r.meta.snapshotAdvancedDuringWriting = latest.asOf !== gathered.asOf;
+      current(p, r);
+      await exclusive(r, async () => {
+        current(p, r);
+        r.meta.publishedArtifact = artifact;
+        r.meta.publishedSha256 = hash(bytes); r.meta.publishedBytes = bytes.length;
+        await save(p, r);
+        const alternate = leaks.length ? 'report.md' : 'report.leaky.md';
+        await preserveAlternate(p, r, alternate); current(p, r);
+        await store.write(`${projectLocation(p)}/report/${basename}`, bytes, true); current(p, r);
+        r.meta.state = leaks.length ? 'leak' : 'completed'; r.meta.completedAt = Date.now();
+        r.meta.cleanupPending = false; await save(p, r);
+      });
+    });
+  }
+
+  function submitEvaluation(p, r, assessment) {
+    return exclusive(r, async () => {
+      const m = r.meta;
+      await readGuard(p, r);
+      check(!m.artifact, 'EVALUATION_ALREADY_SUBMITTED');
+      const artifact = `${directory(p, m.reportId)}/evaluation.json`;
+      const bytes = Buffer.from(JSON.stringify({ ...reportTaskFields(m), model: m.model, thinkingLevel: m.thinkingLevel,
+        ghi: m.ghi, scoringVersion: m.scoringVersion, ...assessment }) + '\n');
+      await store.write(artifact, bytes); current(p, r);
+      m.artifact = artifact; m.sha256 = hash(bytes); m.bytes = bytes.length;
+      await save(p, r);
+      return { submitted: true, reportId: m.reportId };
+    });
+  }
+
   async function run(p, r) {
     let terminal;
     try {
@@ -345,41 +437,22 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       try { await unschedule(p, r); } catch (error) { r.meta.cleanupPending = true; throw error; }
       current(p, r);
       const guard = () => readGuard(p, r), assertActive = () => current(p, r);
-      let gathered;
-      for (let attempt = 0; ; attempt++) {
-        try { gathered = await gatherFacts(p.meta.projectId, { guard, assertActive }); break; }
-        catch (error) { if (error.code !== 'PROJECT_SUMMARY_GRAPH_CHANGED' || attempt >= 1) throw error; }
-      }
-      let snapshot = null;
-      const interruptions = [];
-      if (objectiveSnapshot) {
-        await guard();
-        snapshot = await objectiveSnapshot(p.meta.projectId);
-        await guard();
-        if (snapshot !== null) {
-          check(object(snapshot), 'OBJECTIVE_RECORD_INVALID');
-          r.meta.objective = true;
-          if (p.unconfirmedResults) interruptions.push('Delivery of some updates is unconfirmed.');
-          if (p.coreBlocked) interruptions.push('Access to results is blocked.');
-          if (p.persistenceFailed) interruptions.push('Changes could not be saved.');
-        }
-      }
-      current(p, r); r.meta.asOf = gathered.asOf; r.meta.snapshotCapturedAt = Date.now(); await save(p, r);
-      const input = await readInput(p);
-      check(typeof input?.problem === 'string', 'PROJECT_RECORD_INVALID');
-      const prompt = buildPrompt({ writerPrompt: await readWriterPrompt(), problem: input.problem,
-        facts: gathered.facts, language: r.meta.language, snapshot, interruptions });
-      check(Buffer.byteLength(prompt) <= 512 * 1024, 'PROJECT_SUMMARY_INPUT_TOO_LARGE');
+      const authority = { guard, assertActive };
+      const { prompt, gathered } = r.evaluator ?? await prepareSummary(p, r, authority);
       const cwd = await store.mkdir(directory(p, r.meta.reportId)); current(p, r);
       r.meta.writerStarting = true; r.meta.cleanupPending = true; await save(p, r);
       const handle = await summaryWriter.start({
         projectId: r.meta.projectId, reportId: r.meta.reportId, prompt, cwd,
+        ...(r.evaluator && { kind: 'evaluation', selection: r.evaluator.selection, allowEmptyTurn: () => Boolean(r.meta.artifact),
+          startSeq: r.meta.startSeq, endSeq: r.meta.endSeq }),
         deadlineAt: Date.now() + REPORT_WRITER_DEADLINE_MS, assertActive,
         onBound: async binding => {
           // Preserve a late real identity even after stop; it is cleanup evidence,
           // never permission to start or publish a cancelled report.
           r.meta.writer = { ...(r.meta.writer ?? {}), ...copy(binding), state: 'preparing', cleanupPending: true };
-          await save(p, r); current(p, r); return { ok: true };
+          await save(p, r); current(p, r);
+          r.evaluator?.bind(binding, authority, assessment => submitEvaluation(p, r, assessment));
+          return { ok: true };
         },
         onUpdate: async snapshot => {
           r.meta.writer = copy(snapshot); await save(p, r); return { ok: true };
@@ -389,39 +462,10 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       terminal = await handle.done;
       r.meta.writer = copy(terminal); r.meta.cleanupPending = terminal?.cleanupPending !== false; await save(p, r);
       current(p, r);
-      check(terminal?.state === 'completed' && terminal.modelStopReason === 'stop' && terminal.cleanupPending === false
-        && typeof terminal.finalText === 'string' && terminal.finalText.trim(), 'PROJECT_SUMMARY_WRITER_FAILED');
-      const bytes = Buffer.from(terminal.finalText, 'utf8'), leaks = leakFindings(terminal.finalText);
-      const basename = leaks.length ? 'report.leaky.md' : 'report.md';
-      // Every produced text survives even if the graph changed or publication
-      // later fails. The unique artifact is never overwritten on retry.
-      const artifact = `${directory(p, r.meta.reportId)}/${basename}`;
-      await store.write(artifact, bytes);
-      r.meta.artifact = artifact; r.meta.sha256 = hash(bytes); r.meta.bytes = bytes.length; r.meta.leakFindings = leaks;
-      await save(p, r); current(p, r);
-      r.meta.snapshotCheckedAt = Date.now();
-      await withReportPublication(p.meta.projectId, { guard, assertActive, reportId: r.meta.reportId }, async latest => {
-        const latestById = new Map(latest.facts.map(fact => [fact.fact_id, fact]));
-        const changed = gathered.facts.some(fact => {
-          const currentFact = latestById.get(fact.fact_id);
-          return !currentFact || currentFact.markdown !== fact.markdown
-            || JSON.stringify(currentFact.predecessors) !== JSON.stringify(fact.predecessors);
-        });
-        check(!changed, 'PROJECT_SUMMARY_FACT_REVOKED');
-        r.meta.snapshotAdvancedDuringWriting = latest.asOf !== gathered.asOf;
-        current(p, r);
-        await exclusive(r, async () => {
-          current(p, r);
-          r.meta.publishedArtifact = artifact;
-          r.meta.publishedSha256 = hash(bytes); r.meta.publishedBytes = bytes.length;
-          await save(p, r);
-          const alternate = leaks.length ? 'report.md' : 'report.leaky.md';
-          await preserveAlternate(p, r, alternate); current(p, r);
-          await store.write(`${projectLocation(p)}/report/${basename}`, bytes, true); current(p, r);
-          r.meta.state = leaks.length ? 'leak' : 'completed'; r.meta.completedAt = Date.now();
-          r.meta.cleanupPending = false; await save(p, r);
-        });
-      });
+      if (r.evaluator) {
+        check(r.meta.artifact, terminal?.error?.code ?? 'EVALUATION_NOT_SUBMITTED');
+        r.meta.state = 'completed'; r.meta.completedAt = Date.now(); await save(p, r);
+      } else await publishSummary(p, r, authority, terminal, gathered);
     } catch (error) {
       r.meta.state = r.meta.stopRequested || disposed ? 'stopped' : 'failed';
       r.meta.error = code(error);
@@ -436,6 +480,8 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       }
       await save(p, r).catch(() => {});
     } finally {
+      r.evaluator?.close();
+      r.evaluator = null;
       await settle(p, r).catch(() => {});
     }
     return view(r);
@@ -450,8 +496,18 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     await prepareHistory(p, ctx);
     assertLive(p); check(!disposed, 'PROJECT_DISPOSED');
     const spec = reportKindSpec(args.kind);
-    const blocker = active.get(p.meta.projectId) ?? deferredByProject.get(p.meta.projectId)?.values().next().value;
-    check(!damaged.has(p.meta.projectId) && !admitting.has(p.meta.projectId), 'PROJECT_SUMMARY_BUSY');
+    const extra = spec.recordFields(args);
+    const slot = slotFor({ projectId: p.meta.projectId, ...extra });
+    const deferred = [...(deferredByProject.get(p.meta.projectId) ?? [])].find(r => r.slot === slot);
+    if (args.kind === 'evaluation') {
+      const existing = active.get(slot) ?? [...records.values()].find(r => r.slot === slot && r.meta.state === 'completed' && !r.failedSave);
+      if (existing && !existing.meta.stopRequested && ['queued', 'running', 'completed'].includes(existing.meta.state)) {
+        return { ...view(existing), reused: true };
+      }
+      if (deferred) await stopHistorical(p, deferred);
+    }
+    const blocker = active.get(slot) ?? (args.kind !== 'evaluation' && deferred);
+    check(!damaged.has(p.meta.projectId) && !admitting.has(slot), 'PROJECT_SUMMARY_BUSY');
     if (blocker) throw Object.assign(failure('PROJECT_SUMMARY_BUSY'), { reportId: blocker.meta.reportId, projectId: p.meta.projectId });
     const reportId = `report-${randomUUID()}`;
     const initialCreatorSessionId = typeof ctx?.sessionId === 'string' && ctx.sessionId
@@ -459,12 +515,13 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       : (ctx?.sessionPath === p.meta.creator?.sessionPath ? p.meta.creator.sessionId : null);
     const r = wrap({
       schemaVersion: 1, projectId: p.meta.projectId, reportId, state: 'queued',
-      ...spec.recordFields(),
+      ...extra,
       language: args.language, creator: { sessionId: initialCreatorSessionId, sessionPath: ctx.sessionPath }, createdAt: Date.now(), taskId: null, taskCreating: false,
       scheduleId: null, scheduleCreating: false, scheduleCleaned: false, nonce: randomBytes(24).toString('hex'),
       writerStarting: false, writer: null, cleanupPending: false, stopRequested: false, taskSettlement: 'pending', delivery: null,
     });
-    admitting.add(p.meta.projectId); records.set(key(p, reportId), r); active.set(p.meta.projectId, r);
+    if (args.kind === 'evaluation') r.evaluator = args.evaluator;
+    admitting.add(slot); records.set(key(p, reportId), r); active.set(slot, r);
     const assertNotStopped = () => {
       check(!disposed, 'PROJECT_DISPOSED'); check(!r.meta.stopRequested, 'PROJECT_SUMMARY_STOPPED');
     };
@@ -514,6 +571,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       if (!r.meta.scheduleCleaned) r.meta.scheduleId = schedule.scheduleId;
       r.awaitingCreationReceipt = r.meta.scheduleCreating = false; await save(p, r);
       assertNotStopped();
+      if (args.kind === 'evaluation') return { ...view(r), reused: false };
       return { state: 'queued', projectId: p.meta.projectId, reportId, taskId: r.meta.taskId };
     } catch (error) {
       r.awaitingCreationReceipt = false;
@@ -527,11 +585,11 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       if (!r.meta.cleanupPending) {
         if (!r.meta.taskId && !r.meta.taskCreating) r.meta.taskSettlement = 'confirmed';
         else await settle(p, r).catch(() => {});
-        if (r.meta.taskSettlement !== 'confirmed' && active.get(p.meta.projectId) === r) r.meta.error = 'PROJECT_SUMMARY_BUSY';
-        if (r.meta.taskSettlement === 'confirmed' && active.get(p.meta.projectId) === r) active.delete(p.meta.projectId);
+        if (r.meta.taskSettlement !== 'confirmed' && active.get(r.slot) === r) r.meta.error = 'PROJECT_SUMMARY_BUSY';
+        if (r.meta.taskSettlement === 'confirmed' && active.get(r.slot) === r) active.delete(r.slot);
       }
       throw Object.assign(error, { reportId, projectId: p.meta.projectId });
-    } finally { admitting.delete(p.meta.projectId); }
+    } finally { admitting.delete(slot); }
   }
 
   async function handle(event) {
@@ -539,7 +597,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     let p;
     try { p = getProject(event.input?.projectId); } catch { return { status: 'ignored' }; }
     const r = records.get(key(p, event.input?.reportId));
-    if (!r || r.historical || active.get(p.meta.projectId) !== r || r.meta.state !== 'queued'
+    if (!r || r.historical || active.get(r.slot) !== r || r.meta.state !== 'queued'
       || r.meta.nonce !== event.input?.nonce || r.meta.stopRequested) return { status: 'ignored' };
     r.meta.state = 'running'; // one dispatch owner, before the first await
     if (event.scheduleId) { r.meta.scheduleId = event.scheduleId; r.meta.scheduleCleaned = true; }
@@ -547,7 +605,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     const result = await r.job;
     r.jobSettled = true;
     if (!r.meta.cleanupPending && r.meta.taskSettlement === 'confirmed' && !r.failedSave
-      && active.get(p.meta.projectId) === r) active.delete(p.meta.projectId);
+      && active.get(r.slot) === r) active.delete(r.slot);
     return result;
   }
 
@@ -555,8 +613,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     return async (p, args, ctx, options) => {
       await authorizeCreator(p, ctx);
       await prepareHistory(p, ctx);
-      const id = args.reportId, expected = options?.kind ?? 'summary';
-      check(expected === 'summary', 'PROJECT_INVALID_INPUT');
+      const id = args.reportId, expected = resolveReportKind(options?.kind);
       const r = get(p, id);
       check((r.meta.kind ?? 'summary') === expected, 'PROJECT_REPORT_KIND_MISMATCH');
       return action(p, r, ctx);
@@ -638,8 +695,21 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
     };
   }
 
+  async function listEvaluations(p, ctx) {
+    await authorizeCreator(p, ctx);
+    await prepareHistory(p, ctx);
+    return [...records.values()].filter(r => r.meta.projectId === p.meta.projectId && r.meta.kind === 'evaluation')
+      .map(view).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   async function result(p, r, ctx) {
     const m = r.meta;
+    if (m.kind === 'evaluation') {
+      check(m.state === 'completed' && !r.failedSave, 'PROJECT_REPORT_NOT_READY');
+      const bytes = await store.read(`${directory(p, m.reportId)}/evaluation.json`);
+      check(bytes.length === m.bytes && hash(bytes) === m.sha256, 'PROJECT_REPORT_ARTIFACT_INVALID');
+      return JSON.parse(bytes);
+    }
     check(['completed', 'leak'].includes(m.state) && !m.cleanupPending && !r.failedSave, 'PROJECT_REPORT_NOT_READY');
     if (m.state === 'leak') return { ...view(r), saved: true, status: 'leak' };
     const expectedSessionId = typeof ctx?.sessionId === 'string' && ctx.sessionId
@@ -716,7 +786,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
         || r.meta.writerStarting || Boolean(r.meta.scheduleId) || r.failedSave;
       await save(p, r); await settle(p, r);
       if (!r.meta.cleanupPending && r.meta.taskSettlement === 'confirmed' && (!r.job || r.jobSettled)
-        && active.get(p.meta.projectId) === r) active.delete(p.meta.projectId);
+        && active.get(r.slot) === r) active.delete(r.slot);
       return view(r);
     });
   }
@@ -755,7 +825,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       if (stopWriter && m.writer?.sessionId) {
         delete m.recoveryStop; delete m.recoveryError;
         try {
-          check(m.writer.kind === `math-summary:${m.projectId}:${m.reportId}`
+          check(m.writer.kind === `math-${m.kind ?? 'summary'}:${m.projectId}:${m.reportId}`
             && m.writer.cwd === store.absolute(directory(p, m.reportId)), 'PROJECT_REPORT_WRITER_UNCONFIRMED');
           const stopped = await confirmResearchSessionStop(sdk, m.writer, { allowMissingSession: true, allowUnconfirmedSend: true, trustAbortFalse: !unfinished });
           m.recoveryStop = stopped.abortOutcome;
@@ -822,7 +892,7 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
   }
 
   return Object.freeze({
-    start,
+    start, listEvaluations,
     status: reportOperation((_p, r) => view(r)),
     result: reportOperation(result),
     stop: reportOperation((p, r) => r.historical ? stopHistorical(p, r) : stopInternal(p, r)),

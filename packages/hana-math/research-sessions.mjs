@@ -299,7 +299,7 @@ function validateTools(names) {
 }
 function validate(input) {
   check(object(input), 'INVALID_INPUT');
-  check(['main', 'worker', 'verifier', 'report-writer', 'reference-auditor', 'reference-verifier', 'paper-reviser',
+  check(['main', 'worker', 'verifier', 'evaluator', 'report-writer', 'reference-auditor', 'reference-verifier', 'paper-reviser',
     'paper-writer', 'paper-referee', 'paper-citation', 'paper-reader'].includes(input.role), 'INVALID_ROLE');
   check(input.turnMode === undefined || input.turnMode === 'controlled' && input.role === 'worker', 'INVALID_TURN_MODE');
   const selection = input.selection;

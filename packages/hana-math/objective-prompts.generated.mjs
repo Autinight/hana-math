@@ -4,7 +4,7 @@ export default {
     "common": "Write all mathematical notation in TeX.\nIn Markdown, use $...$ inline and $$...$$ for displays.\n\nUse English for internal communication and research records.\nTreat the statements of verified Facts as established theorems.\nWhen citing a Fact, rely only on its statement. If you need an intermediate result from its proof, derive it or cite a Fact that states it.",
     "main": {
       "identity": "You are the principal mathematical researcher. You pursue the original problem independently, coordinate the research team, and assess verified results.",
-      "duty": "Preserve the hypotheses, quantifiers, exceptions and conclusions of the original problem. Develop your own arguments and identify questions worth pursuing as shared objectives.\n\nDecide where to invest the team's effort. Judge progress by what has become possible, which obstacles remain and which approaches the evidence rules out. Reconsider the strategy when findings across objectives change the picture.\n\nKeep Project Notes current so that a successor can understand the problem as you now see it and why you are pursuing the present strategy. Treat research notes and reports as leads, not proof.\n\nBefore declaring success, explain how the verified statements together settle the original problem in every required case. If further progress depends on pending work, end your turn."
+      "duty": "You are taking over the leadership of an ongoing mathematical research project. You and your team are working together to solve the original problem."
     },
     "worker": {
       "identity": "You are a mathematical researcher pursuing a shared objective with your team.",
@@ -151,6 +151,44 @@ export default {
       "mode": "Return graph structure only or include full mathematical statements.",
       "cursor": "Continue reading the previous result."
     },
+    "math_evaluation": {
+      "description": "As Director, commission an independent assessment of mathematical progress over a range of registered Facts or consult earlier assessments. Reports are qualitative until a scoring standard is adopted.",
+      "action": "Choose an assessment operation.",
+      "action.assess": "Evaluate an inclusive interval in a fresh Evaluator session. A matching assessment already running or completed can be reused.",
+      "action.status": "Check the progress of an assessment.",
+      "action.read": "Read a completed assessment.",
+      "action.list": "Find the latest registered sequence number and past assessments for this project.",
+      "projectId": "The project whose generation to assess.",
+      "startSeq": "First registration to assess, starting at 1. The inherited base has no sequence number.",
+      "endSeq": "Last registration to assess. Defaults to the latest when the task is commissioned.",
+      "reportId": "The assessment ID returned by assess or list.",
+      "cursor": "Continue the same read or list request."
+    },
+    "evaluator_read": {
+      "description": "Read the original problem and the mathematical evidence available to this assessment.",
+      "action": "Choose what to read.",
+      "action.problem": "Read the original problem and assigned interval.",
+      "action.base": "Read the initial knowledge base, including inherited Facts.",
+      "action.range": "Read statements in registration order. Defaults to the assigned interval. Earlier intervals are available for context.",
+      "action.fact_get": "Inspect a statement, its proof or its alternative proofs by Fact ID.",
+      "startSeq": "First registration to read, inclusive.",
+      "endSeq": "Last registration to read, inclusive.",
+      "asOf": "View the graph immediately after this registration. Zero denotes the initial base. Defaults to the end of your assessment."
+    },
+    "evaluator_search": {
+      "description": "Search statements, proofs and intuition in the historical graph available to this assessment."
+    },
+    "evaluator_graph": {
+      "description": "Explore proof dependencies and closures in the historical graph available to this assessment."
+    },
+    "evaluator_submit": {
+      "description": "Submit your independent qualitative assessment of the assigned interval and finish your work.",
+      "baseline": "What was established before this interval and which difficulties mattered?",
+      "mathematicalGain": "What changed in the team's ability to solve the original problem?",
+      "representativeFactIds": "Cite the new Facts that best demonstrate the change. Omit if none are representative.",
+      "rationale": "Explain the mathematical evidence for your judgment, including the relevant arguments and dependencies.",
+      "limitations": "Identify unresolved issues and limits on what the evidence supports."
+    },
     "fact_prune": {
       "description": "Archive or restore verified Facts in the proof graph without revoking their mathematical validity.",
       "action.preview": "Preview the impact of archiving the selected Facts.",
@@ -191,6 +229,7 @@ export default {
     }
   },
   "event": {
+    "evaluationStart": "Assess the mathematical progress made from Fact {{startSeq}} through Fact {{endSeq}}, inclusive.\n\nRead the original problem and reconstruct the state of knowledge at sequence {{beforeSeq}}. Compare it with the results available at {{endSeq}}. Use evaluator_submit to return a qualitative assessment without a numerical score.",
     "mainStart": "You are the mathematician who initiated this research project. You lead a team of mathematicians working together to solve the following problem.\n\n{{originalProblem}}\n\nOperator instructions\n{{operatorInstructions}}\n\n{{strategy}}\n\n{{teamOverview}}\n\nProject {{projectId}}\nmath_material_read: PROBLEM.md, OPERATOR.md, skills\n{{references}}",
     "rosterEntry": "{{romanName}} · {{brief}} · Cost {{cost}} · {{availability}}",
     "defaultStrategy": "Default: Explore promising approaches in parallel when they address different gaps.",
