@@ -20,7 +20,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createSummaryWriter } from '../packages/hana-math/report-writer.mjs';
 import { createProjectService } from '../packages/hana-math/project-service.mjs';
 import { createPaperService } from '../packages/hana-math/paper-studio/paper-service.mjs';
-import { proofCoreCaller } from './helpers/proof-core-fixture.mjs';
+import { proofCoreCaller, seedObjectiveFacts, submitVerifiedFact } from './helpers/proof-core-fixture.mjs';
 import { createResearchService } from '../packages/hana-math/research-service.mjs';
 import { createResearchSessions } from '../packages/hana-math/research-sessions.mjs';
 import { createContextService } from '../packages/hana-math/context-service.mjs';
@@ -1652,48 +1652,47 @@ test('Objective: pausing and resuming Main does not settle an in-flight verifica
   assert.deepEqual(h.calls.abort, []);
 });
 
-test('Director assesses independent windows at their original cutoffs and reuses the archived assessments', options, async t => {
+test('Director gets independent assessments at fixed cutoffs and can distinguish a zero GHI from an unscored interval', options, async t => {
   const h = await privateIntegration(t);
   const manage = (action, args = {}) => h.tool('math_evaluation', { action, projectId: h.pid, ...args }).then(good);
-  const { runId } = await h.start('Check the boundary.');
-  const worker = await h.turn();
-  await submit(worker);
-  worker.finish();
-  const next = await h.turn(1, 2);
-  const [first] = (await h.run(runId)).verifiedFactIds;
+  const facts = seedObjectiveFacts(path.join(h.dataDir, 'context/projects', h.pid, 'shared'), h.pid,
+    Array.from({ length: 30 }, (_, i) => ({ key: 'case-' + i, statement: 'Restatement ' + i })));
+  const first = facts['case-0'];
   assert.equal((await h.tool('math_evaluation', { action: 'assess', projectId: h.pid, startSeq: 1 }, h.externalAssistant())).isError, true);
   const a = await manage('assess', { startSeq: 1 });
-  await submit(next, { title: 'Second result', statement: 'The second case follows.', proof: 'Use radiality.', predecessors: [first] });
-  next.finish();
-  await (await h.turn(1, 3)).standby();
-  const b = await manage('assess', { startSeq: 2 });
+  await submitVerifiedFact(h.dataDir, h.pid, { objectiveId: 'obj-1', statement: 'The second case follows.', proof: 'Use radiality.', predecessors: [first] });
+  const b = await manage('assess', { startSeq: 31 });
   const seen = new Set();
   h.behavior.evaluate = async (session, call) => {
     seen.add(session.sessionId);
     const { problem, startSeq, endSeq } = good(await call('evaluator_read', { action: 'problem' }));
     assert.equal(problem, 'Research the equality case.');
-    assert.equal(startSeq, endSeq);
-    const [row] = good(await call('evaluator_read', { action: 'range' })).results;
-    assert.equal(row.factSeq, startSeq);
+    const standard = startSeq === 1;
+    const { results } = good(await call('evaluator_read', { action: 'range' }));
+    assert.equal(results.length, standard ? 30 : 1);
+    const [row] = results;
+    assert.deepEqual([row.factSeq, results.at(-1).factSeq], [startSeq, endSeq]);
     const graph = good(await call('evaluator_graph', { action: 'closure', factIds: [row.factId] }));
-    assert.equal(graph.nodes.length, endSeq);
+    assert.equal(graph.nodes.length, standard ? 1 : 2);
     const hits = good(await call('evaluator_search', { query: 'radiality' })).results;
-    assert.equal(hits.length, endSeq - 1);
-    if (endSeq === 1) assert.equal((await call('evaluator_graph', { action: 'map', asOf: 2 })).isError, true);
-    good(await call('evaluator_submit', { baseline: 'Earlier results.', mathematicalGain: row.statement,
-      representativeFactIds: [row.factId], rationale: 'An independent case is resolved.', limitations: 'Other cases remain.' }));
+    assert.equal(hits.length, standard ? 0 : 1);
+    if (standard) assert.equal((await call('evaluator_graph', { action: 'map', asOf: 31 })).isError, true);
+    good(await call('evaluator_submit', { ghi: standard ? 0 : null, baseline: 'Earlier results.', mathematicalGain: row.statement,
+      representativeFactIds: [row.factId], rationale: standard ? 'Only restatements.' : 'A case is resolved.', limitations: 'Other cases remain.' }));
     return '';
   };
   const results = await Promise.all([a, b].map(q => h.dispatchSchedule(row => row.payload.reportId === q.reportId)));
   assert.deepEqual(results.map(r => r.state), ['completed', 'completed'], JSON.stringify(results));
   assert.equal(seen.size, 2);
   await h.restart();
-  assert.equal((await manage('list')).reports.length, 2);
+  const { reports } = await manage('list');
+  assert.deepEqual(reports.map(r => [r.startSeq, r.ghi]).sort(), [[1, 0], [31, null]]);
   const report = await manage('read', { reportId: a.reportId });
   assert.deepEqual(report.representativeFactIds, [first]);
   assert.equal(report.model.id, 'saved-evaluator-model');
-  assert.equal(report.ghi, null);
-  assert.equal((await manage('assess', { startSeq: 1, endSeq: 1 })).reportId, a.reportId);
+  assert.equal(report.ghi, 0);
+  assert.equal(report.scoringVersion, 'v1.0');
+  assert.equal((await manage('assess', { startSeq: 1, endSeq: 30 })).reportId, a.reportId);
 });
 
 test('Objective: Worker and Main read the same proof graph, only Main can archive and restore Facts', options, async t => {

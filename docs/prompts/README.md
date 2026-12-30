@@ -14,7 +14,7 @@
 | Main 的名单、模式变更与派生项目 | [Main](main.md) | [首次开工](objective.md#event-mainstart)、[换任开头](objective.md#role-main)、[恢复指引](objective.md#event-mainrestored) |
 | 限时研究、候选核验和目标覆盖 | [研究消息](research.md) | [工具与报告](tools/study.md)，候选判定和覆盖判定分别验收 |
 | 证明精炼与固定版本 | [Refiner 与分支](refinement.md) · [精炼工具](tools/refinement.md) | [版本与决定](tools/proof.md) |
-| 代际健康评估 | [评估工具](objective.md#tool-math_evaluation) · [评估开工](objective.md#event-evaluationstart) | [分窗与解读](skills-app.md#generation-health) |
+| 代际健康评估 | [评分标准](skills-methods.md#ghi-scoring) · [评估开工](objective.md#event-evaluationstart) | [评估工具](objective.md#tool-math_evaluation) · [分窗与解读](skills-app.md#generation-health) |
 | 论文写作与独立审核 | [派工和文档](paper.md) · [稿件与编译](tools/manuscript.md) | [审查与交付](tools/review.md)及本次角色可读写范围 |
 | 报告、工作区、操作者偏好、探针 | [辅助消息](auxiliary.md) | [项目管理](tools/project.md) · [设置与诊断](tools/settings.md) |
 | 研究视野、证据和立项 | [研究视野工具](tools/horizons.md) | 来源、署名、基座与授权范围 |

@@ -14,6 +14,7 @@ export function objectiveRole(role) {
   return { identity, common: prompts.role.common, duty };
 }
 export const objectiveLeaderDuty = prompts.role.leader;
+export const ghiScoring = prompts.ghi;
 
 export function objectiveEvent(key, values = {}) {
   if (!Object.hasOwn(prompts.event, key)) throw new Error(`Unknown Objective event: ${key}`);
@@ -87,7 +88,7 @@ const definitions = {
   evaluator_graph: { role: 'evaluator', actions: Object.fromEntries(
     Object.entries(graph).map(([action, spec]) => [action, historical(spec)])) },
   evaluator_submit: { role: 'evaluator', ...fields(
-    ['baseline', 'mathematicalGain', 'rationale', 'limitations'], ['representativeFactIds']) },
+    ['baseline', 'mathematicalGain', 'rationale', 'limitations'], ['ghi', 'representativeFactIds']) },
   ...scoped('main', 'fact_graph', { ...graph, switch_proof: fields(['factId', 'proofId']) }),
   ...scoped('worker', 'fact_graph', graph),
   ...scoped('refiner', 'fact_graph', graph),
@@ -134,7 +135,7 @@ const strings = { type: 'array', items: { type: 'string', pattern: '\\S' } };
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 const types = {
   depth: positive, limit: positive, startSeq: positive, endSeq: positive, asOf: { ...positive, minimum: 0 },
-  representativeFactIds: strings,
+  ghi: { type: 'integer', minimum: 0, maximum: 100 }, representativeFactIds: strings,
   researchers: strings, factIds: strings, left: strings, right: strings, predecessors: strings,
   individualGuidance: { type: 'object', additionalProperties: { type: 'string', pattern: '\\S' } },
   external_refs: { type: 'array', items: { type: 'object' } },

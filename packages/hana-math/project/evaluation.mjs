@@ -1,5 +1,5 @@
 import { contextId } from '../context-service.mjs';
-import { objectiveEvent } from '../objective-tools.mjs';
+import { ghiScoring, objectiveEvent } from '../objective-tools.mjs';
 import { normalizeProjectCoreArguments } from '../project-core-access.mjs';
 import { readPages } from '../read-pages.mjs';
 import { readFastSessionInfo } from '../research-session-info.mjs';
@@ -16,10 +16,12 @@ export function createProjectEvaluations({ sdk, directorAccess, profiles, report
   }
 
   function evaluator(p, selection, startSeq, endSeq, factIds) {
+    const scoring = endSeq - startSeq + 1 === ghiScoring.window ? ghiScoring : null;
+    const instructions = scoring?.instructions ?? objectiveEvent('qualitativeEvaluation');
     let sessionId;
     return {
-      selection,
-      prompt: objectiveEvent('evaluationStart', { startSeq, endSeq, beforeSeq: startSeq - 1 }),
+      selection, scoringVersion: scoring?.version ?? null,
+      prompt: objectiveEvent('evaluationStart', { startSeq, endSeq, beforeSeq: startSeq - 1, instructions }),
       bind(binding, authority, submit) {
         sessionId = binding.sessionId;
         sessions.set(sessionId, { p, binding, authority, startSeq, endSeq, factIds, submit });
@@ -58,10 +60,10 @@ export function createProjectEvaluations({ sdk, directorAccess, profiles, report
     const { p, startSeq, endSeq, authority } = task;
     authority.assertActive();
     if (name === 'evaluator_submit') {
-      const { baseline, mathematicalGain, rationale, limitations, representativeFactIds = [] } = args;
+      const { ghi = null, baseline, mathematicalGain, rationale, limitations, representativeFactIds = [] } = args;
       for (const field of [baseline, mathematicalGain, rationale, limitations]) text(field);
       check(representativeFactIds.every(id => task.factIds.has(id)), 'EVALUATION_FACT_OUTSIDE_INTERVAL');
-      return task.submit({ baseline, mathematicalGain, representativeFactIds, rationale, limitations });
+      return task.submit({ ghi, baseline, mathematicalGain, representativeFactIds, rationale, limitations });
     }
     if (args.action === 'problem') {
       await authority.guard();

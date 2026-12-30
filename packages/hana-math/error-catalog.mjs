@@ -292,6 +292,8 @@ export function classifyToolError(code, { cause = null, args = null, toolName = 
       return { category: 'invalid_input', retryable: false, message: toolName === 'math_evaluation'
         ? 'Choose an inclusive interval from 1 to latestSeq returned by list.'
         : 'Choose an interval within the available history, up to the assigned endSeq.' };
+    case 'EVALUATION_SCORE_INVALID':
+      return { category: 'invalid_input', retryable: false, message: 'Give an integer GHI from 0 to 100 for a 30-Fact window. Omit it for other lengths.' };
     case 'EVALUATION_FACT_OUTSIDE_INTERVAL':
       return { category: 'invalid_input', retryable: false, message: 'Choose representative Facts from the assigned interval.' };
     // --- Recoverable State Errors (machine-readable recovery path) ---

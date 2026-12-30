@@ -14,7 +14,7 @@
 |---|---|
 | 建项和恢复 | 核对原题、名单和授权。`Free Exploration` 只建一次；空课题不占点。未配名单时 `math_goal.status` 返回未启动、未授权。重启仍须授权。 |
 | 项目调度权限 | Main 的 `goal` 仅有 `status` 和 `complete`。从旧会话提交停止、强制停止或恢复请求均被拒绝，调度代次和 Worker 不变。Director 和普通外部助手仍能用 `math_goal` 停止、恢复或换任。 |
-| 独立评估 | 同一问题的两个窗口分属独立会话。逐一核对[评估开工](objective.md#event-evaluationstart)的起点、终点与区间前序号。Evaluator 只收到四个专属工具，报告中能区分基座和本段新增的成果。 |
+| 独立评估 | 同一问题的两个窗口分属独立会话。核对[评估开工](objective.md#event-evaluationstart)的起点、终点与区间前序号。标准窗口收到完整的 [GHI 评分标准](skills-methods.md#ghi-scoring)，其他区间收到定性评估要求。两者都只用四个专属工具。 |
 | Main 调度 | 核对 Leader 汇报、派工或运行失败、仍有成员的课题出现组长空缺时的通知。Goal 活跃、Main 空闲且无人推进时立即提示续研，同一空闲状态不重复唤醒。点数只限制并发。30 分钟和 4 小时审查均附各课题人员分布、待机等状态和点数，重合时只发战略审查，不补发历史。 |
 | 项目笔记 | [Main 的工具](objective.md#tool-project_notes)只提供读取和整篇写入。核对[战略复盘](objective.md#event-strategicreview)是否提醒 Main 根据对原题的理解判断是否需要重写。Worker 和 Leader 可以读回同一份笔记。Leader 仍可局部编辑课题笔记。 |
 | 接题与调动 | 收到当前课题、同组成员、Leader 和本人的指导。转派先结清原任务。增派时未指定 Leader 则保留原任。Main 从工具回执和 `team status` 查派工状态与余额，常规人员变化不另发消息。 |

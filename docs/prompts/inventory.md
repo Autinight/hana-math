@@ -33,6 +33,7 @@
 |---|---|---|
 | `roles/*/card.json` 的 `prompts.identity`、`prompts.agents`，[`profile-service.mjs`](../../packages/hana-math/profile-service.mjs) | 每张卡分别写身份和规范。授权简介独立取值。保留用户定制及历史签名，换版时核对内置签名和探针标题 | [角色](roles.md) |
 | `roles/main/skills/elaboration`，`roles/worker/skills/*`，五份 `agents/openai.yaml` | 六份可独立安装的正文与五组入口文字。去掉固定检索、调用教学及“自查即获验” | [数学方法](skills-methods.md) |
+| `roles/evaluator/skills/ghi-scoring` | 随标准窗口的开工消息交付完整评分标准。Director 只负责分窗和解读 | [GHI 评分](skills-methods.md#ghi-scoring) |
 | `skills/*/SKILL.md` | 外部助手根据项目管理、研究库整理、证明、论文或诊断任务选用。授权来自当前会话 | [外部助手](skills-app.md) |
 | [项目团队](../../packages/hana-math/project/roster.mjs)、[人员调度](../../packages/hana-math/project/objective-team.mjs)、[研究事件](../../packages/hana-math/research/objective-inbox.mjs) | 原题、名单和策略，课题组变更、待机、核验结果和换任 | [Objective](objective.md) · [Main 消息](main.md) |
 | [研究会话](../../packages/hana-math/research-sessions.mjs)、[运行](../../packages/hana-math/research/run-execution.mjs) | 限时规划、取题与总结，分支 Worker 续轮 | [研究消息](research.md) · [精炼](refinement.md) |

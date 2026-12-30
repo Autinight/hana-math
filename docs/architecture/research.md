@@ -51,7 +51,9 @@ Main 整篇重写项目笔记。Leader 可以整篇写入课题笔记，也可�
 
 [Director 入口](../../packages/hana-math/project/evaluation.mjs)在受理时确定项目和闭区间。每个新任务使用独立的 Evaluator 会话，只能读取该项目的原题、基座和截至终点的 Fact 及证明。以第 71–100 条为例，评估者用 `asOf: 70` 重建区间前的依赖，再查第 71–100 条和相应证明。第 1 条之前用 `asOf: 0`。[Core 合约](../../engine/CONTRACTS.md#fact-registration-order)说明旧项目和换证的处理。
 
-[报告服务](../../packages/hana-math/project-report-service.mjs)按项目、区间、模型、思考档位和评分版本复用进行中或已完成的评估。不同区间可并行。只有 `evaluator_submit` 提交的结构化判断能形成报告，代表性 Fact 限于本区间。报告记录模型和窗口，`ghi` 与 `scoringVersion` 暂为 `null`。窗口长度、覆盖不足时的解释和跨窗口比较由 [generation-health](../../packages/hana-math/skills/generation-health/SKILL.md) 指导 Director 完成。
+连续 30 条的评估任务随首条消息提供 [ghi-scoring](../../packages/hana-math/roles/evaluator/skills/ghi-scoring/SKILL.md)。Evaluator 按整个窗口的数学增量选档、给分，通过 `evaluator_submit` 提交报告。应用记录 `scoringVersion` 和 0–100 的整数 `ghi`，代表性 Fact 限于本区间。其他长度的区间沿用定性评估。
+
+[报告服务](../../packages/hana-math/project-report-service.mjs)按项目、区间、模型、思考档位和评分版本复用进行中或已完成的评估。旧定性报告仍可查阅，不会替代同区间的新版评分。不同区间可并行。[generation-health](../../packages/hana-math/skills/generation-health/SKILL.md) 指导 Director 分窗、说明覆盖缺口和比较研究进展。
 
 ## Worker 读取与撤权
 

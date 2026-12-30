@@ -420,10 +420,12 @@ export async function createProjectReportService({ sdk, store, summaryWriter, au
       const m = r.meta;
       await readGuard(p, r);
       check(!m.artifact, 'EVALUATION_ALREADY_SUBMITTED');
+      check((assessment.ghi !== null) === (m.scoringVersion !== null), 'EVALUATION_SCORE_INVALID');
       const artifact = `${directory(p, m.reportId)}/evaluation.json`;
       const bytes = Buffer.from(JSON.stringify({ ...reportTaskFields(m), model: m.model, thinkingLevel: m.thinkingLevel,
-        ghi: m.ghi, scoringVersion: m.scoringVersion, ...assessment }) + '\n');
+        scoringVersion: m.scoringVersion, ...assessment }) + '\n');
       await store.write(artifact, bytes); current(p, r);
+      m.ghi = assessment.ghi;
       m.artifact = artifact; m.sha256 = hash(bytes); m.bytes = bytes.length;
       await save(p, r);
       return { submitted: true, reportId: m.reportId };

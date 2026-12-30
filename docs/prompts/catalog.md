@@ -41,7 +41,7 @@
 | [`evaluator_read`](objective.md#tool-evaluator_read) | Evaluator | 查阅原题、基座、区间及证明 | [T61](calls.md#t61-evaluator_read) |
 | [`evaluator_search`](objective.md#tool-evaluator_search) | Evaluator | 检索截止点内的成果 | [T61](calls.md#t61-evaluator_search) |
 | [`evaluator_graph`](objective.md#tool-evaluator_graph) | Evaluator | 追踪当时的证明闭包和依赖 | [T61](calls.md#t61-evaluator_graph) |
-| [`evaluator_submit`](objective.md#tool-evaluator_submit) | Evaluator | 提交数学增量、依据与局限 | [T61](calls.md#t61-evaluator_submit) |
+| [`evaluator_submit`](objective.md#tool-evaluator_submit) | Evaluator | 提交数学增量、GHI、依据与局限 | [T61](calls.md#t61-evaluator_submit) |
 
 ## 项目管理、研究与核验
 

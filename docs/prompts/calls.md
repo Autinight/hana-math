@@ -1611,10 +1611,10 @@ Verifier 按编号读取已验命题正式陈述
 
 ## T61 evaluator_submit
 
-[独立定性报告](objective.md#tool-evaluator_submit)
+[独立评估报告](objective.md#tool-evaluator_submit)
 
 ```json
 [
-  {"baseline":"Only the interior estimate was known.","mathematicalGain":"The estimate now extends to the boundary.","representativeFactIds":["7c5a91de8420b613"],"rationale":"The new trace bound controls the outstanding boundary term.","limitations":"The endpoint exponent still lies outside the proof."}
+  {"ghi":82,"baseline":"Only the interior estimate was known.","mathematicalGain":"The estimate now extends to the boundary.","representativeFactIds":["7c5a91de8420b613"],"rationale":"The trace bound settles the key boundary estimate. It still uses the existing method and leaves the range of solvable cases largely unchanged.","limitations":"The endpoint exponent remains open."}
 ]
 ```

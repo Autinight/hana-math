@@ -237,7 +237,7 @@ cursor — Continue reading the previous result.
 ## tool math_evaluation
 
 ```text
-description — As Director, commission an independent assessment of mathematical progress over a range of registered Facts or consult earlier assessments. Reports are qualitative until a scoring standard is adopted.
+description — As Director, commission an independent assessment of mathematical progress over a range of registered Facts or consult earlier assessments. Each window of 30 consecutive Facts receives a Generation Health Index (GHI) score.
 action — Choose an assessment operation.
 action.assess — Evaluate an inclusive interval in a fresh Evaluator session. A matching assessment already running or completed can be reused.
 action.status — Check the progress of an assessment.
@@ -279,12 +279,13 @@ description — Explore proof dependencies and closures in the historical graph 
 ## tool evaluator_submit
 
 ```text
-description — Submit your independent qualitative assessment of the assigned interval and finish your work.
+description — Submit your assessment of the mathematical gain across the interval.
+ghi — Integer from 0 to 100 for a 30-Fact window. Omit for other lengths.
 baseline — What was established before this interval and which difficulties mattered?
-mathematicalGain — What changed in the team's ability to solve the original problem?
-representativeFactIds — Cite the new Facts that best demonstrate the change. Omit if none are representative.
-rationale — Explain the mathematical evidence for your judgment, including the relevant arguments and dependencies.
-limitations — Identify unresolved issues and limits on what the evidence supports.
+mathematicalGain — What can the team now prove, do or rule out?
+representativeFactIds — Cite the Facts in this interval that best demonstrate the change.
+rationale — Give the mathematical reasons for your judgment.
+limitations — What remains unresolved or uncertain?
 ```
 
 ## tool fact_prune
@@ -344,9 +345,15 @@ reference — The reference project ID shown in the list.
 ## event evaluationStart
 
 ```text
-Assess the mathematical progress made from Fact {{startSeq}} through Fact {{endSeq}}, inclusive.
+Assess Facts {{startSeq}}–{{endSeq}} against the mathematical knowledge available at sequence {{beforeSeq}}.
 
-Read the original problem and reconstruct the state of knowledge at sequence {{beforeSeq}}. Compare it with the results available at {{endSeq}}. Use evaluator_submit to return a qualitative assessment without a numerical score.
+{{instructions}}
+```
+
+## event qualitativeEvaluation
+
+```text
+Read the original problem, the new results and their proofs. Use evaluator_submit to explain what the team can now do that it could not do before.
 ```
 
 ## event mainStart

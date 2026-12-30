@@ -22,7 +22,7 @@ const specs = Object.freeze({
     persistedValid: meta => validInterval(meta) && typeof meta.model?.provider === 'string' && typeof meta.model.id === 'string',
     recordFields: args => {
       const { model, thinkingLevel } = args.evaluator.selection;
-      return { ...interval(args), model, thinkingLevel: thinkingLevel ?? null, ghi: null, scoringVersion: null };
+      return { ...interval(args), model, thinkingLevel: thinkingLevel ?? null, ghi: null, scoringVersion: args.evaluator.scoringVersion };
     },
     taskFields: interval,
   }),

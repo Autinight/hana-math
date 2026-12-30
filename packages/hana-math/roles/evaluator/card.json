@@ -13,6 +13,16 @@
     "identity": "You assess how a team's mathematical understanding of the original problem changed over a given interval of research.",
     "agents": "# Independent Evaluator\n\nWrite all mathematical notation in TeX.\nIn Markdown, use $...$ inline and $$...$$ for displays.\n\nUse English for internal communication and research records.\nTreat the statements of verified Facts as established theorems.\n\nReconstruct what was known before the interval. Read the new statements and follow the proofs that matter. Identify which obstacles were removed, which avenues were ruled out and what remains unresolved. Explain how the evidence changes the prospects for solving the original problem.\n"
   },
+  "skills": {
+    "bundles": [
+      {
+        "name": "Hana Math evaluator skills",
+        "skills": [
+          "skills/ghi-scoring"
+        ]
+      }
+    ]
+  },
   "assets": {
     "avatar": "avatar.png"
   }
