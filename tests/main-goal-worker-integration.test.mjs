@@ -495,7 +495,7 @@ test('Objective integration: one session gets two results and a rejection, chang
       if (s.turn === 2) {
         first = id;
         assert.ok(first, input);
-        assert.deepEqual((await call('fact_search', { query: 'Hypotheses' })).results, [{ factId: first, factSeq: 1, statement }]);
+        assert.deepEqual((await call('fact_search', { query: 'Hypotheses' })).results, [{ factId: first, statement }]);
         return submit({ title: 'Second case', statement: 'The second case.', proof: 'Check interior points.', predecessors: [first] });
       }
       if (s.turn === 3) {
@@ -1675,7 +1675,7 @@ test('Director gets independent assessments at fixed cutoffs and can distinguish
     const graph = good(await call('evaluator_graph', { action: 'closure', factIds: [row.factId] }));
     assert.equal(graph.nodes.length, standard ? 1 : 2);
     const hits = good(await call('evaluator_search', { query: 'radiality' })).results;
-    assert.equal(hits.length, standard ? 0 : 1);
+    assert.deepEqual(hits.map(hit => hit.factSeq), standard ? [] : [31]);
     if (standard) assert.equal((await call('evaluator_graph', { action: 'map', asOf: 31 })).isError, true);
     good(await call('evaluator_submit', { ghi: standard ? 0 : null, baseline: 'Earlier results.', mathematicalGain: row.statement,
       representativeFactIds: [row.factId], rationale: standard ? 'Only restatements.' : 'A case is resolved.', limitations: 'Other cases remain.' }));
@@ -1715,6 +1715,7 @@ test('Objective: Worker and Main read the same proof graph, only Main can archiv
       assert.deepEqual(result.rightOnly, []);
     } else {
       assert.deepEqual(result.nodes.map(node => node.factId), factIds);
+      assert.ok(!('factSeq' in result.nodes[0]));
       assert.ok(!('statement' in result.nodes[0]));
       const full = good(await feedback.call('worker_fact_graph', { ...args, mode: 'full' }));
       assert.equal(full.nodes[0].statement, candidate.statement);
@@ -1731,7 +1732,7 @@ test('Objective: Worker and Main read the same proof graph, only Main can archiv
   assert.deepEqual((await prune(archive)).archivedFactIds, factIds);
   assert.deepEqual((await graph({ action: 'map' })).nodes, []);
   const found = await prune({ action: 'search', query: 'conormal' });
-  assert.deepEqual(found.results, [{ factId: factIds[0], factSeq: 1, statement: candidate.statement }]);
+  assert.deepEqual(found.results, [{ factId: factIds[0], statement: candidate.statement }]);
   assert.deepEqual((await prune({ action: 'restore', factIds })).restoredFactIds, factIds);
   assert.deepEqual((await graph({ action: 'map' })).nodes.map(node => node.factId), factIds);
 });
@@ -1775,12 +1776,12 @@ test('Objective: a peer wakes on shared Memory and retrieves exact formal sectio
   const search = query => peer.call('fact_search', { query }).then(good);
   const [empty, match] = await Promise.all([search('noSuchSyntheticSymbol'), search('Hypotheses')]);
   assert.deepEqual(empty.results, []);
-  assert.deepEqual(match.results, [{ factId, factSeq: 1, statement: candidate.statement }]);
+  assert.deepEqual(match.results, [{ factId, statement: candidate.statement }]);
   const read = section => peer.call('fact_get', { factId, section }).then(good);
   const [statement, proof, intuition] = await Promise.all(['statement', 'proof', 'intuition'].map(read));
-  assert.deepEqual(statement, { factId, factSeq: 1, title: candidate.title, statement: candidate.statement });
-  assert.deepEqual(proof, { factId, factSeq: 1, proofId, proof: candidate.proof, predecessors: [] });
-  assert.deepEqual(intuition, { factId, factSeq: 1, proofId, intuition: candidate.intuition });
+  assert.deepEqual(statement, { factId, title: candidate.title, statement: candidate.statement });
+  assert.deepEqual(proof, { factId, proofId, proof: candidate.proof, predecessors: [] });
+  assert.deepEqual(intuition, { factId, proofId, intuition: candidate.intuition });
   const graph = good(await peer.call('worker_fact_graph', { action: 'map', mode: 'full' }));
   assert.partialDeepStrictEqual(graph.nodes[0], { ...statement, activeProofId: proofId });
   const reads = h.calls.core.slice(firstRead);
@@ -1892,9 +1893,10 @@ for (const failedRole of ['worker', 'verifier']) {
       (failedRole === 'verifier' ? session.agentId === 'saved-verifier' : session.agentId.startsWith('hmr-')) && session.turn === 1 ? 'error' : 'stop' });
     const { runId } = await h.start('Check the endpoint.');
     const worker = await h.turn();
-    await submit(worker, { title: 'Endpoint', statement: 'Zero is nonnegative.', proof: 'By reflexivity of the real order.' });
+    const proof = { title: 'Endpoint', statement: 'Zero is nonnegative.', proof: 'By reflexivity of the real order.' };
+    const submissionId = await submit(worker, proof);
     worker.finish();
-    const next = await h.turn(1, 2);
+    let next = await h.turn(1, 2);
     assert.equal(next.session.sessionId, worker.session.sessionId);
     const log = await h.run(runId);
     assert.equal(log.lastResponseFailure.source, failedRole);
@@ -1902,8 +1904,17 @@ for (const failedRole of ['worker', 'verifier']) {
     assert.equal(log.submissions[0].state, failedRole === 'worker' ? 'accepted' : 'interrupted');
     assert.equal(log.verifiedFactIds.length, failedRole === 'worker' ? 1 : 0);
     assert.equal(log.candidateSettlement, null);
-    if (failedRole === 'verifier') assert.match(next.text, /review was interrupted/);
-    else assert.ok(next.text.includes(log.verifiedFactIds[0]));
+    if (failedRole === 'verifier') {
+      assert.ok(next.text.includes(submissionId));
+      assert.ok(next.text.includes(objectiveEvent('reviewInterrupted')));
+      h.behavior.stopReason = undefined;
+      await submit(next, proof);
+      next.finish();
+      next = await h.turn(1, 3);
+    }
+    const { verifiedFactIds } = await h.run(runId);
+    assert.equal(verifiedFactIds.length, 1);
+    assert.ok(next.text.includes(verifiedFactIds[0]));
     await next.standby();
     await h.team({ action: 'withdraw', researcher: 'Iris' });
     await h.balance(2);

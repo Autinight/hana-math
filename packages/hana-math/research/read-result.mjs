@@ -40,8 +40,6 @@ export function readPage(op, args, value) {
   return { data, paged: true, fragment };
 }
 
-const factKeys = (row, fields) => keys(row, ['factId', 'factSeq', ...fields])
-  && (row.factSeq === null || Number.isSafeInteger(row.factSeq) && row.factSeq > 0);
 const attribution = ['author', 'workerId', 'objectiveId'];
 const attributed = row => attribution.every(k => typeof row[k] === 'string' && row[k]);
 const proof = row => record(row) && id(row.proofId) && ids(row.predecessors);
@@ -51,13 +49,13 @@ function objectiveFact(args, row) {
     && proof(row) && attributed(row) && typeof row.active === 'boolean';
   if (!record(row) || row.factId !== args.factId) return false;
   const statement = typeof row.title === 'string' && typeof row.statement === 'string';
-  if (section === 'statement') return factKeys(row, ['title', 'statement']) && statement;
+  if (section === 'statement') return keys(row, ['factId', 'title', 'statement']) && statement;
   if (!id(row.proofId) || args.proofId && args.proofId !== row.proofId) return false;
-  if (section === 'intuition') return factKeys(row, ['proofId', 'intuition']) && typeof row.intuition === 'string';
-  const fields = ['proofId', 'proof', 'predecessors'];
+  if (section === 'intuition') return keys(row, ['factId', 'proofId', 'intuition']) && typeof row.intuition === 'string';
+  const fields = ['factId', 'proofId', 'proof', 'predecessors'];
   if (typeof row.proof !== 'string' || !ids(row.predecessors)) return false;
-  if (section === 'proof') return factKeys(row, fields);
-  return section === 'full' && factKeys(row, [...fields, 'title', 'statement', 'intuition', 'externalRefs', ...attribution])
+  if (section === 'proof') return keys(row, fields);
+  return section === 'full' && keys(row, [...fields, 'title', 'statement', 'intuition', 'externalRefs', ...attribution])
     && statement && attributed(row) && typeof row.intuition === 'string' && Array.isArray(row.externalRefs) && row.externalRefs.every(record);
 }
 
@@ -71,18 +69,18 @@ export function objectiveReadMatches(op, args, raw) {
   const full = args.mode === 'full';
   function matches(row) {
     if (get) return objectiveFact(args, row);
-    if (search) return factKeys(row, ['statement']) && id(row.factId) && typeof row.statement === 'string';
-    return factKeys(row, ['title', 'activeProofId', 'proofs', ...(full ? ['statement'] : [])])
+    if (search) return keys(row, ['factId', 'statement']) && id(row.factId) && typeof row.statement === 'string';
+    return keys(row, ['factId', 'title', 'activeProofId', 'proofs', ...(full ? ['statement'] : [])])
       && id(row.factId) && typeof row.title === 'string' && (!full || typeof row.statement === 'string')
       && Array.isArray(row.proofs) && row.proofs.every(p => keys(p, ['proofId', 'predecessors']) && proof(p))
       && row.proofs.some(p => p.proofId === row.activeProofId);
   }
   if (get && args.section !== 'proofs') {
     if (!fragment) return !page.paged && matches(data);
-    if (!factKeys(data, []) || fragment.group !== 'fact' || fragment.index !== 0 || fragment.id !== args.factId) return false;
+    if (!keys(data, ['factId']) || fragment.group !== 'fact' || fragment.index !== 0 || fragment.id !== args.factId) return false;
   } else {
     const groups = get ? ['proofs'] : search ? ['results'] : args.action === 'diff' ? ['common', 'leftOnly', 'rightOnly'] : ['nodes'];
-    if (!(get ? factKeys(data, groups) : keys(data, groups)) || !groups.every(k => Array.isArray(data[k]))) return false;
+    if (!keys(data, get ? ['factId', ...groups] : groups) || !groups.every(k => Array.isArray(data[k]))) return false;
     const rows = groups.flatMap(k => data[k]);
     if (fragment) {
       if (!groups.includes(fragment.group) || rows.length) return false;

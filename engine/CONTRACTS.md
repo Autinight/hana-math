@@ -27,7 +27,9 @@ The [App protocol](../packages/hana-math/runtime/core-protocol.mjs) checks `OPS`
 
 ### Fact registration order
 
-Each generation has its own project graph. The [Objective graph](src/hana_math_engine/objective_graph.py) assigns a one-based `factSeq` when a new statement is registered under the project lock. Registration publishes `fact_graph/sequence.json` with the proofs in the same write. Inherited Facts and Facts already present when numbering begins form the unnumbered base (`factSeq: null`). Replaying a request, changing a proof or restoring a Fact preserves its number. Withdrawals leave the original position occupied.
+Each generation has its own project graph. The [Objective graph](src/hana_math_engine/objective_graph.py) records registration order in `fact_graph/sequence.json` under the project lock, in the same write as the proofs. Numbering starts at 1. Replaying a request, changing a proof or restoring a Fact preserves its number. Withdrawals leave the original position occupied.
+
+Only evaluation history includes `factSeq` on Fact records. The Evaluator sees `null` for inherited Facts and Facts present before numbering began. The Director can read the latest sequence number and assessment intervals through `math_evaluation`. Ordinary reads and submission receipts omit the field entirely.
 
 The index stores proof IDs for the base and changes at each registration. Proof content and hashes stay in their original files. The project-control read `objective_fact_history` resolves inclusive intervals and reconstructs the proof choices immediately after a registration. `asOf: 0` selects the base. A proof added between two registrations first appears at the next registration. The App binds each Evaluator to a project and an upper bound before issuing these reads.
 

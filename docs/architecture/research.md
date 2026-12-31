@@ -44,7 +44,7 @@ Main 整篇重写项目笔记。Leader 可以整篇写入课题笔记，也可�
 按[提交协调器](../../packages/hana-math/research/verification.mjs)的三个入口定位最后一次已确认的结果。
 
 - **`handleFactSubmit`：有没有送审？** `fact_submit` 新命题给 `title`、`statement` 和 `proof`，重证给 `factId` 和 `proof`，原陈述由 Core 取回。`prepare_submission` 预检通过后保存 `submissions/<submissionId>/candidate.json` 并通知控制器。`pending: true` 不是核验通过，也不阻止继续提交。
-- **`verifySubmission`：有没有有效判词？** 每份候选独立启动 Verifier，可并行，不等提交者结束发言。候选原文随首条请求交付，`verifier_fact_get` 只读已验命题的正式陈述。判词看 `math_verification_report`，中断或缺报告不是 `wrong`。外部 `math_project verification_reads` 按项目、运行和提交编号查[阅读证据](../../packages/hana-math/verification-read-evidence.mjs)，不能据此推断正确性。
+- **`verifySubmission`：有没有有效判词？** 每份候选独立启动 Verifier，可并行，不等提交者结束发言。候选原文随首条请求交付，`verifier_fact_get` 只读已验命题的正式陈述。判词看 `math_verification_report`。核验中断或缺报告时，候选直接记为 `interrupted`，跳过登记队列。原 Worker 收到提交编号和重提原证明的提示。若 Worker 也已失败，确认会话和任务结束后，尚未进入登记的候选随本轮结清，释放占用。外部 `math_project verification_reads` 按项目、运行和提交编号查[阅读证据](../../packages/hana-math/verification-read-evidence.mjs)，不能据此推断正确性。
 - **`registerReview`：有没有正式登记？** 同一运行内串行调用 [Core](../../engine/src/hana_math_engine/research.py) 登记并按 `factId`、`proofId` 回读，核对命题和版本后才记 `accepted`。`correct` 但 `not-recorded` 不是已登记；`candidateSettlement` 仍在时先查 `submitting` 或 `canonical-readback`，不重复登记或提前退点。退稿长反馈由原 Worker 用 `math_material_read` 读 `reviews/<submissionId>.md`。
 
 ## 代际评估

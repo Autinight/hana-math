@@ -596,8 +596,10 @@ export function unregisteredTail(r, sub = r.meta.submissions.at(-1)) {
 
 export function terminalWorkerMeta(r) {
   const m = r.meta;
-  if (m.state !== 'stopped' || m.error?.code !== 'EXPLICIT_STOP') return m;
   const objective = m.privateAssignment?.objectiveId;
+  const stopped = m.state === 'stopped' && m.error?.code === 'EXPLICIT_STOP';
+  const failed = objective && m.state === 'failed';
+  if (!stopped && !failed) return m;
   let changed = false;
   const submissions = m.submissions.map(sub => {
     if (submissionSettled(sub) || !unregisteredTail(r, sub)) return sub;

@@ -129,7 +129,7 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.assertEqual(set(old), {'fact_id', 'predecessors', 'markdown'})
         self.assertEqual(validate_proof(old['markdown'])['statement'], statement)
         self.assertEqual(self.call('objective_fact_get', factId=d),
-                         {'factId': d, 'factSeq': 1, 'title': title, 'statement': statement})
+                         {'factId': d, 'title': title, 'statement': statement})
         self.assertEqual(self.call('objective_fact_get', factId=d, section='full')['externalRefs'], [{'key': 'ref'}])
         for text in ('Flux', 'Derivation', 'Iris', 'obj-1', 'ref', p1, d):
             with self.assertRaises(ValueError):
@@ -147,7 +147,7 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.assertNotEqual(p1, p2)
         self.assertEqual(self.call('fact_get', fact_id=d), old)
         self.assertEqual(self.call('objective_fact_search', self.worker, query='uniquetoken')['results'],
-                         [{'factId': d, 'factSeq': 1, 'statement': statement}])
+                         [{'factId': d, 'statement': statement}])
         proofs = self.call('objective_fact_get', factId=d, section='proofs')['proofs']
         self.assertCountEqual([(q['author'], q['objectiveId'], q['active']) for q in proofs],
                               [('Iris', 'obj-1', True), ('Rose', 'obj-2', False)])
@@ -160,7 +160,7 @@ class ObjectiveGraphTests(unittest.TestCase):
         self.assertEqual(self.call('objective_fact_get', factId=d, section='proof')['proof'], 'Derivation another')
         second = self.send(e)
         self.assertTrue(second['accepted'])
-        self.assertEqual(second['factSeq'], 2)
+        self.assertNotIn('factSeq', second)
         self.assertEqual(self.history('search', asOf=1, query='uniquetoken')['results'], [])
         self.assertEqual(self.history('get', asOf=1, factId=d, section='proof')['proofId'], p1)
         self.history('get', asOf=1, factId=second['fact_id'], code='not_found')

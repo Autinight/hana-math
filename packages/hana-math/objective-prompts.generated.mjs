@@ -269,7 +269,7 @@ export default {
     "assignmentChanged": "The assignment has changed. No action was taken. {{currentAssignment}}",
     "guidanceUnconfirmed": "Guidance accepted for {{researcher}}. Delivery is unconfirmed.",
     "notSubmitted": "Not submitted for review. {{reason}}",
-    "reviewInterrupted": "The review was interrupted. No reliable verdict is available.",
+    "reviewInterrupted": "The review was interrupted before registration. Resubmit this proof with fact_submit.",
     "registrationFailed": "Review passed, but registration failed. {{reason}}",
     "registrationUnconfirmed": "Registration is unconfirmed. Do not resubmit until the outcome is known.",
     "reviewContinues": "The review continues at {{reviewPath}}. Read it with math_material_read.",

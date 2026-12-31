@@ -37,7 +37,7 @@ test('Objective references preserve the original problem and both proofs through
   assert.deepEqual(await read({ action: 'list' }), { references: [{ reference, label: 'Remote' }] });
   const get = { action: 'fact_get', reference, factId };
   const { results } = await read({ action: 'fact_search', reference, query: 'Narrowneck', limit: 1 }, worker);
-  assert.deepEqual(results, [{ factId, factSeq: 1, statement }]);
+  assert.deepEqual(results, [{ factId, statement }]);
   assert.equal((await read(get)).statement, statement);
   const full = await read({ ...get, section: 'full' });
   assert.equal(full.proofId, active);

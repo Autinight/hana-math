@@ -208,6 +208,16 @@ export function createResearchVerification({
     sub.state = 'verifying'; await persist(r);
     const verifierTitle = formatVerifierSessionTitle({ projectId: r.meta.projectId, workerId: r.meta.workerId, statement: payload.arguments.statement, submissionId: sub.submissionId });
     const verdict = await round(r, 'verifier', verify, verifierPrompt(payload.arguments, objective), sub.submissionId, verifierTitle);
+    // An interrupted review has no graph write to serialize with other submissions.
+    if (objective && (verdict.interrupted || !sub.reportWritten)) {
+      assertCandidate(owner, false);
+      const code = verdict.interrupted ?? 'VERIFICATION_REPORT_MISSING';
+      await persist(r, { commit: meta => {
+        const item = meta.submissions.find(s => s.submissionId === submissionId);
+        item.state = 'interrupted'; item.interruption = code;
+      } });
+      return { submissionId, interrupted: code, text: objectiveEvent('reviewInterrupted') };
+    }
     const commit = () => registerReview(owner, payload, verdict);
     if (!objective) return commit();
     // Judgments run independently. Only publishing to the shared graph and
@@ -222,16 +232,6 @@ export function createResearchVerification({
     const { r, sub } = owner, { submissionId } = sub;
     const objective = r.meta.privateAssignment?.objectiveId;
     assertCandidate(owner, false);
-    if (objective && (verdict.interrupted || !sub.reportWritten)) {
-      assertCandidate(owner, false); candidateFencesClear(r);
-      check(!candidatePending(r.meta) && !r.unsettledMutation && (!sub.reportWriting || sub.reportWritten), 'SUBMISSION_UNSETTLED');
-      const code = verdict.interrupted ?? 'VERIFICATION_REPORT_MISSING';
-      await persist(r, { commit: meta => {
-        const item = meta.submissions.find(s => s.submissionId === submissionId);
-        item.state = 'interrupted'; item.interruption = code;
-      } });
-      return { submissionId, interrupted: code, text: objectiveEvent('reviewInterrupted') };
-    }
     check(sub.reportWritten === true, 'VERIFICATION_REPORT_MISSING');
     const actualReport = await store.readJson(sub.reportFile);
     check(sub.reportDigest === recordDigest(actualReport), 'VERIFICATION_REPORT_CHANGED');

@@ -194,14 +194,11 @@ export function createResearchRuntime({
           if (terminal && workerTerminalEvidence(terminal)) {
             const settledAt = Date.now();
             await persist(r, { commit: meta => {
-              // Only a proven pre-registration interruption releases its submitting session.
-              if (terminal !== r.meta) {
-                for (const [index, sub] of terminal.submissions.entries()) {
-                  if (meta.submissions[index].state === sub.state) continue;
-                  meta.submissions[index].state = sub.state;
-                  meta.sessions.find(s => s.sessionId === sub.workerSessionId).submitted = false;
-                }
-              }
+              // All reviews have settled, even if the Worker exited before consuming the feedback.
+              meta.submissions = terminal.submissions;
+              const worker = meta.sessions.findLast(s => s.role === 'worker');
+              if (worker?.submitted) worker.submitted = false;
+              if (state === 'failed' && meta.privateAssignment?.objectiveId) delete meta.sendingInput;
               meta.workerSettledAt = settledAt;
             } });
           } else await persist(r);

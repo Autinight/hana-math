@@ -657,7 +657,7 @@ Not submitted for review. {{reason}}
 ## event reviewInterrupted
 
 ```text
-The review was interrupted. No reliable verdict is available.
+The review was interrupted before registration. Resubmit this proof with fact_submit.
 ```
 
 ## event registrationFailed
