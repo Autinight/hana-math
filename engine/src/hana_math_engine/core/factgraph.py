@@ -216,7 +216,8 @@ class FactGraph:
         if any(sections[k] != getattr(fact, k).strip() for k in sections):
             raise ValueError('reserved fact heading inside mathematical text')
         self.facts_dir.mkdir(parents=True, exist_ok=True)
-        self._path(fact_id).write_text(raw, encoding="utf-8")
+        # The research reader checks canonical UTF-8 bytes, including LF on Windows.
+        self._path(fact_id).write_text(raw, encoding="utf-8", newline="\n")
         self._merge_glossary(glossary_introduces)
         return fact_id
 
@@ -308,7 +309,7 @@ class FactGraph:
             lines[idx] = new_line
         else:
             lines.insert(close, new_line)  # facts written before the field existed
-        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         return refs
 
     def descendants(self, fact_id: str) -> List[str]:
