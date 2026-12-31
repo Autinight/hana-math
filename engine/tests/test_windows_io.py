@@ -63,6 +63,37 @@ class WindowsIO(unittest.TestCase):
         self.assertTrue(response['ok'], response)
         return response['result']
 
+    def test_inventory_keeps_proof_bytes_when_projecting_a_snapshot(self):
+        relative = Path('fact_graph/facts/0123456789abcdef.md')
+        target = self.data / relative
+        target.parent.mkdir(parents=True)
+        payload = b'## proof\nfirst\r\nsecond\n'
+        target.write_bytes(payload)
+        snapshot = research.inventory(self.data, _windows_before={})
+        self.assertEqual(snapshot[relative], payload)
+
+    def test_inventory_batches_bound_reads_and_release_all_handles(self):
+        root = self.data / 'batch'
+        root.mkdir()
+        for i in range(19):
+            (root / f'{i}.md').write_bytes(bytes([i]) * 65)
+        rows = list(win.walk(root, read_limit=64))
+        self.assertEqual(len(rows), 19)
+        for file, directory, data in rows:
+            self.assertFalse(directory)
+            self.assertEqual(data, bytes([int(file.stem)]) * 64)
+        reader = win.walk(root, read_limit=1)
+        next(reader)
+        reader.close()
+        other = self.data / 'external'
+        other.write_bytes(b'not a valid inventory member')
+        (root / 'alias.md').hardlink_to(other)
+        with self.assertRaises(win.UnsafePath):
+            list(win.walk(root, read_limit=1))
+        moved = root.rename(self.data / 'moved')
+        shutil.rmtree(moved)
+        self.assertEqual(other.read_bytes(), b'not a valid inventory member')
+
     def test_read_write_hardlinks_junctions_and_native_names(self):
         target = self.data / '文件-é.jsonl'
         win.atomic_write(target, b'old\r\n', replace=False)

@@ -79,7 +79,7 @@ def windows_bootstrap(entry, stack):
             raise c.WinError(c.get_last_error())
 
     def pin(path, directory, owner):
-        handle = create('\\\\?\\' + str(path), 0x80000000, 1, None, 3, 0x02200000, None)
+        handle = create('\\\\?\\' + str(path), 0xA0 if directory else 0x80000000, 1, None, 3, 0x02200000, None)
         if handle == w.HANDLE(-1).value:
             raise c.WinError(c.get_last_error())
         owner.callback(close_checked, handle)

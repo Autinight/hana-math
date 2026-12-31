@@ -69,7 +69,9 @@ def windows_bootstrap(entry, stack):
             raise c.WinError(c.get_last_error())
 
     def pin(path, directory, owner):
-        handle = create('\\\\?\\' + str(path), 0x80000000, 1, None, 3, 0x02200000, None)
+        # The Host grants traversal and attributes on ancestors, not listing.
+        access = 0xA0 if directory else 0x80000000  # FILE_TRAVERSE | FILE_READ_ATTRIBUTES, or GENERIC_READ
+        handle = create('\\\\?\\' + str(path), access, 1, None, 3, 0x02200000, None)
         if handle == w.HANDLE(-1).value:
             raise c.WinError(c.get_last_error())
         owner.callback(close_checked, handle)

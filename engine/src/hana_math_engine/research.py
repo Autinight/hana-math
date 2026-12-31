@@ -361,31 +361,22 @@ def inventory(root, *, _shared=False, _windows_before=None, _directories=None):
         result[relative] = data
 
     if _win:
-        def collect(path):
-            relative = path.relative_to(root)
-            reason = shared_file_reason(relative) if _shared else 'other-file-bytes'
-            if _windows_before is None:
-                data = read_bytes(path, _reason=reason)
-            else:
-                # A lone LF can consume two bytes in upstream's temporary Windows
-                # text output. Inspect a bounded raw prefix, then charge the same
-                # canonical file/tree limits as POSIX rather than charging CRLF twice.
-                with os.fdopen(_win.open_read(path), 'rb') as stream:
-                    raw = stream.read(2 * MAX_JSON + 1)
-                data = _canonical_core_bytes(relative, raw, _windows_before.get(relative))
-                require(len(data) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
-                        diagnostic=refusal_diagnostic(reason, MAX_JSON + 1, True, MAX_JSON, 0))
-            record_file(relative, data)
-
+        # Allow for CRLF expansion in temporary text, not in charged payloads.
+        limit = MAX_JSON + 1 if _windows_before is None else 2 * MAX_JSON + 1
         seen = set()
-        for path, directory, _ in _win.walk(root):
+        for path, directory, raw in _win.walk(root, read_limit=limit):
             count(1)
             require(path not in seen, 'unsafe_path', 'case-colliding filesystem entries')
             seen.add(path)
             if directory and _directories is not None:
                 _directories.add(path.relative_to(root))
             if not directory:
-                collect(path)
+                relative = path.relative_to(root)
+                reason = shared_file_reason(relative) if _shared else 'other-file-bytes'
+                data = raw if _windows_before is None else _canonical_core_bytes(relative, raw, _windows_before.get(relative))
+                require(len(data) <= MAX_JSON, 'size_limit', 'file exceeds 1 MiB',
+                        diagnostic=refusal_diagnostic(reason, MAX_JSON + 1, True, MAX_JSON, 0))
+                record_file(relative, data)
     else:
         stack = [(os.fspath(root), Path())]
         while stack:
@@ -1740,9 +1731,9 @@ def _canonical_core_bytes(relative, data, before):
     if relative.suffix == '.jsonl' and data.startswith(before or b''):
         prefix = before or b''
         return prefix + data[len(prefix):].replace(b'\r\n', b'\n')
-    if relative == Path('fact_graph/glossary.json') or (
-        relative.parent == Path('fact_graph/facts') and relative.suffix == '.md'
-    ):
+    # FactGraph writes LF explicitly. A copied proof may contain literal
+    # CRLF covered by its digest, so never normalize Markdown on import.
+    if relative == Path('fact_graph/glossary.json'):
         return data.replace(b'\r\n', b'\n')
     return data
 

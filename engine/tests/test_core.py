@@ -44,14 +44,15 @@ def test_updating_references_on_historical_and_malformed_facts():
         fid = compute_fact_id(problem_id="P", predecessors=[], glossary_introduces={},
                               statement="L holds", proof="pf L")
         fg.facts_dir.mkdir(parents=True, exist_ok=True)
-        legacy = (f"---\nfact_id: {fid}\nproblem_id: P\nauthor: w\n"
-                  "predecessors: []\nglossary_introduces: {}\n---\n\n"
-                  "## statement\nL holds\n\n## proof\npf L\n")
-        fg._path(fid).write_text(legacy, encoding="utf-8")
+        legacy = (f"---\r\nfact_id: {fid}\r\nproblem_id: P\r\nauthor: w\r\n"
+                  "predecessors: []\r\nglossary_introduces: {}\r\n---\r\n\r\n"
+                  "## statement\nL holds\r\n\n## proof\r\npf L").encode("utf-8")
+        fg._path(fid).write_bytes(legacy)
         refs = [{"key": "K1", "title": "T1"}]
         assert fg.set_external_refs(fid, refs) == refs
         assert fg.external_refs(fid) == refs
-        assert "external_refs:" in fg.get_raw(fid)
+        prefix, field, rest = fg._path(fid).read_bytes().partition(b"external_refs: ")
+        assert field and prefix + rest.split(b"\r\n", 1)[1] == legacy
 
         # a malformed file (no frontmatter close) -> ValueError
         bad = compute_fact_id(problem_id="P", predecessors=[], glossary_introduces={},
@@ -201,11 +202,15 @@ def test_external_refs():
         assert parse_frontmatter(legacy)["external_refs"] == []   # no field -> default []
 
         # 5) set_external_refs (the auditor's path): rewrites refs, preserves id + body
-        body_before = fg.get_raw(fid_b).split("## statement", 1)[1]
+        path = fg._path(fid_b)
+        before = path.read_bytes().replace(b"B holds\n", b"B holds\r\n").replace(b"## proof\n", b"## proof\r\n")
+        path.write_bytes(before)
+        body_before = path.read_bytes().split(b"\n---\n", 1)[1]
+        assert b"B holds\r\n\n## proof\r\n" in body_before
         out = fg.set_external_refs(fid_b, refs)
         assert out == refs and fg.external_refs(fid_b) == refs
         assert fg.exists(fid_b)                                            # id/file unchanged
-        assert fg.get_raw(fid_b).split("## statement", 1)[1] == body_before  # body untouched
+        assert path.read_bytes().split(b"\n---\n", 1)[1] == body_before
 
 
 def load_tests(loader, tests, pattern):

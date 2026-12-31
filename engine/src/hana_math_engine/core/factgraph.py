@@ -216,7 +216,8 @@ class FactGraph:
         if any(sections[k] != getattr(fact, k).strip() for k in sections):
             raise ValueError('reserved fact heading inside mathematical text')
         self.facts_dir.mkdir(parents=True, exist_ok=True)
-        self._path(fact_id).write_text(raw, encoding="utf-8")
+        # The research reader checks canonical UTF-8 bytes, including LF on Windows.
+        self._path(fact_id).write_text(raw, encoding="utf-8", newline="\n")
         self._merge_glossary(glossary_introduces)
         return fact_id
 
@@ -297,18 +298,23 @@ class FactGraph:
         if not self.exists(fact_id):
             raise ValueError(f"unknown fact_id: {fact_id}")
         refs = clean_external_refs(external_refs)
-        new_line = "external_refs: " + json.dumps(refs, ensure_ascii=False)
-        lines = p.read_text(encoding="utf-8").splitlines()
-        # frontmatter is between the first '---' (line 0) and the next '---'
-        close = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+        new_line = ("external_refs: " + json.dumps(refs, ensure_ascii=False)).encode("utf-8")
+        # Preserve every byte outside the edited line, including mixed body newlines.
+        lines = p.read_bytes().splitlines(keepends=True)
+        if not lines or lines[0].strip() != b"---":
+            raise ValueError(f"malformed fact file (no frontmatter open): {fact_id}")
+        close = next((i for i in range(1, len(lines)) if lines[i].strip() == b"---"), None)
         if close is None:
             raise ValueError(f"malformed fact file (no frontmatter close): {fact_id}")
-        idx = next((i for i in range(1, close) if lines[i].startswith("external_refs:")), None)
+        idx = next((i for i in range(1, close) if lines[i].startswith(b"external_refs:")), None)
+        # Legacy files inherit the line ending immediately before the closing fence.
+        source = lines[idx if idx is not None else close - 1]
+        ending = source[len(source.rstrip(b"\r\n")):]
         if idx is not None:
-            lines[idx] = new_line
+            lines[idx] = new_line + ending
         else:
-            lines.insert(close, new_line)  # facts written before the field existed
-        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            lines.insert(close, new_line + ending)
+        p.write_bytes(b"".join(lines))
         return refs
 
     def descendants(self, fact_id: str) -> List[str]:

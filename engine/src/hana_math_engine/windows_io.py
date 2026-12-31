@@ -1,6 +1,6 @@
 """Local, synchronous Win32 I/O for the offline CPython adapter.
 
-Keep each ancestor open without write/delete sharing while using a name below
+Keep each ancestor open without delete sharing while using a name below
 it. Open each component as a reparse point, not through it. All actual I/O
 uses the opened object (or, for directory enumeration, the pinned directory).
 This is not a sandbox for code running as the workspace/package owner.
@@ -62,6 +62,7 @@ _flush = _bind('FlushFileBuffers', W.BOOL, W.HANDLE)
 _INVALID = W.HANDLE(-1).value
 _READ, _WRITE, _DELETE, _ATTR = 0x80000000, 0x40000000, 0x10000, 0x80
 _SHARE_READ, _SHARE_WRITE, _SHARE_DELETE = 1, 2, 4
+_TRAVERSE_ATTRIBUTES = 0x20 | _ATTR  # FILE_TRAVERSE | FILE_READ_ATTRIBUTES
 _CREATE_NEW, _OPEN_EXISTING, _OPEN_ALWAYS = 1, 3, 4
 _NO_FOLLOW = 0x00200000 | 0x02000000  # OPEN_REPARSE_POINT | BACKUP_SEMANTICS
 _WRITE_THROUGH = 0x80000000
@@ -123,7 +124,7 @@ def _verify_name(name, expected, directory):
 def _volume_root(drive, stack):
     if _drive_type(drive) != 3:  # DRIVE_FIXED; no remote or removable fallback
         raise UnsafePath('fixed local drive required')
-    root = _open('\\\\?\\' + drive, _READ, _SHARE_READ)
+    root = _open('\\\\?\\' + drive, _TRAVERSE_ATTRIBUTES, _SHARE_READ)
     stack.callback(_close_checked, root)
     identity = _inspect(root, True)[0]
     buffer = C.create_unicode_buffer(128)
@@ -145,14 +146,16 @@ def _directories(parts, create=False):
         name = _volume_root(parts[0], stack)
         for part in parts[1:]:
             name = name.rstrip('\\') + '\\' + part
+            # Traversal doesn't require listing the ancestor. Allow child
+            # renames (FileRenameInfo), but never share DELETE on the pin.
             try:
-                handle = _open(name, _READ, _SHARE_READ)
+                handle = _open(name, _TRAVERSE_ATTRIBUTES, _SHARE_READ | _SHARE_WRITE)
             except FileNotFoundError:
                 if not create:
                     raise
                 if not _mkdir(name, None) and C.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
                     raise C.WinError(C.get_last_error())
-                handle = _open(name, _READ, _SHARE_READ)
+                handle = _open(name, _TRAVERSE_ATTRIBUTES, _SHARE_READ | _SHARE_WRITE)
             stack.callback(_close_checked, handle)
             identity = _inspect(handle, True)[0]
             _verify_name(name, identity, True)
@@ -224,19 +227,84 @@ def append(path, data, check_size):
         _check(_flush(msvcrt.get_osfhandle(stream.fileno())))
 
 
-def walk(root):
-    """Yield checked entries lazily, before following any directory."""
+def _read_under_pin(name, limit):
+    # The submitting thread keeps every ancestor pinned until the batch joins.
+    handle = _open(name, _READ, _SHARE_READ)
+    try:
+        identity, _, size = _inspect(handle, False)
+        _verify_name(name, identity, False)
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+        handle = None
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                content = stream.read(min(size, limit))
+            if len(content) != min(size, limit):
+                raise UnsafePath('short inventory read')
+            _verify_name(name, identity, False)
+            return content
+        finally:
+            os.close(fd)
+    finally:
+        if handle is not None:
+            _close_checked(handle)
+
+
+def walk(root, *, read_limit=None):
+    """Pin ancestors once per descent. Optional bounded reads use the inspected handle."""
+    if read_limit is not None and (type(read_limit) is not int or read_limit <= 0):
+        raise ValueError('positive read limit required')
+    pool = None
+
+    def batch(files):
+        nonlocal pool
+        if not files:
+            return
+        if pool is None and len(files) == 8:
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=4)
+        if pool is None:
+            for path, name in files:
+                yield path, False, _read_under_pin(name, read_limit)
+        else:
+            from concurrent.futures import wait
+            jobs = []
+            try:
+                for path, name in files:
+                    jobs.append((path, pool.submit(_read_under_pin, name, read_limit)))
+                for path, job in jobs:
+                    yield path, False, job.result()
+            finally:
+                # Failure, budget refusal, or generator.close must not release
+                # the parent while any queued file still uses its path.
+                wait([job for _, job in jobs])
+        files.clear()
+
     def visit(directory, stable):
+        files = []
         with os.scandir(stable) as entries:
             for entry in entries:
                 path = directory / entry.name
                 _parts(path)
                 name = stable.rstrip('\\') + '\\' + entry.name
-                handle = _open(name, _READ, _SHARE_READ | _SHARE_WRITE)
+                # Enumeration is a scheduling hint only; the no-follow handle
+                # must independently prove type, link count and file identity.
+                if read_limit is not None and entry.is_file(follow_symlinks=False):
+                    files.append((path, name))
+                    if len(files) == 8:
+                        yield from batch(files)
+                    continue
+                yield from batch(files)
+                sharing = _SHARE_READ if read_limit is not None else _SHARE_READ | _SHARE_WRITE
+                handle = _open(name, _READ, sharing)
                 try:
                     identity, is_dir, size = _inspect(handle, None)
                     _verify_name(name, identity, is_dir)
-                    yield path, is_dir, size
+                    if read_limit is None:
+                        yield path, is_dir, size
+                    elif is_dir:
+                        yield path, True, None
+                    else:
+                        raise UnsafePath('type changed during inventory')
                     if is_dir:
                         # Reopen with no WRITE sharing for the directory descent.
                         pinned = _open(name, _READ, _SHARE_READ)
@@ -249,8 +317,14 @@ def walk(root):
                 finally:
                     _close_checked(handle)
 
+            yield from batch(files)
+
     with pinned_directory(root) as stable:
-        yield from visit(Path(root), stable)
+        try:
+            yield from visit(Path(root), stable)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
 
 
 @contextmanager
